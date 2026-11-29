@@ -37,6 +37,23 @@ from app.services.agent.tools import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _operator_approves_deletes(monkeypatch):
+    """These tests cover proof logic, not approvals: stand in for an operator
+    who approves every DELETE the workflow asks about (the operator rule that a
+    DELETE needs a person's approval is tested in test_write_rules.py)."""
+    from app.services.agent import write_ledger
+    from urllib.parse import urlsplit
+
+    async def approve(manager, url, *, reason=""):
+        manager._approved_delete_paths = set(getattr(manager, "_approved_delete_paths", None)
+                                             or set()) | {urlsplit(url).path or "/"}
+        return True
+
+    monkeypatch.setattr(write_ledger, "ensure_delete_approved", approve)
+
+
+
 def test_pilot_exposes_safe_verification_chain_with_live_tool_contracts(manager):
     policy = PilotPolicy(
         target="https://app.test:443", source_ip="1.1.1.1",

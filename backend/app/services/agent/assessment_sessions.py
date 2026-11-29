@@ -186,6 +186,28 @@ async def configure_browser_origin(
                 permitted = False
         await route.continue_() if permitted else await route.abort()
     await context.route("**/*", scope_route)
+
+    # Writes the page sends (form posts, XHR) go on record. Playwright calls
+    # listeners outside this task's context, so the run id is captured here.
+    from app.services.agent.action_ledger import active_run_id
+    from app.services.agent.write_ledger import WRITE_METHODS, record_write
+
+    run_id = active_run_id.get()
+
+    def record_browser_write(response):
+        try:
+            request = response.request
+            if (request.method.upper() in WRITE_METHODS
+                    and origin(request.url) == expected_origin):
+                record_write(request.method, request.url, response.status,
+                             headers=dict(response.headers or {}), source="browser",
+                             run_id=run_id)
+        except Exception:
+            pass
+
+    register = getattr(context, "on", None)
+    if callable(register):
+        register("response", record_browser_write)
     def scope_socket_route(socket):
         if pilot is not None:
             socket.close()

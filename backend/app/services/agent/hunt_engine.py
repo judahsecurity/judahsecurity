@@ -107,6 +107,9 @@ WORKER_RULES = """Worker rules:
 - Mark a negative "observed" only when you exhausted those variants; otherwise mark it
   "inferred" so the planner can re-check it rather than abandon the route.
 - Check recorded traffic (search_evidence) before re-sending a request already made.
+- Writes (POST/PUT/PATCH) are allowed and every one is recorded; list them with
+  list_created_records. Never delete without approval: call
+  request_delete_approval(url, reason) first; a DELETE without it is refused.
 - sandbox_shell keeps a private workspace for this task: files you write (scripts,
   cookies, downloaded JavaScript) are still there on your next call.
 - Sensitive content reachable without logging in is a finding by itself: an admin or

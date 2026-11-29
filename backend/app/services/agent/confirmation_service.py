@@ -62,7 +62,17 @@ def autonomous_mode_enabled() -> bool:
     return bool(_autonomous_mode.get())
 
 
+# Asking a person to approve one DELETE (tools.request_delete_approval).
+DELETE_APPROVAL_TOOL = "request_delete_approval"
+
+from contextvars import ContextVar as _ContextVar
+
+# Set by the tool executor for the one call a person just approved, so a tool
+# that must never run without a human decision can check it itself.
+human_approved_tool: _ContextVar[str] = _ContextVar("human_approved_tool", default="")
+
 READONLY_TOOLS = {
+    "list_created_records",
     "lookup_component_vulns",
     "record_recon_inventory",
     "get_parameter_inventory",
@@ -393,7 +403,12 @@ async def gate(
     pilot = current_pilot()
     pilot_network_action = pilot is not None and tool_name in PILOT_NETWORK_TOOLS
     login_crawl = _is_login_crawl(tool_name, tool_args)
-    if not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action and not login_crawl:
+    # Operator rule: nothing is deleted without a person's approval. This
+    # request always reaches a human: never auto, never autonomous
+    # auto-approve, never the AI reviewer, whatever the policy says.
+    delete_request = tool_name == DELETE_APPROVAL_TOOL
+    if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
+            and not login_crawl and not delete_request):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -420,6 +435,7 @@ async def gate(
     roe_escalated = False
     if (
         decision == "auto"
+        and not delete_request
         and _roe_requires_confirmation(organization_id)
         and tool_name not in READONLY_TOOLS
         and tool_name not in SAFE_RECON_TOOLS
@@ -436,6 +452,10 @@ async def gate(
         roe_escalated = True
 
     if pilot_network_action and decision != "deny":
+        decision = "confirm"
+        roe_escalated = True
+
+    if delete_request:
         decision = "confirm"
         roe_escalated = True
 
@@ -475,7 +495,7 @@ async def gate(
         pc = store.get(existing_token)
         if pc and pc.status == "approved":
             tool_args.pop("_confirm_token", None)
-            return {"decision": "auto"}
+            return {"decision": "auto", "human_approved": True}
         if pc and pc.status == "denied":
             return {
                 "decision": "deny",

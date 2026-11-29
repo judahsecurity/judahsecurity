@@ -287,6 +287,11 @@ class Settings(BaseSettings):
     # Give specialists sandbox_shell (bash + curl/sqlmap/ffuf/python) inside
     # probe-runner. Needs AGENT_CUSTOM_PROBE_MODE=isolated; never runs in-process.
     AGENT_SANDBOX_SHELL: bool = False
+    # Scoped runs: allow POST/PUT/PATCH to any in-scope path (an operator
+    # policy's allow_writes overrides). Every successful write is recorded as
+    # a created_record in the run ledger; DELETE always needs a person's
+    # approval of the exact path (request_delete_approval).
+    AGENT_ALLOW_WRITES: bool = False
     # Give client-side, XSS and explorer workers sandbox_browser: a Playwright
     # script in headless Chromium inside probe-runner, every request through
     # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.

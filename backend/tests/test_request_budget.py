@@ -142,9 +142,12 @@ async def test_httpx_requests_are_counted_and_stopped():
 
 
 @pytest.mark.asyncio
-async def test_no_budget_means_no_hooks():
+async def test_no_budget_means_no_counting_hooks():
     options = assessment_httpx_options()
-    assert "event_hooks" not in options
+    hooks = options.get("event_hooks") or {}
+    # Nothing counts requests without a budget; writes are still recorded.
+    assert "request" not in hooks
+    assert [hook.__name__ for hook in hooks.get("response", [])] == ["_record_write_response"]
 
 
 def test_urllib_requests_are_counted(budget):

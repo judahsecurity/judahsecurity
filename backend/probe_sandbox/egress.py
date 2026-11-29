@@ -115,7 +115,9 @@ def parse_method_policy(raw) -> dict | None:
             out.add(value)
         return out
     return {"post_paths": paths("approved_post_paths"),
-            "delete_paths": paths("approved_delete_paths")}
+            "delete_paths": paths("approved_delete_paths"),
+            # POST/PUT/PATCH anywhere in scope; DELETE still only to delete_paths.
+            "allow_writes": bool(raw.get("allow_writes"))}
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
@@ -126,11 +128,31 @@ def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool,
     path = urlsplit(target if "://" in target else "http://x" + (target or "/")).path or "/"
     if method in ("GET", "HEAD"):
         return True, ""
+    if method == "DELETE":
+        if path in policy["delete_paths"]:
+            return True, ""
+        return False, f"DELETE {path} needs operator approval (request_delete_approval)"
+    if policy.get("allow_writes"):
+        return True, ""
     if method == "POST" and path in policy["post_paths"]:
         return True, ""
-    if method == "DELETE" and path in policy["delete_paths"]:
-        return True, ""
     return False, f"{method} {path} requires an exact operator-approved path"
+
+
+# Raw TCP could carry an HTTP DELETE past the method policy, so under a policy
+# the SOCKS lane stays closed to web ports; with allow_writes, other ports
+# (databases, mail, SSH...) are reachable for connect scans and banner reads.
+WEB_PORTS = frozenset({80, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9443})
+
+
+def tcp_allowed(policy: dict | None, port: int) -> tuple[bool, str]:
+    if policy is None:
+        return True, ""
+    if policy.get("allow_writes") and int(port) not in WEB_PORTS:
+        return True, ""
+    if policy.get("allow_writes"):
+        return False, "raw TCP to web ports goes through the HTTP proxy, where deletes need approval"
+    return False, "raw TCP is unavailable under the operator method policy"
 
 
 def _public(ip) -> bool:
@@ -775,11 +797,11 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, "connection budget exhausted")
                 client.sendall(_socks_reply(2))
                 return
-            if job.get("policy") is not None:
+            tcp_ok, tcp_reason = tcp_allowed(job.get("policy"), port)
+            if not tcp_ok:
                 # Raw TCP bytes cannot be checked against a method policy (a
-                # socket could carry an unapproved POST), so the lane is closed.
-                _tcp_note(job, host, port, False,
-                          "raw TCP is unavailable under the operator method policy")
+                # socket could carry an unapproved write or delete).
+                _tcp_note(job, host, port, False, tcp_reason)
                 client.sendall(_socks_reply(2))
                 return
             if not host_in_scope(host, job["allowed"], job["oob"]):

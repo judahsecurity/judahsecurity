@@ -591,6 +591,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _scoped_verifier_post_count = SessionValue(lambda: 0)
     _scoped_body_replay_paths = SessionValue(set)
     _scoped_policy_applied = SessionValue(lambda: False)
+    # Operator rule: writes may be open (allow_writes), deletes need a person's
+    # approval of the exact path (request_delete_approval).
+    _scoped_allow_writes = SessionValue(lambda: False)
+    _approved_delete_paths = SessionValue(set)
     _scoped_stored_xss_cleanup_paths = SessionValue(set)
     _scoped_race_action_paths = SessionValue(set)
     _scoped_race_cleanup_paths = SessionValue(set)
@@ -846,6 +850,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "scoped_stored_xss_assigned": self.scoped_stored_xss_assigned,
             "probe_observed_input_batch": self.probe_observed_input_batch,
             "check_exposures": self.check_exposures,
+            "request_delete_approval": self.request_delete_approval,
+            "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
             "scoped_assessment_status": self.scoped_assessment_status,
@@ -1616,6 +1622,52 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                  "baseline_status": baseline["status"],
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
+
+    async def request_delete_approval(self, url: str, reason: str = "", **_: Any) -> Dict[str, Any]:
+        """Ask the operator to approve one DELETE before sending it.
+
+        Every DELETE is refused until a person approves its exact path; this
+        call waits for that decision (it never auto-approves). Give the full
+        in-scope URL and why: e.g. removing a test record you created (cite it
+        from list_created_records). Once approved, send the DELETE with
+        replay_http_request, sandbox_shell or the browser.
+        """
+        from urllib.parse import urlsplit
+
+        from app.services.agent.assessment_scope import assert_url_in_scope
+
+        from app.services.agent.confirmation_service import (
+            DELETE_APPROVAL_TOOL, human_approved_tool,
+        )
+
+        # Only a person's decision at the confirmation gate approves a delete;
+        # a call that did not pass through it is refused.
+        if human_approved_tool.get() != DELETE_APPROVAL_TOOL:
+            return {"success": False, "error": "operator_approval_required",
+                    "output": "A DELETE needs the operator's approval; it was not given."}
+        human_approved_tool.set("")
+        assert_url_in_scope(self, url)
+        path = urlsplit(url).path or "/"
+        self._approved_delete_paths = set(self._approved_delete_paths or set()) | {path}
+        return {"success": True, "approved_path": path,
+                "output": (f"The operator approved DELETE {path} for this session. Send it now; "
+                           "other paths still need their own approval."),
+                "reason": str(reason or "")[:300]}
+
+    async def list_created_records(self, **_: Any) -> Dict[str, Any]:
+        """Records this session created or changed on the target (every
+        successful POST, PUT or PATCH): method, path, status, returned ids and
+        evidence id. Use it before cleanup and in the report."""
+        from app.services.agent.write_ledger import list_created_records
+
+        _user_id, organization_id = get_tenant_context()
+        rows = list_created_records(str(current_session_id.get() or ""), int(organization_id or 0))
+        lines = [f"- {row['at']} {row['detail']} via {row['source']}"
+                 + (f" (evidence {', '.join(row['evidence_ids'])})" if row["evidence_ids"] else "")
+                 for row in rows[-60:]]
+        return {"success": True, "created_records": rows,
+                "output": (f"{len(rows)} records created or changed this session:\n"
+                           + "\n".join(lines)) if rows else "No records created this session."}
 
     async def check_exposures(self, target: str = "", **_: Any) -> Dict[str, Any]:
         """Request well-known sensitive paths anonymously; submit signature hits.
@@ -3613,16 +3665,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     from app.services.agent.assessment_scope import assert_url_in_scope
                     assert_url_in_scope(self, target)
                     spec["allowed_origin"] = target
-                spec["allowed_methods"] = ["GET", "HEAD"]
+                from app.services.agent.write_ledger import allow_writes, approved_deletes
+
+                # DELETE is never in allowed_methods: only approved paths below.
+                spec["allowed_methods"] = (["GET", "HEAD", "POST", "PUT", "PATCH", "OPTIONS"]
+                                           if allow_writes(self) else ["GET", "HEAD"])
                 spec["approved_post_paths"] = sorted(
                     self._scoped_body_replay_paths | self._scoped_race_action_paths
                     | self._scoped_csrf_action_paths
                     | ({self._scoped_auth_login_path} if self._scoped_auth_login_path else set())
                 )
-                spec["approved_delete_paths"] = sorted(
-                    self._scoped_stored_xss_cleanup_paths | self._scoped_race_cleanup_paths
-                    | self._scoped_csrf_cleanup_paths
-                )
+                spec["approved_delete_paths"] = sorted(approved_deletes(self))
                 tool_args["args"] = json.dumps(spec)
             except (ValueError, TypeError) as exc:
                 return {"success": False, "output": str(exc), "error": "invalid_scoped_browser_args"}
@@ -3713,6 +3766,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "confirmation": {**gate_result, "status": confirmation_status},
                     }
                 # Approved — fall through and execute the tool.
+                from app.services.agent.confirmation_service import human_approved_tool
+
+                human_approved_tool.set(tool_name)
+            elif gate_result.get("human_approved"):
+                from app.services.agent.confirmation_service import human_approved_tool
+
+                human_approved_tool.set(tool_name)
         except Exception as _gate_err:
             logger.exception("Confirmation policy evaluation failed")
             try:
@@ -7433,6 +7493,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "http_exchange", payload, target=url, test_type="custom_probe",
                 success=isinstance(status, int) and 0 < status < 400,
             )
+            # Writes the sandbox sent (curl, scripts, Chromium) go on record.
+            from app.services.agent.write_ledger import record_write
+
+            record_write(request.get("method", ""), url, status,
+                         headers=response.get("headers"), body=body,
+                         source="probe_sandbox", evidence_id=evidence_id)
             index.append({"evidence_id": evidence_id, "method": request.get("method"),
                           "url": url, "status": status, "length": response.get("length")})
         return index
@@ -7610,20 +7676,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
         return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
 
-    def _probe_method_policy(self) -> Optional[Dict[str, List[str]]]:
-        """The operator method policy for probe-egress to enforce, if one applies."""
-        if not self._scoped_policy_applied:
-            return None
+    def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
+        """The method policy probe-egress enforces on sandbox traffic.
+
+        Always sent, because a DELETE needs an approved path in every run.
+        allow_writes opens POST/PUT/PATCH (and raw TCP to non-web ports).
+        """
+        from app.services.agent.write_ledger import allow_writes, approved_deletes
+
+        if allow_writes(self):
+            return {"allow_writes": True,
+                    "approved_post_paths": [],
+                    "approved_delete_paths": sorted(approved_deletes(self))[:32]}
         return {
             "approved_post_paths": sorted(
                 self._scoped_body_replay_paths | self._scoped_race_action_paths
                 | self._scoped_csrf_action_paths
                 | ({self._scoped_auth_login_path} if self._scoped_auth_login_path else set())
             ),
-            "approved_delete_paths": sorted(
-                self._scoped_stored_xss_cleanup_paths | self._scoped_race_cleanup_paths
-                | self._scoped_csrf_cleanup_paths
-            ),
+            "approved_delete_paths": sorted(approved_deletes(self))[:32],
         }
 
     def _probe_scope_hosts(self, allowed_hosts: Optional[str]) -> List[str]:
@@ -10535,6 +10606,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 raise ValueError("Pilot first pass cannot override credentials or host routing")
             use_auth_session = False
         method = (method or "GET").upper().strip()
+        if method == "DELETE":
+            # Operator rule: nothing is deleted without a person's approval.
+            # This path can wait for the answer, so ask inline.
+            from app.services.agent.write_ledger import ensure_delete_approved
+
+            await ensure_delete_approved(self, url)
         assert_method_allowed(self, url, method)
         raw_body, hdrs = coerce_request_body({"body": body, "headers": headers or {}}, headers or {})
         session = {}
@@ -10597,6 +10674,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 **assessment_httpx_options(),
             ) as client:
                 req = client.build_request(method, url, headers=hdrs, content=raw_body)
+                # Recorded below with its body and evidence id; the generic
+                # client hook skips it.
+                req.extensions["prowl_write_recorded"] = True
                 if not any(k.lower() == "cookie" for k in hdrs):
                     req.headers.pop("cookie", None)
                     jar.set_cookie_header(req)
@@ -10673,6 +10753,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
             if operations:
                 trace["operation_id"] = operations[0]["id"]
+        from app.services.agent.write_ledger import record_write
+
         artifact_id = evidence_store(self).record("http_exchange", exchange, target=url, identity=label,
                                                   hypothesis_id=hypothesis_id,
                                                   operation_id=trace.get("operation_id", ""),
@@ -10682,6 +10764,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                                   test_type=trace.get("test_type", ""),
                                                   proof_escalation_id=trace.get("proof_escalation_id", ""),
                                                   success=resp.status_code < 400)
+        record_write(method, url, resp.status_code, headers=dict(resp.headers), body=body_text,
+                     source="http_exchange", evidence_id=artifact_id)
         capture = None
         if (identity not in (None, "anonymous") and not hypothesis_id and not run
                 and 200 <= resp.status_code < 300 and req.method == method

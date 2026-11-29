@@ -131,6 +131,12 @@ class ScopedAssessmentTools:
         """Install operator supplied rules for this agent session, never model supplied rules."""
         policy = policy or {}
         self._scoped_policy_applied = True
+        from app.core.config import settings as _settings
+
+        # POST/PUT/PATCH to any in-scope path; DELETE still needs approval.
+        allow = policy.get("allow_writes")
+        self._scoped_allow_writes = bool(getattr(_settings, "AGENT_ALLOW_WRITES", False)
+                                         if allow is None else allow)
         paths = policy.get("body_replay_paths") or []
         cleanup_paths = policy.get("stored_xss_cleanup_paths") or []
         race_action_paths = policy.get("race_action_paths") or []

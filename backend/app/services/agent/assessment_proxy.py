@@ -112,6 +112,16 @@ async def _reject_proxy_error_page(response) -> None:
         raise AssessmentProxyAnswered(proxy_answered_message(response.status_code, url, body))
 
 
+async def _record_write_response(response) -> None:
+    request = response.request
+    if request.extensions.get("prowl_write_recorded"):
+        return
+    from app.services.agent.write_ledger import record_write
+
+    record_write(request.method, str(request.url), response.status_code,
+                 headers=dict(response.headers), source="http_client")
+
+
 def assessment_httpx_options() -> dict:
     """Options for an httpx.AsyncClient that sends in-scope target traffic."""
     from app.services.agent.request_budget import httpx_event_hooks
@@ -125,6 +135,9 @@ def assessment_httpx_options() -> dict:
         argument = "proxy" if "proxy" in inspect.signature(httpx.AsyncClient).parameters else "proxies"
         options[argument] = proxy_url
         hooks["response"] = [_reject_proxy_error_page]
+    # Any write another tool sends through this client is recorded too
+    # (no body here; the agent's own exchanges record theirs with it).
+    hooks.setdefault("response", []).append(_record_write_response)
     if hooks:
         options["event_hooks"] = hooks
     return options

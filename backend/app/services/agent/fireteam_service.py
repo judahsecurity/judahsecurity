@@ -1783,7 +1783,8 @@ async def _run_specialist(
             if tool not in {"scoped_assessment_probe_assigned", "scoped_assessment_candidate"}
         ]
     allowed_tools.extend(
-        t for t in ("read_evidence", "search_evidence", "list_test_identities") if t not in allowed_tools
+        t for t in ("read_evidence", "search_evidence", "list_test_identities",
+                    "list_created_records", "request_delete_approval") if t not in allowed_tools
     )
     if profile.name in ("auth_logic", "independent_verifier", "api_logic", "coverage"):
         allowed_tools.extend(
