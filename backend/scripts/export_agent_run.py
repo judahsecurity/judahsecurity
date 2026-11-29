@@ -2,6 +2,7 @@
 
 Run inside the backend container, where the run snapshot and database live:
 
+  sudo docker exec asm_backend python -m scripts.export_agent_run --list ginandjuice.shop
   sudo docker exec asm_backend python -m scripts.export_agent_run --target ginandjuice.shop > run.json
   sudo docker exec asm_backend python -m scripts.export_agent_run --session-id <id> > run.json
 
@@ -59,34 +60,95 @@ def _raw_snapshot(organization_id: int, session_id: str) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _session_runs(db: Any, session_id: str) -> list:
+    from app.models.agent_run_ledger import AgentRunLedger
+
+    return db.query(AgentRunLedger).filter(
+        AgentRunLedger.session_id == session_id,
+    ).order_by(AgentRunLedger.started_at).all()
+
+
+def _candidate_counts(organization_id: int, session_id: str) -> Dict[str, int]:
+    brain = (_raw_snapshot(organization_id, session_id).get("engagement_brain") or {})
+    rows = [c for c in brain.get("candidates") or [] if isinstance(c, dict)]
+    return {"candidates": len(rows),
+            "confirmed": sum(1 for c in rows if c.get("status") == "confirmed"),
+            "coverage_cells": len(brain.get("coverage_cells") or [])}
+
+
+def list_sessions(target: str, limit: int = 10) -> list:
+    """Recent sessions whose runs name ``target``, newest first."""
+    from app.db.database import SessionLocal
+    from app.models.agent_run_ledger import AgentActionReceipt, AgentRunLedger
+
+    rows: list = []
+    with SessionLocal() as db:
+        recent = db.query(AgentRunLedger).filter(
+            AgentRunLedger.objective.ilike(f"%{target}%"),
+        ).order_by(AgentRunLedger.started_at.desc()).limit(200).all()
+        seen: list = []
+        for run in recent:
+            if run.session_id not in seen:
+                seen.append(run.session_id)
+        for sid in seen[:limit]:
+            runs = _session_runs(db, sid)
+            ended = [r.ended_at for r in runs if r.ended_at]
+            seconds = sum(((r.ended_at or r.started_at) - r.started_at).total_seconds() for r in runs)
+            actions = db.query(AgentActionReceipt).filter(
+                AgentActionReceipt.run_id.in_([r.id for r in runs]),
+                AgentActionReceipt.event == "started").count()
+            rows.append({
+                "session_id": sid, "runs": len(runs),
+                "started_at": str(runs[0].started_at),
+                "last_status": runs[-1].status, "last_reason": (runs[-1].reason or "")[:80],
+                "minutes": round(seconds / 60, 1), "actions": actions,
+                "ended": bool(ended) and len(ended) == len(runs),
+                **_candidate_counts(runs[0].organization_id, sid),
+            })
+    return rows
+
+
 def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
+    """Export a whole session: every run in it (continuations and resumes each
+    get their own run record) and the session's saved assessment state."""
     from app.db.database import SessionLocal
     from app.models.agent_conversation import AgentConversation
     from app.models.agent_run_ledger import AgentActionReceipt
 
     with SessionLocal() as db:
-        run = _find_run(db, session_id, target)
-        if run is None and session_id:
+        latest = _find_run(db, session_id, target)
+        if latest is None and session_id:
             conversation = db.query(AgentConversation).filter(
                 AgentConversation.session_id == session_id).one_or_none()
             if conversation is None:
                 raise SystemExit(f"No run or conversation for session {session_id}")
-            org_id, sid = conversation.organization_id, session_id
-            run_info: Dict[str, Any] = {}
-            actions = []
-        elif run is None:
+            org_id, sid, runs = conversation.organization_id, session_id, []
+        elif latest is None:
             raise SystemExit(f"No run whose objective mentions {target!r}")
         else:
-            org_id, sid = run.organization_id, run.session_id
-            ended = run.ended_at
+            org_id, sid = latest.organization_id, latest.session_id
+            runs = _session_runs(db, sid)
+        run_ids = [r.id for r in runs]
+        actions = (db.query(AgentActionReceipt).filter(AgentActionReceipt.run_id.in_(run_ids))
+                   .order_by(AgentActionReceipt.created_at, AgentActionReceipt.id).all()
+                   if run_ids else [])
+        run_info: Dict[str, Any] = {}
+        if runs:
+            last = runs[-1]
             run_info = {
-                "run_id": run.id, "status": run.status, "reason": run.reason,
-                "objective": run.objective, "started_at": str(run.started_at),
-                "ended_at": str(ended) if ended else None,
-                "duration_s": (ended - run.started_at).total_seconds() if ended else None,
+                "run_id": last.id, "run_ids": run_ids, "runs": len(runs),
+                "status": last.status, "reason": last.reason, "objective": last.objective,
+                "started_at": str(runs[0].started_at),
+                "ended_at": str(last.ended_at) if last.ended_at else None,
+                # Time spent running, summed over the session's runs (not wall clock).
+                "duration_s": sum(((r.ended_at or r.started_at) - r.started_at).total_seconds()
+                                  for r in runs),
+                "segments": [{"status": r.status, "reason": (r.reason or "")[:120],
+                              "started_at": str(r.started_at),
+                              "minutes": round(((r.ended_at or r.started_at)
+                                                - r.started_at).total_seconds() / 60, 1)}
+                             for r in runs],
             }
-            actions = db.query(AgentActionReceipt).filter(
-                AgentActionReceipt.run_id == run.id).order_by(AgentActionReceipt.id).all()
 
     snapshot = _raw_snapshot(org_id, sid)
     brain = snapshot.get("engagement_brain") or {}
@@ -105,6 +167,7 @@ def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -
     return {
         "schema": "prowl-run-export/1",
         "session_id": sid,
+        "snapshot_found": bool(snapshot),
         "run": run_info,
         "candidates": candidates,
         "coverage": {
@@ -138,7 +201,19 @@ def main(argv: Optional[list] = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--session-id")
     group.add_argument("--target", help="host named in the run objective, e.g. ginandjuice.shop")
+    group.add_argument("--list", metavar="TARGET",
+                       help="list recent sessions for a host instead of exporting one")
     args = parser.parse_args(argv)
+    if args.list:
+        rows = list_sessions(args.list)
+        if not rows:
+            print(f"No sessions whose runs mention {args.list!r}.")
+        for row in rows:
+            print(f"{row['session_id']}  {row['started_at'][:16]}  runs={row['runs']}  "
+                  f"{row['minutes']}min  actions={row['actions']}  candidates={row['candidates']} "
+                  f"(confirmed {row['confirmed']})  cells={row['coverage_cells']}  "
+                  f"last={row['last_status']}: {row['last_reason']}")
+        return 0
     json.dump(export_run(args.session_id, args.target), sys.stdout, indent=1, default=str)
     sys.stdout.write("\n")
     return 0

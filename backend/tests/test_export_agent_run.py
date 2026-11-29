@@ -60,3 +60,51 @@ def test_export_finds_the_latest_run_for_a_target(monkeypatch, tmp_path):
     assert data["failed_actions"][0]["detail"] == "Numeric input is not an observed link"
     assert data["map"] == {"pages": 2, "api_endpoints": 0, "forms": 0, "value_flows": 1}
     json.dumps(data, default=str)
+
+
+def test_a_session_with_several_runs_is_exported_whole(monkeypatch, tmp_path, capsys):
+    """A continued scan gets one run record per segment; the export used to
+    read only the newest, so tools from earlier segments looked like they
+    never ran. --list shows the sessions to choose from."""
+    import app.db.database as database
+    from scripts import export_agent_run
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    for model in (AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage, AgentConversation):
+        model.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(action_ledger, "SessionLocal", factory)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(run_snapshot, "_DIR", tmp_path)
+
+    first = action_ledger.start_run(session_id="gj-long", organization_id=5, user_id=9,
+                                    objective="https://ginandjuice.shop", mode="agent",
+                                    budget_seconds=3600)
+    action_ledger.append_action(first, "crawl", "started", "execute_deep_crawl")
+    action_ledger.finish_run(first, "timeout", "turn budget")
+    second = action_ledger.start_run(session_id="gj-long", organization_id=5, user_id=9,
+                                     objective="https://ginandjuice.shop", mode="agent",
+                                     budget_seconds=3600)
+    action_ledger.append_action(second, "hunt", "started", "run_hunt_engine")
+    action_ledger.finish_run(second, "cancelled", "Stopped by operator")
+    run_snapshot.save_run_snapshot(5, "gj-long", {"engagement_brain": {
+        "candidates": [{"id": "c1", "status": "confirmed", "title": "SQLi"}],
+        "coverage_cells": [{"test_type": "sqli"}]}})
+    # A newer, empty session for the same target (the operator stopped it early).
+    empty = action_ledger.start_run(session_id="gj-empty", organization_id=5, user_id=9,
+                                    objective="https://ginandjuice.shop", mode="agent",
+                                    budget_seconds=3600)
+    action_ledger.finish_run(empty, "cancelled", "Stopped by operator")
+
+    data = export_agent_run.export_run(session_id="gj-long")
+    assert data["run"]["runs"] == 2 and len(data["run"]["segments"]) == 2
+    assert data["tools"]["runs"] == {"execute_deep_crawl": 1, "run_hunt_engine": 1}
+    assert data["snapshot_found"] is True
+
+    assert export_agent_run.main(["--list", "ginandjuice.shop"]) == 0
+    listing = capsys.readouterr().out.splitlines()
+    assert listing[0].startswith("gj-empty") and "candidates=0" in listing[0]
+    assert listing[1].startswith("gj-long") and "runs=2" in listing[1]
+    assert "(confirmed 1)" in listing[1]
+    assert export_agent_run.export_run(target="ginandjuice.shop")["snapshot_found"] is False

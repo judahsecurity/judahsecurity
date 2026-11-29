@@ -156,7 +156,23 @@ def score_run(run: Dict[str, Any], truth: Dict[str, Any]) -> Dict[str, Any]:
             "other": [f["title"] for f in extras if f["status"] not in ("confirmed", "refuted")],
         },
         "run": (run["export"] or {}).get("run") or {},
+        "warning": _state_warning(run),
     }
+
+
+def _state_warning(run: Dict[str, Any]) -> str:
+    """Say so when the run left nothing to score, instead of listing 9 misses."""
+    export = run.get("export") or {}
+    if run["source"] != "prowl" or not export:
+        return ""
+    if export.get("snapshot_found") is False:
+        return ("This session saved no assessment state (no run snapshot), so every issue "
+                "shows as missed. Pick another session with --list.")
+    coverage = (export.get("coverage") or {}).get("cells") or 0
+    if not run["findings"] and not coverage:
+        return ("This session has no candidates and no coverage: it stopped before testing "
+                "began. Pick another session with --list.")
+    return ""
 
 
 def _likely_cause(item: Dict[str, Any], export: Dict[str, Any], bucket: str) -> str:
@@ -164,6 +180,8 @@ def _likely_cause(item: Dict[str, Any], export: Dict[str, Any], bucket: str) -> 
         return "found, but the verifier refuted every match; read its verdict"
     if bucket == "unverified":
         return "found but not confirmed: verification still pending or inconclusive"
+    if not item.get("classes"):
+        return "Prowl has no check for this issue type yet"
     tools = set(((export.get("tools") or {}).get("runs") or {}).keys())
     tested = set((export.get("coverage") or {}).get("tested_test_types") or [])
     planned = set(((export.get("coverage") or {}).get("by_test_type") or {}).keys())
@@ -191,10 +209,14 @@ def format_scorecard(card: Dict[str, Any]) -> str:
              f"({c['verified']} verified, {c['unverified']} unverified), "
              f"{c['refuted']} refuted, {c['missed']} missed. "
              f"Hygiene: {card['hygiene_detected']} found."]
+    if card.get("warning"):
+        lines.insert(1, f"WARNING: {card['warning']}")
     run = card.get("run") or {}
     if run:
         duration = run.get("duration_s")
+        segments = f" over {run['runs']} runs" if (run.get("runs") or 1) > 1 else ""
         lines.append(f"Run: {run.get('status')} {f'in {duration / 60:.0f} min' if duration else ''}"
+                     f"{segments}"
                      f"{' - ' + str(run.get('reason'))[:80] if run.get('reason') else ''}")
     for row in card["rows"]:
         cause = f"  <- {row['likely_cause']}" if row.get("likely_cause") else ""

@@ -107,3 +107,19 @@ def test_cli_prints_scorecards_and_comparison(tmp_path, capsys):
     assert "GJ-XXE-STOCK" in out and "core detected" in out
     assert sc.main([str(prowl), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["run"]["core_detected"] == 2
+
+
+def test_an_empty_session_warns_instead_of_listing_misses(tmp_path):
+    path = tmp_path / "empty.json"
+    path.write_text(json.dumps({"schema": "prowl-run-export/1", "snapshot_found": False,
+                                "run": {"status": "cancelled", "reason": "Stopped by operator",
+                                        "runs": 1}, "candidates": [], "coverage": {"cells": 0}}))
+    card = sc.score_run(sc.load_run(path), sc.load_ground_truth())
+    assert "saved no assessment state" in card["warning"]
+    assert "WARNING:" in sc.format_scorecard(card)
+
+
+def test_issue_types_without_a_check_say_so(tmp_path):
+    card = sc.score_run(sc.load_run(_prowl_export(tmp_path, CANDIDATES)), sc.load_ground_truth())
+    assert _rows(card)["GJ-HSTS"]["likely_cause"] == "Prowl has no check for this issue type yet"
+    assert card["warning"] == ""
