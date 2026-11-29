@@ -136,3 +136,44 @@ def test_repeat_hunt_on_unchanged_facts_is_refused(monkeypatch):
                                                 "target": "https://ginandjuice.shop/blog/"}]
     third = asyncio.run(manager.run_hunt_engine())
     assert third["success"] is True and len(runs) == 2
+
+
+def test_hunt_workers_get_time_and_turn_budgets(monkeypatch):
+    from app.services.agent import fireteam_service, hunt_engine
+    from app.services.agent.hunt_engine import Intent
+    from app.services.agent.tools import ASMToolsManager
+
+    monkeypatch.setattr(settings, "AGENT_HUNT_ENGINE", True, raising=False)
+    monkeypatch.setattr(settings, "AGENT_HUNT_WORKER_SECONDS", 300, raising=False)
+    monkeypatch.setattr(settings, "AGENT_HUNT_WORKER_TURNS", 20, raising=False)
+    seen = {}
+
+    async def fake_specialist(profile, mission, targets, llm, manager, **kwargs):
+        seen.update(kwargs, profile=profile.name)
+        return type("R", (), {"verdict": "inconclusive", "summary": "", "key_findings": [],
+                              "facts": [], "hypothesis_results": [], "leads": []})()
+
+    async def fake_run(self):
+        assert self.worker_timeout == 360  # soft budget + 60 s for the wrap-up
+        await self._run_worker(Intent("T1", "x", "xss", "https://ginandjuice.shop/blog/",
+                                      "search", "o", 1))
+        return {"rounds": 1, "tasks": [], "by_status": {}, "rejected": [], "facts": [],
+                "todo": [], "stop_reason": "planner_done", "elapsed_seconds": 0.1}
+
+    monkeypatch.setattr(fireteam_service, "_run_specialist", fake_specialist)
+    monkeypatch.setattr(hunt_engine.HuntEngine, "run", fake_run)
+    manager = ASMToolsManager()
+    manager._fallback_target = "https://ginandjuice.shop/"
+    manager._capability_map = dict(GJ_MAP)
+    manager._engagement_brain = {"recon_observations": []}
+    monkeypatch.setattr(manager, "_cheap_llm", lambda: None)
+
+    asyncio.run(manager.run_hunt_engine(max_seconds=900))
+    assert seen["profile"] == "xss" and seen["turn_budget"] == 20
+    assert 60 <= seen["time_budget_seconds"] <= 300
+
+    # Near the hunt's deadline the worker gets only what is left.
+    seen.clear()
+    manager._engagement_brain = {"recon_observations": []}
+    asyncio.run(manager.run_hunt_engine(max_seconds=120))
+    assert seen["time_budget_seconds"] <= 100

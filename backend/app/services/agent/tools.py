@@ -39,6 +39,45 @@ def _tool_output_max_chars() -> int:
 logger = logging.getLogger(__name__)
 
 
+def fit_tool_arguments(tool: Any, tool_args: Dict[str, Any]) -> tuple:
+    """(arguments the tool accepts, sorted names it does not). Tools that take
+    **kwargs receive everything."""
+    import inspect
+
+    try:
+        params = inspect.signature(tool).parameters
+    except (TypeError, ValueError):
+        return dict(tool_args or {}), []
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(tool_args or {}), []
+    accepted = {name for name, p in params.items()
+                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    kept = {k: v for k, v in (tool_args or {}).items() if k in accepted}
+    return kept, sorted(set(tool_args or {}) - accepted)
+
+
+def note_ignored_arguments(result: Any, ignored: List[str]) -> Any:
+    """Tell the model which arguments had no effect, without breaking JSON results."""
+    if not ignored:
+        return result
+    note = f"Ignored unsupported arguments: {', '.join(ignored)}."
+    if isinstance(result, dict):
+        return {**result, "ignored_arguments": ignored, "note": note}
+    if isinstance(result, str):
+        stripped = result.lstrip()
+        if stripped.startswith("{"):
+            try:
+                data = json.loads(result)
+            except (TypeError, ValueError):
+                data = None
+            if isinstance(data, dict):
+                data["ignored_arguments"] = ignored
+                data.setdefault("note", note)
+                return json.dumps(data, default=str)
+        return f"{result}\n[{note}]"
+    return result
+
+
 def _lease_failure_reason(cell: Optional[Dict[str, Any]], lease_id: str) -> str:
     """Name why a coverage-cell lease check failed, for the action ledger.
 
@@ -4136,10 +4175,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             tool = self.get_tool(tool_name)
             if tool is None:
                 return {"success": False, "output": "Unknown scoped assessment tool", "error": "unknown_tool"}
+            fitted, ignored = fit_tool_arguments(tool, tool_args)
             try:
-                return await tool(**tool_args)
+                result = await tool(**fitted)
             except TypeError as exc:
                 return {"success": False, "output": str(exc)[:300], "error": "invalid_arguments"}
+            return note_ignored_arguments(result, ignored)
 
         # Regular ASM tool
         tool = self.get_tool(tool_name)
@@ -4150,9 +4191,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "error": f"Tool '{tool_name}' not found"
             }
         
+        # A wrong extra argument used to fail the whole call ("unexpected
+        # keyword argument"), and workers spent turns retrying. Run the call
+        # with the arguments the tool takes and say what was ignored.
+        tool_args, ignored_arguments = fit_tool_arguments(tool, tool_args)
         try:
             prior_parameter_map = self._capability_map if tool_name == "discover_parameters" else None
             result = await tool(**tool_args)
+            result = note_ignored_arguments(result, ignored_arguments)
             # Many local tools return a JSON string instead of raising. An
             # error-shaped JSON result must not become a successful action or
             # a misleading "completed" verification receipt in the ledger.
@@ -11776,8 +11822,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             if profile is None:
                 return {"verdict": "blocked", "summary": "unknown specialist"}
             mission = worker_mission(intent, engine.facts)
+            import time as _time
+
+            # Never past the hunt's own deadline, which would cancel the
+            # worker before its wrap-up turn.
+            remaining = engine.deadline - _time.monotonic() - 20
             report = await _run_specialist(
                 profile, mission, [intent.target], self._cheap_llm(), self,
+                time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
+                turn_budget=worker_turns,
             )
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
@@ -11820,6 +11873,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.run_control import is_stop_requested
         from app.services.agent.tools import current_session_id
         session_id = current_session_id.get()
+        worker_seconds = max(60, int(getattr(settings, "AGENT_HUNT_WORKER_SECONDS", 540) or 540))
+        worker_turns = max(4, int(getattr(settings, "AGENT_HUNT_WORKER_TURNS", 24) or 24))
 
         engine = HuntEngine(
             plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
@@ -11832,6 +11887,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             should_stop=lambda: is_stop_requested(session_id),
             seed_facts=_seed_facts, known_evidence=_known_evidence,
             confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
+            # The hard cancel sits past the worker's soft deadline, so its
+            # wrap-up turn (facts, progress) finishes first.
+            worker_timeout=worker_seconds + 60,
         )
         summary = await engine.run()
         brain_after = getattr(self, "_engagement_brain", None)

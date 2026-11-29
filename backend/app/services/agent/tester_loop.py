@@ -1328,7 +1328,7 @@ def _exposure_check_step(
 # run only when the model chose to call it, so a run could end with first-pass
 # signals nobody followed up. Bounded per run; a new signal set may start another.
 HUNT_AUTO_MAX_RUNS = 2
-HUNT_AUTO_SECONDS = 600
+HUNT_AUTO_SECONDS = 900
 
 
 def _first_pass_signal_ids(state: Dict[str, Any]) -> List[str]:

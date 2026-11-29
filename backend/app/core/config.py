@@ -252,6 +252,10 @@ class Settings(BaseSettings):
     # exposure candidates (exposure_check.py). About a dozen requests.
     AGENT_EXPOSURE_CHECK: bool = True
     AGENT_HUNT_WORKERS: int = 3
+    # Each hunt task's soft time and turn budget. The worker wraps up (writes
+    # its facts) before the soft deadline; the engine cancels 60 s after it.
+    AGENT_HUNT_WORKER_SECONDS: int = 540
+    AGENT_HUNT_WORKER_TURNS: int = 24
     AGENT_HUNT_MAX_ROUNDS: int = 8
     AGENT_HUNT_MAX_INTENTS: int = 24
     # spa_client covers client-side classes (template injection, DOM sinks,
