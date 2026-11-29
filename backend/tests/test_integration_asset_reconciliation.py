@@ -378,6 +378,55 @@ async def test_wiz_unchanged_finding_is_not_rewritten_on_daily_sync(db, monkeypa
     assert third["ok"] and third["vulns_updated"] == 1
 
 
+def test_wiz_distinct_finding_ids_with_same_title_remain_distinct(db):
+    session, org = db
+    asset = Asset(
+        organization_id=org.id, name="VM", value="vm-1", asset_type=AssetType.CLOUD_RESOURCE,
+        discovery_source="wiz", status=AssetStatus.DISCOVERED,
+    )
+    session.add(asset)
+    session.flush()
+    stats = wiz_service._Stats()
+    first = {"id": "finding-one", "name": "CVE-2026-1234", "severity": "HIGH"}
+    second = {"id": "finding-two", "name": "CVE-2026-1234", "severity": "MEDIUM"}
+    wiz_service._upsert_vulnerability(session, asset, first, stats)
+    wiz_service._upsert_vulnerability(session, asset, second, stats)
+    session.flush()
+    rows = session.query(Vulnerability).order_by(Vulnerability.template_id).all()
+    assert [row.template_id for row in rows] == ["wiz:finding-one", "wiz:finding-two"]
+    assert stats.vulns_created == 2
+
+    first["severity"] = "CRITICAL"
+    wiz_service._upsert_vulnerability(session, asset, first, stats)
+    session.flush()
+    assert session.query(Vulnerability).count() == 2
+    assert stats.vulns_updated == 1
+    assert session.query(Vulnerability).filter_by(template_id="wiz:finding-two").one().severity == wiz_service.Severity.MEDIUM
+
+
+def test_wiz_finding_claims_legacy_title_only_record(db):
+    session, org = db
+    asset = Asset(
+        organization_id=org.id, name="VM", value="vm-1", asset_type=AssetType.CLOUD_RESOURCE,
+        discovery_source="wiz", status=AssetStatus.DISCOVERED,
+    )
+    session.add(asset)
+    session.flush()
+    session.add(Vulnerability(
+        asset_id=asset.id, title="CVE-2026-1234", severity=wiz_service.Severity.HIGH,
+        detected_by="wiz", template_id=None,
+    ))
+    session.flush()
+    stats = wiz_service._Stats()
+    wiz_service._upsert_vulnerability(
+        session, asset, {"id": "finding-one", "name": "CVE-2026-1234", "severity": "HIGH"}, stats,
+    )
+    session.flush()
+    assert session.query(Vulnerability).count() == 1
+    assert session.query(Vulnerability).one().template_id == "wiz:finding-one"
+    assert stats.vulns_updated == 1
+
+
 @pytest.mark.asyncio
 async def test_crowdstrike_spotlight_keeps_host_seen_without_device_row(db, monkeypatch):
     session, org = db
