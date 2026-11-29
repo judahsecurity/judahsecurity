@@ -387,6 +387,8 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **nuclei_help**, **naabu_help**, **httpx_help**, **subfinder_help**, **dnsx_help**, **katana_help**, **tldfinder_help**, **waybackurls_help**, **nmap_help**, **masscan_help**, **ffuf_help**, **amass_help**, **whatweb_help**, **knockpy_help**, **gau_help**, **kiterunner_help**, **schemathesis_help**, **astf_help**, **sqlmap_help**, **nikto_help**, **wafw00f_help**, **testssl_help**, **sslyze_help**, **arjun_help**, **wpscan_help**, **xsstrike_help**, **gitleaks_help**, **jwt_help**, **semgrep_help**, **trivy_help**, **cmseek_help**: Get CLI usage for each tool
 - **get_parameter_inventory**: Read the value-free parameter worklist discovered across pages, forms, browser traffic, and API samples. Args: specialist ("all"|"xss"|"sqli"|"injection"), offset (default 0), limit (default 40, max 100). Each input lists its planned class checks, exact coverage cell ID, status, and first-pass outcome; `not_scheduled` and `unscheduled_checks_on_page` expose handoff gaps. Paginate through every observed input. XSS/SQLi specialists receive one exact input lease per wave.
 - **fireteam_dispatch**: Schedule parallel short-lived specialist executors from the Penetration Task Graph. After sync_engagement_brain / deep_crawl, prefer specialists="auto" so ready nodes run from the page assessment (auth_logic, api_authz, xss, sqli, ssrf, …). XSS/SQLi input cells remain open until each has evidence-backed coverage; keep dispatching while they are open. Once the live surface is mapped, one bounded scanner-coverage lane can run in the same wave as logic hunts; it does not wait for every high-priority card. Returns executor summaries + graph snapshot — not raw scan dumps. A failed hunter is rewritten once (auto-prompter), not looped. Args: mission (optional if map/brain present), targets (list), specialists ("auto" or name list), max_parallel (default 4), mode ("attack"|"recon"). Example: fireteam_dispatch(specialists="auto", targets=["https://target.com"])
+- **run_hunt_engine**: Event-driven planner + parallel specialist workers over the first-pass signals (hunt_engine.py). After the first pass has tested observed inputs, call this to let an LLM planner turn SQLi/XSS signals and open candidates into focused worker tasks (including the explorer sandbox shell when enabled), run them concurrently within scope and the request ceiling, and wake on each result. The planner works from facts (first-pass signals, verifier verdicts, each worker's positive and negative conclusions) and every task names the facts it builds on; finished routes are retried only with a new fact. The pipeline starts it by itself once the first pass has signals; call it again only after new signals appear. Workers submit candidates; the independent verifier still decides true/false positive. Only available when AGENT_HUNT_ENGINE is on. Args: target (optional), max_seconds (default 900).
+- **check_exposures**: Request well-known sensitive paths with an anonymous GET (/.git/config, /.env, OpenAPI/Swagger schemas, /actuator/env, /server-status, /phpinfo.php, /.aws/credentials, /debug/pprof/) plus matching paths already in the map, and submit each content-signature hit as an exposure candidate citing the recorded GET. The pipeline runs it once per target by itself. Args: target (optional).
 - **spawn_recon_workers**: Launch Copilot-style background recon streams (non-blocking). Packs: `early` (httpx/waf/whatweb — auto on URL paste), `enrich` (ferox_dirs+katana_urls), `nuclei_recon` (informational Nuclei only, optional after mapping), `full`. Or pass kinds=[...]. Results inject into the next think automatically. Example: spawn_recon_workers(pack="enrich", target="https://target.com")
 - **wait_recon_workers**: Soft-join parallel streams and return briefs. Args: timeout_sec (default 45), optional worker_ids.
 - **list_recon_workers**: Status of session recon streams.
@@ -403,6 +405,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **mcp_list** / **mcp_disconnect**: List or detach attached MCP servers.
 - **mcp_call**: Invoke a tool on an attached MCP server. Args: **server**, **tool**, **arguments** (object).
 - **run_custom_probe** / **run_poc_python**: Sandboxed Python HTTP PoC (json/re/httpx only). In-scope hosts plus Interactsh/OAST. Never metadata/localhost. Args: **source** (Python that prints results), allowed_hosts (optional), timeout_sec (default 20). Not a shell.
+- **sandbox_browser**: Run a Playwright (Python sync API) script in headless Chromium inside the isolated probe runner when enabled. `from prowl_browser import open_page; with open_page() as (page, dialogs): page.goto(url)`; dialogs lists alert/confirm/prompt messages. Every request goes through the scope-checking proxy, counts against the request ceiling and is recorded as evidence. For exploring DOM sinks, client-side template injection, prototype pollution and client-side redirects; prove findings with the structured browser checks. Args: script, allowed_hosts (optional), timeout_sec (default 90, max 120). Inside a hunt task it shares the task's persistent workspace.
 - **sandbox_shell**: Run a shell command in the isolated probe runner when enabled (bash, curl, jq, sqlmap, ffuf, python with requests/httpx/pyjwt). Args: command, allowed_hosts (optional), timeout_sec (default 60, max 120). Only in-scope hosts and OAST are reachable, over HTTP(S); every exchange is recorded as evidence. Pass ffuf -x "$PROBE_PROXY" and sqlmap --proxy="$PROBE_PROXY". For non-HTTP TCP prefix with proxychains4 (e.g. proxychains4 nmap -sT -Pn -sV -p 22,6379 host; connect scans only, logged under tcp). Destructive flags (--os-shell, --dump-all, --risk=3, brute/dos/exploit NSE scripts, brute-force tools) are refused.
 - **list_captured_requests**: Index XHR/API samples from the crawl map. Use its sample_ref with mutate_captured_request so later map changes cannot switch the request being tested.
 - **plan_intruder_mutations**: Build a dry-run, bounded queue of one-field authorization, boundary, injection-canary, and URL-fetch mutations from captured requests. Read-only methods only by default. Review this before active execution.
@@ -702,6 +705,7 @@ TOOL_PHASE_MAP = {
     "scoped_xml_entity_assigned": ["exploitation", "post_exploitation"],
     "scoped_stored_xss_assigned": ["exploitation", "post_exploitation"],
     "probe_observed_input_batch": ["exploitation", "post_exploitation"],
+    "check_exposures": ["informational", "exploitation", "post_exploitation"],
     "scoped_assessment_candidate": ["exploitation", "post_exploitation"],
     "scoped_assessment_publish": ["exploitation", "post_exploitation"],
     # Informational tools - available in all phases
@@ -805,6 +809,7 @@ TOOL_PHASE_MAP = {
     # Auto tool selection
     "auto_select_tools": ["informational", "exploitation", "post_exploitation"],
     "fireteam_dispatch": ["informational", "exploitation", "post_exploitation"],
+    "run_hunt_engine": ["exploitation", "post_exploitation"],
     "spawn_recon_workers": ["informational", "exploitation", "post_exploitation"],
     "wait_recon_workers": ["informational", "exploitation", "post_exploitation"],
     "list_recon_workers": ["informational", "exploitation", "post_exploitation"],
@@ -823,6 +828,7 @@ TOOL_PHASE_MAP = {
     "mcp_disconnect": ["informational", "exploitation", "post_exploitation"],
     "run_custom_probe": ["informational", "exploitation", "post_exploitation"],
     "sandbox_shell": ["informational", "exploitation", "post_exploitation"],
+    "sandbox_browser": ["informational", "exploitation", "post_exploitation"],
     "run_poc_python": ["informational", "exploitation", "post_exploitation"],
     "list_captured_requests": ["informational", "exploitation", "post_exploitation"],
     "plan_intruder_mutations": ["informational", "exploitation", "post_exploitation"],

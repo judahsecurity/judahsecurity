@@ -9,6 +9,10 @@ cannot read the server's environment.
 
 from __future__ import annotations
 
+import glob
+import hashlib
+import re
+import time
 import hmac
 import json
 import os
@@ -35,23 +39,162 @@ SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
+# Per-task workspaces: a hunt task's sandbox_shell calls share one directory,
+# so scripts, cookies and downloaded files survive between commands (each
+# call used to start empty). Each workspace runs as its own uid in a 0700
+# directory, so one task cannot read another's files. Idle workspaces are
+# deleted after WORKSPACE_TTL seconds; size and count are capped.
+WORKSPACE_ROOT = os.environ.get("PROBE_WORKSPACE_ROOT", "/tmp/ws")
+WORKSPACE_TTL = int(os.environ.get("PROBE_WORKSPACE_TTL", "1800"))
+MAX_WORKSPACES = int(os.environ.get("PROBE_MAX_WORKSPACES", "32"))
+WORKSPACE_MAX_BYTES = int(os.environ.get("PROBE_WORKSPACE_MAX_BYTES", str(64 * 1024 * 1024)))
+WS_UID_BASE, WS_UID_RANGE = 61000, 2000
+_WORKSPACE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_workspace_lock = threading.Lock()
 
-def _limits() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+# The image this runner was built from, pinned by the deployment (compose sets
+# it to the image digest). Part of the identity a job's provenance is bound to.
+IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
+# Tools whose presence and version define the toolbox a job ran against. A job
+# cannot add to this set (unprivileged uid, read-only image), and any change to
+# the inventory below changes the fingerprint, so a tool that "appeared" shows.
+_INVENTORY_TOOLS = (
+    "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
+    "nc", "proxychains4", "python3", "playwright", "chromium",
+)
+
+
+def _tool_version(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        return "absent"
+    for flag in ("--version", "-version", "-V"):
+        try:
+            out = subprocess.run([path, flag], capture_output=True, text=True,
+                                 timeout=5)
+            line = (out.stdout or out.stderr or "").strip().splitlines()
+            if line:
+                return line[0][:120]
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return "present"
+
+
+def _path_executables() -> list:
+    """Every executable on PATH, so an added binary changes the inventory hash."""
+    names = set()
+    for directory in ("/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin"):
+        try:
+            for entry in glob.glob(os.path.join(directory, "*")):
+                if os.path.isfile(entry) and os.access(entry, os.X_OK):
+                    names.add(os.path.basename(entry))
+        except OSError:
+            continue
+    return sorted(names)
+
+
+def _build_identity() -> dict:
+    tools = {name: _tool_version(name) for name in _INVENTORY_TOOLS}
+    executables = _path_executables()
+    material = json.dumps({"image_ref": IMAGE_REF, "tools": tools,
+                           "executables": executables}, sort_keys=True).encode()
+    return {
+        "image_ref": IMAGE_REF,
+        "tools": tools,
+        "executable_count": len(executables),
+        "executables_sha256": hashlib.sha256(
+            "\n".join(executables).encode()).hexdigest(),
+        "fingerprint": hashlib.sha256(material).hexdigest(),
+        "python": sys.version.split()[0],
+    }
+
+
+# Computed once at startup: the toolbox is immutable for the process lifetime.
+RUNNER_IDENTITY = _build_identity()
+
+
+def _limits(browser: bool = False) -> None:
+    if browser:
+        # Chromium reserves far more address space than it uses and runs many
+        # threads; the container's memory and pids limits bound it instead.
+        resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
+        resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
+    else:
+        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-    resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def _drop_privileges() -> None:
+def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False) -> None:
     os.setsid()
-    _limits()
+    _limits(browser)
     if os.getuid() == 0:
         os.setgroups([])
-        os.setgid(PROBE_GID)
-        os.setuid(PROBE_UID)
+        os.setgid(gid)
+        os.setuid(uid)
+
+
+def workspace_uid(workspace: str) -> int:
+    digest = int(hashlib.sha256(workspace.encode()).hexdigest()[:8], 16)
+    return WS_UID_BASE + digest % WS_UID_RANGE
+
+
+def _dir_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _sweep_workspaces(keep: str = "") -> None:
+    """Delete idle workspaces, then the oldest past MAX_WORKSPACES."""
+    try:
+        entries = [(e.stat().st_mtime, e.path, e.name) for e in os.scandir(WORKSPACE_ROOT)
+                   if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    now = time.time()
+    live = []
+    for mtime, path, name in entries:
+        if name != keep and now - mtime > WORKSPACE_TTL:
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            live.append((mtime, path, name))
+    live.sort()
+    while len(live) > MAX_WORKSPACES:
+        _mtime, path, name = live.pop(0)
+        if name != keep:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def open_workspace(workspace: str) -> tuple:
+    """(directory, uid) for a workspace id, created on first use."""
+    if not _WORKSPACE_ID.match(workspace or ""):
+        raise ValueError("invalid workspace id")
+    uid = workspace_uid(workspace)
+    with _workspace_lock:
+        os.makedirs(WORKSPACE_ROOT, mode=0o711, exist_ok=True)
+        os.chmod(WORKSPACE_ROOT, 0o711)  # traverse, but no listing of other workspaces
+        _sweep_workspaces(keep=workspace)
+        path = os.path.join(WORKSPACE_ROOT, workspace)
+        if not os.path.isdir(path):
+            os.makedirs(path, mode=0o700)
+        if os.getuid() == 0:
+            os.chown(path, uid, uid)
+        os.chmod(path, 0o700)
+        os.utime(path)
+    if _dir_bytes(path) > WORKSPACE_MAX_BYTES:
+        raise ValueError(f"workspace is over {WORKSPACE_MAX_BYTES // (1024 * 1024)} MB; "
+                         "delete files you no longer need")
+    return path, uid
 
 
 def _proxychains_conf(socks_url: str) -> str:
@@ -74,23 +217,42 @@ def _proxychains_conf(socks_url: str) -> str:
 
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
-               *, command: str = "", socks_url: str = "") -> dict:
-    """Run a Python probe (script) or a shell command (command) as PROBE_UID."""
-    workdir = tempfile.mkdtemp(prefix="probe-")
+               *, command: str = "", socks_url: str = "", workspace: str = "",
+               browser: bool = False) -> dict:
+    """Run a Python probe (script) or a shell command (command) unprivileged.
+
+    Without a workspace, in a fresh directory as PROBE_UID that is deleted
+    afterwards. With one, in that workspace's persistent directory as its uid.
+    """
+    uid = gid = None
+    if workspace:
+        try:
+            workdir, uid = open_workspace(workspace)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": f"workspace unavailable: {exc}",
+                    "runner_identity": RUNNER_IDENTITY}
+        gid = uid
+        jobdir = os.path.join(workdir, ".job")
+        os.makedirs(jobdir, exist_ok=True)
+    else:
+        workdir = tempfile.mkdtemp(prefix="probe-")
+        jobdir = workdir
+    run_uid = uid if uid is not None else PROBE_UID
+    run_gid = gid if gid is not None else PROBE_GID
     try:
-        path = os.path.join(workdir, "probe.py")
+        path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(script or "")
-        ca_path = os.path.join(workdir, "proxy-ca.pem")
+        ca_path = os.path.join(jobdir, "proxy-ca.pem")
         with open(ca_path, "w", encoding="ascii") as handle:
             handle.write(ca_pem)
-        chains_path = os.path.join(workdir, "proxychains.conf")
+        chains_path = os.path.join(jobdir, "proxychains.conf")
         chains = _proxychains_conf(socks_url) if socks_url else ""
         with open(chains_path, "w", encoding="ascii") as handle:
             handle.write(chains)
         if os.getuid() == 0:
-            for item in (workdir, path, ca_path, chains_path):
-                os.chown(item, PROBE_UID, PROBE_GID)
+            for item in {workdir, jobdir, path, ca_path, chains_path}:
+                os.chown(item, run_uid, run_gid)
         # All TLS goes through probe-egress, which re-signs with its CA, so the
         # proxy CA is the only trust root a script needs. Each toolchain reads
         # a different variable.
@@ -111,11 +273,15 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Raw TCP (nmap -sT -Pn, nc, protocol clients): prefix with proxychains4.
             **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
             "TERM": "dumb",
+            # Playwright's Chromium lives in the image, not in the job's HOME.
+            **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
+               if os.environ.get(name)},
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
             argv, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=_drop_privileges,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command),
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
@@ -125,15 +291,19 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             except OSError:
                 process.kill()
             process.communicate()
-            return {"ok": False, "error": f"probe timed out after {timeout}s"}
+            return {"ok": False, "error": f"probe timed out after {timeout}s",
+                    "runner_identity": RUNNER_IDENTITY}
         return {
             "ok": process.returncode == 0,
             "exit_code": process.returncode,
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
+            "runner_identity": RUNNER_IDENTITY,
+            **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir)} if workspace else {}),
         }
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        if not workspace:
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -151,6 +321,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path == "/identity":
+            self._json(200, {"ok": True, "runner_identity": RUNNER_IDENTITY})
+            return
         self._json(200 if self.path == "/healthz" else 404, {"ok": self.path == "/healthz"})
 
     def do_POST(self) -> None:
@@ -170,10 +343,12 @@ class Handler(BaseHTTPRequestHandler):
             command = str(req.get("command") or "")
             script = "" if command else str(req["script"])
             proxy_url = str(req["proxy_url"])
-            ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
+            browser = bool(req.get("browser")) and not command
+            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             ca_pem = str(req.get("ca_pem") or "")
             socks_url = str(req.get("socks_url") or "")
+            workspace = str(req.get("workspace") or "")
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -187,7 +362,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(503, {"error": "runner busy"})
             return
         try:
-            self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command, socks_url=socks_url))
+            self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
+                                       socks_url=socks_url, workspace=workspace,
+                                       browser=browser))
         finally:
             _slots.release()
 

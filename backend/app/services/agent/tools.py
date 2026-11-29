@@ -39,6 +39,45 @@ def _tool_output_max_chars() -> int:
 logger = logging.getLogger(__name__)
 
 
+def fit_tool_arguments(tool: Any, tool_args: Dict[str, Any]) -> tuple:
+    """(arguments the tool accepts, sorted names it does not). Tools that take
+    **kwargs receive everything."""
+    import inspect
+
+    try:
+        params = inspect.signature(tool).parameters
+    except (TypeError, ValueError):
+        return dict(tool_args or {}), []
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(tool_args or {}), []
+    accepted = {name for name, p in params.items()
+                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    kept = {k: v for k, v in (tool_args or {}).items() if k in accepted}
+    return kept, sorted(set(tool_args or {}) - accepted)
+
+
+def note_ignored_arguments(result: Any, ignored: List[str]) -> Any:
+    """Tell the model which arguments had no effect, without breaking JSON results."""
+    if not ignored:
+        return result
+    note = f"Ignored unsupported arguments: {', '.join(ignored)}."
+    if isinstance(result, dict):
+        return {**result, "ignored_arguments": ignored, "note": note}
+    if isinstance(result, str):
+        stripped = result.lstrip()
+        if stripped.startswith("{"):
+            try:
+                data = json.loads(result)
+            except (TypeError, ValueError):
+                data = None
+            if isinstance(data, dict):
+                data["ignored_arguments"] = ignored
+                data.setdefault("note", note)
+                return json.dumps(data, default=str)
+        return f"{result}\n[{note}]"
+    return result
+
+
 def _lease_failure_reason(cell: Optional[Dict[str, Any]], lease_id: str) -> str:
     """Name why a coverage-cell lease check failed, for the action ledger.
 
@@ -721,6 +760,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "cmseek_help": self.execute_mcp_tool,
             # Fireteam: scatter-gather specialists in parallel
             "fireteam_dispatch": self.fireteam_dispatch,
+            "run_hunt_engine": self.run_hunt_engine,
             # Copilot-style parallel recon streams (non-blocking)
             "spawn_recon_workers": self.spawn_recon_workers,
             "wait_recon_workers": self.wait_recon_workers,
@@ -786,6 +826,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "scoped_xml_entity_assigned": self.scoped_xml_entity_assigned,
             "scoped_stored_xss_assigned": self.scoped_stored_xss_assigned,
             "probe_observed_input_batch": self.probe_observed_input_batch,
+            "check_exposures": self.check_exposures,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
             "scoped_assessment_status": self.scoped_assessment_status,
@@ -808,6 +849,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "run_custom_probe": self.run_custom_probe,
             "run_poc_python": self.run_custom_probe,
             "sandbox_shell": self.sandbox_shell,
+            "sandbox_browser": self.sandbox_browser,
             "list_captured_requests": self.list_captured_requests,
             "plan_intruder_mutations": self.plan_intruder_mutations,
             "run_intruder_batch": self.run_intruder_batch,
@@ -1551,13 +1593,50 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                  "probe_status": probe["status"],
                                  "sql_error_family": probe.get("sql_error_family", "")}}
 
+    async def check_exposures(self, target: str = "", **_: Any) -> Dict[str, Any]:
+        """Request well-known sensitive paths anonymously; submit signature hits.
+
+        Git metadata, .env, API schemas, Spring actuator, server-status, phpinfo,
+        cloud credentials and pprof, plus matching paths the crawl or enrichment
+        already found. Each hit becomes an exposure candidate with the recorded
+        anonymous GET as evidence; the independent verifier still decides.
+        """
+        from app.services.agent.exposure_check import format_result, run_exposure_checks
+
+        cmap = getattr(self, "_capability_map", None) or {}
+        active = str(target or getattr(self, "_fallback_target", "")
+                     or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
+        result = await run_exposure_checks(self, active, cmap)
+        brain = getattr(self, "_engagement_brain", None)
+        if result.get("success") and isinstance(brain, dict):
+            # Durable "already checked" marker: the run snapshot keeps the
+            # brain across restarts, the execution trace does not.
+            from datetime import datetime
+
+            rows = list(brain.get("recon_observations") or [])
+            rows.append({
+                "id": f"exposure-check-{result.get('origin')}", "kind": "exposure_check",
+                "target": result.get("origin"), "source": "check_exposures",
+                "value": f"{result.get('checked')} paths requested, {len(result.get('hits') or [])} exposed",
+                "observed_at": datetime.utcnow().isoformat() + "Z",
+            })
+            brain["recon_observations"] = rows[-200:]
+        return {"success": bool(result.get("success")), "output": format_result(result),
+                "exposure": result,
+                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
     async def probe_observed_input_batch(
         self, max_checks: int = 32, max_seconds: int = 180,
         surface_signature: str = "", pending_input_count: int = 0,
         pending_batch_signature: str = "",
         target: str = "",
+        **ignored: Any,
     ) -> Dict[str, Any]:
-        """Run a bounded first pass over queued observed SQLi and XSS checks."""
+        """Run a bounded first pass over queued observed SQLi and XSS checks.
+
+        Takes only max_checks, max_seconds and target; any other argument is
+        ignored and named in the result instead of failing the whole batch.
+        """
         from app.services.agent.observed_input_batch import run_observed_input_batch
 
         result = await run_observed_input_batch(
@@ -1565,6 +1644,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
         result["surface_signature"] = surface_signature
         result["pending_batch_signature"] = pending_batch_signature
+        if ignored:
+            result["ignored_arguments"] = sorted(ignored)
+            note = (f"Ignored unsupported arguments: {', '.join(sorted(ignored))}. "
+                    "The batch takes only max_checks, max_seconds and target.")
+            result["output"] = (str(result.get("output") or "") + "\n" + note).strip()
         return result
 
     async def scoped_dom_xss_assigned(
@@ -1783,38 +1867,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "behavior_observed": observed, "proof_confirmed": False,
                 "observations": proof.get("observations") or {}}
 
-    async def scoped_response_probe_assigned(
-        self, coverage_cell_id: str, coverage_lease_id: str,
+    async def _response_probe_on_cell(
+        self, cell: Dict[str, Any], coverage_cell_id: str, parameter: str,
     ) -> Dict[str, Any]:
-        """Test one observed GET input for response-header or redirect control."""
+        """The CRLF / open-redirect response canary on one observed GET input.
+
+        Shared by the leased probe and by submit_finding_candidate, which runs
+        it when a CRLF or redirect candidate arrives without the receipt the
+        verifier needs. Records a scoped_response_probe receipt on the cell.
+        """
         import asyncio
         import secrets
-        import time
+
         from urllib.parse import urlsplit
 
-        from app.services.agent.coverage_cells import parameter_test_funnel
-        from app.services.agent.engagement_brain import engagement_brain_from_dict
         from app.services.agent.evidence_store import evidence_store
         from app.services.agent.parameter_inventory import _origin
-        from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
         from app.services.agent.scoped_assessment.response_probe import probe_response
-        from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
 
-        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        cell = next((row for row in brain.coverage_cells
-                     if row.get("id") == coverage_cell_id), None)
-        location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
-        if (not cell or cell.get("status") != "leased"
-                or cell.get("lease_id") != coverage_lease_id
-                or float(cell.get("lease_deadline") or 0) <= time.time()
-                or cell.get("source") != "parameter_inventory"
-                or cell.get("observation_source") not in OBSERVED_INPUT_SOURCES
-                or cell.get("test_type") not in {"crlf", "open_redirect"}
-                or cell.get("method") != "GET" or location != "query"
-                or not separator or not parameter
-                or not allowed_discovery_path(str(cell.get("path") or "/"))):
-            return {"success": False, "error": "invalid_coverage_lease",
-                    "reason": _lease_failure_reason(cell, coverage_lease_id)}
         cmap = getattr(self, "_capability_map", None) or {}
         scoped_origin = _origin(str(cmap.get("target") or cmap.get("scope") or ""))
         parts = urlsplit(scoped_origin)
@@ -1867,11 +1937,49 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if proof["proof_confirmed"]:
             cell["status"] = "in_focus"
             cell["reason"] = "Response-header signal requires independent verification"
+        return {"success": True, "evidence_id": artifact_id,
+                "proof_confirmed": proof["proof_confirmed"], "probe_result": proof}
+
+    async def scoped_response_probe_assigned(
+        self, coverage_cell_id: str, coverage_lease_id: str,
+    ) -> Dict[str, Any]:
+        """Test one observed GET input for response-header or redirect control."""
+        import asyncio
+        import secrets
+        import time
+        from urllib.parse import urlsplit
+
+        from app.services.agent.coverage_cells import parameter_test_funnel
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.parameter_inventory import _origin
+        from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
+        from app.services.agent.scoped_assessment.response_probe import probe_response
+        from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
+
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        cell = next((row for row in brain.coverage_cells
+                     if row.get("id") == coverage_cell_id), None)
+        location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
+        if (not cell or cell.get("status") != "leased"
+                or cell.get("lease_id") != coverage_lease_id
+                or float(cell.get("lease_deadline") or 0) <= time.time()
+                or cell.get("source") != "parameter_inventory"
+                or cell.get("observation_source") not in OBSERVED_INPUT_SOURCES
+                or cell.get("test_type") not in {"crlf", "open_redirect"}
+                or cell.get("method") != "GET" or location != "query"
+                or not separator or not parameter
+                or not allowed_discovery_path(str(cell.get("path") or "/"))):
+            return {"success": False, "error": "invalid_coverage_lease",
+                    "reason": _lease_failure_reason(cell, coverage_lease_id)}
+        outcome = await self._response_probe_on_cell(cell, coverage_cell_id, parameter)
+        if not outcome.get("success"):
+            return outcome
         self._engagement_brain = brain.to_dict()
         return {"success": True, "coverage_cell_id": coverage_cell_id,
-                "coverage_lease_id": coverage_lease_id, "evidence_id": artifact_id,
-                "proof_confirmed": proof["proof_confirmed"],
-                "probe_result": proof, "funnel": parameter_test_funnel(brain)}
+                "coverage_lease_id": coverage_lease_id, "evidence_id": outcome["evidence_id"],
+                "proof_confirmed": outcome["proof_confirmed"],
+                "probe_result": outcome["probe_result"], "funnel": parameter_test_funnel(brain)}
 
     async def scoped_cors_probe_assigned(
         self, coverage_cell_id: str, coverage_lease_id: str,
@@ -2898,7 +3006,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 result["assigned_operation"] = result.get("operation", "")
                 return result
             cmap = getattr(self, "_capability_map", None) or {}
-            origin = urlsplit(str(cmap.get("scope") or cmap.get("target") or ""))
+            from app.services.agent.capability_map import capability_map_origin
+
+            origin = urlsplit(capability_map_origin(cmap))
             if (origin.scheme not in {"http", "https"} or
                     origin.netloc.lower() != str(cell.get("host") or "").lower()):
                 return {"success": False, "error": "scope_mismatch",
@@ -3493,6 +3603,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             except (ValueError, TypeError) as exc:
                 return {"success": False, "output": str(exc), "error": "invalid_scoped_browser_args"}
 
+        # -- Request ceiling ----------------------------------------------------
+        # Under an operator request ceiling, tools whose target traffic Aegis
+        # cannot count are refused rather than allowed to exceed it. The bounded
+        # pilot enforces its own budget and tool allowlist.
+        from app.services.agent.pilot_policy import current_pilot as _current_pilot
+        from app.services.agent.request_budget import unmetered_refusal
+        if _current_pilot() is None:
+            refusal = unmetered_refusal(tool_name)
+            if refusal:
+                return refusal
+
         # -- Tool guard -------------------------------------------------------
         # Never-touch destinations (government/military domains by default,
         # plus operator rules) are refused before approval or execution. This
@@ -3634,7 +3755,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     )
                 else:
                     mcp = self._get_mcp_server()
-                    result = await mcp.call_tool(tool_name, tool_args)
+                    if tool_name == "execute_deep_crawl":
+                        # Test inputs while the crawl maps (streaming_first_pass.py).
+                        from app.services.agent.streaming_first_pass import (
+                            run_with_streaming_first_pass,
+                        )
+                        try:
+                            crawl_spec = json.loads(str(tool_args.get("args") or "{}"))
+                        except (TypeError, ValueError):
+                            crawl_spec = {}
+                        crawl_target = str((crawl_spec.get("allowed_origin") or crawl_spec.get("url")
+                                            or crawl_spec.get("target") or "")
+                                           if isinstance(crawl_spec, dict) else "")
+                        result = await run_with_streaming_first_pass(
+                            self, crawl_target, lambda: mcp.call_tool(tool_name, tool_args))
+                    else:
+                        result = await mcp.call_tool(tool_name, tool_args)
                 from app.services.mcp.cli_results import normalize_cli_result
                 result = normalize_cli_result(tool_name, result)
 
@@ -4040,10 +4176,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             tool = self.get_tool(tool_name)
             if tool is None:
                 return {"success": False, "output": "Unknown scoped assessment tool", "error": "unknown_tool"}
+            fitted, ignored = fit_tool_arguments(tool, tool_args)
             try:
-                return await tool(**tool_args)
+                result = await tool(**fitted)
             except TypeError as exc:
                 return {"success": False, "output": str(exc)[:300], "error": "invalid_arguments"}
+            return note_ignored_arguments(result, ignored)
 
         # Regular ASM tool
         tool = self.get_tool(tool_name)
@@ -4054,9 +4192,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "error": f"Tool '{tool_name}' not found"
             }
         
+        # A wrong extra argument used to fail the whole call ("unexpected
+        # keyword argument"), and workers spent turns retrying. Run the call
+        # with the arguments the tool takes and say what was ignored.
+        tool_args, ignored_arguments = fit_tool_arguments(tool, tool_args)
         try:
             prior_parameter_map = self._capability_map if tool_name == "discover_parameters" else None
             result = await tool(**tool_args)
+            result = note_ignored_arguments(result, ignored_arguments)
             # Many local tools return a JSON string instead of raising. An
             # error-shaped JSON result must not become a successful action or
             # a misleading "completed" verification receipt in the ledger.
@@ -5461,6 +5604,55 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
+    def _reconfirm_existing_finding(self, db: Any, title: str, trace: Dict[str, Any],
+                                    receipt: Dict[str, Any]) -> Optional[str]:
+        """Update an open finding the new verified one duplicates, instead of a new row.
+
+        A fresh session re-confirmed catalog?category SQLi and published
+        #462478, a duplicate of #433764. Matching is on origin, path,
+        parameter and class of the verified target, within the organization.
+        """
+        from datetime import datetime
+
+        from app.models.vulnerability import Vulnerability
+        from app.services.agent.prior_findings import finding_inputs, load_prior_findings, match
+
+        try:
+            new_rows = finding_inputs(0, title, {"verification": receipt, "trace": trace})
+            if not new_rows:
+                return None
+            _user_id, organization_id = get_tenant_context()
+            prior = load_prior_findings(organization_id, new_rows[0]["origin"])
+            hit = next((m for r in new_rows
+                        if (m := match(prior, path=r["path"], parameter=r["parameter"],
+                                       cls=r["class"]))), None)
+            if not hit:
+                return None
+            existing = db.query(Vulnerability).filter(Vulnerability.id == hit["finding_id"]).first()
+            if existing is None:
+                return None
+            now = datetime.utcnow()
+            meta = dict(existing.metadata_ or {})
+            history = list(meta.get("reconfirmations") or [])
+            history.append({"at": now.isoformat() + "Z", "session_id": current_session_id.get(),
+                            "candidate_id": trace.get("candidate_id"),
+                            "verifier_run_id": trace.get("verifier_run_id"),
+                            "evidence_ids": list(trace.get("evidence_ids") or [])[:16]})
+            meta["reconfirmations"] = history[-20:]
+            existing.metadata_ = meta
+            existing.last_validated_at = now
+            existing.last_validation_verdict = "reconfirmed"
+            db.commit()
+        except Exception:
+            logger.debug("duplicate finding check failed", exc_info=True)
+            return None
+        return json.dumps({
+            "success": True, "duplicate_of": hit["finding_id"],
+            "output": (f"Not published again: finding #{hit['finding_id']} already records "
+                       f"{hit['class']} on {hit['path']} ({hit['parameter'] or 'endpoint'}). "
+                       "It was marked reconfirmed with this verifier run."),
+        })
+
     async def create_finding(
         self,
         title: str,
@@ -5631,9 +5823,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "proof_run_id",
                         "proof_escalation_id",
                         "verifier_run_id",
+                        "vulnerability_class",
                     )
                 }
                 trace_metadata["candidate_id"] = verified.id
+                duplicate = self._reconfirm_existing_finding(
+                    db, title, trace_metadata,
+                    self._verify_receipts.get(verify_receipt_key(title, target)) or {})
+                if duplicate:
+                    return duplicate
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -6221,7 +6419,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return json.dumps({"success": False, "error": "invalid_coverage_lease"})
         url = str(cell.get("script_url") or "")
         cmap = getattr(self, "_capability_map", None) or {}
-        target = urlsplit(str(cmap.get("scope") or cmap.get("target") or ""))
+        from app.services.agent.capability_map import capability_map_origin
+
+        target = urlsplit(capability_map_origin(cmap))
         script = urlsplit(url)
         if ((script.scheme, script.netloc) != (target.scheme, target.netloc)
                 or script.scheme not in {"http", "https"} or not script.path
@@ -7234,6 +7434,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
 
         mode = custom_probe_mode()
+        if mode == "inprocess":
+            from app.services.agent.request_budget import active as active_budget
+
+            if active_budget() is not None:
+                # Only the isolated sandbox is metered (probe-egress counts it).
+                return json.dumps({
+                    "error": "request_ceiling_unmetered_tool",
+                    "detail": "In-process probes cannot be counted against this run's request "
+                              "ceiling; use AGENT_CUSTOM_PROBE_MODE=isolated.",
+                })
         if self._scoped_policy_applied and mode != "isolated":
             return json.dumps({"error": "In-process custom probes cannot enforce operator method and path approvals; use structured replay tools or the isolated probe runner."})
         if mode == "off":
@@ -7253,6 +7463,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         else:
             result = await run_custom_probe_async(source, allowed_hosts=hosts, timeout_sec=timeout_sec)
         result["execution"] = mode
+        if mode == "isolated":
+            from app.services.agent.probe_provenance import record_sandbox_exec
+            result["provenance"] = record_sandbox_exec(
+                kind="probe", command=source, scope_hosts=hosts,
+                runner_identity=result.pop("runner_identity", None))
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
         oob_allowed = mode != "isolated" or bool(self._oob_callbacks_allowed)
@@ -7289,7 +7504,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         sqlmap --proxy="$PROBE_PROXY". Other TCP: prefix with proxychains4,
         e.g. proxychains4 nmap -sT -Pn -sV -p 22,3306,6379 host (connect scans
         only; SYN/UDP/OS detection are unavailable); connections are logged in
-        tcp. Nothing persists between calls.
+        tcp. Inside a hunt task, files persist between calls in the task's own
+        workspace (your working directory and HOME), so you can write a script
+        once and rerun it; outside one, each call starts empty.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
@@ -7304,12 +7521,68 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             oob_allowed=bool(self._oob_callbacks_allowed),
         )
         result["execution"] = "isolated"
+        from app.services.agent.probe_provenance import record_sandbox_exec
+        result["provenance"] = record_sandbox_exec(
+            kind="shell", command=command,
+            scope_hosts=self._probe_scope_hosts(allowed_hosts),
+            runner_identity=result.pop("runner_identity", None))
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = (
                 "Every request is recorded under exchanges[].evidence_id. Read bodies "
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
+            )
+        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+
+    async def sandbox_browser(
+        self,
+        script: str,
+        allowed_hosts: Optional[str] = None,
+        timeout_sec: float = 90,
+        **kwargs: Any,
+    ) -> str:
+        """Run a Playwright (Python, sync API) script in headless Chromium in the
+        isolated probe runner. Get a proxied page with:
+
+            from prowl_browser import open_page
+            with open_page() as (page, dialogs):
+                page.goto("https://target/path?q=%7B%7B7*7%7D%7D")
+                page.wait_for_timeout(1000)
+                print(page.title(), "49" in page.content(), dialogs)
+
+        Every request goes through the scope-checking proxy, counts against the
+        request ceiling and is recorded as evidence (exchanges[].evidence_id).
+        dialogs lists alert/confirm/prompt messages. Use it to explore DOM
+        sinks, client-side template injection, prototype pollution and
+        client-side redirects; prove a finding with the structured browser
+        checks, which the independent verifier replays. Print results to stdout.
+        """
+        from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_browser
+
+        if (custom_probe_mode() != "isolated"
+                or not getattr(settings, "AGENT_SANDBOX_BROWSER", False)):
+            return json.dumps({
+                "error": "sandbox_browser_disabled",
+                "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_BROWSER=true.",
+            })
+        hosts = self._probe_scope_hosts(allowed_hosts)
+        result = await run_sandbox_browser(
+            script, allowed_hosts=hosts, timeout_sec=timeout_sec,
+            method_policy=self._probe_method_policy(),
+            oob_allowed=bool(self._oob_callbacks_allowed),
+        )
+        result["execution"] = "isolated_browser"
+        from app.services.agent.probe_provenance import record_sandbox_exec
+        result["provenance"] = record_sandbox_exec(
+            kind="browser", command=script, scope_hosts=hosts,
+            runner_identity=result.pop("runner_identity", None))
+        if result.get("exchanges"):
+            result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
+            result["hint"] = (
+                "Every browser request is recorded under exchanges[].evidence_id. To prove "
+                "a client-side issue, run the matching structured browser check so the "
+                "independent verifier can replay it."
             )
         return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
 
@@ -10202,7 +10475,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                              use_auth_session: bool = True, timeout: int = 25,
                              follow_redirects: bool = True, identity: Optional[str] = None,
                              hypothesis_id: str = "", coverage_cell_id: str = "",
-                             max_response_bytes: Optional[int] = None) -> Dict[str, Any]:
+                             max_response_bytes: Optional[int] = None,
+                             map_traffic: bool = True,
+                             _proxy_retry: bool = False) -> Dict[str, Any]:
         import time as _time
         from app.services.agent.assessment_sessions import cookie_jar, identity_registry
         from app.services.agent.evidence_store import evidence_store, verification_run, origin
@@ -10284,45 +10559,68 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         start = _time.monotonic()
         # Follow redirects manually: retain RFC cookie scope and never forward an
         # explicit Cookie/Authorization header to a different origin.
-        from app.services.agent.assessment_proxy import assessment_httpx_options
-        async with httpx.AsyncClient(
-            cookies=jar, follow_redirects=False, timeout=timeout,
-            **assessment_httpx_options(),
-        ) as client:
-            req = client.build_request(method, url, headers=hdrs, content=raw_body)
-            if not any(k.lower() == "cookie" for k in hdrs):
-                req.headers.pop("cookie", None)
-                jar.set_cookie_header(req)
-            for hop in range(11):
-                if pilot is not None:
-                    await pilot.acquire(str(req.url), req.method)
-                resp = await client.send(req, stream=max_response_bytes is not None)
-                if max_response_bytes is not None:
-                    chunks, size = [], 0
-                    try:
-                        async for chunk in resp.aiter_bytes():
-                            size += len(chunk)
-                            if size > max_response_bytes:
-                                raise ValueError("Response exceeds configured collection byte budget")
-                            chunks.append(chunk)
-                        resp._content = b"".join(chunks)
-                    finally:
-                        await resp.aclose()
-                jar.extract_cookies(resp)
-                if not follow_redirects or not resp.next_request:
-                    break
-                if hop == 10:
-                    raise ValueError("Too many redirects")
-                nxt = resp.next_request
-                assert_url_in_scope(self, str(nxt.url))
-                assert_method_allowed(self, str(nxt.url), nxt.method)
-                if origin(str(nxt.url)) != origin(str(req.url)):
-                    nxt.headers.pop("authorization", None)
-                    if identity not in (None, "anonymous"):
-                        raise ValueError("Named identity redirect left its registered origin")
-                nxt.headers.pop("cookie", None)
-                jar.set_cookie_header(nxt)
-                req = nxt
+        from app.services.agent.assessment_proxy import (
+            AssessmentProxyAnswered, assessment_httpx_options,
+        )
+        from app.services.agent.assessment_proxy_bootstrap import ensure_assessment_proxy_ready
+
+        # Caido needs a selected project before it forwards anything; without
+        # this check every exchange records Caido's own 500 page as the target's.
+        await ensure_assessment_proxy_ready(url)
+        try:
+            async with httpx.AsyncClient(
+                cookies=jar, follow_redirects=False, timeout=timeout,
+                **assessment_httpx_options(),
+            ) as client:
+                req = client.build_request(method, url, headers=hdrs, content=raw_body)
+                if not any(k.lower() == "cookie" for k in hdrs):
+                    req.headers.pop("cookie", None)
+                    jar.set_cookie_header(req)
+                for hop in range(11):
+                    if pilot is not None:
+                        await pilot.acquire(str(req.url), req.method)
+                    resp = await client.send(req, stream=max_response_bytes is not None)
+                    if max_response_bytes is not None:
+                        chunks, size = [], 0
+                        try:
+                            async for chunk in resp.aiter_bytes():
+                                size += len(chunk)
+                                if size > max_response_bytes:
+                                    raise ValueError("Response exceeds configured collection byte budget")
+                                chunks.append(chunk)
+                            resp._content = b"".join(chunks)
+                        finally:
+                            await resp.aclose()
+                    jar.extract_cookies(resp)
+                    if not follow_redirects or not resp.next_request:
+                        break
+                    if hop == 10:
+                        raise ValueError("Too many redirects")
+                    nxt = resp.next_request
+                    assert_url_in_scope(self, str(nxt.url))
+                    assert_method_allowed(self, str(nxt.url), nxt.method)
+                    if origin(str(nxt.url)) != origin(str(req.url)):
+                        nxt.headers.pop("authorization", None)
+                        if identity not in (None, "anonymous"):
+                            raise ValueError("Named identity redirect left its registered origin")
+                    nxt.headers.pop("cookie", None)
+                    jar.set_cookie_header(nxt)
+                    req = nxt
+        except AssessmentProxyAnswered:
+            # Nothing reached the target. A Caido restart drops its temporary
+            # project, so set it up again and retry read-only requests once.
+            if _proxy_retry or method not in ("GET", "HEAD", "OPTIONS"):
+                raise
+            # The retry runs ensure_assessment_proxy_ready again on entry; the
+            # transport already forgot this origin's cached readiness.
+            return await self._http_exchange(
+                method, url, headers=headers, body=body, cookies=cookies,
+                use_auth_session=use_auth_session, timeout=timeout,
+                follow_redirects=follow_redirects, identity=identity,
+                hypothesis_id=hypothesis_id, coverage_cell_id=coverage_cell_id,
+                max_response_bytes=max_response_bytes, map_traffic=map_traffic,
+                _proxy_retry=True,
+            )
         if identity not in (None, "anonymous"):
             session["cookies"] = [dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
                                        secure=c.secure, expires=c.expires) for c in client.cookies.jar]
@@ -10338,8 +10636,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                          "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
                          "elapsed_s": round(_time.monotonic() - start, 3)},
         }
-        await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
-                                           identity=label, source="http_exchange")
+        if map_traffic:
+            await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
+                                               identity=label, source="http_exchange")
         if not trace.get("operation_id"):
             from app.services.agent.runtime_mapper import normalize_request
 
@@ -11512,6 +11811,172 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
+    async def run_hunt_engine(
+        self, target: str = "", max_seconds: float = 900.0,
+        workers: int = 0, max_rounds: int = 0, max_intents: int = 0,
+        signal_signature: str = "", signal_count: int = 0,
+    ) -> Dict[str, Any]:
+        """Event-driven planner + parallel specialist workers over first-pass signals.
+
+        The deterministic first pass has already tested every observed input; this
+        turns its signals and open candidates into focused specialist tasks. Workers
+        run through the normal tool path (scope, method policy, request ceiling,
+        publication gate). Gated by AGENT_HUNT_ENGINE; bounded pilot is excluded.
+        """
+        from app.core.config import settings
+        from app.services.agent.hunt_engine import (
+            DEFAULT_MAX_INTENTS, DEFAULT_MAX_ROUNDS, DEFAULT_WORKERS,
+            HuntEngine, Intent, brain_overview, confirmed_inputs, facts_from_brain,
+            facts_from_map, format_summary, worker_mission,
+        )
+        from app.services.agent.pilot_policy import current_pilot
+
+        if not getattr(settings, "AGENT_HUNT_ENGINE", False) or current_pilot() is not None:
+            return {"success": False, "error": "hunt_engine_disabled",
+                    "output": "The event-driven hunt engine is not enabled for this run."}
+        cmap = getattr(self, "_capability_map", None) or {}
+        active_target = str(target or getattr(self, "_fallback_target", "")
+                            or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
+        if not active_target:
+            return {"success": False, "error": "no_target",
+                    "output": "No in-scope assessment target to hunt."}
+
+        specialists = [s for s in getattr(settings, "AGENT_HUNT_SPECIALISTS",
+                       "sqli,xss,ssrf,injection,server_injection,auth_logic,business_logic,"
+                       "api_authz,spa_client,explorer").split(",") if s.strip()]
+        from app.services.agent.custom_probe import custom_probe_mode
+        if not (custom_probe_mode() == "isolated"
+                and getattr(settings, "AGENT_SANDBOX_SHELL", False)):
+            specialists = [s for s in specialists if s != "explorer"]
+
+        def _in_scope(url: str) -> bool:
+            from app.services.agent.assessment_scope import assert_url_in_scope
+            try:
+                assert_url_in_scope(self, url)
+                return True
+            except ValueError:
+                return False
+
+        async def _plan(prompt: str) -> str:
+            from langchain_core.messages import HumanMessage
+            response = await self._cheap_llm().ainvoke([HumanMessage(content=prompt)])
+            from app.services.agent.orchestrator import llm_text
+            return llm_text(response.content)
+
+        def _overview(intents: List[Intent]) -> str:
+            from app.services.agent.request_budget import active as active_budget
+            budget = active_budget()
+            return brain_overview(getattr(self, "_engagement_brain", None) or {}, intents,
+                                  budget.snapshot() if budget else None)
+
+        async def _run_worker(intent: Intent) -> Dict[str, Any]:
+            from app.services.agent.fireteam_service import _run_specialist, get_specialist
+
+            profile = get_specialist(intent.specialist)
+            if profile is None:
+                return {"verdict": "blocked", "summary": "unknown specialist"}
+            mission = worker_mission(intent, engine.facts)
+            import time as _time
+
+            from app.services.agent.custom_probe import (
+                current_sandbox_workspace, sandbox_workspace_id,
+            )
+
+            # Never past the hunt's own deadline, which would cancel the
+            # worker before its wrap-up turn.
+            remaining = engine.deadline - _time.monotonic() - 20
+            # One persistent sandbox workspace per hunt task.
+            ws_token = current_sandbox_workspace.set(
+                sandbox_workspace_id(str(session_id or ""), hunt_nonce, intent.id))
+            try:
+                report = await _run_specialist(
+                    profile, mission, [intent.target], self._cheap_llm(), self,
+                    time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
+                    turn_budget=worker_turns,
+                )
+            finally:
+                current_sandbox_workspace.reset(ws_token)
+            return {"verdict": getattr(report, "verdict", ""),
+                    "summary": getattr(report, "summary", ""),
+                    "key_findings": list(getattr(report, "key_findings", []) or []),
+                    "facts": list(getattr(report, "facts", []) or []),
+                    "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
+                    "leads": list(getattr(report, "leads", []) or [])}
+
+        from app.services.agent.prior_findings import ensure_prior_findings
+
+        ensure_prior_findings(self, active_target)
+
+        def _seed_facts() -> List[Dict[str, Any]]:
+            current_map = getattr(self, "_capability_map", None) or {}
+            return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
+                    *facts_from_map(current_map)]
+
+        # The main model called run_hunt_engine again and again in one run. A
+        # repeat with nothing new since the last hunt re-plans the same facts.
+        from app.services.agent.hunt_engine import hunt_fact_signature
+
+        brain_now = getattr(self, "_engagement_brain", None)
+        signature = hunt_fact_signature(_seed_facts())
+        previous = [row for row in ((brain_now or {}).get("recon_observations") or [])
+                    if isinstance(row, dict) and row.get("kind") == "hunt_engine"]
+        if previous and previous[-1].get("signature") == signature:
+            return {"success": False, "error": "hunt_already_ran_on_these_facts",
+                    "output": ("The hunt engine already planned over exactly these facts "
+                               f"({previous[-1].get('value')}). Nothing new has been observed "
+                               "since; run it again after new signals, candidates or map leads.")}
+
+        def _known_evidence(evidence_id: str) -> bool:
+            # Facts may cite only evidence this run actually recorded.
+            from app.services.agent.evidence_store import evidence_store
+            try:
+                return evidence_id in evidence_store(self).records
+            except Exception:
+                return False
+
+        from app.services.agent.run_control import is_stop_requested
+        from app.services.agent.tools import current_session_id
+        session_id = current_session_id.get()
+        worker_seconds = max(60, int(getattr(settings, "AGENT_HUNT_WORKER_SECONDS", 540) or 540))
+        import secrets as _secrets
+
+        hunt_nonce = _secrets.token_hex(8)
+        worker_turns = max(4, int(getattr(settings, "AGENT_HUNT_WORKER_TURNS", 24) or 24))
+
+        engine = HuntEngine(
+            plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
+            specialists=specialists, scope_label=active_target,
+            objective=str(getattr(self, "_original_objective", "") or active_target),
+            workers=workers or getattr(settings, "AGENT_HUNT_WORKERS", DEFAULT_WORKERS),
+            max_rounds=max_rounds or getattr(settings, "AGENT_HUNT_MAX_ROUNDS", DEFAULT_MAX_ROUNDS),
+            max_intents=max_intents or getattr(settings, "AGENT_HUNT_MAX_INTENTS", DEFAULT_MAX_INTENTS),
+            max_seconds=max_seconds,
+            should_stop=lambda: is_stop_requested(session_id),
+            seed_facts=_seed_facts, known_evidence=_known_evidence,
+            confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
+            # The hard cancel sits past the worker's soft deadline, so its
+            # wrap-up turn (facts, progress) finishes first.
+            worker_timeout=worker_seconds + 60,
+        )
+        summary = await engine.run()
+        brain_after = getattr(self, "_engagement_brain", None)
+        if isinstance(brain_after, dict):
+            from datetime import datetime
+
+            rows = list(brain_after.get("recon_observations") or [])
+            rows.append({
+                "id": f"hunt-{signature[:12]}", "kind": "hunt_engine", "signature": signature,
+                "target": active_target, "source": "run_hunt_engine",
+                "value": (f"{len(summary['tasks'])} tasks, {len(summary.get('facts') or [])} facts, "
+                          f"stopped: {summary['stop_reason']}"),
+                "observed_at": datetime.utcnow().isoformat() + "Z",
+            })
+            brain_after["recon_observations"] = rows[-200:]
+        # Workers submitted candidates into the live brain; hand it back so the
+        # orchestrator persists it and the verifier verdicts reach the UI panel.
+        return {"success": True, "output": format_summary(summary), "hunt": summary,
+                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main
         loop does: honor AI_PROVIDER / per-org config and wrap with the credit
@@ -11544,6 +12009,124 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         except Exception:
             from langchain_anthropic import ChatAnthropic
             return ChatAnthropic(model="claude-sonnet-4-6", temperature=0)
+
+    async def _attach_structured_response_receipt(
+        self, claim: str, target: str, text: str, evidence_ids: List[str],
+    ) -> Optional[tuple]:
+        """Give a CRLF / open-redirect candidate its hunter response-probe receipt.
+
+        Returns (origin+path target, evidence_ids, note, cell_id), or None when a
+        confirming receipt is already attached or no observed GET input cell
+        for this class matches the candidate.
+        """
+        from urllib.parse import parse_qsl, urlsplit
+
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.evidence_store import evidence_store
+
+        store = evidence_store(self)
+        if any((store.records.get(item) or {}).get("kind") == "scoped_response_probe"
+               and ((store.records.get(item) or {}).get("payload") or {}).get("proof_confirmed")
+               for item in evidence_ids or []):
+            return None
+        parts = urlsplit(target or "")
+        path = parts.path or "/"
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        cells = [c for c in brain.coverage_cells
+                 if isinstance(c, dict) and c.get("source") == "parameter_inventory"
+                 and c.get("test_type") == claim and c.get("method") == "GET"
+                 and c.get("path") == path
+                 and str(c.get("parameter") or "").startswith("query:")]
+        if not cells:
+            return None
+        lowered = (text or "").lower()
+        query_names = {n.lower() for n, _ in parse_qsl(parts.query, keep_blank_values=True)}
+        def rank(cell):
+            name = str(cell["parameter"]).split(":", 1)[1].lower()
+            return (name not in lowered, name not in query_names)
+        last = None
+        for cell in sorted(cells, key=rank)[:2]:
+            parameter = str(cell["parameter"]).split(":", 1)[1]
+            outcome = await self._response_probe_on_cell(cell, str(cell.get("id") or ""), parameter)
+            if not outcome.get("success"):
+                continue
+            last = (cell, parameter, outcome)
+            if outcome.get("proof_confirmed"):
+                break
+        if last is None:
+            return None
+        self._engagement_brain = brain.to_dict()
+        cell, parameter, outcome = last
+        origin = f"{parts.scheme}://{parts.netloc}" if parts.netloc else ""
+        held = "held its canary" if outcome["proof_confirmed"] else "did not hold its canary"
+        note = (f"Structured {claim} response probe on parameter {parameter} "
+                f"(receipt {outcome['evidence_id']}) {held}.")
+        recorded = str((store.records.get(outcome["evidence_id"]) or {}).get("target") or "")
+        return (recorded or (origin + path if origin else target),
+                list(dict.fromkeys([*(evidence_ids or []), outcome["evidence_id"]])),
+                note, str(cell.get("id") or ""))
+
+    async def _attach_structured_sqli_receipt(
+        self, target: str, claim: str, evidence_ids: List[str],
+    ) -> Optional[tuple]:
+        """Give a GET SQLi candidate the structured receipt its proof needs.
+
+        Returns (target, evidence_ids, note) after running scoped_string_sqli
+        (or scoped_numeric_sqli for a numeric value) on the claimed query
+        input, or None when the candidate already has a structured receipt or
+        is not a GET query input. A probe that does not hold its controls is
+        still attached, so the verifier reports which control failed.
+        """
+        from urllib.parse import parse_qsl, urlsplit
+        from app.services.agent.evidence_store import evidence_store
+
+        structured = {"scoped_string_sqli", "scoped_numeric_sqli",
+                      "scoped_body_sqli_error", "scoped_body_sqli_boolean"}
+        store = evidence_store(self)
+        if any((store.records.get(item) or {}).get("kind") in structured
+               for item in evidence_ids or []):
+            return None
+        params = parse_qsl(urlsplit(target or "").query, keep_blank_values=True)
+        if not params:
+            return None
+        lowered = (claim or "").lower()
+        named = [p for p in params if p[0].lower() in lowered]
+        ordered = (named or params)[:3]
+        last, failures = None, []
+        for name, value in ordered:
+            probe = (self.scoped_numeric_sqli if str(value).isdigit()
+                     else self.scoped_string_sqli)
+            try:
+                raw = await probe(url=target, parameter=name)
+                result = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+            except Exception as exc:
+                failures.append(f"{name}: {str(exc)[:120]}")
+                continue
+            if not result.get("evidence_id"):
+                failures.append(f"{name}: {str(result.get('error') or 'no receipt')[:120]}")
+                continue
+            last = (name, result)
+            if result.get("proof_confirmed"):
+                break
+        if last is None:
+            if failures:
+                logger.info("structured SQLi receipt not attached: %s", "; ".join(failures))
+            return None
+        name, result = last
+        if result.get("proof_confirmed"):
+            outcome = "held its controls"
+        else:
+            from app.services.agent.scoped_assessment.sqli_string import string_sql_proof_gaps
+
+            gaps = (string_sql_proof_gaps(result)
+                    if result.get("operation") == "sqli_boolean_string" else [])
+            outcome = "did not hold its controls: " + (
+                "; ".join(gaps[:4]) if gaps
+                else str(result.get("reason") or result.get("error") or "see receipt")[:160])
+        note = (f"Structured {result.get('operation') or 'SQLi'} probe on parameter {name} "
+                f"(receipt {result['evidence_id']}) {outcome}.")
+        return (str(result.get("target") or target),
+                list(dict.fromkeys([*(evidence_ids or []), result["evidence_id"]])), note)
 
     async def submit_finding_candidate(
         self,
@@ -11636,6 +12219,27 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if prior:
                     title = str(prior["title"])
                 vulnerability_class = "sql_injection"
+            else:
+                # The verifier can confirm GET SQLi only from a matching pair of
+                # structured receipts (hunter + fresh verifier). A candidate built
+                # from manual comparisons has none, so it could never confirm:
+                # run the structured probe on the claimed input now.
+                attached = await self._attach_structured_sqli_receipt(
+                    target, f"{title} {description} {claimed_request}", evidence_ids or [])
+                if attached:
+                    target, evidence_ids, note = attached
+                    vulnerability_class = "sql_injection"
+                    evidence = (evidence + "\n" if evidence else "") + note
+        elif claim_class in ("crlf", "open_redirect"):
+            # Same gap as SQLi: the verifier replays the response canary only
+            # against a hunter scoped_response_probe receipt on the input's cell.
+            attached = await self._attach_structured_response_receipt(
+                claim_class, target, f"{title} {description} {claimed_request}", evidence_ids or [])
+            if attached:
+                target, evidence_ids, note, cell_id = attached
+                coverage_cell_id = coverage_cell_id or cell_id
+                vulnerability_class = claim_class
+                evidence = (evidence + "\n" if evidence else "") + note
         if evidence_ids:
             from app.services.agent.evidence_store import evidence_store
 

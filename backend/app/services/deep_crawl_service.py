@@ -97,7 +97,84 @@ async def _emit_crawl_progress(thought: str) -> None:
 
 # Common launch flags — safe under both root (scanner, user 0:0) and non-root
 # (backend appuser) containers.
+from app.services.agent.scoped_assessment.browser_runtime import QUIET_CHROMIUM_ARGS
+
+# Images, fonts and media hold no links, forms or inputs. Fetching them made a
+# 12-page crawl of ginandjuice.shop cost ~713 target requests, spending the
+# operator's request ceiling before any input check ran. Asset URLs with a
+# query string still load: they can carry an input (a tracking pixel that
+# echoes the search term, for instance).
+SKIPPED_CRAWL_RESOURCES = frozenset({"image", "media", "font"})
+
+
+def skip_static_asset(resource_type: str, url: str) -> bool:
+    return resource_type in SKIPPED_CRAWL_RESOURCES and not urlparse(url).query
+
+
+# Playwright disables the browser HTTP cache whenever request routing is on,
+# and scope enforcement routes every request, so each crawled page used to
+# download the same scripts and stylesheets again. They are cached per crawl.
+CACHED_CRAWL_RESOURCES = frozenset({"script", "stylesheet"})
+MAX_CACHED_ASSET_BYTES = 4 * 1024 * 1024
+
+
+def crawl_asset_route(allowed_origin: str):
+    """Route that skips static media and serves repeat same-origin assets from memory."""
+    from app.services.agent.evidence_store import origin as exact_origin
+    from app.services.agent.pilot_policy import current_pilot
+    from app.services.agent.request_budget import RequestBudgetExhausted, active
+
+    try:
+        expected = exact_origin(allowed_origin) if allowed_origin else ""
+    except ValueError:
+        expected = ""
+    cache: Dict[str, Dict[str, Any]] = {}
+    budget = active()
+    stats = {"cache_hits": 0, "skipped_assets": 0}
+
+    async def route_asset(route):
+        request = route.request
+        if skip_static_asset(request.resource_type, request.url):
+            stats["skipped_assets"] += 1
+            await route.abort()
+            return
+        cacheable = (expected and current_pilot() is None
+                     and request.method.upper() == "GET"
+                     and request.resource_type in CACHED_CRAWL_RESOURCES)
+        if cacheable:
+            try:
+                cacheable = exact_origin(request.url) == expected
+            except ValueError:
+                cacheable = False
+        if not cacheable:
+            # Hand the request to the scope route (or the network) unchanged.
+            await route.fallback()
+            return
+        hit = cache.get(request.url)
+        if hit is not None:
+            stats["cache_hits"] += 1
+            await route.fulfill(status=hit["status"], headers=hit["headers"], body=hit["body"])
+            return
+        if budget is not None:
+            try:
+                await budget.acquire_async("discovery")
+            except RequestBudgetExhausted:
+                await route.abort()
+                return
+        response = await route.fetch()
+        body = await response.body()
+        if response.status == 200 and len(body) <= MAX_CACHED_ASSET_BYTES:
+            cache[request.url] = {"status": response.status,
+                                  "headers": dict(response.headers), "body": body}
+        await route.fulfill(response=response, body=body)
+
+    route_asset.stats = stats
+    route_asset.cache = cache
+    return route_asset
+
+
 _LAUNCH_ARGS = [
+    *QUIET_CHROMIUM_ARGS,
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
@@ -397,12 +474,19 @@ class CrawlResult:
     # Value-free browser traffic and distinct first-party request operations.
     network_requests: List[Dict[str, Any]] = field(default_factory=list)
     network_requests_total: int = 0
+    # Requests the browser issued that never reached the target: static media
+    # skipped and repeat scripts/stylesheets served from the crawl's cache.
+    skipped_assets: int = 0
+    asset_cache_hits: int = 0
     network_requests_dropped: int = 0
     application_operations: List[Dict[str, Any]] = field(default_factory=list)
     action_checkpoints: List[Dict[str, Any]] = field(default_factory=list)
     js_file_actions: Dict[str, str] = field(default_factory=dict)
     js_endpoint_sources: Dict[str, Set[str]] = field(default_factory=dict)
     reflection_observations: List[Dict[str, Any]] = field(default_factory=list)
+    # Value-free links: an id-like field of one response sent in a later
+    # request (agent/value_flow.py). Producer, field, consumer, location.
+    value_flows: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _check_playwright() -> bool:
@@ -825,7 +909,13 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                         allowed_methods=opts.get("allowed_methods"),
                         approved_post_paths=opts.get("approved_post_paths"),
                         approved_delete_paths=opts.get("approved_delete_paths"),
+                        phase="discovery",
                     )
+                # Registered after the scope route so it runs first (Playwright
+                # runs matching routes in reverse registration order); skipped
+                # assets never reach the scope check or the pilot budget.
+                asset_route = crawl_asset_route(opts.get("allowed_origin") or seed)
+                await context.route("**/*", asset_route)
 
                 # Seed authenticated cookies, if provided.
                 cookies = opts.get("cookies")
@@ -858,6 +948,20 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 from app.services.browser_automation_service import MAX_NETWORK_REQUESTS, _request_metadata
                 request_rows: Dict[int, int] = {}
                 api_sample_rows: Dict[int, int] = {}
+                from app.services.agent.value_flow import MAX_BODY_BYTES, ValueFlowTracker
+                value_flows = ValueFlowTracker(result.value_flows)
+                body_reads: Set[asyncio.Future] = set()
+
+                async def _read_json_body(resp, method: str, url: str, content_type: str,
+                                          seen_at: float) -> None:
+                    try:
+                        length = int((resp.headers or {}).get("content-length") or 0)
+                        if length > MAX_BODY_BYTES:
+                            return
+                        body = await resp.body()
+                        value_flows.observe_response(method, url, content_type, body, seen_at)
+                    except Exception:
+                        pass
                 api_sample_families: Set[tuple] = set()
 
                 def _on_request(req):
@@ -874,6 +978,16 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                                     request, identity=str(opts.get("identity") or "anonymous"),
                                     source="deep_crawl",
                                 )
+                                # Which navigation or click sent this request.
+                                for operation in operations:
+                                    operation["action_refs"] = [current_action_ref]
+                                try:
+                                    value_flows.observe_request(
+                                        req.method, req.url, req.post_data,
+                                        (req.headers or {}).get("content-type", ""),
+                                        current_action_ref)
+                                except Exception:
+                                    pass
                                 result.application_operations = merge_operations(
                                     result.application_operations, operations
                                 )
@@ -951,6 +1065,13 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                             )
                         if req.resource_type not in ("xhr", "fetch"):
                             return
+                        if metadata is not None and metadata["in_scope"] and resp.ok:
+                            content_type = str((resp.headers or {}).get("content-type") or "")
+                            if "json" in content_type.lower() and len(body_reads) < 200:
+                                task = asyncio.ensure_future(_read_json_body(
+                                    resp, req.method, req.url, content_type, time.monotonic()))
+                                body_reads.add(task)
+                                task.add_done_callback(body_reads.discard)
                         sample_index = api_sample_rows.pop(id(req), None)
                         if sample_index is not None:
                             sample = result.api_samples[sample_index]
@@ -1033,6 +1154,10 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                             )
                     result.discovered_links = list(link_rows.values())
 
+                from app.services.agent.crawl_novelty import (
+                    make_tracker, novelty_stop_enabled,
+                )
+                novelty = make_tracker() if novelty_stop_enabled() else None
                 while queue and len(result.pages_visited) < max_pages:
                     if time.monotonic() >= navigation_deadline:
                         result.errors.append(
@@ -1114,6 +1239,15 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                         await record_surface(depth + 1)
                     except Exception as e:
                         result.errors.append(f"harvest {url[:80]}: {str(e)[:120]}")
+                    # Let the streaming first pass test what this page revealed.
+                    from app.services.agent.streaming_first_pass import report_crawl_progress
+                    report_crawl_progress(result)
+
+                    if novelty is not None and novelty.record(result):
+                        result.errors.append(f"novelty_stop: {novelty.reason()}")
+                        await _emit_crawl_progress(
+                            f"deep_crawl: stopping early — {novelty.reason()}")
+                        break
 
                 # A small follow-up to the observed GET surface. These alphanumeric
                 # canaries only establish reflection, never XSS or script execution.
@@ -1129,7 +1263,9 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 # Mine collected JS bundles after the input checks so a large
                 # bundle does not starve the reflection evidence handoff.
                 if capture_js and result.js_files and time.monotonic() < crawl_deadline:
-                    await _mine_js(context, result, deadline=crawl_deadline, allowed_origin=opts.get("allowed_origin"))
+                    await _mine_js(context, result, deadline=crawl_deadline,
+                                   allowed_origin=opts.get("allowed_origin"),
+                                   asset_cache=asset_route.cache)
                 elif capture_js and result.js_files:
                     result.errors.append("skipped JS mining — crawl budget exhausted")
 
@@ -1140,6 +1276,19 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 except Exception as e:
                     result.errors.append(f"storage_state: {str(e)[:120]}")
 
+                # Let pending JSON body reads finish so their value flows land.
+                if body_reads:
+                    try:
+                        await asyncio.wait(set(body_reads), timeout=5)
+                    except Exception:
+                        pass
+
+                # Report requests that actually reached the target.
+                result.skipped_assets = asset_route.stats["skipped_assets"]
+                result.asset_cache_hits = asset_route.stats["cache_hits"]
+                result.network_requests_total = max(
+                    0, result.network_requests_total - result.skipped_assets
+                    - result.asset_cache_hits)
                 await context.close()
             finally:
                 await browser.close()
@@ -1201,6 +1350,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
         "network_requests": result.network_requests,
         "network_requests_total": result.network_requests_total,
         "network_requests_dropped": result.network_requests_dropped,
+        "skipped_assets": result.skipped_assets,
+        "asset_cache_hits": result.asset_cache_hits,
         "route_variants_skipped": result.route_variants_skipped,
         "application_operations": result.application_operations,
     }
@@ -1635,8 +1786,17 @@ async def _harvest(page):
     return data.get("links", []), data.get("forms", [])
 
 
-async def _mine_js(context, result: CrawlResult, deadline: Optional[float] = None, allowed_origin: Optional[str] = None) -> None:
-    """Fetch discovered JS bundles with the browser context and extract endpoints."""
+async def _mine_js(context, result: CrawlResult, deadline: Optional[float] = None,
+                   allowed_origin: Optional[str] = None,
+                   asset_cache: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+    """Extract endpoints from discovered JS bundles.
+
+    Bundles the crawl already downloaded come from its asset cache; the rest
+    are fetched (context.request bypasses routes, so each fetch is counted
+    against the run's request ceiling here).
+    """
+    from app.services.agent.request_budget import RequestBudgetExhausted, acquire
+
     js_urls = sorted(result.js_files)[:MAX_JS_FETCH]
     for url in js_urls:
         if deadline is not None and time.monotonic() >= deadline:
@@ -1647,10 +1807,18 @@ async def _mine_js(context, result: CrawlResult, deadline: Optional[float] = Non
                 from app.services.agent.evidence_store import origin
                 if origin(url) != origin(allowed_origin):
                     continue
-            resp = await context.request.get(url, timeout=10000, **({"max_redirects": 0} if allowed_origin else {}))
-            if not resp.ok:
-                continue
-            body = await resp.text()
+            cached = (asset_cache or {}).get(url)
+            if cached is not None:
+                body = cached["body"].decode("utf-8", "replace")
+            else:
+                acquire("discovery")
+                resp = await context.request.get(url, timeout=10000, **({"max_redirects": 0} if allowed_origin else {}))
+                if not resp.ok:
+                    continue
+                body = await resp.text()
+        except RequestBudgetExhausted:
+            result.errors.append("js_mine_request_ceiling")
+            break
         except Exception:
             continue
         if not body:

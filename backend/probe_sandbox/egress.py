@@ -29,6 +29,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -190,6 +191,16 @@ def connect_checked(addresses: list[str], port: int, timeout: float) -> tuple[so
         except OSError as exc:
             error = exc
     raise error
+
+
+def _reserve_sent(job: dict) -> bool:
+    """Count one upstream request or connection against the job's cap."""
+    with _jobs_lock:
+        sent = int(job.get("sent") or 0)
+        if sent >= job.get("max_requests", MAX_REQUESTS_PER_JOB):
+            return False
+        job["sent"] = sent + 1
+        return True
 
 
 def _job_for(header: str | None) -> tuple[str, dict] | tuple[None, None]:
@@ -480,7 +491,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def _deny(self, code: int, reason: str, wfile=None) -> None:
         body = reason.encode()
-        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n"
+        # Browsers send proxy credentials only after a challenge (curl and
+        # python send them up front), so a 407 must name the scheme.
+        challenge = ('Proxy-Authenticate: Basic realm="probe-egress"\r\n'
+                     if code == 407 else "")
+        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n{challenge}"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
         (wfile or self.wfile).write(head + body)
         self.close_connection = True
@@ -584,6 +599,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if not ok:
             entry.update(allowed=False, reason=why)
             self._deny(403, why, wfile)
+            return
+        # Counted only once the request will actually be sent upstream.
+        if not _reserve_sent(job):
+            entry.update(allowed=False, reason="run request ceiling reached")
+            self._deny(429, "the run's request ceiling allows no more requests from this job", wfile)
             return
         started = time.monotonic()
         try:
@@ -771,6 +791,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 _tcp_note(job, host, port, False, reason)
                 client.sendall(_socks_reply(2))
                 return
+            if not _reserve_sent(job):
+                _tcp_note(job, host, port, False, "run request ceiling reached")
+                client.sendall(_socks_reply(2))
+                return
             try:
                 upstream, _address = connect_checked(addresses, port, 10)
             except ConnectionRefusedError:
@@ -839,7 +863,17 @@ class RelayHandler(BaseHTTPRequestHandler):
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
-            ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
+            # The backend reserves this many requests from the run's ceiling
+            # for the job; requests past it are refused and never sent.
+            max_requests = req.get("max_requests")
+            max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
+                            else max(0, min(int(max_requests), MAX_REQUESTS_PER_JOB)))
+            # A hunt task's persistent workspace (validated again by the runner).
+            workspace = str(req.get("workspace") or "")
+            if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
+                raise ValueError("invalid workspace")
+            browser = bool(req.get("browser")) and not command
+            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
@@ -850,7 +884,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy}
+               "policy": policy, "max_requests": max_requests, "sent": 0}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -858,6 +892,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
+                workspace=workspace, browser=browser,
             )
         finally:
             with _jobs_lock:
@@ -865,15 +900,19 @@ class RelayHandler(BaseHTTPRequestHandler):
         result["egress"] = job["log"]
         result["exchanges"] = job["exchanges"]
         result["exchanges_dropped"] = job["dropped"]
+        # Upstream requests and TCP connections actually sent to targets, so
+        # the backend charges exactly that against the run's ceiling.
+        result["requests_sent"] = int(job.get("sent") or 0)
         result["tcp"] = _tcp_summary(job)
         self._json(200, result)
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
-                   *, command: str = "", socks_url: str = "") -> dict:
+                   *, command: str = "", socks_url: str = "", workspace: str = "",
+                   browser: bool = False) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
-                          "proxy_url": proxy_url, "ca_pem": ca_pem,
-                          "socks_url": socks_url}).encode()
+                          "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
+                          "workspace": workspace, "browser": browser}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

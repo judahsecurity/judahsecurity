@@ -414,6 +414,56 @@ SHELL_UNSUPPORTED_PATTERNS = (
 MAX_SHELL_TIMEOUT_SEC = 120.0
 
 
+from contextvars import ContextVar
+
+# The persistent probe-runner workspace for the current hunt task, set by the
+# hunt engine around each worker. Empty means each call starts fresh.
+current_sandbox_workspace: ContextVar[str] = ContextVar("current_sandbox_workspace", default="")
+
+
+def sandbox_workspace_id(session_id: str, hunt_nonce: str, task_id: str) -> str:
+    """Unguessable, per-session, per-task workspace id (runner: [A-Za-z0-9_-]{8,64})."""
+    import hashlib
+
+    return "ws-" + hashlib.sha256(f"{session_id}:{hunt_nonce}:{task_id}".encode()).hexdigest()[:24]
+
+
+MAX_BROWSER_SCRIPT_BYTES = 60_000
+
+
+async def run_sandbox_browser(
+    script: str,
+    *,
+    allowed_hosts: Sequence[str],
+    timeout_sec: float = 90,
+    method_policy: dict | None = None,
+    oob_allowed: bool = True,
+) -> dict[str, Any]:
+    """Run a Playwright script in headless Chromium inside probe-runner.
+
+    The runner is the boundary, as for sandbox_shell: Chromium's only route
+    out is probe-egress, which scope-checks, counts and records every request.
+    The script uses ``prowl_browser.open_page()`` to get a proxied page.
+    """
+    hosts = _normalize_hosts(allowed_hosts)
+    if not hosts:
+        return {"ok": False, "error": "No in-scope hosts. Pass allowed_hosts or set a primary target first."}
+    if not (script or "").strip():
+        return {"ok": False, "error": "script is empty"}
+    if len(script.encode()) > MAX_BROWSER_SCRIPT_BYTES:
+        return {"ok": False, "error": f"script exceeds {MAX_BROWSER_SCRIPT_BYTES} bytes"}
+    timeout_sec = max(10.0, min(float(timeout_sec or 90), MAX_SHELL_TIMEOUT_SEC))
+    job: dict[str, Any] = {"script": script, "browser": True}
+    workspace = current_sandbox_workspace.get()
+    if workspace:
+        job["workspace"] = workspace
+    result = await _post_to_relay(job, hosts, timeout_sec,
+                                  method_policy=method_policy, oob_allowed=oob_allowed)
+    if workspace:
+        result["workspace"] = workspace
+    return result
+
+
 def shell_command_violations(command: str) -> List[str]:
     import re
 
@@ -446,13 +496,56 @@ async def run_sandbox_shell(
     if violations:
         return {"ok": False, "error": "Sandbox rejected command", "violations": violations}
     timeout_sec = max(3.0, min(float(timeout_sec or 60), MAX_SHELL_TIMEOUT_SEC))
-    return await _post_to_relay({"command": command}, hosts, timeout_sec,
-                                method_policy=method_policy, oob_allowed=oob_allowed)
+    job: dict[str, Any] = {"command": command}
+    workspace = current_sandbox_workspace.get()
+    if workspace:
+        job["workspace"] = workspace
+    result = await _post_to_relay(job, hosts, timeout_sec,
+                                  method_policy=method_policy, oob_allowed=oob_allowed)
+    if workspace:
+        result["workspace"] = workspace
+    return result
 
 
 async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
                          method_policy: dict | None = None,
                          oob_allowed: bool = True) -> dict[str, Any]:
+    """Send one job to probe-egress, metered against the run's request ceiling.
+
+    Under a ceiling, a block of requests is reserved first and passed to the
+    relay as a hard per-job cap; the relay reports what it actually sent and
+    the rest is refunded, so parallel jobs can never overshoot the ceiling.
+    """
+    from app.services.agent.request_budget import SANDBOX_JOB_REQUESTS, active
+
+    budget = active()
+    granted = None
+    if budget is not None:
+        granted = budget.reserve_block(SANDBOX_JOB_REQUESTS)
+        if not granted:
+            return {"ok": False, "error": "request_ceiling_reached",
+                    "detail": f"The run's request ceiling is spent ({budget.used}/{budget.limit}); "
+                              "the sandbox job was not sent."}
+        job = {**job, "max_requests": granted}
+    try:
+        result = await _post_to_relay_once(job, hosts, timeout_sec, method_policy=method_policy,
+                                           oob_allowed=oob_allowed)
+    except BaseException:
+        if budget is not None and granted:
+            budget.refund(granted)
+        raise
+    if budget is not None and granted:
+        sent = result.get("requests_sent")
+        # A relay that did not report (old image, failure) is charged in full.
+        sent = granted if not isinstance(sent, int) else max(0, min(sent, granted))
+        budget.refund(granted - sent)
+        result["requests_metered"] = sent
+    return result
+
+
+async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
+                              method_policy: dict | None = None,
+                              oob_allowed: bool = True) -> dict[str, Any]:
     import httpx
 
     from app.core.config import settings
@@ -460,7 +553,7 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
     url = str(getattr(settings, "AGENT_PROBE_RUNNER_URL", "") or "").rstrip("/")
     token = str(getattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "") or "")
     if not url or not token:
-        return {"ok": False, "error": "probe runner is not configured "
+        return {"ok": False, "requests_sent": 0, "error": "probe runner is not configured "
                 "(AGENT_PROBE_RUNNER_URL / AGENT_PROBE_RUNNER_TOKEN)"}
     payload = {
         **job,
@@ -499,5 +592,11 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
                       if isinstance(item, dict)],
         "exchanges_dropped": int(result.get("exchanges_dropped") or 0),
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
+        "requests_sent": result.get("requests_sent")
+            if isinstance(result.get("requests_sent"), int) else None,
+        "workspace_bytes": result.get("workspace_bytes")
+            if isinstance(result.get("workspace_bytes"), int) else None,
         "allowed_hosts": hosts,
+        "runner_identity": result.get("runner_identity")
+            if isinstance(result.get("runner_identity"), dict) else {},
     }

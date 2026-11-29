@@ -225,6 +225,49 @@ class Settings(BaseSettings):
     # A specialist "killed" verdict backed by one evidence receipt or one
     # testing tool goes back once for a different technique before closing.
     AGENT_RECHECK_WEAK_NEGATIVES: bool = False
+    # When a turn ends on its iteration or time budget, one bounded model call
+    # lists leads the trace shows but that were never submitted, and saves them
+    # as pending, evidence-free candidates for the next run's verifier
+    # (services/agent/settlement.py). Never publishes anything.
+    AGENT_SETTLEMENT_BACKFILL: bool = False
+    AGENT_SETTLEMENT_TIMEOUT_SECONDS: int = 45
+    # End a turn after this many planning steps in a row start no tool, instead
+    # of letting the model re-plan until the iteration budget runs out. 0 = off.
+    AGENT_MAX_IDLE_PLANNING_TURNS: int = 4
+    # Hard ceiling on target requests per session (0 = none). An operator's
+    # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
+    # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;
+    # the rest is reserved for input testing and verification.
+    AGENT_MAX_TARGET_REQUESTS: int = 0
+    AGENT_TARGET_REQUESTS_PER_SECOND: int = 0
+    AGENT_TESTING_RESERVE_FRACTION: float = 0.6
+    # Run the bounded SQLi/XSS first pass on inputs while execute_deep_crawl is
+    # still mapping, instead of only after it returns (streaming_first_pass.py).
+    AGENT_STREAMING_FIRST_PASS: bool = False
+    # Event-driven LLM planner + parallel specialist workers over first-pass
+    # signals (hunt_engine.py). Off by default; the model calls run_hunt_engine.
+    AGENT_HUNT_ENGINE: bool = False
+    # Anonymous GETs to well-known sensitive paths (.git, .env, API schemas,
+    # actuator, server-status, phpinfo...) once per target; hits become
+    # exposure candidates (exposure_check.py). About a dozen requests.
+    AGENT_EXPOSURE_CHECK: bool = True
+    AGENT_HUNT_WORKERS: int = 3
+    # Each hunt task's soft time and turn budget. The worker wraps up (writes
+    # its facts) before the soft deadline; the engine cancels 60 s after it.
+    AGENT_HUNT_WORKER_SECONDS: int = 540
+    AGENT_HUNT_WORKER_TURNS: int = 24
+    AGENT_HUNT_MAX_ROUNDS: int = 8
+    AGENT_HUNT_MAX_INTENTS: int = 24
+    # spa_client covers client-side classes (template injection, DOM sinks,
+    # prototype pollution, vulnerable JS libraries) that no other hunt worker can.
+    AGENT_HUNT_SPECIALISTS: str = ("sqli,xss,ssrf,injection,server_injection,"
+                                   "auth_logic,business_logic,api_authz,spa_client,explorer")
+    AGENT_CRAWL_NOVELTY_STOP: bool = False
+    AGENT_CRAWL_NOVELTY_PATIENCE: int = 3
+    AGENT_CRAWL_NOVELTY_MIN_PAGES: int = 4
+    # Declining an approval refuses that exact action for the rest of the run;
+    # the run continues (to verify and publish) and stops at this many declines.
+    AGENT_PILOT_MAX_DECLINES: int = 3
     # Where run_custom_probe / run_poc_python execute model-written Python.
     # "off": tool disabled. "isolated": sent to the probe-runner container
     # through the scope-enforcing probe-egress relay (AGENT_PROBE_RUNNER_URL).
@@ -233,9 +276,18 @@ class Settings(BaseSettings):
     AGENT_CUSTOM_PROBE_MODE: str = "off"
     AGENT_PROBE_RUNNER_URL: str = "http://probe-egress:9000"
     AGENT_PROBE_RUNNER_TOKEN: str = ""
+    # Expected probe-runner toolbox fingerprint (from GET /identity of the pinned
+    # image). When set, a sandbox job whose runner reports a different
+    # fingerprint is flagged as toolbox drift in the provenance receipt, proving
+    # no tool was added mid-engagement. Empty = trust-on-first-use (report only).
+    AGENT_PROBE_RUNNER_FINGERPRINT: str = ""
     # Give specialists sandbox_shell (bash + curl/sqlmap/ffuf/python) inside
     # probe-runner. Needs AGENT_CUSTOM_PROBE_MODE=isolated; never runs in-process.
     AGENT_SANDBOX_SHELL: bool = False
+    # Give client-side, XSS and explorer workers sandbox_browser: a Playwright
+    # script in headless Chromium inside probe-runner, every request through
+    # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.
+    AGENT_SANDBOX_BROWSER: bool = True
     # Long scanners (tool_executions.BACKGROUND_TOOLS) are waited on this many
     # seconds once running; if still running they continue in the background
     # under the hard cap and the agent gets an execution_id. 0 disables.

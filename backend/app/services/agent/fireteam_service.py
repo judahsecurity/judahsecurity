@@ -1217,6 +1217,9 @@ class SpecialistReport:
     progress: str = ""
     # Out-of-lane endpoints a specialist saw but did not test (raw, unvalidated).
     leads: list[dict] = field(default_factory=list)
+    # Hunt-engine facts: one summarized conclusion each, positive or negative,
+    # with the worker's confidence (observed | inferred). Raw, unvalidated.
+    facts: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -1266,6 +1269,9 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
             for row in leads[:_MAX_LEADS]
             if isinstance(row, dict) and row.get("url")
         ]
+    facts = payload.get("facts") or []
+    if isinstance(facts, list):
+        report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
 
 
 _MAX_LEADS = 5
@@ -1591,6 +1597,8 @@ BUDGET STOP ({reason}). Do not probe the target again.
 Write back only what earlier tool results already evidence. Allowed now: {tools}.
 Then respond with done=true and the usual summary contract, plus:
   "progress": "what you tested, where you stopped, and the exact next step to try"
+  "facts": [one object per distinct conclusion, positive or negative, with
+            "confidence": "inferred" for anything you could not finish testing]
 Never claim a result that a tool output above does not show."""
 
 
@@ -1691,7 +1699,12 @@ async def _run_specialist(
     tools_manager: Any,
     directive: Any = None,
     execution_progress: Optional[Dict[str, Any]] = None,
+    time_budget_seconds: float = 0.0,
+    turn_budget: int = 0,
 ) -> SpecialistReport:
+    """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
+    soft deadline that triggers the wrap-up turn (so a caller's hard timeout
+    does not discard the worker's leads) and ``turn_budget`` its turn limit."""
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
     report = SpecialistReport(
@@ -1753,7 +1766,7 @@ async def _run_specialist(
             f"KILL: no impact after disciplined probes."
         )
         mission_for_prompt = mission
-        max_iter = profile.max_iterations
+        max_iter = turn_budget or profile.max_iterations
     max_iter = _scaled_turns(max_iter)
 
     allowed_tools = list(profile.allowed_tools)
@@ -1804,6 +1817,28 @@ async def _run_specialist(
     if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_SHELL", False)
             and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
         allowed_tools.append("sandbox_shell")
+    # Client-side work needs a real browser the model can drive (AntiFox's
+    # Playwright skill); its traffic still goes through probe-egress.
+    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_BROWSER", False)
+            and profile.name in {"spa_client", "xss", "explorer"}
+            and "sandbox_browser" not in allowed_tools):
+        allowed_tools.append("sandbox_browser")
+    from app.services.agent.request_budget import active as _active_budget, is_unmetered_tool
+
+    if _active_budget() is not None:
+        # Under a request ceiling, uncountable tools (execute_curl, execute_httpx,
+        # subprocess scanners) are refused at execution. Workers kept calling
+        # them and spending turns; hide them and point to the metered sandbox.
+        hidden = [name for name in allowed_tools if is_unmetered_tool(name)]
+        if hidden:
+            allowed_tools = [name for name in allowed_tools if name not in hidden]
+            suffix += (
+                "\n\nRequest ceiling active: uncountable scanners and execute_* tools "
+                f"({', '.join(sorted(hidden)[:6])}{'…' if len(hidden) > 6 else ''}) are not "
+                "available. For HTTP use replay_http_request, mutate_captured_request or "
+                + ("sandbox_shell (curl, sqlmap, ffuf, python; metered)."
+                   if "sandbox_shell" in allowed_tools else "the scoped probe tools.")
+            )
     from app.services.agent.pilot_policy import current_pilot
 
     pilot = current_pilot()
@@ -1884,8 +1919,10 @@ async def _run_specialist(
     # Stop exploring early enough that the wrap-up turn finishes before the
     # caller's hard timeout cancels this task and discards its leads.
     soft_deadline = 0.0
-    if isinstance(directive, OperationDirective) and directive.max_seconds:
-        seconds = float(directive.max_seconds)
+    seconds = (float(directive.max_seconds)
+               if isinstance(directive, OperationDirective) and directive.max_seconds
+               else float(time_budget_seconds or 0))
+    if seconds:
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
     while iteration < max_iter:

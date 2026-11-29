@@ -436,7 +436,7 @@ class AgentOrchestrator:
         
         # Add nodes
         builder.add_node("initialize", self._initialize_node)
-        builder.add_node("think", self._think_node)
+        builder.add_node("think", self._guarded_think_node)
         builder.add_node("execute_tool", self._execute_tool_node)
         builder.add_node("analyze_output", self._analyze_output_node)
         builder.add_node("await_approval", self._await_approval_node)
@@ -1235,6 +1235,61 @@ class AgentOrchestrator:
             f"Do NOT call `{tool}` again unless you have genuinely new inputs "
             f"for it. Choose a different, higher-value action now: {alt}."
         )
+
+    async def _guarded_think_node(self, state: AgentState, config=None) -> dict:
+        """Planning step plus a stall stop.
+
+        A planning turn that starts no tool (a rejected "complete", an
+        unparseable decision, a missing tool name) routes straight back to
+        planning. Without a limit the model can re-plan until the iteration
+        budget is gone without testing anything. After
+        AGENT_MAX_IDLE_PLANNING_TURNS such turns in a row the run ends with a
+        reason that says so, so a run with no checks is never read as clean.
+        """
+        updates = await self._think_node(state, config)
+        if not isinstance(updates, dict):
+            return updates
+        from app.services.agent.request_budget import active as active_request_budget
+
+        budget = active_request_budget()
+        if budget is not None and budget.exhausted and not updates.get("task_complete"):
+            used = budget.snapshot()
+            updates["task_complete"] = True
+            updates["completion_reason"] = (
+                f"Request ceiling reached: {used['used']}/{used['limit']} target requests used "
+                f"({used['discovery_used']} on discovery). Coverage is incomplete; untested "
+                "inputs remain unknown, not clean."
+            )
+            return updates
+        merged = {**state, **updates}
+        if self._route_after_think(merged) != "think":
+            updates["idle_planning_turns"] = 0
+            return updates
+        if self._background_work_pending():
+            # Waiting on a background scan is progress, not a stall; ending the
+            # turn here would cancel it.
+            return updates
+        idle = int(state.get("idle_planning_turns") or 0) + 1
+        updates["idle_planning_turns"] = idle
+        limit = int(getattr(settings, "AGENT_MAX_IDLE_PLANNING_TURNS", 4) or 0)
+        if limit and idle >= limit:
+            updates["task_complete"] = True
+            updates["completion_reason"] = (
+                f"Planning stalled: {idle} planning steps in a row started no new check. "
+                "Coverage is incomplete; untested inputs remain unknown, not clean."
+            )
+            logger.warning("Planning stalled after %d idle turns; ending the turn", idle)
+        return updates
+
+    @staticmethod
+    def _background_work_pending() -> bool:
+        try:
+            from app.services.agent.action_ledger import active_run_id
+            from app.services.agent.tool_executions import completion_blocker
+
+            return bool(completion_blocker(active_run_id.get() or ""))
+        except Exception:
+            return False
 
     async def _think_node(self, state: AgentState, config=None) -> dict:
         """Core ReAct reasoning node."""
@@ -2364,6 +2419,16 @@ class AgentOrchestrator:
             step_data["success"] = False
             return {"_current_step": step_data}
 
+        from app.services.agent.declined_actions import PREVIOUSLY_DECLINED, is_declined
+        if is_declined(state.get("declined_action_signatures") or [], tool_name, tool_args):
+            step_data["tool_output"] = (
+                f"Not run: the operator already declined this exact {tool_name} call. "
+                "Choose a different step, such as verifying a pending candidate.")
+            step_data["success"] = False
+            step_data["error_message"] = PREVIOUSLY_DECLINED
+            record_skip(PREVIOUSLY_DECLINED)
+            return {"_current_step": step_data}
+
         try:
             from app.services.agent.cve_applicability import cve_only_tool_block
 
@@ -2609,6 +2674,7 @@ class AgentOrchestrator:
         # Inject session capability map + engagement brain into fireteam / brain tools
         if tool_name in (
             "fireteam_dispatch",
+            "run_hunt_engine",
             "probe_observed_input_batch",
             "sync_engagement_brain",
             "compare_requests",
@@ -3034,11 +3100,36 @@ class AgentOrchestrator:
         # A denied pilot action is a stop decision, not a hint to rephrase and
         # retry the same network operation. Preserve the failed step in the
         # trace and finish with an explicit partial-coverage explanation.
-        pilot_stop_errors = {
-            "confirmation_denied", "confirmation_expired", "policy_denied",
-            "confirmation_policy_unavailable", "pilot_policy_denied",
-        }
+        from app.services.agent.declined_actions import (
+            DECLINED, PILOT_STOP_ERRORS, PREVIOUSLY_DECLINED, action_signature,
+            continue_note, max_declines,
+        )
         error_code = str(step_data.get("error_message") or "")
+        # Declining one action means "not this one": remember it so it is never
+        # retried, and keep going so existing evidence can still be verified and
+        # published. Only repeated declines end the run.
+        if error_code in (DECLINED, PREVIOUSLY_DECLINED):
+            signatures = list(state.get("declined_action_signatures") or [])
+            declines = int(state.get("operator_declines") or 0)
+            if error_code == DECLINED:
+                signatures.append(action_signature(
+                    tool_name, dict(step_data.get("tool_args") or {})))
+                declines += 1
+            note = continue_note(tool_name, declines, state.get("engagement_brain"))
+            step_data["output_analysis"] = note
+            updates = {
+                "_current_step": step_data,
+                "execution_trace": (state.get("execution_trace") or []) + [step_data],
+                "declined_action_signatures": signatures[-50:],
+                "operator_declines": declines,
+            }
+            if declines >= max_declines():
+                reason = (f"Stopped after the operator declined {declines} actions; "
+                          "coverage is incomplete")
+                updates.update({"task_complete": True, "completion_reason": reason,
+                                "messages": [AIMessage(content=reason + ".")]})
+            return _cap_persisted_tool_output(updates)
+        pilot_stop_errors = PILOT_STOP_ERRORS
         if state.get("mode") == "pilot" and error_code in pilot_stop_errors:
             reason = f"Pilot stopped after {tool_name}: {error_code}"
             return _cap_persisted_tool_output({
@@ -3250,6 +3341,7 @@ class AgentOrchestrator:
             "log_engagement_approach",
             "compare_requests",
             "fireteam_dispatch",
+            "run_hunt_engine",
             "probe_observed_input_batch",
             "get_engagement_brain",
             "get_methodology_progress",
@@ -3581,6 +3673,10 @@ class AgentOrchestrator:
                 "token_usage": state.get("token_usage"),
             }
 
+        settlement_brain, settlement_note = await self._settle_unsubmitted_leads(
+            state, completion_reason,
+        )
+
         report_prompt = FINAL_REPORT_PROMPT.format(
             objective=state.get("original_objective", ""),
             iteration_count=state.get("current_iteration", 0),
@@ -3589,7 +3685,7 @@ class AgentOrchestrator:
             execution_trace=format_execution_trace(state.get("execution_trace") or []),
             target_info=json_dumps_safe(state.get("target_info") or {}, indent=2),
             todo_list=format_todo_list(state.get("todo_list") or []),
-        )
+        ) + settlement_note
         
         try:
             llm = self._resolve_llm(state, LLMTask.REPORT)
@@ -3607,12 +3703,50 @@ class AgentOrchestrator:
             from app.services.agent.action_ledger import active_run_id, partial_report
             answer = partial_report(active_run_id.get(), completion_reason)
         
-        return {
+        out = {
             "messages": [AIMessage(content=answer)],
             "task_complete": True,
             "completion_reason": completion_reason,
             "token_usage": state.get("token_usage"),
         }
+        if settlement_brain is not None:
+            out["engagement_brain"] = settlement_brain
+        return out
+
+    async def _settle_unsubmitted_leads(
+        self, state: AgentState, completion_reason: str,
+    ) -> tuple[Optional[dict], str]:
+        """On budget exhaustion, save trace leads as pending candidates (settlement.py).
+
+        Returns ``(brain_update_or_None, report_note)``. Never raises: a failed
+        settlement leaves the brain untouched and the report unchanged.
+        """
+        from app.services.agent import settlement
+
+        if not (settlement.settlement_enabled()
+                and settlement.settlement_applies(completion_reason)
+                and state.get("execution_trace")):
+            return None, ""
+        try:
+            llm = self._resolve_llm(state, LLMTask.REPORT)
+            response = await _ledger_llm_call(
+                llm, [HumanMessage(content=settlement.build_settlement_prompt(dict(state)))],
+                kind="agent_settlement",
+                target=(state.get("target_info") or {}).get("primary_target") or "",
+                phase=state.get("current_phase", "informational"),
+                timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
+            )
+            from app.services.agent.observability import model_id, record_llm_usage
+            record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
+            leads = settlement.parse_settlement_leads(llm_text(response.content))
+            brain, outcomes = settlement.apply_settlement_leads(dict(state), leads)
+        except Exception as exc:
+            logger.warning("Budget settlement skipped: %s", type(exc).__name__)
+            return None, ""
+        if outcomes:
+            logger.info("Budget settlement: %d leads proposed, %d saved", len(outcomes),
+                        sum(1 for o in outcomes if o.get("accepted")))
+        return brain, settlement.settlement_report_note(outcomes)
 
     async def _maybe_spawn_dir_brute(
         self,
@@ -3923,6 +4057,7 @@ class AgentOrchestrator:
         # project_settings.agent.assessment_mode, else the global env default.
         effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
         depth_token = set_assessment_depth(effective_mode)
+        budget_token = None
         register_run(session_id, this_task)
         try:
             pilot_policy = None
@@ -3944,6 +4079,16 @@ class AgentOrchestrator:
             # Operator policy arrives through /agent, never through a model tool.
             # SessionValue then isolates it from other organizations and runs.
             set_tenant_context(int(user_id), organization_id, session_id)
+            if mode != "pilot":
+                # The bounded pilot keeps its own Redis budget; every other run
+                # gets the operator's hard request ceiling, if one is set.
+                from app.services.agent.request_budget import (
+                    budget_for_session, current_request_budget, resolve_limit,
+                )
+                limit = resolve_limit(assessment_policy)
+                if limit:
+                    budget_token = current_request_budget.set(
+                        budget_for_session(organization_id, session_id, limit))
             if mode == "agent" or assessment_policy is not None:
                 self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
             else:
@@ -4097,6 +4242,9 @@ class AgentOrchestrator:
         finally:
             reset_pilot(pilot_token)
             current_assessment_depth.reset(depth_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4170,11 +4318,17 @@ class AgentOrchestrator:
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
         pilot_token = None
+        budget_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
+            from app.services.agent.request_budget import (
+                current_request_budget as _budget_var, existing_budget,
+            )
+            _resumed_budget = existing_budget(organization_id, session_id)
+            budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4212,6 +4366,9 @@ class AgentOrchestrator:
             if pilot_token is not None:
                 from app.services.agent.pilot_policy import reset_pilot
                 reset_pilot(pilot_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4243,11 +4400,17 @@ class AgentOrchestrator:
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
         pilot_token = None
+        budget_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
+            from app.services.agent.request_budget import (
+                current_request_budget as _budget_var, existing_budget,
+            )
+            _resumed_budget = existing_budget(organization_id, session_id)
+            budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4284,6 +4447,9 @@ class AgentOrchestrator:
             if pilot_token is not None:
                 from app.services.agent.pilot_policy import reset_pilot
                 reset_pilot(pilot_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)

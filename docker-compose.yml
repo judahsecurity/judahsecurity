@@ -121,11 +121,21 @@ services:
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
       - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      - AGENT_SETTLEMENT_BACKFILL=${AGENT_SETTLEMENT_BACKFILL:-true}
+      - AGENT_STREAMING_FIRST_PASS=${AGENT_STREAMING_FIRST_PASS:-true}
+      - AGENT_MAX_TARGET_REQUESTS=${AGENT_MAX_TARGET_REQUESTS:-0}
+      - AGENT_TARGET_REQUESTS_PER_SECOND=${AGENT_TARGET_REQUESTS_PER_SECOND:-0}
+      - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
+      - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
+      - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
+      # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
+      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
+      - AGENT_SANDBOX_BROWSER=${AGENT_SANDBOX_BROWSER:-true}
       # Legacy optional executor; normal Prowl mode uses the built-in backend tools.
       - PROWL_ASSESSMENT_URL=${PROWL_ASSESSMENT_URL:-}
       - PROWL_ADMIN_TOKEN=${PROWL_ADMIN_TOKEN:-}
@@ -318,8 +328,10 @@ services:
     networks:
       - asm_network
 
-  # Isolated execution for model-written probe scripts (run_custom_probe).
-  # Enable with `--profile probe-sandbox` and AGENT_CUSTOM_PROBE_MODE=isolated.
+  # Isolated execution for model-written probe scripts and sandbox_shell, on by
+  # default (AGENT_CUSTOM_PROBE_MODE=isolated). Needs AGENT_PROBE_RUNNER_TOKEN and
+  # PROBE_RUNNER_TOKEN in .env; scripts/push-to-ec2.sh and quick-deploy.sh create
+  # them. Set AGENT_CUSTOM_PROBE_MODE=off to turn model-written probes off.
   # probe-runner sits only on probe_net (internal: no route out); its single
   # exit is probe-egress's scope-checking proxy, keyed by a per-job credential.
   probe-egress:
@@ -344,8 +356,6 @@ services:
     networks:
       - asm_network
       - probe_net
-    profiles:
-      - probe-sandbox
 
   probe-runner:
     build:
@@ -359,20 +369,23 @@ services:
       - probe-egress
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
-    # Root only to drop each script to uid 65534; no other capabilities.
+      # Per-task workspaces live under /tmp/ws (64 MB each, 32 max, 30 min idle TTL).
+      - /tmp:size=512m,mode=1777
+    # Root only to drop each job to an unprivileged uid; no other capabilities.
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]
-    pids_limit: 256
-    mem_limit: 1g
+    # Headroom for sandbox_browser jobs (headless Chromium).
+    pids_limit: 512
+    mem_limit: 2g
     cpus: 1.0
     environment:
       - PROBE_RUNNER_TOKEN=${PROBE_RUNNER_TOKEN:-}
+      # Recorded in each job's provenance receipt as the toolbox the job ran
+      # against. Set to the pinned image digest in production.
+      - PROBE_IMAGE_REF=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
     networks:
       - probe_net
-    profiles:
-      - probe-sandbox
 
   # Scanner Worker for async scan tasks
   scanner:
@@ -550,11 +563,21 @@ services:
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
       - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      - AGENT_SETTLEMENT_BACKFILL=${AGENT_SETTLEMENT_BACKFILL:-true}
+      - AGENT_STREAMING_FIRST_PASS=${AGENT_STREAMING_FIRST_PASS:-true}
+      - AGENT_MAX_TARGET_REQUESTS=${AGENT_MAX_TARGET_REQUESTS:-0}
+      - AGENT_TARGET_REQUESTS_PER_SECOND=${AGENT_TARGET_REQUESTS_PER_SECOND:-0}
+      - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
+      - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
+      - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
+      # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
+      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
+      - AGENT_PROBE_RUNNER_FINGERPRINT=${AGENT_PROBE_RUNNER_FINGERPRINT:-}
       - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
+      - AGENT_SANDBOX_BROWSER=${AGENT_SANDBOX_BROWSER:-true}
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}

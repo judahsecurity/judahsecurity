@@ -376,6 +376,7 @@ def _observed_input_batch_step(
 # Classes whose independent verifier is a scripted replay of a hunter receipt
 # (no LLM), so a pending candidate can be verified as a forced step.
 DETERMINISTIC_REPLAY_CLASSES = frozenset({
+    "exposure",
     "sql_injection", "xss", "crlf", "open_redirect", "cors", "race_condition",
     "dom_open_redirect", "client_template_injection", "client_prototype_pollution",
     "ssti", "command_injection", "path_traversal", "nosql", "csrf", "jwt",
@@ -1288,6 +1289,101 @@ def _ready_hypothesis_wave(
     }
 
 
+def _exposure_check_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """Once per target: anonymous GETs to well-known sensitive paths.
+
+    AntiFox reports an unauthenticated config, schema or debug endpoint as a
+    finding; Prowl used to rely on the model noticing one. About a dozen
+    requests, skipped in pilot runs and once the request budget is spent.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_EXPOSURE_CHECK", True) or state.get("mode") == "pilot":
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    if any(step.get("tool_name") == "check_exposures" for step in trace):
+        return None
+    # The trace does not survive a restart; the brain (run snapshot) does.
+    from app.services.agent.exposure_check import _origin
+
+    origin = _origin(target)
+    if any(isinstance(row, dict) and row.get("kind") == "exposure_check"
+           and row.get("target") == origin
+           for row in ((state.get("engagement_brain") or {}).get("recon_observations") or [])):
+        return None
+    return {
+        "tool_name": "check_exposures",
+        "tool_args": {"target": target},
+        "thought": "Check well-known sensitive paths anonymously; a signature hit is an exposure candidate.",
+    }
+
+
+# The hunt engine starts by itself once the first pass has signals. It used to
+# run only when the model chose to call it, so a run could end with first-pass
+# signals nobody followed up. Bounded per run; a new signal set may start another.
+HUNT_AUTO_MAX_RUNS = 2
+HUNT_AUTO_SECONDS = 900
+
+
+def _first_pass_signal_ids(state: Dict[str, Any]) -> List[str]:
+    ids = []
+    for cell in ((state.get("engagement_brain") or {}).get("coverage_cells") or []):
+        if isinstance(cell, dict) and cell.get("first_pass_outcome") in ("proof_signal", "inconclusive"):
+            ids.append(str(cell.get("id") or "|".join(
+                str(cell.get(k) or "") for k in ("method", "path", "parameter", "test_type"))))
+    # A value flow (an id from one response reused in a later request) is an
+    # authorization lead the first pass does not test; it starts the hunt too.
+    from app.services.agent.value_flow import flow_key
+
+    for flow in ((state.get("capability_map") or {}).get("value_flows") or []):
+        if isinstance(flow, dict) and flow.get("consumer"):
+            ids.append("flow:" + flow_key(flow))
+    # Map leads (versioned JS libraries, forms, non-GET bodies, reflections)
+    # start the hunt too: the first pass never tests those classes. The bare
+    # list of script names is context, not a lead.
+    from app.services.agent.hunt_engine import facts_from_map
+
+    ids += [row["key"] for row in facts_from_map(state.get("capability_map") or {})
+            if not row["key"].startswith("map:scripts:")]
+    return sorted(set(ids))
+
+
+def _hunt_engine_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_HUNT_ENGINE", False) or state.get("mode") == "pilot":
+        return None
+    signals = _first_pass_signal_ids(state)
+    if not signals:
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    runs = [step for step in trace if step.get("tool_name") == "run_hunt_engine"]
+    if len(runs) >= HUNT_AUTO_MAX_RUNS:
+        return None
+    signature = hashlib.sha256("\n".join(signals).encode()).hexdigest()[:16]
+    if any((step.get("tool_args") or {}).get("signal_signature") == signature for step in runs):
+        return None
+    return {
+        "tool_name": "run_hunt_engine",
+        "tool_args": {"target": target, "max_seconds": HUNT_AUTO_SECONDS,
+                      "signal_signature": signature, "signal_count": len(signals)},
+        "thought": (f"The first pass and crawl raised {len(signals)} signal(s); hand them to "
+                    "the hunt planner and parallel specialists before more discovery."),
+    }
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1402,10 +1498,17 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             return followup
         return _ready_hypothesis_wave(state, trace, target)
     ran = normalized_tools_run(trace)
-    crawled = bool(ran & _CRAWL_TOOLS)
+    from app.services.agent.request_budget import active as active_request_budget
+
+    # Under an operator request ceiling: background enrichment and the external
+    # Interceptor cannot be counted, so they are skipped, and once discovery's
+    # share is spent the map is final and testing starts.
+    budget = active_request_budget()
+    crawled = bool(ran & _CRAWL_TOOLS) or bool(budget and budget.discovery_exhausted)
     # Respect an operator's no-directory constraint without stalling the
     # observed-input queue behind enrichment that will never be launched.
-    dir_done = bool(ran & _DIR_BRUTE_TOOLS) or bool(state.get("skip_directory_enrichment"))
+    dir_done = (bool(ran & _DIR_BRUTE_TOOLS) or bool(state.get("skip_directory_enrichment"))
+                or budget is not None)
     dir_started = "dir_brute_started" in ran or dir_done
     full_fireteam = _full_fireteam_completed(trace)
     input_signature = observed_input_signature(state)
@@ -1421,7 +1524,7 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             and step.get("success") is False
             for step in trace
         )
-        if state.get("interceptor_job_id") and not interceptor_failed:
+        if state.get("interceptor_job_id") and not interceptor_failed and budget is None:
             return {
                 "tool_name": "execute_interceptor",
                 "tool_args": {
@@ -1465,7 +1568,11 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             ),
         }
 
-    if state.get("mode") == "agent" and (
+    # inspect_js is discovery: once discovery's share of the request ceiling
+    # is spent, every browser request it sends is refused (it used to fail
+    # with net::ERR_FAILED, three times in one run). Move on to testing.
+    discovery_spent = bool(budget and budget.discovery_exhausted)
+    if state.get("mode") == "agent" and not discovery_spent and (
         not input_signature or (
             bool((state.get("capability_map") or {}).get("js_files")
                  or (state.get("capability_map") or {}).get("js_sources"))
@@ -1485,7 +1592,33 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             "thought": "Prowl: capture browser actions, inputs, and first-party API traffic for specialist work.",
         }
 
-    # Launch enrichment without waiting for it before testing real browser inputs.
+    # Test the inputs already mapped before spending requests on more
+    # discovery: seed their hypotheses, then run the bounded SQLi/XSS first
+    # pass. Enrichment used to start first and share the request budget with
+    # the crawl, so the first pass never ran.
+    if input_signature and not input_dispatched:
+        if "sync_engagement_brain" not in ran and "build_threat_model" not in ran:
+            return {
+                "tool_name": "sync_engagement_brain",
+                "tool_args": {},
+                "thought": "Seed observed input hypotheses before further discovery.",
+            }
+        batch = _observed_input_batch_step(state, trace, input_signature)
+        if batch:
+            return batch
+
+    # Unauthenticated exposures: a dozen anonymous GETs, before enrichment.
+    exposure = _exposure_check_step(state, trace, target)
+    if exposure:
+        return exposure
+
+    # First-pass signals go straight to the hunt engine (when it is enabled),
+    # ahead of enrichment and the broad specialist wave.
+    hunt = _hunt_engine_step(state, trace, target)
+    if hunt:
+        return hunt
+
+    # Launch enrichment in the background once the first pass has run.
     if not dir_started:
         return {
             "tool_name": "spawn_recon_workers",
@@ -1494,15 +1627,6 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         }
 
     if input_signature and not input_dispatched:
-        if "sync_engagement_brain" not in ran and "build_threat_model" not in ran:
-            return {
-                "tool_name": "sync_engagement_brain",
-                "tool_args": {},
-                "thought": "Seed observed input hypotheses while enrichment continues.",
-            }
-        batch = _observed_input_batch_step(state, trace, input_signature)
-        if batch:
-            return batch
         return _observed_input_wave(
             target, input_signature, _untested_observed_input_count(state),
             _observed_input_specialists(state),

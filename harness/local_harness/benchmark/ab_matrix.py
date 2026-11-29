@@ -39,6 +39,10 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "false",
         "AGENT_SELF_CHALLENGE": "false",
         "AGENT_RECHECK_WEAK_NEGATIVES": "false",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
     },
@@ -49,6 +53,10 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
         "AGENT_SELF_CHALLENGE": "true",
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
     },
@@ -60,6 +68,10 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
         "AGENT_SELF_CHALLENGE": "true",
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
+        "AGENT_SETTLEMENT_BACKFILL": "false",
+        "AGENT_STREAMING_FIRST_PASS": "false",
+        "AGENT_HUNT_ENGINE": "false",
+        "AGENT_CRAWL_NOVELTY_STOP": "false",
         "AGENT_CUSTOM_PROBE_MODE": "isolated",
         "AGENT_SANDBOX_SHELL": "true",
     },
@@ -69,6 +81,17 @@ PRESETS: Dict[str, Dict[str, str]] = {
 # the run) is a product_agent flag, not an environment default, so presets
 # that use it name the mode here. Flags match the model_led presets so a
 # model_led vs deep comparison isolates the budget dimension.
+# model_led plus budget settlement: isolates whether saving unsubmitted
+# leads at budget end raises recall without adding false positives.
+PRESETS["model_led_settle"] = {**PRESETS["model_led"], "AGENT_SETTLEMENT_BACKFILL": "true"}
+# model_led plus first-pass testing while the crawl maps.
+PRESETS["model_led_stream"] = {**PRESETS["model_led"], "AGENT_STREAMING_FIRST_PASS": "true"}
+# model_led plus streaming first pass and the event-driven hunt engine. The
+# engine's explorer workers need the probe sandbox, so pair it with sandbox.
+PRESETS["model_led_hunt"] = {**PRESETS["model_led_sandbox"],
+                             "AGENT_STREAMING_FIRST_PASS": "true", "AGENT_HUNT_ENGINE": "true",
+                             "AGENT_CRAWL_NOVELTY_STOP": "true"}
+
 PRESETS["deep"] = dict(PRESETS["model_led"])
 PRESETS["deep_sandbox"] = dict(PRESETS["model_led_sandbox"])
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
