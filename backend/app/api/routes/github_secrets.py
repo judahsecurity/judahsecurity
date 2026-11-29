@@ -5,13 +5,14 @@ Endpoints for scanning GitHub repositories for exposed secrets.
 """
 
 import logging
-from typing import Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.services.github_secret_service import get_github_secret_service
+from app.services.github_mention_service import get_github_mention_service, build_queries
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,19 @@ class ScanUserRequest(BaseModel):
     """Request to scan a GitHub user's repositories."""
     username: str
     max_repos: int = 50
+
+
+class ScanMentionsRequest(BaseModel):
+    """Search all public GitHub code for the organization's domains/brands."""
+    # Empty: use the organization's root DOMAIN assets.
+    terms: List[str] = Field(default_factory=list, max_length=20)
+    # GitHub orgs/users already known to belong to the organization.
+    exclude_owners: List[str] = Field(default_factory=list, max_length=50)
+    include_dorks: bool = True
+    scan_secrets: bool = True
+    max_results_per_query: int = Field(300, ge=1, le=1000)
+    max_files: int = Field(200, ge=0, le=1000)
+    run_in_background: bool = True
 
 
 class SecretFinding(BaseModel):
@@ -208,6 +222,60 @@ async def scan_user_repos(
         secrets_found=result.get("secrets_found", 0),
         secrets=result.get("secrets", []),
     )
+
+
+@router.post("/scan/mentions")
+def scan_public_mentions(
+    request: ScanMentionsRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Find public repositories, outside known ones, whose code mentions the
+    organization's domains or brand names, and queue one review finding
+    per repository (detected_by=github_mention_monitor, severity INFO
+    unless a secret pattern matches).
+
+    Analysts mark unrelated repositories as false_positive; that verdict is
+    kept on later runs unless new credential evidence appears.
+
+    Code search is limited to 10 requests/minute, so a run with dorks takes
+    about (1 + 7) x pages x terms x 6.5s. It runs in the background by default.
+    """
+    service = get_github_mention_service()
+    if not service.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="GitHub scanning not available. Configure GITHUB_TOKEN."
+        )
+
+    org_id = getattr(current_user, "organization_id", None)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+
+    kwargs = dict(
+        organization_id=org_id,
+        terms=request.terms or None,
+        exclude_owners=request.exclude_owners,
+        include_dorks=request.include_dorks,
+        max_results_per_query=request.max_results_per_query,
+        scan_secrets=request.scan_secrets,
+        max_files=request.max_files,
+    )
+
+    if request.run_in_background:
+        background_tasks.add_task(service.run, **kwargs)
+        planned = build_queries(request.terms, request.exclude_owners, request.include_dorks) if request.terms else []
+        return {
+            "status": "queued",
+            "terms": request.terms or "organization root domains",
+            "queries": [q["q"] for q in planned],
+        }
+
+    result = service.run(**kwargs)
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
 
 
 @router.get("/patterns")
