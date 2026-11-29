@@ -128,6 +128,7 @@ services:
       - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
       - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
       - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_FIRST_PASS_BUDGET_SHARE=${AGENT_FIRST_PASS_BUDGET_SHARE:-0.35}
       - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
       # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
       - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}
@@ -570,6 +571,7 @@ services:
       - AGENT_TESTING_RESERVE_FRACTION=${AGENT_TESTING_RESERVE_FRACTION:-0.6}
       - AGENT_HUNT_ENGINE=${AGENT_HUNT_ENGINE:-true}
       - AGENT_EXPOSURE_CHECK=${AGENT_EXPOSURE_CHECK:-true}
+      - AGENT_FIRST_PASS_BUDGET_SHARE=${AGENT_FIRST_PASS_BUDGET_SHARE:-0.35}
       - AGENT_CRAWL_NOVELTY_STOP=${AGENT_CRAWL_NOVELTY_STOP:-true}
       # Model-written probes: isolated (default; probe-egress + probe-runner) | off | inprocess (lab only).
       - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-isolated}

@@ -63,3 +63,64 @@ def test_specialist_done_payload_keeps_facts():
         {"summary": "category not injectable with A, B, C", "negative": True,
          "confidence": "observed"}, {"no": "summary"}, "junk"]})
     assert [f["summary"] for f in report.facts] == ["category not injectable with A, B, C"]
+
+
+def _pending_state(target="https://app.example.com"):
+    """Two inputs still pending first-pass checks, one with a signal already."""
+    return {
+        "mode": "agent",
+        "target_info": {"primary_target": target},
+        "capability_map": {"target": target, "scope": target,
+                           "forms": [{"method": "GET", "action": "/search", "inputs": ["q", "sort"]}]},
+        "engagement_brain": {"coverage_cells": [
+            {"id": "x1", "host": "app.example.com", "source": "parameter_inventory",
+             "observation_source": "observed_form", "specialist": "xss", "test_type": "xss",
+             "status": "untested"},
+            {"id": "s1", "host": "app.example.com", "source": "parameter_inventory",
+             "observation_source": "observed_form", "specialist": "sqli", "test_type": "sqli",
+             "status": "in_focus", "first_pass_outcome": "proof_signal"},
+        ]},
+        "execution_trace": [{"tool_name": name, "success": True} for name in (
+            "execute_deep_crawl", "recon_worker:ferox_dirs", "fingerprint_api",
+            "fetch_lazy_chunks", "extract_js_endpoints", "sync_engagement_brain")],
+    }
+
+
+def test_hunt_preempts_first_pass_after_two_batches(monkeypatch):
+    """The first pass used to keep its turn while any input was pending, so a
+    run spent its whole testing budget in batches and never hunted."""
+    from app.services.agent.tester_loop import forced_next_step
+
+    monkeypatch.setattr(settings, "AGENT_HUNT_ENGINE", True, raising=False)
+    state = _pending_state()
+    assert forced_next_step(state)["tool_name"] == "probe_observed_input_batch"
+    for _ in range(2):
+        step = forced_next_step(state)
+        state["execution_trace"].append({"tool_name": "probe_observed_input_batch",
+                                         "success": True, "tool_args": step["tool_args"]})
+    step = forced_next_step(state)
+    assert step["tool_name"] == "run_hunt_engine"
+    # After the hunt the pipeline moves on (here the queue made no progress,
+    # so the existing no-progress guard skips a third identical batch); the
+    # hunt does not repeat on the same signals.
+    state["execution_trace"].append({"tool_name": "run_hunt_engine", "success": True,
+                                     "tool_args": step["tool_args"]})
+    assert forced_next_step(state)["tool_name"] != "run_hunt_engine"
+
+
+def test_hunt_preempts_once_the_first_pass_used_its_budget_share(monkeypatch):
+    from app.services.agent import request_budget as rb
+    from app.services.agent.tester_loop import forced_next_step
+
+    monkeypatch.setattr(settings, "AGENT_HUNT_ENGINE", True, raising=False)
+    monkeypatch.setattr(settings, "AGENT_FIRST_PASS_BUDGET_SHARE", 0.35, raising=False)
+    budget = rb.RequestBudget(limit=1500, reserve=900)  # testing share 900
+    token = rb.current_request_budget.set(budget)
+    try:
+        budget.used, budget.discovery_used = 400, 300  # 100 testing requests used
+        state = _pending_state()
+        assert forced_next_step(state)["tool_name"] == "probe_observed_input_batch"
+        budget.used = 300 + 320  # 320 of 900 testing requests: past the 35% share
+        assert forced_next_step(state)["tool_name"] == "run_hunt_engine"
+    finally:
+        rb.current_request_budget.reset(token)

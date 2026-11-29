@@ -1324,6 +1324,27 @@ def _exposure_check_step(
     }
 
 
+FIRST_PASS_BATCHES_BEFORE_HUNT = 2
+
+
+def _first_pass_should_yield(trace: List[Dict[str, Any]], budget: Any) -> bool:
+    """True once the first pass has had its share and the hunt should go next."""
+    from app.core.config import settings
+
+    batches = sum(1 for step in trace if step.get("tool_name") == "probe_observed_input_batch")
+    if batches >= FIRST_PASS_BATCHES_BEFORE_HUNT:
+        return True
+    if budget is None:
+        return False
+    try:
+        share = float(getattr(settings, "AGENT_FIRST_PASS_BUDGET_SHARE", 0.35))
+    except (TypeError, ValueError):
+        share = 0.35
+    testing_total = max(1, int(budget.limit) - int(budget.discovery_limit))
+    testing_used = max(0, int(budget.used) - int(budget.discovery_used))
+    return testing_used >= share * testing_total
+
+
 # The hunt engine starts by itself once the first pass has signals. It used to
 # run only when the model chose to call it, so a run could end with first-pass
 # signals nobody followed up. Bounded per run; a new signal set may start another.
@@ -1603,6 +1624,18 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
                 "tool_args": {},
                 "thought": "Seed observed input hypotheses before further discovery.",
             }
+        # The first pass used to keep its turn while any XSS cell had untried
+        # techniques: on ginandjuice.shop it spent all 1,200 testing requests
+        # in batches and the hunt never ran. After a couple of batches, or a
+        # share of the testing budget, the exposure check and the hunt go
+        # first; batches resume afterwards with what is left.
+        if _first_pass_should_yield(trace, budget):
+            exposure = _exposure_check_step(state, trace, target)
+            if exposure:
+                return exposure
+            hunt = _hunt_engine_step(state, trace, target)
+            if hunt:
+                return hunt
         batch = _observed_input_batch_step(state, trace, input_signature)
         if batch:
             return batch

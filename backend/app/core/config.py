@@ -252,6 +252,9 @@ class Settings(BaseSettings):
     # exposure candidates (exposure_check.py). About a dozen requests.
     AGENT_EXPOSURE_CHECK: bool = True
     AGENT_HUNT_WORKERS: int = 3
+    # Share of the testing budget the first pass may use before the hunt gets
+    # its turn (it also yields after two batches); batches resume afterwards.
+    AGENT_FIRST_PASS_BUDGET_SHARE: float = 0.35
     # Each hunt task's soft time and turn budget. The worker wraps up (writes
     # its facts) before the soft deadline; the engine cancels 60 s after it.
     AGENT_HUNT_WORKER_SECONDS: int = 540
