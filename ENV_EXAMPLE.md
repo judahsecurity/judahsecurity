@@ -294,6 +294,14 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_STEERING_FREE_TURNS=2
 # AGENT_HUNT_DISCIPLINE_PROMPT=true
 
+# Time to first finding (all on by default; see docs/AGENT_RELIABILITY_ROLLOUT.md).
+# AGENT_PUBLISH_ON_SUBMIT=true
+# AGENT_EARLY_VERIFY_PARALLEL=3
+# AGENT_FAST_FIRST_WAVE=true
+# AGENT_ANALYZE_SKIP_STRUCTURED=true
+# AGENT_TOOL_RATE_SCOPE=session
+# AGENT_SPECIALIST_KEEP_TURNS=8
+
 # Model-written probe scripts: off (default) | isolated | inprocess (lab only).
 # isolated needs `docker compose --profile probe-sandbox` and two random tokens
 # (openssl rand -hex 24). See docs/AGENT_RELIABILITY_ROLLOUT.md.

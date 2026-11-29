@@ -123,6 +123,9 @@ async def assess(args, orchestrator=None):
     response = None
     run_ledgers = []
     ledger_export_error = None
+    from datetime import datetime, timezone
+
+    started_at = datetime.now(timezone.utc).isoformat()
     for turn in range(max(1, args.max_turns)):
         response = await orchestrator.invoke(
             question=prompt
@@ -159,7 +162,7 @@ async def assess(args, orchestrator=None):
             or getattr(response, "awaiting_approval", False)
         ):
             break
-    from .agent_eval import summarize_run_ledgers
+    from .agent_eval import summarize_run_ledgers, time_to_first
 
     ledger_metrics = summarize_run_ledgers(run_ledgers)
     final_run_status = run_ledgers[-1].get("status") if run_ledgers else None
@@ -184,6 +187,10 @@ async def assess(args, orchestrator=None):
         "oast": oast_status,
         "ledger_metrics": ledger_metrics,
         "ledger_export_error": ledger_export_error,
+        "started_at": started_at,
+        "time_to_first": time_to_first(
+            getattr(manager, "_engagement_brain", None), run_ledgers, started_at,
+        ),
     }
     if getattr(args, "benchmark_proof", False):
         summary["benchmark_flags"] = benchmark_flag_diagnostics(manager, sink)

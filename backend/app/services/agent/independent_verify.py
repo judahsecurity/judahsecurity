@@ -69,6 +69,7 @@ class FindingCandidate:
     review_status: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
+    published_at: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

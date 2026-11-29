@@ -5863,6 +5863,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             and candidate_row.get("id") == verified.id
                         ):
                             candidate_row["finding_id"] = str(vuln.id)
+                            from datetime import datetime as _dt, timezone as _tz
+                            candidate_row["published_at"] = _dt.now(_tz.utc).isoformat()
                             if candidate_row.get("coverage_cell_id"):
                                 self._record_followup_event(
                                     brain, kind="verified_finding",

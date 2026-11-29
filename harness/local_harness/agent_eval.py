@@ -7,7 +7,7 @@ target for Joshua / fireteam (not Vanguard CLI).
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 TERMINAL_RUN_STATES = {"completed", "partial", "timeout", "cancelled", "error", "interrupted"}
 
@@ -87,6 +87,56 @@ def summarize_run_ledgers(runs: Sequence[dict]) -> Dict[str, Any]:
     }
 
 
+def _parse_time(value: Any):
+    from datetime import datetime, timezone
+
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # Ledger rows are naive UTC; candidate stamps carry an offset.
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def time_to_first(brain: Optional[dict], runs: Sequence[dict], started_at: str) -> Dict[str, Any]:
+    """Seconds from assessment start to the first candidate, verdict and finding.
+
+    Candidates come from the engagement brain (created_at, verified_at for a
+    confirmed one, published_at once create_finding linked it). A completed
+    create_finding ledger action also counts as a publication, which covers
+    findings that did not go through a candidate. None means it never happened.
+    """
+    start = _parse_time(started_at)
+    if start is None:
+        raise ValueError("started_at must be an ISO timestamp")
+    candidates = [row for row in ((brain or {}).get("candidates") or []) if isinstance(row, dict)]
+
+    def first(moments) -> Optional[float]:
+        seconds = [(moment - start).total_seconds() for moment in moments if moment is not None]
+        seconds = [value for value in seconds if value >= 0]
+        return round(min(seconds), 1) if seconds else None
+
+    published = [_parse_time(row.get("published_at")) for row in candidates if row.get("finding_id")]
+    published += [
+        _parse_time(action.get("ended_at"))
+        for run in runs if isinstance(run, dict)
+        for action in (run.get("actions") or [])
+        if action.get("tool_name") == "create_finding" and action.get("status") == "completed"
+    ]
+    return {
+        "candidate_seconds": first(_parse_time(row.get("created_at")) for row in candidates),
+        "verified_seconds": first(
+            _parse_time(row.get("verified_at")) for row in candidates
+            if row.get("status") == "confirmed"
+        ),
+        "published_seconds": first(published),
+        "candidates": len(candidates),
+        "confirmed_candidates": sum(row.get("status") == "confirmed" for row in candidates),
+    }
+
+
 def compare_ledger_assessments(baseline: dict, candidate: dict) -> Dict[str, Any]:
     """Compare equal-budget product assessments; finding quality needs a judge."""
     keys = ("target", "scope", "max_turns", "max_iterations", "price_limit_usd")
@@ -102,10 +152,26 @@ def compare_ledger_assessments(baseline: dict, candidate: dict) -> Dict[str, Any
         "fingerprinted_tool_calls", "exact_repeated_tool_calls",
         "timeout_runs", "published_findings", "duration_seconds",
     )
-    return {
+    result = {
         "target": baseline.get("target"),
         "baseline": {key: old.get(key) for key in metrics},
         "candidate": {key: new.get(key) for key in metrics},
         "delta": {key: round(float(new.get(key) or 0) - float(old.get(key) or 0), 2)
                   for key in metrics},
     }
+    old_first = baseline.get("time_to_first") or {}
+    new_first = candidate.get("time_to_first") or {}
+    if old_first or new_first:
+        keys = ("candidate_seconds", "verified_seconds", "published_seconds")
+        result["time_to_first"] = {
+            "baseline": {key: old_first.get(key) for key in keys},
+            "candidate": {key: new_first.get(key) for key in keys},
+            # Only a time both runs reached has a meaningful delta.
+            "delta": {
+                key: (round(new_first[key] - old_first[key], 1)
+                      if old_first.get(key) is not None and new_first.get(key) is not None
+                      else None)
+                for key in keys
+            },
+        }
+    return result

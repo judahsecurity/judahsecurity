@@ -73,6 +73,31 @@ met. Each deferral is logged as `Advisory steering: deferring pipeline step`.
 Suggested sequence: strict baseline, then `AGENT_HUNT_DISCIPLINE_PROMPT=true`,
 then that plus `AGENT_STEERING_MODE=advisory`, all at the same budget.
 
+## Time to first finding
+
+These settings cut the wait between the first evidence and a published
+finding. All are on by default; each `false` (or `org`, or `0`) restores the
+earlier behavior so a run can be compared against it.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `AGENT_PUBLISH_ON_SUBMIT` | `true` | During a fireteam wave, a submitted candidate gets its deterministic scoped replays at once, and a confirmed candidate is published from inside the wave. `create_finding` keeps every gate (verify receipt, proof policy, publication invariants). Off: verify when the hunter finishes, publish after the wave. |
+| `AGENT_EARLY_VERIFY_PARALLEL` | `3` | Verifier runs allowed at once during a wave (replays and the fallback verifier agent). `1` is the old serial behavior. |
+| `AGENT_FAST_FIRST_WAVE` | `true` | The full fireteam no longer waits for background enrichment (two 45s `wait_recon_workers`). The waits move after it; inputs enrichment finds start their own wave. |
+| `AGENT_ANALYZE_SKIP_STRUCTURED` | `true` | Skips the per-step output-analysis model call for structured-state tools (fireteam, brain, candidates, verify, coverage, recon workers) and short tool errors. Scanner and HTTP output is still analysed. |
+| `AGENT_TOOL_RATE_SCOPE` | `session` | Lictor's per-tool token bucket is per assessment session, so parallel runs in an org do not throttle each other. `org` shares one bucket per org. |
+| `AGENT_SPECIALIST_KEEP_TURNS` | `8` | A specialist keeps its last 8 turns verbatim; once it passes 12, older turns fold into one digest (tools, outcomes, evidence ids). `0` keeps the full history. |
+
+The fireteam report callback also runs after a specialist releases its slot,
+so verifying one hunter's candidates never delays a queued sibling, and the
+asset-table scope check reuses a positive answer for 30 seconds (negative
+answers are not cached).
+
+Measure with the harness: each `product_assessment.json` records
+`time_to_first` (seconds to the first candidate, confirmed verdict and
+published finding), and `python -m local_harness.ledger_compare` reports the
+delta between two runs at the same budget.
+
 ## Custom probes (run_custom_probe / run_poc_python)
 
 Specialists can write one-off Python HTTP probes. The original in-process

@@ -293,6 +293,11 @@ Notes:
   how many reached a published finding, and how many were seen but not
   published (a publication gap rather than a discovery gap). Only counts are
   written, never token values.
+- Each `product_assessment.json` has `time_to_first`: seconds from the start
+  of the assessment to the first submitted candidate, the first confirmed
+  verdict and the first published finding (`null` if it never happened).
+  `python -m local_harness.ledger_compare BASELINE CANDIDATE` reports the
+  delta for each one both runs reached.
 - Keep `AEGIS_PROWL_*` identical across a suite and across the runs you
   compare; they are recorded in `product_assessment.json`.
 
