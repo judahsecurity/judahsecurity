@@ -991,6 +991,7 @@ def confirm_vulnerability_poc(
     tool: str = "",
     request_ids: str = "",
     control_request_id: str = "",
+    execution_evidence: str = "",
 ) -> str:
     """Confirm a vulnerability with PoC evidence and submit to the platform with escalated severity.
 
@@ -1017,6 +1018,8 @@ def confirm_vulnerability_poc(
         tool: Tool that produced the confirmation (sqlmap, playwright, xsstrike, nuclei, manual)
         request_ids: Comma-separated request-ledger ids of the proving exchange(s), e.g. "req-000042"
         control_request_id: Request-ledger id of the control/baseline exchange
+        execution_evidence: Browser/tool proof when there is no response body to quote
+            (e.g. "data-vanguard-proof attribute set in Chromium", sqlmap's injection summary)
     """
     from asm_bridge import PoCEvidence
 
@@ -1036,6 +1039,7 @@ def confirm_vulnerability_poc(
         request_raw=request_raw,
         response_snippet=response_snippet,
         tool=tool or vuln_type,
+        execution_evidence=execution_evidence,
         request_ids=[r["request_id"] for r in ledger_rows],
         control_request_raw=control_rows[0]["request_raw"] if control_rows else "",
         control_response_snippet=control_rows[0]["response_snippet"] if control_rows else "",
@@ -1076,6 +1080,7 @@ def confirm_vulnerability_poc(
         "request_ids": poc.request_ids,
         "request_raw": poc.request_raw[:4000],
         "response_snippet": poc.response_snippet[:4000],
+        "execution_evidence": poc.execution_evidence[:2000],
         "control_request_id": poc.control_request_id,
         "control_request_raw": poc.control_request_raw[:2000],
         "control_response_snippet": poc.control_response_snippet[:2000],
@@ -1114,6 +1119,17 @@ def confirm_vulnerability_poc(
             "source": tool or "confirm_vulnerability_poc",
         }],
     })
+
+
+# One evidence rule, shared by every prompt that calls confirm_vulnerability_poc.
+CONFIRM_EVIDENCE_RULE = (
+    "Evidence: pass request_ids (request_id of the proving exchange) and "
+    "control_request_id (the baseline that shows the difference). For sqlmap, "
+    "xss_test or browser proofs with no ledger id, pass request_raw plus "
+    "response_snippet or execution_evidence copied from the tool output. "
+    "Medium+ confirmations without evidence are rejected. Write titles in the "
+    "report language; keep payloads verbatim."
+)
 
 
 def _ledger_exchanges(request_ids: List[str]) -> List[dict]:
@@ -2490,7 +2506,7 @@ required form control from the discovered request template when replaying it.
 - SPAs exposing client_id (public by design)
 - Clickjacking on non-sensitive pages; rate-limit missing on non-auth forms
 - Non-HTTP service findings (LDAP/SSH/SMTP/DB/…) matched against web ports
-""",
+""" + "\n" + CONFIRM_EVIDENCE_RULE + "\n",
         tool_names=VALIDATOR_TOOLS,
         max_turns=25,
         temperature=0.0,
@@ -2562,8 +2578,8 @@ can constitute a critical account takeover or full compromise.
       impact, the chain severity is critical.
 4. Confirm each chain via confirm_vulnerability_poc:
    - vuln_type = "exploit_chain"
-   - payload = the step-by-step PoC
-   - impact = compound impact description
+   - payload = the step-by-step PoC and its compound impact
+   - request_ids = the ledger ids of each step's proving request
 5. Use brain_add_note to record any new observations about the app for future runs.
 6. If no chains are possible (all findings are isolated), say so explicitly.
 
@@ -2580,7 +2596,7 @@ can constitute a critical account takeover or full compromise.
   inferred webroot, default configuration, or the mere presence of SQLi.
 - If all input findings converge on one defect, explicitly report that no
   multi-vulnerability chain exists and make no confirmation tool call.
-""",
+""" + "\n" + CONFIRM_EVIDENCE_RULE + "\n",
         tool_names=CHAIN_TOOLS,
         max_turns=30,
         temperature=0.0,
@@ -2615,8 +2631,8 @@ Strategy:
 7. ALWAYS call confirm_vulnerability_poc for any confirmed finding before handing off —
    this escalates severity automatically (e.g. medium SQLi → critical) and attaches
    the request/response evidence to the platform record
-7. When done, hand off to the Report Agent with a summary of confirmed findings
-   including their escalated severities""",
+8. When done, hand off to the Report Agent with a summary of confirmed findings
+   including their escalated severities""" + "\n\n" + CONFIRM_EVIDENCE_RULE,
         tool_names=EXPLOIT_TOOLS,
         handoffs=[report_agent],
         max_turns=20,
