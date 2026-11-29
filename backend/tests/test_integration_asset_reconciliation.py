@@ -373,6 +373,12 @@ async def test_wiz_unchanged_finding_is_not_rewritten_on_daily_sync(db, monkeypa
     assert first["ok"] and first["vulns_created"] == 1
     assert second["ok"] and second["findings_unchanged"] == 1
     assert second["vulns_updated"] == 0
+    stored = session.query(Vulnerability).one()
+    stored.metadata_ = {**stored.metadata_, "wiz_finding_id": "different-id"}
+    session.commit()
+    repaired = await wiz_service.sync_integration(session, integration)
+    assert repaired["ok"] and repaired["vulns_updated"] == 1
+    assert session.query(Vulnerability).one().metadata_["wiz_finding_id"] == "finding-1"
     finding["updatedAt"] = "2026-11-28T13:00:00Z"
     third = await wiz_service.sync_integration(session, integration)
     assert third["ok"] and third["vulns_updated"] == 1

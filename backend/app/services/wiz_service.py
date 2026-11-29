@@ -1281,6 +1281,7 @@ async def sync_integration(db: Session, integration: WizIntegration) -> Dict[str
                     Vulnerability.detected_by == DISCOVERY_SOURCE,
                     Vulnerability.template_id.is_not(None),
                 ).all()
+                if (metadata or {}).get("wiz_finding_id") == template_id.removeprefix("wiz:")
             }
             async for findings in client.iter_vulnerability_findings(filter_by=finding_filter):
                 stats.findings_seen += len(findings)
