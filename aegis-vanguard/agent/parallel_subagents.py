@@ -40,6 +40,11 @@ logger = logging.getLogger("agent.parallel")
 # Result types
 # =========================================================================
 
+def _has_evidence(f: dict) -> bool:
+    ev = f.get("evidence") or {}
+    return bool(isinstance(ev, dict) and ev.get("request_raw") and ev.get("response_snippet"))
+
+
 @dataclass
 class HunterResult:
     """Outcome of a single specialist hunter's ReAct loop."""
@@ -114,6 +119,10 @@ class ParallelVulnResult:
             "serial_sec": round(self.serial_elapsed_sec, 1),
             "speedup": round(self.speedup, 2),
             "coverage_event_count": sum(len(h.coverage_events) for h in self.hunters),
+            "confirmed_findings": sum(1 for f in self.merged_findings if f.get("confirmed")),
+            "confirmed_with_evidence": sum(
+                1 for f in self.merged_findings if f.get("confirmed") and _has_evidence(f)
+            ),
             "per_hunter": [h.to_dict() for h in self.hunters],
         }
 
@@ -406,6 +415,8 @@ class ParallelVulnPhase:
                     "host": payload.get("host") or "",
                     "confirmed": True,
                     "source": "confirm_vulnerability_poc",
+                    "payload": payload.get("payload") or "",
+                    "evidence": payload.get("evidence") or {},
                 })
 
             for key in ("vulnerabilities", "findings", "results", "issues", "candidates"):
@@ -469,6 +480,9 @@ class ParallelVulnPhase:
                         hunters_set.add(hr.name)
                         existing["hunters"] = sorted(hunters_set)
                         existing["cross_validated"] = len(hunters_set) > 1
+                        # Never lose proof at fan-in: keep whichever copy has it.
+                        if not _has_evidence(existing) and _has_evidence(f):
+                            existing["evidence"] = f.get("evidence")
                     else:
                         f_copy = dict(f)
                         f_copy["hunters"] = [hr.name]

@@ -665,6 +665,9 @@ class AgentRunner:
                 f"Use the handoff_to_<agent_name> tool when appropriate."
             )
 
+        from agent.output_language import language_directive
+
+        parts.append(language_directive())
         return "\n".join(parts)
 
     def _build_tool_schemas(self, agent: Agent) -> List[dict]:
