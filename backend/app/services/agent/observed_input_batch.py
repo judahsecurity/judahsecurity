@@ -373,7 +373,16 @@ async def run_observed_input_batch(
         if baseline_blocked:
             manager._engagement_brain = brain.to_dict()
 
+    from app.services.agent.request_budget import active as active_request_budget
+
+    ceiling_reached = False
     while len(results) < max_checks and time.monotonic() < deadline - 5:
+        budget = active_request_budget()
+        if budget is not None and budget.exhausted:
+            # Every further sweep would fail before sending anything. Stop
+            # here and leave the remaining cells open (untested, not failed).
+            ceiling_reached = True
+            break
         brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
         pending = pending_first_pass_cells(brain, target=active_target)
         if not pending:
@@ -862,6 +871,9 @@ async def run_observed_input_batch(
         })
         if reason.split(":", 1)[0] in {"confirmation_expired", "confirmation_denied"}:
             break
+        if "request_ceiling_reached" in reason:
+            ceiling_reached = True
+            break
 
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     return {
@@ -876,4 +888,7 @@ async def run_observed_input_batch(
         "handoff_failures": sum(bool(row["handoff_failed"]) for row in results),
         "candidate_handoffs_pending": sum(bool(row["candidate_handoff_pending"]) for row in results),
         "results": results, "funnel": parameter_test_funnel(brain),
+        # Remaining cells are untested because the run's request ceiling is
+        # spent: report them as not run, never as failed or clean.
+        "request_ceiling_reached": ceiling_reached,
     }

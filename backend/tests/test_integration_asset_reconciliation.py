@@ -63,6 +63,54 @@ def test_failed_daily_sync_retries_in_one_hour(db):
         assert integration.next_sync_at == integration.last_sync_at + timedelta(days=1)
 
 
+def test_wiz_progress_heartbeat_prevents_duplicate_long_sync(db):
+    session, org = db
+    integration = _wiz(session, org)
+    integration.last_sync_at = datetime.utcnow() - timedelta(days=1)
+    integration.continuous_sync_enabled = True
+    integration.last_sync_stats = {
+        "sync_in_progress": True,
+        "sync_started_at": (datetime.utcnow() - timedelta(hours=3)).isoformat(),
+        "sync_heartbeat_at": datetime.utcnow().isoformat(),
+    }
+    session.commit()
+    assert integration.is_sync_due() is False
+    assert wiz_service.claim_sync(session, integration.id) is False
+
+    integration.last_sync_stats = {
+        "sync_in_progress": True,
+        "sync_started_at": (datetime.utcnow() - timedelta(hours=9)).isoformat(),
+        "sync_heartbeat_at": (datetime.utcnow() - timedelta(hours=9)).isoformat(),
+    }
+    session.commit()
+    assert integration.is_sync_due() is True
+    assert wiz_service.claim_sync(session, integration.id) is True
+    assert integration.last_sync_stats["sync_heartbeat_at"]
+    assert "assets_complete" not in integration.last_sync_stats
+
+
+@pytest.mark.asyncio
+async def test_wiz_vm_page_persists_progress_heartbeat(db):
+    session, org = db
+    integration = _wiz(session, org)
+    assert wiz_service.claim_sync(session, integration.id) is True
+
+    class Client:
+        virtual_machines_total_count = 1
+
+        async def iter_virtual_machines(self, *, exposed_only):
+            yield [{"id": "vm-1", "providerUniqueId": "vm-1"}]
+
+    started_at = datetime.utcnow()
+    await wiz_service._sync_virtual_machines(
+        session, integration, Client(), wiz_service._Stats(), started_at,
+    )
+    session.refresh(integration)
+    assert integration.last_sync_stats["virtual_machines_seen"] == 1
+    assert integration.last_sync_stats["sync_in_progress"] is True
+    assert datetime.fromisoformat(integration.last_sync_stats["sync_heartbeat_at"]) >= started_at
+
+
 def test_failed_graph_projection_retries_separately(db):
     session, org = db
     integration = _wiz(session, org)
@@ -230,6 +278,159 @@ async def test_wiz_failed_inventory_does_not_retire_prior_vm(db, monkeypatch):
     session.refresh(link)
     assert asset.status == AssetStatus.DISCOVERED
     assert link.is_active is True
+
+
+@pytest.mark.asyncio
+async def test_wiz_findings_failure_does_not_block_completed_asset_reconciliation(db, monkeypatch):
+    session, org = db
+    integration = _wiz(session, org)
+    integration.import_vulnerabilities = True
+    asset = Asset(
+        organization_id=org.id, name="VM", value="vm-old", asset_type=AssetType.CLOUD_RESOURCE,
+        discovery_source="wiz", status=AssetStatus.DISCOVERED, tags=["source:wiz"],
+    )
+    session.add(asset)
+    session.flush()
+    session.add(WizAssetLink(
+        integration_id=integration.id, asset_id=asset.id, wiz_id="vm-old",
+        last_seen=datetime(2026, 1, 1), is_active=True,
+    ))
+    session.commit()
+
+    class Client:
+        PAGE_SIZE = 100
+        virtual_machines_total_count = 0
+
+        async def iter_virtual_machines(self, *, exposed_only):
+            if False:
+                yield []
+
+        async def iter_application_endpoints(self, *, ids=None):
+            if False:
+                yield []
+
+        async def iter_endpoint_issues(self):
+            if False:
+                yield []
+
+        async def iter_ai_endpoint_paths(self):
+            if False:
+                yield []
+
+        async def iter_vulnerability_findings(self, *, filter_by=None):
+            assert filter_by["hasRelatedIssue"] is True
+            raise wiz_service.WizApiError("Findings page failed")
+            yield []
+
+    monkeypatch.setattr(wiz_service, "_client_for", lambda _: Client())
+    result = await wiz_service.sync_integration(session, integration)
+    assert result["ok"] is False and result["assets_complete"] is True
+    session.refresh(asset)
+    assert asset.status == AssetStatus.INACTIVE
+
+
+@pytest.mark.asyncio
+async def test_wiz_unchanged_finding_is_not_rewritten_on_daily_sync(db, monkeypatch):
+    session, org = db
+    integration = _wiz(session, org)
+    integration.import_vulnerabilities = True
+    finding = {
+        "id": "finding-1", "name": "CVE-2026-1234", "severity": "HIGH",
+        "status": "OPEN", "updatedAt": "2026-11-28T12:00:00Z",
+        "vulnerableAsset": {
+            "id": "vm-1", "__typename": "VulnerableAssetVirtualMachine",
+            "providerUniqueId": "vm-1", "hasLimitedInternetExposure": True,
+        },
+    }
+
+    class Client:
+        PAGE_SIZE = 100
+        virtual_machines_total_count = 1
+        vulnerability_findings_total_count = 1
+        findings_truncated = False
+
+        async def iter_virtual_machines(self, *, exposed_only):
+            yield [{"id": "vm-1", "providerUniqueId": "vm-1"}]
+
+        async def iter_application_endpoints(self, *, ids=None):
+            if False:
+                yield []
+
+        async def iter_endpoint_issues(self):
+            if False:
+                yield []
+
+        async def iter_ai_endpoint_paths(self):
+            if False:
+                yield []
+
+        async def iter_vulnerability_findings(self, *, filter_by=None):
+            yield [finding]
+
+    monkeypatch.setattr(wiz_service, "_client_for", lambda _: Client())
+    first = await wiz_service.sync_integration(session, integration)
+    second = await wiz_service.sync_integration(session, integration)
+    assert first["ok"] and first["vulns_created"] == 1
+    assert second["ok"] and second["findings_unchanged"] == 1
+    assert second["vulns_updated"] == 0
+    stored = session.query(Vulnerability).one()
+    stored.metadata_ = {**stored.metadata_, "wiz_finding_id": "different-id"}
+    session.commit()
+    repaired = await wiz_service.sync_integration(session, integration)
+    assert repaired["ok"] and repaired["vulns_updated"] == 1
+    assert session.query(Vulnerability).one().metadata_["wiz_finding_id"] == "finding-1"
+    finding["updatedAt"] = "2026-11-28T13:00:00Z"
+    third = await wiz_service.sync_integration(session, integration)
+    assert third["ok"] and third["vulns_updated"] == 1
+
+
+def test_wiz_distinct_finding_ids_with_same_title_remain_distinct(db):
+    session, org = db
+    asset = Asset(
+        organization_id=org.id, name="VM", value="vm-1", asset_type=AssetType.CLOUD_RESOURCE,
+        discovery_source="wiz", status=AssetStatus.DISCOVERED,
+    )
+    session.add(asset)
+    session.flush()
+    stats = wiz_service._Stats()
+    first = {"id": "finding-one", "name": "CVE-2026-1234", "severity": "HIGH"}
+    second = {"id": "finding-two", "name": "CVE-2026-1234", "severity": "MEDIUM"}
+    wiz_service._upsert_vulnerability(session, asset, first, stats)
+    wiz_service._upsert_vulnerability(session, asset, second, stats)
+    session.flush()
+    rows = session.query(Vulnerability).order_by(Vulnerability.template_id).all()
+    assert [row.template_id for row in rows] == ["wiz:finding-one", "wiz:finding-two"]
+    assert stats.vulns_created == 2
+
+    first["severity"] = "CRITICAL"
+    wiz_service._upsert_vulnerability(session, asset, first, stats)
+    session.flush()
+    assert session.query(Vulnerability).count() == 2
+    assert stats.vulns_updated == 1
+    assert session.query(Vulnerability).filter_by(template_id="wiz:finding-two").one().severity == wiz_service.Severity.MEDIUM
+
+
+def test_wiz_finding_claims_legacy_title_only_record(db):
+    session, org = db
+    asset = Asset(
+        organization_id=org.id, name="VM", value="vm-1", asset_type=AssetType.CLOUD_RESOURCE,
+        discovery_source="wiz", status=AssetStatus.DISCOVERED,
+    )
+    session.add(asset)
+    session.flush()
+    session.add(Vulnerability(
+        asset_id=asset.id, title="CVE-2026-1234", severity=wiz_service.Severity.HIGH,
+        detected_by="wiz", template_id=None,
+    ))
+    session.flush()
+    stats = wiz_service._Stats()
+    wiz_service._upsert_vulnerability(
+        session, asset, {"id": "finding-one", "name": "CVE-2026-1234", "severity": "HIGH"}, stats,
+    )
+    session.flush()
+    assert session.query(Vulnerability).count() == 1
+    assert session.query(Vulnerability).one().template_id == "wiz:finding-one"
+    assert stats.vulns_updated == 1
 
 
 @pytest.mark.asyncio

@@ -26,8 +26,9 @@ DEFAULT_AUTH_URL = "https://auth.app.wiz.io/oauth/token"
 DEFAULT_AUDIENCE = "wiz-api"
 
 VULNERABILITY_FINDINGS_QUERY = """
-query JudahWizVulnerabilityFindings($first: Int!, $after: String) {
-  vulnerabilityFindings(first: $first, after: $after) {
+query JudahWizVulnerabilityFindings($first: Int!, $after: String, $filterBy: VulnerabilityFindingFilters) {
+  vulnerabilityFindings(first: $first, after: $after, filterBy: $filterBy) {
+    totalCount
     nodes {
       id
       portalUrl
@@ -40,6 +41,7 @@ query JudahWizVulnerabilityFindings($first: Int!, $after: String) {
       status
       firstDetectedAt
       lastDetectedAt
+      updatedAt
       resolvedAt
       description
       remediation
@@ -224,6 +226,7 @@ class WizClient:
     """Read-only OAuth2 + GraphQL client for Wiz findings and endpoints."""
 
     PAGE_SIZE = 100
+    FINDING_PAGE_SIZE = 500
     VM_PAGE_SIZE = 500
     MAX_PAGES = 10000
     ENDPOINT_MAX_PAGES = 2000
@@ -246,6 +249,7 @@ class WizClient:
         self._token: Optional[str] = None
         self.findings_truncated = False
         self.virtual_machines_total_count: Optional[int] = None
+        self.vulnerability_findings_total_count: Optional[int] = None
 
     async def authenticate(self) -> str:
         try:
@@ -314,20 +318,23 @@ class WizClient:
         raise WizApiError("Wiz GraphQL request failed after retries.")
 
     async def iter_vulnerability_findings(
-        self, *, limit: Optional[int] = None
+        self, *, limit: Optional[int] = None, filter_by: Optional[Dict[str, Any]] = None
     ) -> AsyncIterator[List[Dict[str, Any]]]:
         """Stream findings until Wiz confirms the last page; never accept a page cap as complete."""
         cursor: Optional[str] = None
         cursors: set[str] = set()
         seen = 0
         self.findings_truncated = False
+        self.vulnerability_findings_total_count = None
         for _ in range(self.MAX_PAGES):
             data = await self.graphql(
                 VULNERABILITY_FINDINGS_QUERY,
-                {"first": min(self.PAGE_SIZE, limit - seen) if limit is not None else self.PAGE_SIZE,
-                 "after": cursor},
+                {"first": min(self.FINDING_PAGE_SIZE, limit - seen) if limit is not None else self.FINDING_PAGE_SIZE,
+                 "after": cursor, "filterBy": filter_by or {}},
             )
             connection = data.get("vulnerabilityFindings") or {}
+            if self.vulnerability_findings_total_count is None:
+                self.vulnerability_findings_total_count = connection.get("totalCount")
             batch = connection.get("nodes")
             if not isinstance(batch, list):
                 raise WizApiError("Wiz returned an unexpected vulnerability findings payload.")
@@ -340,6 +347,9 @@ class WizClient:
                 self.findings_truncated = bool(page_info.get("hasNextPage"))
                 return
             if not page_info.get("hasNextPage"):
+                if (limit is None and isinstance(self.vulnerability_findings_total_count, int)
+                        and seen < self.vulnerability_findings_total_count):
+                    raise WizApiError("Wiz vulnerability findings ended before their reported total.")
                 return
             next_cursor = page_info.get("endCursor")
             if not next_cursor or next_cursor in cursors:
@@ -348,9 +358,11 @@ class WizClient:
             cursor = next_cursor
         raise WizApiError("Wiz vulnerability finding pagination exceeded the page limit.")
 
-    async def get_vulnerability_findings(self, *, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    async def get_vulnerability_findings(
+        self, *, limit: Optional[int] = None, filter_by: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
         findings: List[Dict[str, Any]] = []
-        async for page in self.iter_vulnerability_findings(limit=limit):
+        async for page in self.iter_vulnerability_findings(limit=limit, filter_by=filter_by):
             findings.extend(page)
         return findings
 
@@ -661,7 +673,12 @@ class _Stats:
         self.vulns_updated = 0
         self.findings_seen = 0
         self.findings_filtered = 0
+        self.findings_unchanged = 0
         self.findings_truncated = False
+        self.findings_total_count: Optional[int] = None
+        self.findings_scope = "related_issues_on_internet_accessible_virtual_machines"
+        self.assets_complete = False
+        self.findings_complete = False
         self.virtual_machines_total_count: Optional[int] = None
         self.virtual_machines_seen = 0
         self.endpoints_seen = 0
@@ -678,6 +695,21 @@ class _Stats:
 
     def as_dict(self) -> Dict[str, Any]:
         return vars(self).copy()
+
+
+def _commit_sync_progress(
+    db: Session, integration: WizIntegration, stats: _Stats, started_at: datetime,
+) -> None:
+    """Keep a claimed run visible and prevent a slow page stream from being claimed twice."""
+    state = integration.last_sync_stats or {}
+    if state.get("sync_in_progress"):
+        integration.last_sync_stats = {
+            **stats.as_dict(),
+            "sync_in_progress": True,
+            "sync_started_at": state.get("sync_started_at") or started_at.isoformat(),
+            "sync_heartbeat_at": datetime.utcnow().isoformat(),
+        }
+    db.commit()
 
 
 def _upsert_asset(
@@ -778,19 +810,21 @@ def _upsert_vulnerability(
     db: Session, asset: Asset, finding: Dict[str, Any], stats: _Stats
 ) -> None:
     finding_id = str(finding.get("id") or "").strip()
+    template_id = f"wiz:{finding_id}"[:255] if finding_id else None
     title = str(finding.get("detailedName") or finding.get("name") or "Wiz vulnerability")[:500]
     existing = None
     if finding_id:
         existing = db.query(Vulnerability).filter(
             Vulnerability.asset_id == asset.id,
             Vulnerability.detected_by == DISCOVERY_SOURCE,
-            Vulnerability.template_id == f"wiz:{finding_id}"[:255],
+            Vulnerability.template_id == template_id,
         ).first()
     if existing is None:
         existing = db.query(Vulnerability).filter(
             Vulnerability.asset_id == asset.id,
             Vulnerability.detected_by == DISCOVERY_SOURCE,
             Vulnerability.title == title,
+            Vulnerability.template_id.is_(None),
         ).first()
 
     severity = _map_severity(
@@ -810,6 +844,7 @@ def _upsert_vulnerability(
         "source": DISCOVERY_SOURCE,
         "wiz_finding_id": finding_id or None,
         "wiz_status": raw_status,
+        "wiz_updated_at": finding.get("updatedAt"),
         "vendor_severity": finding.get("vendorSeverity"),
         "nvd_severity": finding.get("nvdSeverity"),
         "version": finding.get("version"),
@@ -818,6 +853,8 @@ def _upsert_vulnerability(
     }
     if existing:
         existing.title = title
+        if template_id:
+            existing.template_id = template_id
         existing.description = finding.get("description") or finding.get("CVEDescription")
         existing.severity = severity
         existing.cvss_score = cvss_score
@@ -850,7 +887,7 @@ def _upsert_vulnerability(
         ),
         asset_id=asset.id,
         detected_by=DISCOVERY_SOURCE,
-        template_id=f"wiz:{finding_id}"[:255] if finding_id else None,
+        template_id=template_id,
         status=VulnerabilityStatus.RESOLVED if resolved else VulnerabilityStatus.OPEN,
         first_detected=_parse_datetime(finding.get("firstDetectedAt")) or datetime.utcnow(),
         last_detected=_parse_datetime(finding.get("lastDetectedAt")) or datetime.utcnow(),
@@ -995,7 +1032,7 @@ async def _sync_application_endpoints(
     started_at = started_at or datetime.utcnow()
     async for batch in client.iter_application_endpoints():
         _upsert_endpoint_batch(db, integration, batch, stats, started_at)
-        db.commit()
+        _commit_sync_progress(db, integration, stats, started_at)
     async for batch in client.iter_endpoint_issues():
         ids = [item["id"] for item in batch]
         rows = {
@@ -1030,7 +1067,7 @@ async def _sync_application_endpoints(
             stats.endpoints_with_issues += int(bool(item["issues"]))
             analytics_count = (row.endpoint_data.get("issueAnalytics") or {}).get("issueCount")
             stats.endpoint_issue_count_mismatches += int(analytics_count != item["issue_count"])
-        db.commit()
+        _commit_sync_progress(db, integration, stats, started_at)
     await _sync_ai_endpoint_graph(db, integration, client, stats, started_at)
     stale_query = db.query(WizApplicationEndpoint).filter(
         WizApplicationEndpoint.integration_id == integration.id,
@@ -1057,6 +1094,7 @@ async def _sync_ai_endpoint_graph(
     paths_by_endpoint: Dict[str, Dict[tuple[str, str], Dict[str, Any]]] = {}
     async for batch in client.iter_ai_endpoint_paths():
         stats.ai_graph_paths_seen += len(batch)
+        _commit_sync_progress(db, integration, stats, started_at)
         for path in batch:
             entities = path.get("entities") or []
             components = [e for e in entities if e and e.get("type") in AI_COMPONENT_TYPES]
@@ -1107,7 +1145,7 @@ async def _sync_ai_endpoint_graph(
             row.ai_components = list(paths_by_endpoint[wiz_id].values())
             row.ai_graph_seen_at = started_at
             row.is_ai = True
-        db.commit()
+        _commit_sync_progress(db, integration, stats, started_at)
     stale = db.query(WizApplicationEndpoint).filter(
         WizApplicationEndpoint.integration_id == integration.id,
         WizApplicationEndpoint.ai_graph_seen_at.is_not(None),
@@ -1117,7 +1155,7 @@ async def _sync_ai_endpoint_graph(
         row.ai_components = []
         row.ai_graph_seen_at = None
         row.is_ai = _endpoint_is_ai(row.endpoint_data)
-    db.commit()
+    _commit_sync_progress(db, integration, stats, started_at)
 
 
 async def _sync_virtual_machines(
@@ -1135,7 +1173,7 @@ async def _sync_virtual_machines(
                 continue
             _upsert_asset(db, integration, source, stats, started_at)
             stats.virtual_machines_seen += 1
-        db.commit()
+        _commit_sync_progress(db, integration, stats, started_at)
     stats.virtual_machines_total_count = client.virtual_machines_total_count
     if (stats.virtual_machines_total_count is not None
             and stats.virtual_machines_seen < stats.virtual_machines_total_count):
@@ -1201,7 +1239,7 @@ def _reconcile_wiz_assets(
     stats.assets_retired = reconcile_asset_membership(
         db, DISCOVERY_SOURCE, integration.organization_id, candidate_ids,
     )
-    db.commit()
+    _commit_sync_progress(db, integration, stats, started_at)
 
 
 async def sync_integration(db: Session, integration: WizIntegration) -> Dict[str, Any]:
@@ -1210,9 +1248,42 @@ async def sync_integration(db: Session, integration: WizIntegration) -> Dict[str
     try:
         client = _client_for(integration)
         await _sync_virtual_machines(db, integration, client, stats, started_at)
-        asset_cache: Dict[str, Asset] = {}
+        stale_endpoint_assets = await _sync_application_endpoints(
+            db, integration, client, stats, started_at,
+        )
+        _reconcile_wiz_assets(db, integration, stats, started_at, stale_endpoint_assets or set())
+        stats.assets_complete = True
+        _commit_sync_progress(db, integration, stats, started_at)
+
         if integration.import_vulnerabilities:
-            async for findings in client.iter_vulnerability_findings():
+            finding_filter: Dict[str, Any] = {
+                "assetType": ["VIRTUAL_MACHINE"], "hasRelatedIssue": True,
+            }
+            if integration.internet_exposed_only:
+                finding_filter["isAssetAccessibleFromInternet"] = True
+            else:
+                stats.findings_scope = "related_issues_on_virtual_machines"
+            asset_cache: Dict[str, Asset] = {
+                str(wiz_id): asset for wiz_id, asset in db.query(WizAssetLink.wiz_id, Asset).join(
+                    Asset, WizAssetLink.asset_id == Asset.id,
+                ).filter(
+                    WizAssetLink.integration_id == integration.id,
+                    WizAssetLink.is_active.is_(True),
+                    WizAssetLink.last_seen >= started_at,
+                ).all()
+            } if integration.import_assets else {}
+            existing_finding_stamps = {
+                (asset_id, template_id): (metadata or {}).get("wiz_updated_at")
+                for asset_id, template_id, metadata in db.query(
+                    Vulnerability.asset_id, Vulnerability.template_id, Vulnerability.metadata_,
+                ).join(Asset, Vulnerability.asset_id == Asset.id).filter(
+                    Asset.organization_id == integration.organization_id,
+                    Vulnerability.detected_by == DISCOVERY_SOURCE,
+                    Vulnerability.template_id.is_not(None),
+                ).all()
+                if (metadata or {}).get("wiz_finding_id") == template_id.removeprefix("wiz:")
+            }
+            async for findings in client.iter_vulnerability_findings(filter_by=finding_filter):
                 stats.findings_seen += len(findings)
                 for finding in findings:
                     source = finding.get("vulnerableAsset") or {}
@@ -1222,30 +1293,33 @@ async def sync_integration(db: Session, integration: WizIntegration) -> Dict[str
                     if integration.internet_exposed_only and not _is_internet_exposed(source):
                         stats.findings_filtered += 1
                         continue
-                    value = _asset_value(source)
-                    if not value:
+                    asset = asset_cache.get(str(source.get("id") or ""))
+                    if asset is None and not integration.import_assets:
+                        value = _asset_value(source)
+                        if value:
+                            asset = db.query(Asset).filter(
+                                Asset.organization_id == integration.organization_id,
+                                Asset.value == value,
+                            ).first()
+                    if asset is None:
                         stats.findings_filtered += 1
                         continue
-                    asset = asset_cache.get(value)
-                    if asset is None:
-                        existing = db.query(Asset).filter(
-                            Asset.organization_id == integration.organization_id,
-                            Asset.value == value,
-                        ).first()
-                        if not integration.import_assets and existing is None:
-                            stats.findings_filtered += 1
-                            continue
-                        asset = _upsert_asset(db, integration, source, stats, started_at)
-                        asset_cache[value] = asset
+                    finding_id = str(finding.get("id") or "").strip()
+                    updated_at = finding.get("updatedAt")
+                    if finding_id and updated_at and existing_finding_stamps.get(
+                        (asset.id, f"wiz:{finding_id}"[:255])
+                    ) == updated_at:
+                        stats.findings_unchanged += 1
+                        continue
                     _upsert_vulnerability(db, asset, finding, stats)
-                db.commit()
+                _commit_sync_progress(db, integration, stats, started_at)
+            stats.findings_total_count = client.vulnerability_findings_total_count
             stats.findings_truncated = client.findings_truncated
             if stats.findings_truncated:
                 raise WizApiError("Wiz vulnerability findings feed did not complete.")
-        stale_endpoint_assets = await _sync_application_endpoints(
-            db, integration, client, stats, started_at,
-        )
-        _reconcile_wiz_assets(db, integration, stats, started_at, stale_endpoint_assets or set())
+        else:
+            stats.findings_scope = "disabled"
+        stats.findings_complete = True
 
         integration.last_sync_at = datetime.utcnow()
         integration.last_sync_ok = True
@@ -1283,15 +1357,15 @@ def claim_sync(db: Session, integration_id: int) -> bool:
     state = integration.last_sync_stats or {}
     if state.get("sync_in_progress"):
         try:
-            started = datetime.fromisoformat(state.get("sync_started_at", ""))
-            if datetime.utcnow() - started < timedelta(hours=2):
+            heartbeat = datetime.fromisoformat(state.get("sync_heartbeat_at") or state.get("sync_started_at", ""))
+            if datetime.utcnow() - heartbeat < timedelta(hours=8):
                 db.rollback()
                 return False
         except (TypeError, ValueError):
             pass
+    now = datetime.utcnow().isoformat()
     integration.last_sync_stats = {
-        **state, "sync_in_progress": True,
-        "sync_started_at": datetime.utcnow().isoformat(),
+        "sync_in_progress": True, "sync_started_at": now, "sync_heartbeat_at": now,
     }
     db.commit()
     return True
@@ -1303,7 +1377,7 @@ async def sync_integration_background(integration_id: int) -> None:
         integration = db.query(WizIntegration).filter_by(id=integration_id).first()
         if integration is not None:
             result = await sync_integration(db, integration)
-            if result["ok"]:
+            if result["ok"] or result.get("assets_complete"):
                 from app.services.integration_graph_service import project_and_record_graph
                 await asyncio.to_thread(
                     project_and_record_graph, integration.organization_id, "wiz", integration.id
