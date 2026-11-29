@@ -491,7 +491,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def _deny(self, code: int, reason: str, wfile=None) -> None:
         body = reason.encode()
-        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n"
+        # Browsers send proxy credentials only after a challenge (curl and
+        # python send them up front), so a 407 must name the scheme.
+        challenge = ('Proxy-Authenticate: Basic realm="probe-egress"\r\n'
+                     if code == 407 else "")
+        head = (f"HTTP/1.1 {code} Denied\r\nContent-Type: text/plain\r\n{challenge}"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
         (wfile or self.wfile).write(head + body)
         self.close_connection = True
@@ -868,7 +872,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             workspace = str(req.get("workspace") or "")
             if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
                 raise ValueError("invalid workspace")
-            ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
+            browser = bool(req.get("browser")) and not command
+            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
@@ -887,7 +892,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
-                workspace=workspace,
+                workspace=workspace, browser=browser,
             )
         finally:
             with _jobs_lock:
@@ -903,10 +908,11 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
-                   *, command: str = "", socks_url: str = "", workspace: str = "") -> dict:
+                   *, command: str = "", socks_url: str = "", workspace: str = "",
+                   browser: bool = False) -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
-                          "proxy_url": proxy_url, "ca_pem": ca_pem,
-                          "socks_url": socks_url, "workspace": workspace}).encode()
+                          "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
+                          "workspace": workspace, "browser": browser}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

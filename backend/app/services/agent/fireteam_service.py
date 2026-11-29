@@ -1817,6 +1817,12 @@ async def _run_specialist(
     if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_SHELL", False)
             and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
         allowed_tools.append("sandbox_shell")
+    # Client-side work needs a real browser the model can drive (AntiFox's
+    # Playwright skill); its traffic still goes through probe-egress.
+    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_BROWSER", False)
+            and profile.name in {"spa_client", "xss", "explorer"}
+            and "sandbox_browser" not in allowed_tools):
+        allowed_tools.append("sandbox_browser")
     from app.services.agent.request_budget import active as _active_budget, is_unmetered_tool
 
     if _active_budget() is not None:

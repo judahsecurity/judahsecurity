@@ -60,7 +60,7 @@ IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
 # the inventory below changes the fingerprint, so a tool that "appeared" shows.
 _INVENTORY_TOOLS = (
     "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
-    "nc", "proxychains4", "python3",
+    "nc", "proxychains4", "python3", "playwright",
 )
 
 
@@ -113,18 +113,25 @@ def _build_identity() -> dict:
 RUNNER_IDENTITY = _build_identity()
 
 
-def _limits() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+def _limits(browser: bool = False) -> None:
+    if browser:
+        # Chromium reserves far more address space than it uses and runs many
+        # threads; the container's memory and pids limits bound it instead.
+        resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (2048, 2048))
+        resource.setrlimit(resource.RLIMIT_NPROC, (400, 400))
+    else:
+        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-    resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID) -> None:
+def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False) -> None:
     os.setsid()
-    _limits()
+    _limits(browser)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
@@ -210,7 +217,8 @@ def _proxychains_conf(socks_url: str) -> str:
 
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
-               *, command: str = "", socks_url: str = "", workspace: str = "") -> dict:
+               *, command: str = "", socks_url: str = "", workspace: str = "",
+               browser: bool = False) -> dict:
     """Run a Python probe (script) or a shell command (command) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
@@ -265,12 +273,15 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Raw TCP (nmap -sT -Pn, nc, protocol clients): prefix with proxychains4.
             **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
             "TERM": "dumb",
+            # Playwright's Chromium lives in the image, not in the job's HOME.
+            **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
+               if os.environ.get(name)},
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
             argv, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=lambda: _drop_privileges(run_uid, run_gid),
+            preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command),
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
@@ -332,7 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             command = str(req.get("command") or "")
             script = "" if command else str(req["script"])
             proxy_url = str(req["proxy_url"])
-            ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
+            browser = bool(req.get("browser")) and not command
+            ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             ca_pem = str(req.get("ca_pem") or "")
             socks_url = str(req.get("socks_url") or "")
@@ -351,7 +363,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
-                                       socks_url=socks_url, workspace=workspace))
+                                       socks_url=socks_url, workspace=workspace,
+                                       browser=browser))
         finally:
             _slots.release()
 

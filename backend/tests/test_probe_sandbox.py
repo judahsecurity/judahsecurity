@@ -744,3 +744,182 @@ def test_hunt_task_workspace_reaches_the_relay(monkeypatch):
     assert sent[0]["workspace"] == ws and result["workspace"] == ws
     asyncio.run(custom_probe.run_sandbox_shell("ls", allowed_hosts=["t.example"]))
     assert "workspace" not in sent[1]
+
+
+# -- headless Chromium through the recording proxy ------------------------------
+
+BROWSER_PAGE = (b"<!doctype html><title>shop</title><div id=out></div><script>"
+                b"var q=new URLSearchParams(location.search).get('q');"
+                b"document.getElementById('out').textContent=q; alert('seen:'+q);</script>")
+
+
+@pytest.mark.skipif(not os.path.isdir(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")),
+                    reason="needs a local Playwright Chromium")
+def test_sandbox_browser_job_runs_chromium_through_the_proxy(monkeypatch, tmp_path):
+    """The real runner job, under browser limits and the job uid, drives
+    Chromium through the real probe-egress proxy (credential challenge, scope,
+    per-job count) to a local page; nothing bypasses the proxy."""
+    pytest.importorskip("playwright")
+    monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH",
+                       os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers"))
+    local_chrome = "/opt/pw-browsers/chromium"
+    if not os.environ.get("PROWL_CHROMIUM_PATH") and os.path.exists(local_chrome):
+        # This host's Playwright and browser builds differ; the image pins both.
+        monkeypatch.setenv("PROWL_CHROMIUM_PATH", local_chrome)
+    hits = []
+
+    class Target(_BaseHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            body = BROWSER_PAGE if self.path.startswith("/shop") else b"no"
+            self.send_response(200 if self.path.startswith("/shop") else 404)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    target = _HTTPServer(("127.0.0.1", 0), Target)
+    proxy = _HTTPServer(("127.0.0.1", 0), egress.ProxyHandler)
+    for server in (target, proxy):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    job = {"allowed": ["127.0.0.1"], "oob": [], "log": [], "exchanges": [],
+           "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
+           "policy": None, "max_requests": 20, "sent": 0}
+    egress._jobs["browser-token"] = job
+    runner = _load_runner(monkeypatch, tmp_path)
+    # Like /tmp/ws in the image: the job uid must be able to traverse to it
+    # (pytest's own tmp dirs are 0700 root).
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    ws_root = _tempfile.mkdtemp(prefix="prowl-ws-test-", dir="/tmp")
+    os.chmod(ws_root, 0o755)
+    monkeypatch.setattr(runner, "WORKSPACE_ROOT", os.path.join(ws_root, "ws"))
+    helper_dir = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox")
+    script = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from prowl_browser import open_page\n"
+        "with open_page() as (page, dialogs):\n"
+        "    page.goto('http://127.0.0.1:%d/shop?q=gin', wait_until='load')\n"
+        "    page.wait_for_timeout(300)\n"
+        "    print('TEXT', page.inner_text('#out'))\n"
+        "    print('DIALOGS', dialogs)\n"
+    ) % (os.path.abspath(helper_dir), target.server_address[1])
+    try:
+        result = runner.run_script(
+            script, 60, f"http://job:browser-token@127.0.0.1:{proxy.server_address[1]}",
+            browser=True, workspace="ws-" + "c" * 24)
+    finally:
+        egress._jobs.pop("browser-token", None)
+        target.shutdown()
+        proxy.shutdown()
+        _shutil.rmtree(ws_root, ignore_errors=True)
+    assert result.get("ok"), result
+    assert "TEXT gin" in result["stdout"]
+    assert "alert: seen:gin" in result["stdout"]
+    assert "/shop?q=gin" in hits
+    # It went through the proxy: admitted, counted against the job cap, logged.
+    assert job["sent"] >= 1 and len(job["sent"] and job["log"]) >= 1
+    assert all(entry.get("host") == "127.0.0.1" for entry in job["log"])
+
+
+def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(runner.resource, "setrlimit", lambda kind, value: seen.append((kind, value)))
+    runner._limits(browser=True)
+    kinds = {kind for kind, _ in seen}
+    assert runner.resource.RLIMIT_AS not in kinds  # Chromium reserves large address space
+    assert (runner.resource.RLIMIT_NPROC, (400, 400)) in seen
+    seen.clear()
+    runner._limits()
+    assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
+
+
+def test_proxy_challenges_for_credentials(monkeypatch):
+    """Chromium sends proxy credentials only after a 407 that names the scheme."""
+    import base64 as _b64
+
+    proxy = _HTTPServer(("127.0.0.1", 0), egress.ProxyHandler)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        sock = socket.create_connection(("127.0.0.1", proxy.server_address[1]), timeout=5)
+        sock.sendall(b"GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        data = sock.recv(4096)
+        sock.close()
+    finally:
+        proxy.shutdown()
+    assert data.startswith(b"HTTP/1.1 407")
+    assert b'Proxy-Authenticate: Basic realm="probe-egress"' in data
+    _b64  # noqa: B018
+
+
+def test_sandbox_browser_tool_sends_a_browser_job(monkeypatch):
+    import asyncio
+    import json as _json
+
+    from app.services.agent import custom_probe
+    from app.services.agent.tools import ASMToolsManager
+
+    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", True, raising=False)
+    sent = []
+
+    async def fake_relay(job, hosts, timeout_sec, **kw):
+        sent.append((job, hosts, timeout_sec))
+        return {"ok": True, "stdout": "DIALOGS ['alert: 1']", "exchanges": [], "requests_sent": 3}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay", fake_relay)
+    from app.services.agent.assessment_scope import register_scope
+
+    manager = ASMToolsManager()
+    manager._fallback_target = "https://ginandjuice.shop/"
+    register_scope(manager, "ginandjuice.shop")
+    out = _json.loads(asyncio.run(manager.sandbox_browser(
+        "from prowl_browser import open_page\nprint(1)", timeout_sec=500)))
+    job, hosts, timeout = sent[0]
+    assert job["browser"] is True and "prowl_browser" in job["script"]
+    assert "ginandjuice.shop" in hosts and timeout == 120
+    assert out["execution"] == "isolated_browser" and out["provenance"]["toolbox_status"]
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", False, raising=False)
+    off = _json.loads(asyncio.run(manager.sandbox_browser("print(1)")))
+    assert off["error"] == "sandbox_browser_disabled"
+
+
+def test_client_side_specialists_get_the_browser(monkeypatch):
+    import asyncio
+    import json as _json
+    from types import SimpleNamespace
+
+    from app.services.agent import fireteam_service, orchestrator
+    from app.services.agent.fireteam_service import SpecialistProfile, _run_specialist
+
+    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", True, raising=False)
+    prompts = []
+
+    async def fake_llm(_llm, messages, **_kw):
+        prompts.append(str(messages[0].content))
+        return SimpleNamespace(content=_json.dumps({"done": True, "summary": "x", "verdict": "inconclusive"}))
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+
+        def get_tool(self, name):
+            async def tool(**_):
+                return "ok"
+            return tool
+
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    for name, expected in (("spa_client", True), ("sqli", False)):
+        prompts.clear()
+        asyncio.run(_run_specialist(
+            SpecialistProfile(name=name, role="t", allowed_tools=["replay_http_request"],
+                              max_iterations=1),
+            "x", ["https://app.example.test"], llm=None, tools_manager=Manager()))
+        assert ("sandbox_browser" in prompts[0]) is expected, name

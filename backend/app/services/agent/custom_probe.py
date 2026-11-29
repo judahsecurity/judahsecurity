@@ -428,6 +428,42 @@ def sandbox_workspace_id(session_id: str, hunt_nonce: str, task_id: str) -> str:
     return "ws-" + hashlib.sha256(f"{session_id}:{hunt_nonce}:{task_id}".encode()).hexdigest()[:24]
 
 
+MAX_BROWSER_SCRIPT_BYTES = 60_000
+
+
+async def run_sandbox_browser(
+    script: str,
+    *,
+    allowed_hosts: Sequence[str],
+    timeout_sec: float = 90,
+    method_policy: dict | None = None,
+    oob_allowed: bool = True,
+) -> dict[str, Any]:
+    """Run a Playwright script in headless Chromium inside probe-runner.
+
+    The runner is the boundary, as for sandbox_shell: Chromium's only route
+    out is probe-egress, which scope-checks, counts and records every request.
+    The script uses ``prowl_browser.open_page()`` to get a proxied page.
+    """
+    hosts = _normalize_hosts(allowed_hosts)
+    if not hosts:
+        return {"ok": False, "error": "No in-scope hosts. Pass allowed_hosts or set a primary target first."}
+    if not (script or "").strip():
+        return {"ok": False, "error": "script is empty"}
+    if len(script.encode()) > MAX_BROWSER_SCRIPT_BYTES:
+        return {"ok": False, "error": f"script exceeds {MAX_BROWSER_SCRIPT_BYTES} bytes"}
+    timeout_sec = max(10.0, min(float(timeout_sec or 90), MAX_SHELL_TIMEOUT_SEC))
+    job: dict[str, Any] = {"script": script, "browser": True}
+    workspace = current_sandbox_workspace.get()
+    if workspace:
+        job["workspace"] = workspace
+    result = await _post_to_relay(job, hosts, timeout_sec,
+                                  method_policy=method_policy, oob_allowed=oob_allowed)
+    if workspace:
+        result["workspace"] = workspace
+    return result
+
+
 def shell_command_violations(command: str) -> List[str]:
     import re
 

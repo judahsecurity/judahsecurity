@@ -189,6 +189,33 @@ addresses need `PROBE_ALLOW_PRIVATE_TARGETS=true` on `probe-egress`, and
 self-signed lab certificates need `PROBE_UPSTREAM_VERIFY_TLS=false`; never set
 either for customer targets.
 
+### Hunt task workspaces and sandbox_browser
+
+Inside a hunt task, `sandbox_shell` and `sandbox_browser` share a persistent
+workspace: the job's working directory and HOME survive between calls, so a
+worker can write a script once and rerun it, keep cookies, and reuse
+downloaded JavaScript. Each workspace runs as its own uid in a 0700 directory
+under `/tmp/ws`, idles out after 30 minutes, and is capped at 64 MB (32
+workspaces at most). Outside a hunt task each call still starts empty.
+
+`sandbox_browser` (AGENT_SANDBOX_BROWSER, default true; needs the isolated
+sandbox) runs a Playwright script in headless Chromium inside `probe-runner`:
+
+```python
+from prowl_browser import open_page
+with open_page() as (page, dialogs):
+    page.goto("https://target/search?q=%7B%7B7*7%7D%7D")
+    print("49" in page.content(), dialogs)
+```
+
+Chromium's only route out is `probe-egress` (it is told never to bypass the
+proxy, even for loopback), so every request is scope-checked, counted against
+the request ceiling and recorded as evidence, like curl in `sandbox_shell`.
+`spa_client`, `xss` and `explorer` workers get it. It is for exploration;
+proof still goes through the structured browser checks that the independent
+verifier replays. Browser jobs get their own limits (no address-space cap,
+400 processes, 150 s CPU); the runner container has 2 GB and 512 pids.
+
 ### Sandbox job provenance
 
 Every sandbox job (a `sandbox_shell` command or an isolated `run_custom_probe`

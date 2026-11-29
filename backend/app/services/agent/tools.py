@@ -849,6 +849,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "run_custom_probe": self.run_custom_probe,
             "run_poc_python": self.run_custom_probe,
             "sandbox_shell": self.sandbox_shell,
+            "sandbox_browser": self.sandbox_browser,
             "list_captured_requests": self.list_captured_requests,
             "plan_intruder_mutations": self.plan_intruder_mutations,
             "run_intruder_batch": self.run_intruder_batch,
@@ -7531,6 +7532,57 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "Every request is recorded under exchanges[].evidence_id. Read bodies "
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
+            )
+        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+
+    async def sandbox_browser(
+        self,
+        script: str,
+        allowed_hosts: Optional[str] = None,
+        timeout_sec: float = 90,
+        **kwargs: Any,
+    ) -> str:
+        """Run a Playwright (Python, sync API) script in headless Chromium in the
+        isolated probe runner. Get a proxied page with:
+
+            from prowl_browser import open_page
+            with open_page() as (page, dialogs):
+                page.goto("https://target/path?q=%7B%7B7*7%7D%7D")
+                page.wait_for_timeout(1000)
+                print(page.title(), "49" in page.content(), dialogs)
+
+        Every request goes through the scope-checking proxy, counts against the
+        request ceiling and is recorded as evidence (exchanges[].evidence_id).
+        dialogs lists alert/confirm/prompt messages. Use it to explore DOM
+        sinks, client-side template injection, prototype pollution and
+        client-side redirects; prove a finding with the structured browser
+        checks, which the independent verifier replays. Print results to stdout.
+        """
+        from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_browser
+
+        if (custom_probe_mode() != "isolated"
+                or not getattr(settings, "AGENT_SANDBOX_BROWSER", False)):
+            return json.dumps({
+                "error": "sandbox_browser_disabled",
+                "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_BROWSER=true.",
+            })
+        hosts = self._probe_scope_hosts(allowed_hosts)
+        result = await run_sandbox_browser(
+            script, allowed_hosts=hosts, timeout_sec=timeout_sec,
+            method_policy=self._probe_method_policy(),
+            oob_allowed=bool(self._oob_callbacks_allowed),
+        )
+        result["execution"] = "isolated_browser"
+        from app.services.agent.probe_provenance import record_sandbox_exec
+        result["provenance"] = record_sandbox_exec(
+            kind="browser", command=script, scope_hosts=hosts,
+            runner_identity=result.pop("runner_identity", None))
+        if result.get("exchanges"):
+            result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
+            result["hint"] = (
+                "Every browser request is recorded under exchanges[].evidence_id. To prove "
+                "a client-side issue, run the matching structured browser check so the "
+                "independent verifier can replay it."
             )
         return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
 
