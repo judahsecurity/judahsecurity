@@ -29,7 +29,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 COPY wordlists/ /opt/wordlists/
 # Headless Chromium for sandbox_browser jobs. Browsers live outside any job's
 # HOME so every unprivileged workspace uid can run them.
-ARG PLAYWRIGHT_VERSION=1.48.2
+ARG PLAYWRIGHT_VERSION=1.49.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 RUN pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
     && playwright install --with-deps chromium \
