@@ -1191,6 +1191,14 @@ HUNT_DISCIPLINE_GUIDANCE = """Hunting discipline (applies to Joshua and every sp
 - Keep two or three fundamentally different routes alive (for example an
   authorization route and an injection route) until one produces evidence.
   Do not pile near-identical attempts onto one entry point.
+- Do not retry a route that already failed unless something material is
+  new: a new fact, asset, parameter, or a clearly different technique. Say
+  what changed. Rephrasing the same attempt, or trying it again in case it
+  works this time, is not new.
+- Run a dependent exploit chain one step at a time. When step two needs the
+  real output of step one (a token, an ID, an uploaded path), finish and
+  record step one before starting step two; do not run the steps in
+  parallel against output that does not exist yet.
 - A recorded negative is an observation, not a proof. If it rests on one
   attempt, one technique, or inference, re-examine it once with a different
   technique before trusting it. If it stays negative with real evidence,
