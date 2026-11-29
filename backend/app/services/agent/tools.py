@@ -1827,38 +1827,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "behavior_observed": observed, "proof_confirmed": False,
                 "observations": proof.get("observations") or {}}
 
-    async def scoped_response_probe_assigned(
-        self, coverage_cell_id: str, coverage_lease_id: str,
+    async def _response_probe_on_cell(
+        self, cell: Dict[str, Any], coverage_cell_id: str, parameter: str,
     ) -> Dict[str, Any]:
-        """Test one observed GET input for response-header or redirect control."""
+        """The CRLF / open-redirect response canary on one observed GET input.
+
+        Shared by the leased probe and by submit_finding_candidate, which runs
+        it when a CRLF or redirect candidate arrives without the receipt the
+        verifier needs. Records a scoped_response_probe receipt on the cell.
+        """
         import asyncio
         import secrets
-        import time
+
         from urllib.parse import urlsplit
 
-        from app.services.agent.coverage_cells import parameter_test_funnel
-        from app.services.agent.engagement_brain import engagement_brain_from_dict
         from app.services.agent.evidence_store import evidence_store
         from app.services.agent.parameter_inventory import _origin
-        from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
         from app.services.agent.scoped_assessment.response_probe import probe_response
-        from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
 
-        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        cell = next((row for row in brain.coverage_cells
-                     if row.get("id") == coverage_cell_id), None)
-        location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
-        if (not cell or cell.get("status") != "leased"
-                or cell.get("lease_id") != coverage_lease_id
-                or float(cell.get("lease_deadline") or 0) <= time.time()
-                or cell.get("source") != "parameter_inventory"
-                or cell.get("observation_source") not in OBSERVED_INPUT_SOURCES
-                or cell.get("test_type") not in {"crlf", "open_redirect"}
-                or cell.get("method") != "GET" or location != "query"
-                or not separator or not parameter
-                or not allowed_discovery_path(str(cell.get("path") or "/"))):
-            return {"success": False, "error": "invalid_coverage_lease",
-                    "reason": _lease_failure_reason(cell, coverage_lease_id)}
         cmap = getattr(self, "_capability_map", None) or {}
         scoped_origin = _origin(str(cmap.get("target") or cmap.get("scope") or ""))
         parts = urlsplit(scoped_origin)
@@ -1911,11 +1897,49 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if proof["proof_confirmed"]:
             cell["status"] = "in_focus"
             cell["reason"] = "Response-header signal requires independent verification"
+        return {"success": True, "evidence_id": artifact_id,
+                "proof_confirmed": proof["proof_confirmed"], "probe_result": proof}
+
+    async def scoped_response_probe_assigned(
+        self, coverage_cell_id: str, coverage_lease_id: str,
+    ) -> Dict[str, Any]:
+        """Test one observed GET input for response-header or redirect control."""
+        import asyncio
+        import secrets
+        import time
+        from urllib.parse import urlsplit
+
+        from app.services.agent.coverage_cells import parameter_test_funnel
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.parameter_inventory import _origin
+        from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
+        from app.services.agent.scoped_assessment.response_probe import probe_response
+        from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
+
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        cell = next((row for row in brain.coverage_cells
+                     if row.get("id") == coverage_cell_id), None)
+        location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
+        if (not cell or cell.get("status") != "leased"
+                or cell.get("lease_id") != coverage_lease_id
+                or float(cell.get("lease_deadline") or 0) <= time.time()
+                or cell.get("source") != "parameter_inventory"
+                or cell.get("observation_source") not in OBSERVED_INPUT_SOURCES
+                or cell.get("test_type") not in {"crlf", "open_redirect"}
+                or cell.get("method") != "GET" or location != "query"
+                or not separator or not parameter
+                or not allowed_discovery_path(str(cell.get("path") or "/"))):
+            return {"success": False, "error": "invalid_coverage_lease",
+                    "reason": _lease_failure_reason(cell, coverage_lease_id)}
+        outcome = await self._response_probe_on_cell(cell, coverage_cell_id, parameter)
+        if not outcome.get("success"):
+            return outcome
         self._engagement_brain = brain.to_dict()
         return {"success": True, "coverage_cell_id": coverage_cell_id,
-                "coverage_lease_id": coverage_lease_id, "evidence_id": artifact_id,
-                "proof_confirmed": proof["proof_confirmed"],
-                "probe_result": proof, "funnel": parameter_test_funnel(brain)}
+                "coverage_lease_id": coverage_lease_id, "evidence_id": outcome["evidence_id"],
+                "proof_confirmed": outcome["proof_confirmed"],
+                "probe_result": outcome["probe_result"], "funnel": parameter_test_funnel(brain)}
 
     async def scoped_cors_probe_assigned(
         self, coverage_cell_id: str, coverage_lease_id: str,
@@ -5533,6 +5557,55 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
+    def _reconfirm_existing_finding(self, db: Any, title: str, trace: Dict[str, Any],
+                                    receipt: Dict[str, Any]) -> Optional[str]:
+        """Update an open finding the new verified one duplicates, instead of a new row.
+
+        A fresh session re-confirmed catalog?category SQLi and published
+        #462478, a duplicate of #433764. Matching is on origin, path,
+        parameter and class of the verified target, within the organization.
+        """
+        from datetime import datetime
+
+        from app.models.vulnerability import Vulnerability
+        from app.services.agent.prior_findings import finding_inputs, load_prior_findings, match
+
+        try:
+            new_rows = finding_inputs(0, title, {"verification": receipt, "trace": trace})
+            if not new_rows:
+                return None
+            _user_id, organization_id = get_tenant_context()
+            prior = load_prior_findings(organization_id, new_rows[0]["origin"])
+            hit = next((m for r in new_rows
+                        if (m := match(prior, path=r["path"], parameter=r["parameter"],
+                                       cls=r["class"]))), None)
+            if not hit:
+                return None
+            existing = db.query(Vulnerability).filter(Vulnerability.id == hit["finding_id"]).first()
+            if existing is None:
+                return None
+            now = datetime.utcnow()
+            meta = dict(existing.metadata_ or {})
+            history = list(meta.get("reconfirmations") or [])
+            history.append({"at": now.isoformat() + "Z", "session_id": current_session_id.get(),
+                            "candidate_id": trace.get("candidate_id"),
+                            "verifier_run_id": trace.get("verifier_run_id"),
+                            "evidence_ids": list(trace.get("evidence_ids") or [])[:16]})
+            meta["reconfirmations"] = history[-20:]
+            existing.metadata_ = meta
+            existing.last_validated_at = now
+            existing.last_validation_verdict = "reconfirmed"
+            db.commit()
+        except Exception:
+            logger.debug("duplicate finding check failed", exc_info=True)
+            return None
+        return json.dumps({
+            "success": True, "duplicate_of": hit["finding_id"],
+            "output": (f"Not published again: finding #{hit['finding_id']} already records "
+                       f"{hit['class']} on {hit['path']} ({hit['parameter'] or 'endpoint'}). "
+                       "It was marked reconfirmed with this verifier run."),
+        })
+
     async def create_finding(
         self,
         title: str,
@@ -5703,9 +5776,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "proof_run_id",
                         "proof_escalation_id",
                         "verifier_run_id",
+                        "vulnerability_class",
                     )
                 }
                 trace_metadata["candidate_id"] = verified.id
+                duplicate = self._reconfirm_existing_finding(
+                    db, title, trace_metadata,
+                    self._verify_receipts.get(verify_receipt_key(title, target)) or {})
+                if duplicate:
+                    return duplicate
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -11707,6 +11786,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     "hypothesis_results": list(getattr(report, "hypothesis_results", []) or []),
                     "leads": list(getattr(report, "leads", []) or [])}
 
+        from app.services.agent.prior_findings import ensure_prior_findings
+
+        ensure_prior_findings(self, active_target)
+
         def _seed_facts() -> List[Dict[str, Any]]:
             current_map = getattr(self, "_capability_map", None) or {}
             return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
@@ -11801,6 +11884,62 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         except Exception:
             from langchain_anthropic import ChatAnthropic
             return ChatAnthropic(model="claude-sonnet-4-6", temperature=0)
+
+    async def _attach_structured_response_receipt(
+        self, claim: str, target: str, text: str, evidence_ids: List[str],
+    ) -> Optional[tuple]:
+        """Give a CRLF / open-redirect candidate its hunter response-probe receipt.
+
+        Returns (origin+path target, evidence_ids, note, cell_id), or None when a
+        confirming receipt is already attached or no observed GET input cell
+        for this class matches the candidate.
+        """
+        from urllib.parse import parse_qsl, urlsplit
+
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.evidence_store import evidence_store
+
+        store = evidence_store(self)
+        if any((store.records.get(item) or {}).get("kind") == "scoped_response_probe"
+               and ((store.records.get(item) or {}).get("payload") or {}).get("proof_confirmed")
+               for item in evidence_ids or []):
+            return None
+        parts = urlsplit(target or "")
+        path = parts.path or "/"
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        cells = [c for c in brain.coverage_cells
+                 if isinstance(c, dict) and c.get("source") == "parameter_inventory"
+                 and c.get("test_type") == claim and c.get("method") == "GET"
+                 and c.get("path") == path
+                 and str(c.get("parameter") or "").startswith("query:")]
+        if not cells:
+            return None
+        lowered = (text or "").lower()
+        query_names = {n.lower() for n, _ in parse_qsl(parts.query, keep_blank_values=True)}
+        def rank(cell):
+            name = str(cell["parameter"]).split(":", 1)[1].lower()
+            return (name not in lowered, name not in query_names)
+        last = None
+        for cell in sorted(cells, key=rank)[:2]:
+            parameter = str(cell["parameter"]).split(":", 1)[1]
+            outcome = await self._response_probe_on_cell(cell, str(cell.get("id") or ""), parameter)
+            if not outcome.get("success"):
+                continue
+            last = (cell, parameter, outcome)
+            if outcome.get("proof_confirmed"):
+                break
+        if last is None:
+            return None
+        self._engagement_brain = brain.to_dict()
+        cell, parameter, outcome = last
+        origin = f"{parts.scheme}://{parts.netloc}" if parts.netloc else ""
+        held = "held its canary" if outcome["proof_confirmed"] else "did not hold its canary"
+        note = (f"Structured {claim} response probe on parameter {parameter} "
+                f"(receipt {outcome['evidence_id']}) {held}.")
+        recorded = str((store.records.get(outcome["evidence_id"]) or {}).get("target") or "")
+        return (recorded or (origin + path if origin else target),
+                list(dict.fromkeys([*(evidence_ids or []), outcome["evidence_id"]])),
+                note, str(cell.get("id") or ""))
 
     async def _attach_structured_sqli_receipt(
         self, target: str, claim: str, evidence_ids: List[str],
@@ -11966,6 +12105,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     target, evidence_ids, note = attached
                     vulnerability_class = "sql_injection"
                     evidence = (evidence + "\n" if evidence else "") + note
+        elif claim_class in ("crlf", "open_redirect"):
+            # Same gap as SQLi: the verifier replays the response canary only
+            # against a hunter scoped_response_probe receipt on the input's cell.
+            attached = await self._attach_structured_response_receipt(
+                claim_class, target, f"{title} {description} {claimed_request}", evidence_ids or [])
+            if attached:
+                target, evidence_ids, note, cell_id = attached
+                coverage_cell_id = coverage_cell_id or cell_id
+                vulnerability_class = claim_class
+                evidence = (evidence + "\n" if evidence else "") + note
         if evidence_ids:
             from app.services.agent.evidence_store import evidence_store
 

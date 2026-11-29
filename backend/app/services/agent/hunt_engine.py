@@ -402,6 +402,11 @@ def confirmed_inputs(brain: Any) -> List[Dict[str, str]]:
     from urllib.parse import parse_qsl, urlsplit
 
     rows: List[Dict[str, str]] = []
+    # Findings already published in earlier sessions (prior_findings.py).
+    from app.services.agent.prior_findings import prior_rows
+
+    rows += [{"path": r["path"], "parameter": r["parameter"], "class": r["class"]}
+             for r in prior_rows(brain)]
     for cand in (brain or {}).get("candidates") or [] if isinstance(brain, dict) else []:
         if not isinstance(cand, dict) or str(cand.get("status") or "") != "confirmed":
             continue
