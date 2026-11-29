@@ -923,3 +923,46 @@ def test_client_side_specialists_get_the_browser(monkeypatch):
                               max_iterations=1),
             "x", ["https://app.example.test"], llm=None, tools_manager=Manager()))
         assert ("sandbox_browser" in prompts[0]) is expected, name
+
+
+@pytest.mark.skipif(not os.path.exists("/opt/pw-browsers/chromium"),
+                    reason="needs a local Chromium executable")
+def test_prowl_browser_falls_back_to_the_system_chromium(monkeypatch):
+    """On an OS where Playwright's own Chromium is missing or cannot start
+    (the runner image's Debian trixie), open_page uses the distro chromium."""
+    import importlib.util
+
+    pytest.importorskip("playwright")
+    monkeypatch.delenv("PROWL_CHROMIUM_PATH", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    # Point Playwright at an empty browsers dir so its own build is "missing".
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/nonexistent-pw-browsers")
+    path = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox", "prowl_browser.py")
+    spec = importlib.util.spec_from_file_location("prowl_browser_fallback", path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    monkeypatch.setattr(helper, "SYSTEM_CHROMIUM", "/opt/pw-browsers/chromium")
+
+    class Page(_BaseHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            body = b"<title>ok</title><script>alert('hi')</script>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with helper.open_page() as (page, dialogs):
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/", wait_until="load")
+            page.wait_for_timeout(200)
+            title = page.title()
+    finally:
+        server.shutdown()
+    assert title == "ok" and dialogs == ["alert: hi"]

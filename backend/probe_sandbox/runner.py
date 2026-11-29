@@ -60,7 +60,7 @@ IMAGE_REF = os.environ.get("PROBE_IMAGE_REF", "")
 # the inventory below changes the fingerprint, so a tool that "appeared" shows.
 _INVENTORY_TOOLS = (
     "bash", "sh", "curl", "wget", "jq", "nmap", "ffuf", "sqlmap",
-    "nc", "proxychains4", "python3", "playwright",
+    "nc", "proxychains4", "python3", "playwright", "chromium",
 )
 
 

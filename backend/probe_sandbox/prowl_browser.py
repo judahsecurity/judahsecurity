@@ -45,6 +45,9 @@ LAUNCH_ARGS = [
 ]
 
 
+SYSTEM_CHROMIUM = "/usr/bin/chromium"
+
+
 def proxy_settings() -> dict:
     """Playwright proxy settings from the job's HTTPS_PROXY (with credentials)."""
     raw = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
@@ -68,12 +71,18 @@ def open_browser(**context_options) -> Iterator:
         launch = {"headless": True, "args": LAUNCH_ARGS}
         if proxy:
             launch["proxy"] = proxy
-        # The image installs Playwright and its Chromium together; this
-        # override is for a host whose Playwright and browser builds differ.
+        # PROWL_CHROMIUM_PATH overrides the browser; otherwise Playwright's own
+        # build, falling back to the distribution's chromium if that build is
+        # missing or cannot start on this OS.
         executable = os.environ.get("PROWL_CHROMIUM_PATH", "")
         if executable:
             launch["executable_path"] = executable
-        browser = playwright.chromium.launch(**launch)
+        try:
+            browser = playwright.chromium.launch(**launch)
+        except Exception:
+            if executable or not os.path.exists(SYSTEM_CHROMIUM):
+                raise
+            browser = playwright.chromium.launch(**launch, executable_path=SYSTEM_CHROMIUM)
         options = {"ignore_https_errors": bool(proxy), "service_workers": "block"}
         options.update(context_options)
         context = browser.new_context(**options)
