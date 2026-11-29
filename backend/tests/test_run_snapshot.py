@@ -132,3 +132,41 @@ def test_legacy_snapshot_credentials_do_not_regain_authority(tmp_path, monkeypat
     assert restored["engagement_brain"]["credentials"] == []
     assert "auth_session" not in restored
     assert restored["reauthentication_required"] is True
+
+
+class _FakeDb:
+    rows = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, _model, key):
+        return self.rows.get(key)
+
+    def add(self, row):
+        self.rows[row.session_id] = row
+
+    def commit(self):
+        pass
+
+
+def test_interactive_session_snapshot_is_saved_to_the_database(tmp_path, monkeypatch):
+    """Not only sched- sessions: a file under the container home is lost on
+    rebuild, which left every Prowl scorecard with no snapshot."""
+    import app.db.database as database
+
+    _FakeDb.rows = {}
+    monkeypatch.setattr(database, "SessionLocal", _FakeDb)
+    monkeypatch.setattr(run_snapshot, "_DIR", tmp_path / "sessions")
+    session = "234d02b3-0abf-4c1c-8b25-78b5e87ac25c"
+    run_snapshot.save_run_snapshot(7, session, {"engagement_brain": {"coverage_cells": [{"id": "c1"}]}})
+    assert session in _FakeDb.rows
+    # The file copy is gone (container rebuilt); the database copy still loads.
+    for path in (tmp_path / "sessions").glob("*.json"):
+        path.unlink()
+    loaded = run_snapshot.load_run_snapshot(7, session)
+    assert loaded["engagement_brain"]["coverage_cells"][0]["id"] == "c1"
+    assert run_snapshot.load_run_snapshot(8, session) == {}  # other organisations never see it

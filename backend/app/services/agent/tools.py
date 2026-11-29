@@ -78,6 +78,25 @@ def note_ignored_arguments(result: Any, ignored: List[str]) -> Any:
     return result
 
 
+def _is_request_ceiling(exc: BaseException) -> bool:
+    """True when a sweep failed because the run's request ceiling is spent."""
+    from app.services.agent.request_budget import RequestBudgetExhausted
+
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, RequestBudgetExhausted):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _request_ceiling_result(exc: BaseException, **extra: Any) -> Dict[str, Any]:
+    """Not a request failure: nothing was sent. Not retryable in this run."""
+    return {"success": False, "error": "request_ceiling_reached",
+            "reason": "RequestBudgetExhausted", "detail": str(exc)[:200], **extra}
+
+
 def _lease_failure_reason(cell: Optional[Dict[str, Any]], lease_id: str) -> str:
     """Name why a coverage-cell lease check failed, for the action ledger.
 
@@ -1400,8 +1419,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 )
             probe_id, probe_meta = save_response("probe", mutated_url, probe)
         except Exception as exc:
+            if _is_request_ceiling(exc):
+                return _request_ceiling_result(exc, baseline_evidence_id=baseline_id)
             return {"success": False, "error": "sweep_request_failed",
-                    "reason": type(exc).__name__, "baseline_evidence_id": baseline_id}
+                    "reason": type(exc).__name__, "detail": str(exc)[:200],
+                    "baseline_evidence_id": baseline_id}
 
         changed = (baseline_meta["status"] != probe_meta["status"] or
                    baseline_meta["body_sha256"] != probe_meta["body_sha256"] or
@@ -1508,8 +1530,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ),
                 }
         except Exception as exc:
+            if _is_request_ceiling(exc):
+                return _request_ceiling_result(exc)
             return {"success": False, "error": "sweep_request_failed",
-                    "reason": type(exc).__name__}
+                    "reason": type(exc).__name__, "detail": str(exc)[:200]}
 
         responses = getattr(self, "_scoped_sweep_responses", None)
         if responses is None:

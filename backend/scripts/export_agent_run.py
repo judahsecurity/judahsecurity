@@ -42,17 +42,16 @@ def _raw_snapshot(organization_id: int, session_id: str) -> Dict[str, Any]:
     a scorecard needs the run's final state, unchanged."""
     from app.services.agent import run_snapshot
 
-    if str(session_id).startswith("sched-"):
-        try:
-            from app.db.database import SessionLocal
-            from app.models.agent_autonomy_work import AgentRunSnapshot
+    try:
+        from app.db.database import SessionLocal
+        from app.models.agent_autonomy_work import AgentRunSnapshot
 
-            with SessionLocal() as db:
-                row = db.get(AgentRunSnapshot, str(session_id))
-                if row and row.organization_id == int(organization_id):
-                    return dict(row.payload or {})
-        except Exception:
-            pass
+        with SessionLocal() as db:
+            row = db.get(AgentRunSnapshot, str(session_id))
+            if row and row.organization_id == int(organization_id):
+                return dict(row.payload or {})
+    except Exception:
+        pass
     path = run_snapshot._path(int(organization_id), session_id)
     if not path.is_file():
         return {}
