@@ -108,6 +108,34 @@ _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var
 checkpointer = MemorySaver()
 
 
+
+# Tools whose results are structured session state that code already reads
+# (engagement brain, candidates, coverage, recon workers). The per-step
+# output-analysis model call adds latency without new signal for these.
+_ANALYSIS_SKIP_TOOLS = frozenset({
+    "fireteam_dispatch", "probe_observed_input_batch", "sync_engagement_brain",
+    "update_hypothesis", "queue_finding_followups", "suggest_capability_chains",
+    "add_engagement_credential", "log_engagement_approach", "get_engagement_brain",
+    "get_methodology_progress", "build_threat_model", "get_threat_model",
+    "update_threat_model", "submit_finding_candidate", "independent_verify",
+    "record_verify_verdict", "create_finding", "assess_finding_risk",
+    "record_surface_coverage", "get_coverage", "ingest_urls_into_map",
+    "record_recon_inventory", "spawn_recon_workers", "wait_recon_workers",
+    "save_note", "get_notes", "describe_tools",
+})
+_ANALYSIS_SHORT_ERROR_CHARS = 300
+
+
+def _analysis_skip_reason(tool_name: str, step_data: Dict[str, Any], tool_output: str) -> str:
+    """Why the output-analysis model call can be skipped for this step ("" = run it)."""
+    if not getattr(settings, "AGENT_ANALYZE_SKIP_STRUCTURED", True):
+        return ""
+    if tool_name in _ANALYSIS_SKIP_TOOLS:
+        return "structured_state_tool"
+    if step_data.get("success") is False and len(tool_output or "") <= _ANALYSIS_SHORT_ERROR_CHARS:
+        return "short_error"
+    return ""
+
 class DateTimeEncoder(json.JSONEncoder):
     """JSON encoder that handles datetime objects."""
     def default(self, obj):
@@ -3067,7 +3095,19 @@ class AgentOrchestrator:
             current_target_info=json_dumps_safe(state.get("target_info") or {}, indent=2),
         )
         
-        if (step_data.get("success") and step_data.get("capability_map")
+        skip_reason = _analysis_skip_reason(tool_name, step_data, tool_output)
+        if skip_reason:
+            # Code already consumes this result (brain, candidates, coverage)
+            # or it is a short error; a model pass adds latency, not signal.
+            # The empty interpretation keeps the stuck-loop check honest.
+            analysis = OutputAnalysis(
+                interpretation="",
+                extracted_info=ExtractedTargetInfo(),
+                actionable_findings=[],
+                recommended_next_steps=[],
+            )
+            step_data["analysis_skipped"] = skip_reason
+        elif (step_data.get("success") and step_data.get("capability_map")
                 and tool_name in ("execute_interceptor", "execute_deep_crawl")):
             # The browser tools already returned a structured surface map. A
             # second model pass adds latency but is not needed to hand those
@@ -3151,7 +3191,7 @@ class AgentOrchestrator:
             "_current_step": step_data,
             "execution_trace": execution_trace,
             "target_info": merged_target.model_dump(),
-            "messages": [AIMessage(content=f"**Step {step_data.get('iteration')}** [{state.get('current_phase')}]\n\n{clip_text(analysis.interpretation, 500)}")],
+            "messages": [AIMessage(content=f"**Step {step_data.get('iteration')}** [{state.get('current_phase')}]\n\n{clip_text(analysis.interpretation or f'{tool_name} result recorded.', 500)}")],
             "token_usage": state.get("token_usage"),
         }
 

@@ -1197,3 +1197,16 @@ def test_legacy_mode_joins_enrichment_before_the_fireteam(monkeypatch):
 
     monkeypatch.setattr(settings, "AGENT_FAST_FIRST_WAVE", False)
     assert forced_next_step(_enrichment_running_state())["tool_name"] == "wait_recon_workers"
+
+
+def test_output_analysis_skips_structured_state_and_short_errors(monkeypatch):
+    from app.core.config import settings
+    from app.services.agent.orchestrator import _analysis_skip_reason
+
+    assert _analysis_skip_reason("fireteam_dispatch", {"success": True}, "{}") == "structured_state_tool"
+    assert _analysis_skip_reason("execute_curl", {"success": False}, "timeout") == "short_error"
+    # Scanner and HTTP output still gets the model pass.
+    assert _analysis_skip_reason("execute_curl", {"success": True}, "HTTP/1.1 200 OK") == ""
+    assert _analysis_skip_reason("execute_nuclei", {"success": False}, "x" * 2000) == ""
+    monkeypatch.setattr(settings, "AGENT_ANALYZE_SKIP_STRUCTURED", False)
+    assert _analysis_skip_reason("fireteam_dispatch", {"success": True}, "{}") == ""

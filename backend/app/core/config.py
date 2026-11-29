@@ -255,6 +255,11 @@ class Settings(BaseSettings):
     # seconds once running; if still running they continue in the background
     # under the hard cap and the agent gets an execution_id. 0 disables.
     AGENT_TOOL_WAIT_SECONDS: int = 120
+    # Skip the per-step output-analysis model call for tools whose results are
+    # structured session state (fireteam, brain, candidates, verify, coverage,
+    # recon workers) and for short tool errors. Scanner and HTTP output is
+    # still analysed. False analyses every step.
+    AGENT_ANALYZE_SKIP_STRUCTURED: bool = True
     # Tool docs in the planner prompt: "full" (every tool's full description,
     # ~15k tokens) or "index" (one line per tool, ~3.6k tokens; the agent calls
     # describe_tools for full docs). Benchmark "index" before making it default.
