@@ -226,6 +226,7 @@ class WizClient:
     """Read-only OAuth2 + GraphQL client for Wiz findings and endpoints."""
 
     PAGE_SIZE = 100
+    FINDING_PAGE_SIZE = 500
     VM_PAGE_SIZE = 500
     MAX_PAGES = 10000
     ENDPOINT_MAX_PAGES = 2000
@@ -328,7 +329,7 @@ class WizClient:
         for _ in range(self.MAX_PAGES):
             data = await self.graphql(
                 VULNERABILITY_FINDINGS_QUERY,
-                {"first": min(self.PAGE_SIZE, limit - seen) if limit is not None else self.PAGE_SIZE,
+                {"first": min(self.FINDING_PAGE_SIZE, limit - seen) if limit is not None else self.FINDING_PAGE_SIZE,
                  "after": cursor, "filterBy": filter_by or {}},
             )
             connection = data.get("vulnerabilityFindings") or {}
@@ -809,19 +810,21 @@ def _upsert_vulnerability(
     db: Session, asset: Asset, finding: Dict[str, Any], stats: _Stats
 ) -> None:
     finding_id = str(finding.get("id") or "").strip()
+    template_id = f"wiz:{finding_id}"[:255] if finding_id else None
     title = str(finding.get("detailedName") or finding.get("name") or "Wiz vulnerability")[:500]
     existing = None
     if finding_id:
         existing = db.query(Vulnerability).filter(
             Vulnerability.asset_id == asset.id,
             Vulnerability.detected_by == DISCOVERY_SOURCE,
-            Vulnerability.template_id == f"wiz:{finding_id}"[:255],
+            Vulnerability.template_id == template_id,
         ).first()
     if existing is None:
         existing = db.query(Vulnerability).filter(
             Vulnerability.asset_id == asset.id,
             Vulnerability.detected_by == DISCOVERY_SOURCE,
             Vulnerability.title == title,
+            Vulnerability.template_id.is_(None),
         ).first()
 
     severity = _map_severity(
@@ -850,6 +853,8 @@ def _upsert_vulnerability(
     }
     if existing:
         existing.title = title
+        if template_id:
+            existing.template_id = template_id
         existing.description = finding.get("description") or finding.get("CVEDescription")
         existing.severity = severity
         existing.cvss_score = cvss_score
@@ -882,7 +887,7 @@ def _upsert_vulnerability(
         ),
         asset_id=asset.id,
         detected_by=DISCOVERY_SOURCE,
-        template_id=f"wiz:{finding_id}"[:255] if finding_id else None,
+        template_id=template_id,
         status=VulnerabilityStatus.RESOLVED if resolved else VulnerabilityStatus.OPEN,
         first_detected=_parse_datetime(finding.get("firstDetectedAt")) or datetime.utcnow(),
         last_detected=_parse_datetime(finding.get("lastDetectedAt")) or datetime.utcnow(),
@@ -1276,6 +1281,7 @@ async def sync_integration(db: Session, integration: WizIntegration) -> Dict[str
                     Vulnerability.detected_by == DISCOVERY_SOURCE,
                     Vulnerability.template_id.is_not(None),
                 ).all()
+                if (metadata or {}).get("wiz_finding_id") == template_id.removeprefix("wiz:")
             }
             async for findings in client.iter_vulnerability_findings(filter_by=finding_filter):
                 stats.findings_seen += len(findings)
