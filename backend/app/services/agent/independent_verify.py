@@ -771,8 +771,15 @@ async def run_independent_verifiers(
     targets: Optional[List[str]] = None,
     threat_slice: str = "",
     max_parallel: int = 3,
+    skip_replay_ids: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Spawn a fresh verifier agent per pending candidate. No hunter transcript."""
+    """Spawn a fresh verifier agent per pending candidate. No hunter transcript.
+
+    skip_replay_ids holds (candidate_id, revision) pairs whose scoped replays
+    already ran and did not apply (see run_scoped_replays); those go straight
+    to the verifier agent instead of repeating the same replays. A revised
+    candidate is replayed again.
+    """
     import asyncio
     from app.services.agent.fireteam_service import _run_specialist, get_specialist
 
@@ -786,6 +793,7 @@ async def run_independent_verifiers(
 
     sem = asyncio.Semaphore(max(1, max_parallel))
     target_list = list(targets or [])
+    skipped = {tuple(item) for item in (skip_replay_ids or ())}
 
     async def _one(cand: FindingCandidate) -> Dict[str, Any]:
         async with sem:
@@ -801,36 +809,10 @@ async def run_independent_verifiers(
             run = VerificationRun(uuid.uuid4().hex, cand.id, cand.revision, cand.nonce)
             token = verification_run.set(run)
             try:
-                replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_browser_xss_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_client_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_response_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_cors_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_race_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_xml_xxe_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_injection_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_csrf_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_jwt_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
+                if (cand.id, cand.revision) not in skipped:
+                    replayed = await _run_scoped_replay_chain(tools_manager, cand, run)
+                    if replayed is not None:
+                        return replayed
                 report = await _run_specialist(
                     profile, mission, [cand.target], llm, tools_manager,
                 )
@@ -853,6 +835,53 @@ async def run_independent_verifiers(
             }
 
     return list(await asyncio.gather(*(_one(c) for c in pending)))
+
+
+_SCOPED_REPLAYS = (
+    "_verify_scoped_sql_candidate",
+    "_verify_scoped_browser_xss_candidate",
+    "_verify_scoped_client_candidate",
+    "_verify_scoped_response_candidate",
+    "_verify_scoped_cors_candidate",
+    "_verify_scoped_race_candidate",
+    "_verify_scoped_xml_xxe_candidate",
+    "_verify_scoped_injection_candidate",
+    "_verify_scoped_csrf_candidate",
+    "_verify_scoped_jwt_candidate",
+)
+
+
+async def _run_scoped_replay_chain(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Try each deterministic scoped replay; the first that applies decides."""
+    for name in _SCOPED_REPLAYS:
+        replayed = await globals()[name](tools_manager, cand, run)
+        if replayed is not None:
+            return replayed
+    return None
+
+
+async def run_scoped_replays(
+    tools_manager: Any, cand: FindingCandidate,
+) -> Optional[Dict[str, Any]]:
+    """Verify one pending candidate with deterministic replays only.
+
+    Runs the same scoped replays the verifier tries first, under a fresh
+    verification run, with no model call. Returns the replay report when one
+    applies (its verdict is already recorded through apply_verdict), or None
+    when no replay covers the candidate and the verifier agent must decide.
+    """
+    from app.services.agent.evidence_store import VerificationRun, verification_run
+
+    if cand.status != "pending":
+        return None
+    run = VerificationRun(uuid.uuid4().hex, cand.id, cand.revision, cand.nonce)
+    token = verification_run.set(run)
+    try:
+        return await _run_scoped_replay_chain(tools_manager, cand, run)
+    finally:
+        verification_run.reset(token)
 
 
 async def _verify_scoped_client_candidate(

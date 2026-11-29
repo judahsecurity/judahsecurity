@@ -2342,7 +2342,7 @@ async def run_fireteam(
             lease_id=str(getattr(directive, "lease_id", "") or ""),
         )
 
-    async def _run(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
+    async def _run_member(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
         async with sem:
             from app.services.agent.action_ledger import active_run_id, append_action
 
@@ -2415,14 +2415,20 @@ async def run_fireteam(
                 f"specialist:{p.name}", target=targets_list[0] if targets_list else "",
                 detail=rep.error or rep.verdict or "",
             )
-            if report_callback and not rep.error:
-                try:
-                    await report_callback(rep)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.exception("Fireteam report callback failed for %s", p.name)
             return rep
+
+    async def _run(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
+        rep = await _run_member(p, execution_progress)
+        # The callback runs after the member releases its slot, so verifying
+        # one hunter's candidates never delays a queued sibling.
+        if report_callback and not rep.error:
+            try:
+                await report_callback(rep)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Fireteam report callback failed for %s", p.name)
+        return rep
 
     def _log_late_failure(task: asyncio.Task) -> None:
         if task.cancelled():

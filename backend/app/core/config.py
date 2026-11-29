@@ -225,6 +225,16 @@ class Settings(BaseSettings):
     # A specialist "killed" verdict backed by one evidence receipt or one
     # testing tool goes back once for a different technique before closing.
     AGENT_RECHECK_WEAK_NEGATIVES: bool = False
+    # Run the deterministic scoped replays (SQLi, XSS, CORS, JWT, ...) as soon
+    # as a hunter submits a candidate, and publish a confirmed one from inside
+    # the fireteam wave instead of after it. create_finding keeps every gate
+    # (verify receipt, proof policy, publication invariants). False restores
+    # verify-at-hunter-completion and publish-after-wave.
+    AGENT_PUBLISH_ON_SUBMIT: bool = True
+    # Verifier runs that may proceed at once for candidates submitted during a
+    # wave (scoped replays and the fallback verifier agent). 1 = the old serial
+    # behavior.
+    AGENT_EARLY_VERIFY_PARALLEL: int = 3
     # Where run_custom_probe / run_poc_python execute model-written Python.
     # "off": tool disabled. "isolated": sent to the probe-runner container
     # through the scope-enforcing probe-egress relay (AGENT_PROBE_RUNNER_URL).

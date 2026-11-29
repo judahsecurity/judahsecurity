@@ -729,80 +729,98 @@ def _cms_followup_wave(target: str, product: str) -> Dict[str, Any]:
     }
 
 
+def confirmed_candidate_publication_args(
+    candidate: Dict[str, Any],
+    receipts: Dict[str, Any],
+    scope_hosts: Iterable[str],
+) -> Optional[Dict[str, Any]]:
+    """Exact create_finding arguments for a verified, unpublished candidate.
+
+    Returns None unless the candidate is confirmed, unpublished, medium+, on an
+    in-scope http(s) host, and backed by a receipt that matches its revision,
+    verifier run, nonce and evidence. create_finding still applies its own
+    publication gates; this only selects what is eligible and copies its
+    verified fields unchanged.
+    """
+    from app.services.agent.independent_verify import verify_receipt_key
+
+    if not isinstance(candidate, dict):
+        return None
+    if candidate.get("status") != "confirmed" or candidate.get("finding_id"):
+        return None
+    hosts = {host for host in scope_hosts if host}
+    title = str(candidate.get("title") or "")
+    claim_target = str(candidate.get("target") or "")
+    parsed_claim = urlparse(claim_target)
+    if (
+        not title or parsed_claim.scheme not in {"http", "https"}
+        or parsed_claim.hostname not in hosts
+    ):
+        return None
+    receipt = (receipts or {}).get(verify_receipt_key(title, claim_target)) or {}
+    if (
+        receipt.get("verdict") != "confirmed"
+        or receipt.get("candidate_id") != candidate.get("id")
+        or receipt.get("title") != title
+        or receipt.get("target") != claim_target
+        or receipt.get("revision") != candidate.get("revision")
+        or receipt.get("run_id") != candidate.get("verifier_run_id")
+        or not receipt.get("nonce_observed")
+        or receipt.get("nonce") != candidate.get("nonce")
+        or not receipt.get("evidence_ids")
+        or not set(receipt["evidence_ids"]).issubset(set(candidate.get("evidence_ids") or []))
+        or not candidate.get("verified_at")
+    ):
+        return None
+    description = str(candidate.get("description") or "")
+    severity = str(candidate.get("severity") or "medium")
+    if severity.strip().lower() not in {"medium", "high", "critical"}:
+        return None
+    evidence = "\n\n".join(filter(None, (
+        str(candidate.get("evidence") or ""),
+        str(candidate.get("verifier_evidence") or ""),
+    )))[:5000]
+    args = {
+        "title": title,
+        "description": description,
+        "severity": severity,
+        "target": claim_target,
+        "evidence": evidence,
+    }
+    if candidate.get("claimed_request"):
+        args["steps_to_reproduce"] = str(candidate["claimed_request"])[:10000]
+    return args
+
+
 def _confirmed_candidate_publication_step(
     state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
 ) -> Optional[Dict[str, Any]]:
     """File a verified claim with its exact fields before more hunt work."""
-    from app.services.agent.independent_verify import verify_receipt_key
-
     brain = state.get("engagement_brain") or {}
     receipts = brain.get("verification_receipts") or {}
     scope_host = urlparse(target).hostname
     if not scope_host:
         return None
     for candidate in brain.get("candidates") or []:
-        if not isinstance(candidate, dict):
-            continue
-        if candidate.get("status") != "confirmed" or candidate.get("finding_id"):
-            continue
-        title = str(candidate.get("title") or "")
-        claim_target = str(candidate.get("target") or "")
-        parsed_claim = urlparse(claim_target)
-        if (
-            not title or parsed_claim.scheme not in {"http", "https"}
-            or parsed_claim.hostname != scope_host
-        ):
-            continue
-        receipt = receipts.get(verify_receipt_key(title, claim_target)) or {}
-        if (
-            receipt.get("verdict") != "confirmed"
-            or receipt.get("candidate_id") != candidate.get("id")
-            or receipt.get("title") != title
-            or receipt.get("target") != claim_target
-            or receipt.get("revision") != candidate.get("revision")
-            or receipt.get("run_id") != candidate.get("verifier_run_id")
-            or not receipt.get("nonce_observed")
-            or receipt.get("nonce") != candidate.get("nonce")
-            or not receipt.get("evidence_ids")
-            or not set(receipt["evidence_ids"]).issubset(set(candidate.get("evidence_ids") or []))
-            or not candidate.get("verified_at")
-        ):
-            continue
-        description = str(candidate.get("description") or "")
-        severity = str(candidate.get("severity") or "medium")
-        if severity.strip().lower() not in {"medium", "high", "critical"}:
+        args = confirmed_candidate_publication_args(candidate, receipts, {scope_host})
+        if not args:
             continue
         # A model may have tried to rewrite the claim. Retry once with the
         # exact verified fields, but do not loop on a failed exact submission.
         prior_attempts = [
             step for step in trace
             if step.get("tool_name") == "create_finding"
-            and (step.get("tool_args") or {}).get("title") == title
-            and (step.get("tool_args") or {}).get("target") == claim_target
+            and (step.get("tool_args") or {}).get("title") == args["title"]
+            and (step.get("tool_args") or {}).get("target") == args["target"]
         ]
         if len(prior_attempts) >= 2:
             continue
         if any(
-            all((step.get("tool_args") or {}).get(key) == value for key, value in (
-                ("title", title), ("target", claim_target),
-                ("description", description), ("severity", severity),
-            ))
+            all((step.get("tool_args") or {}).get(key) == args[key]
+                for key in ("title", "target", "description", "severity"))
             for step in prior_attempts
         ):
             continue
-        evidence = "\n\n".join(filter(None, (
-            str(candidate.get("evidence") or ""),
-            str(candidate.get("verifier_evidence") or ""),
-        )))[:5000]
-        args = {
-            "title": title,
-            "description": description,
-            "severity": severity,
-            "target": claim_target,
-            "evidence": evidence,
-        }
-        if candidate.get("claimed_request"):
-            args["steps_to_reproduce"] = str(candidate["claimed_request"])[:10000]
         return {
             "tool_name": "create_finding",
             "tool_args": args,

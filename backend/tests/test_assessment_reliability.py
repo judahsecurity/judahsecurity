@@ -1248,7 +1248,11 @@ async def test_fireteam_dispatch_does_not_bypass_interrupted_lease(
 
 @pytest.mark.asyncio
 async def test_fireteam_verifies_candidate_on_hunter_completion(manager, monkeypatch):
+    """Legacy mode: the hunter callback verifies before it returns."""
+    from app.core.config import settings
     from app.services.agent.fireteam_service import FireteamResult, SpecialistReport
+
+    monkeypatch.setattr(settings, "AGENT_PUBLISH_ON_SUBMIT", False)
     from app.services.agent.independent_verify import FindingCandidate
     from app.services.agent.engagement_brain import engagement_brain_from_dict
 

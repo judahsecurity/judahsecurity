@@ -5,6 +5,7 @@ Tools for the AI agent to interact with the ASM platform.
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -16,6 +17,7 @@ from collections import deque
 from copy import deepcopy
 from typing import List, Optional, Dict, Any
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 import httpx
@@ -511,6 +513,49 @@ def _format_vulnx_search_output(raw_json: str, query: str) -> str:
 
 
 from app.services.agent.session_runtime import SessionValue
+
+
+@dataclass
+class _InWaveVerify:
+    """Verification work owned by one running fireteam wave."""
+
+    owner: Optional[asyncio.Task]
+    sem: asyncio.Semaphore
+    scope_hosts: set
+    replay_tasks: Dict[Any, asyncio.Task] = field(default_factory=dict)
+    verify_tasks: List[asyncio.Task] = field(default_factory=list)
+    replay_not_applicable: set = field(default_factory=set)
+    reports: List[Dict[str, Any]] = field(default_factory=list)
+    publications: List[Dict[str, Any]] = field(default_factory=list)
+    published: set = field(default_factory=set)
+    closed: bool = False
+
+    def all_tasks(self) -> List[asyncio.Task]:
+        return [*self.replay_tasks.values(), *self.verify_tasks]
+
+
+def _closes_inwave_verify(fn):
+    """Close a wave's verification state if the dispatch exits without doing so.
+
+    The normal path closes it before persisting the brain. This covers an
+    exception mid-wave, so no replay keeps writing to the brain afterwards and
+    a later submit outside a wave is not scheduled against stale state.
+    """
+    @functools.wraps(fn)
+    async def wrapper(self, *args, **kwargs):
+        observer = getattr(self, "_early_verdict_observer", None)
+        try:
+            return await fn(self, *args, **kwargs)
+        finally:
+            state = getattr(self, "_inwave_verify", None)
+            if state is not None and not state.closed and state.owner is asyncio.current_task():
+                for task in state.all_tasks():
+                    task.cancel()
+                state.closed = True
+                self._inwave_verify = None
+                self._early_verdict_observer = observer
+    return wrapper
+
 
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
@@ -11719,6 +11764,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     cell.pop("first_pass_candidate_handoff_error", None)
                     break
         self._engagement_brain = brain.to_dict()
+        if cand.status == "pending":
+            self._schedule_submit_replay(cand.id, cand.revision)
         return json.dumps(
             {
                 "candidate": cand.to_dict(),
@@ -12172,6 +12219,164 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             :_tool_output_max_chars()
         ]
 
+    # ── In-wave verification and publication ────────────────────────────
+    # While a fireteam wave runs, a submitted candidate is replayed at once and
+    # a confirmed one is published from inside the wave (AGENT_PUBLISH_ON_SUBMIT).
+    # The work is scoped to the wave: the orchestrator reloads the brain from
+    # session state before every tool, so nothing may write to it afterwards.
+
+    def _begin_inwave_verify(self, target_list: List[str], brain_target: str) -> "_InWaveVerify":
+        from urllib.parse import urlparse as _urlparse
+
+        hosts = {
+            _urlparse(item if "://" in item else f"https://{item}").hostname
+            for item in [*target_list, brain_target] if item
+        }
+        state = _InWaveVerify(
+            owner=asyncio.current_task(),
+            sem=asyncio.Semaphore(max(1, int(getattr(settings, "AGENT_EARLY_VERIFY_PARALLEL", 3) or 1))),
+            scope_hosts={host for host in hosts if host},
+        )
+        self._inwave_verify = state
+        return state
+
+    def _active_inwave_verify(self) -> Optional["_InWaveVerify"]:
+        state = getattr(self, "_inwave_verify", None)
+        if state is None or state.closed:
+            return None
+        if state.owner is not None and state.owner.done():
+            return None
+        return state
+
+    async def _end_inwave_verify(self, state: "_InWaveVerify", timeout: float) -> None:
+        """Let in-flight replays and verifiers finish within the dispatch budget."""
+        pending = [task for task in state.all_tasks() if not task.done()]
+        if pending:
+            _, late = await asyncio.wait(pending, timeout=max(0.01, timeout))
+            for task in late:
+                # A cancelled verifier leaves its candidate pending; the
+                # post-wave verifier or the main loop picks it up.
+                task.cancel()
+            if late:
+                await asyncio.gather(*late, return_exceptions=True)
+        state.closed = True
+        if getattr(self, "_inwave_verify", None) is state:
+            self._inwave_verify = None
+
+    def _schedule_submit_replay(self, candidate_id: str, revision: int) -> None:
+        state = self._active_inwave_verify()
+        if state is None or not getattr(settings, "AGENT_PUBLISH_ON_SUBMIT", False):
+            return
+        key = (candidate_id, revision)
+        if key in state.replay_tasks:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self._submit_replay(state, candidate_id, revision)
+            )
+        except RuntimeError:
+            return
+        state.replay_tasks[key] = task
+
+    def _pending_candidate(self, candidate_id: str, revision: Optional[int] = None):
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.independent_verify import candidate_from_dict
+
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        for raw in brain.candidates or []:
+            cand = candidate_from_dict(raw)
+            if cand and cand.id == candidate_id:
+                if cand.status != "pending":
+                    return None
+                if revision is not None and cand.revision != revision:
+                    return None
+                return cand
+        return None
+
+    async def _submit_replay(self, state: "_InWaveVerify", candidate_id: str, revision: int) -> None:
+        """Deterministic replay of one just-submitted candidate; publish if confirmed."""
+        from app.services.agent.independent_verify import run_scoped_replays
+
+        try:
+            async with state.sem:
+                cand = self._pending_candidate(candidate_id, revision)
+                if cand is None:
+                    return
+                report = await run_scoped_replays(self, cand)
+                if report is None:
+                    state.replay_not_applicable.add((candidate_id, revision))
+                    return
+                state.reports.append(report)
+            await self._publish_confirmed_candidates(state, {candidate_id})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Submit-time replay failed for candidate %s", candidate_id)
+
+    async def _verify_pending_inwave(
+        self, state: "_InWaveVerify", candidate_ids: set, *, llm: Any,
+        targets: List[str], threat_slice: str,
+    ) -> None:
+        """Verify one hunter's candidates in the background and publish confirmed ones."""
+        from app.services.agent.independent_verify import run_independent_verifiers
+
+        try:
+            replays = [task for (cid, _rev), task in list(state.replay_tasks.items())
+                       if cid in candidate_ids and not task.done()]
+            if replays:
+                await asyncio.gather(*replays, return_exceptions=True)
+
+            async def _one(cand) -> None:
+                async with state.sem:
+                    live = self._pending_candidate(cand.id, cand.revision)
+                    if live is None:
+                        return
+                    state.reports.extend(await run_independent_verifiers(
+                        [live], llm=llm, tools_manager=self, targets=targets,
+                        threat_slice=threat_slice, max_parallel=1,
+                        skip_replay_ids=set(state.replay_not_applicable),
+                    ))
+
+            pending = [cand for cand in (self._pending_candidate(cid) for cid in candidate_ids) if cand]
+            if pending:
+                await asyncio.gather(*(_one(cand) for cand in pending))
+            await self._publish_confirmed_candidates(state, candidate_ids)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("In-wave verification failed; the post-wave verifier will retry")
+
+    async def _publish_confirmed_candidates(self, state: "_InWaveVerify", candidate_ids: set) -> None:
+        """create_finding for confirmed candidates, with their exact verified fields."""
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.tester_loop import confirmed_candidate_publication_args
+
+        if not getattr(settings, "AGENT_PUBLISH_ON_SUBMIT", False):
+            return
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        receipts = dict(brain.verification_receipts or {})
+        for raw in list(brain.candidates or []):
+            if not isinstance(raw, dict) or raw.get("id") not in candidate_ids:
+                continue
+            if raw["id"] in state.published:
+                continue
+            args = confirmed_candidate_publication_args(raw, receipts, state.scope_hosts)
+            if not args:
+                continue
+            state.published.add(raw["id"])
+            try:
+                result = await self.create_finding(**args)
+            except Exception as exc:
+                logger.exception("In-wave publication failed for candidate %s", raw["id"])
+                result = f"error: {exc}"
+            state.publications.append({
+                "candidate_id": raw["id"],
+                "title": args["title"],
+                "target": args["target"],
+                "result": str(result)[:500],
+            })
+
+    @_closes_inwave_verify
     async def fireteam_dispatch(
         self,
         mission: str = "",
@@ -12645,8 +12850,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if candidate and candidate.id in candidate_ids and candidate.id not in early_verdicts:
                     _remember_early_verdict(live, candidate)
 
+        inwave = (
+            self._begin_inwave_verify(target_list, brain.target or "")
+            if getattr(settings, "AGENT_PUBLISH_ON_SUBMIT", False) else None
+        )
+        previous_wave_observer = getattr(self, "_early_verdict_observer", None)
+        if inwave is not None:
+            self._early_verdict_observer = _remember_early_verdict
+
         async def _verify_completed_hunter(report) -> None:
             """Verify submitted candidates while sibling hunters keep working."""
+            if inwave is not None:
+                await _queue_inwave_verify(report)
+                return
             async with verify_lock:
                 live = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
                 lifted = ingest_report_findings(live, [report])
@@ -12690,6 +12906,53 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 finally:
                     self._early_verdict_observer = previous_observer
 
+        async def _queue_inwave_verify(report) -> None:
+            """Ingest one hunter's report, then verify its candidates in the background.
+
+            Only the brain read-modify-write runs under the lock; verifiers run
+            concurrently (AGENT_EARLY_VERIFY_PARALLEL) and publish as they confirm.
+            """
+            async with verify_lock:
+                live = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+                lifted = ingest_report_findings(live, [report])
+                ingested_reports.add(id(report))
+                if getattr(report, "key_findings", None):
+                    self._engagement_brain = live.to_dict()
+                if lifted:
+                    lifted_early.extend(lifted)
+                ids = {
+                    candidate.id
+                    for candidate in (candidate_from_dict(raw) for raw in (live.candidates or []))
+                    if candidate and candidate.status == "pending"
+                    and candidate.id not in verified_early
+                }
+                if not ids:
+                    return
+                verified_early.update(ids)
+                threat_slice = ""
+                if live.threat_model:
+                    try:
+                        from app.services.agent.threat_model import format_threat_model_for_prompt
+                        threat_slice = format_threat_model_for_prompt(live.threat_model)[:2500]
+                    except Exception:
+                        pass
+            inwave.verify_tasks.append(asyncio.create_task(self._verify_pending_inwave(
+                inwave, ids, llm=llm, targets=target_list, threat_slice=threat_slice,
+            )))
+
+        async def _finish_inwave_verify() -> None:
+            if inwave is None or inwave.closed:
+                return
+            try:
+                await self._end_inwave_verify(
+                    inwave, timeout=_remaining_dispatch_time() - min(30.0, reserve / 2),
+                )
+            finally:
+                self._early_verdict_observer = previous_wave_observer
+            touched = {key[0] for key in inwave.replay_tasks} | set(verified_early)
+            _capture_early_verdicts(touched)
+            early_verify_reports.extend(inwave.reports)
+
         def _preserve_live_execution_state() -> None:
             """Keep candidate and verifier writes made during a parallel hunt wave."""
             live = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
@@ -12709,9 +12972,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if current and current.get("revision") != candidate.get("revision"):
                     continue
                 applied_early_ids.add(candidate["id"])
+                restored = dict(candidate)
+                # A finding published in-wave after the verdict snapshot keeps
+                # its link, so the main loop never publishes it a second time.
+                if current and current.get("finding_id") and not restored.get("finding_id"):
+                    restored["finding_id"] = current["finding_id"]
                 brain.candidates = [raw for raw in brain.candidates
                                     if not isinstance(raw, dict) or raw.get("id") != candidate["id"]]
-                brain.candidates.append(dict(candidate))
+                brain.candidates.append(restored)
                 key, receipt = snapshot["receipt_key"], snapshot["receipt"]
                 brain.verification_receipts.pop(key, None)
                 if receipt:
@@ -12887,6 +13155,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ensure_spawned_hypotheses(brain, spawned)
                     graph = sync_graph_from_brain(brain)
 
+        # In-wave replays and verifiers finish (or are cancelled) before the
+        # brain is persisted, so none of their writes land after the tool returns.
+        await _finish_inwave_verify()
         # Specialist and verifier tools write to the manager-owned brain while
         # the wave runs. Preserve those receipts before persisting graph results.
         _preserve_live_execution_state()
