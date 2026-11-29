@@ -1683,6 +1683,87 @@ async def _wrap_up_specialist(
         report.progress = f"Stopped by {exhausted_by.replace('_', ' ')}; last tools: {last}"
 
 
+_COMPACTION_MARKER = "\n\n[Earlier turns, summarised by the harness]\n"
+_COMPACTION_SLACK_TURNS = 4
+_COMPACTION_MAX_CHARS = 12_000
+
+
+def _specialist_keep_turns() -> int:
+    try:
+        from app.core.config import settings
+
+        return max(0, int(getattr(settings, "AGENT_SPECIALIST_KEEP_TURNS", 8) or 0))
+    except Exception:
+        return 8
+
+
+def _digest_turn(ai_text: str, feedback_text: str) -> str:
+    """One line per earlier turn: tools asked for, outcome, evidence ids."""
+    ask = _extract_json(ai_text) or {}
+    calls = ask.get("tool_calls") if isinstance(ask.get("tool_calls"), list) else []
+    asked = ", ".join(
+        f"{call.get('tool')}({json.dumps(call.get('args') or {}, sort_keys=True)[:160]})"
+        for call in calls if isinstance(call, dict)
+    ) or str(ask.get("reasoning") or ai_text)[:200]
+    try:
+        feedback = json.loads(feedback_text) if feedback_text else {}
+    except (TypeError, ValueError):
+        feedback = {"note": str(feedback_text)[:240]}
+    parts = []
+    for row in feedback.get("tool_results") or []:
+        if not isinstance(row, dict):
+            continue
+        outcome = "ok" if row.get("success") else f"failed: {str(row.get('error') or '')[:120]}"
+        ids = ",".join(str(eid) for eid in (row.get("evidence_ids") or []))
+        parts.append(
+            f"{row.get('tool')} {outcome}; {str(row.get('summary') or '')[:240]}"
+            + (f" [evidence: {ids}]" if ids else "")
+        )
+    if feedback.get("peer_results"):
+        parts.append("peer search answered")
+    if not parts and feedback:
+        parts.append(json.dumps(feedback)[:240])
+    return f"- asked: {asked} -> " + (" | ".join(parts) or "no result")
+
+
+def compact_specialist_messages(messages: list, keep_turns: int) -> list:
+    """Bound a specialist's history: keep its last ``keep_turns`` turns verbatim.
+
+    The system prompt and opening stay as they are. Older turns are folded
+    into one deterministic digest (tools, outcomes, evidence ids) appended to
+    the opening, so no model call is spent and evidence ids stay citable.
+    Compaction runs in batches (``_COMPACTION_SLACK_TURNS``) so the prompt
+    prefix stays stable between compactions. ``keep_turns`` 0 disables it.
+    """
+    if keep_turns <= 0 or len(messages) < 3:
+        return messages
+    body = messages[2:]
+    ai_positions = [i for i, message in enumerate(body) if isinstance(message, AIMessage)]
+    if len(ai_positions) <= keep_turns + _COMPACTION_SLACK_TURNS:
+        return messages
+    cut = ai_positions[-keep_turns]
+    old, kept = body[:cut], body[cut:]
+    lines = []
+    pending_ai = None
+    for message in old:
+        if isinstance(message, AIMessage):
+            if pending_ai is not None:
+                lines.append(_digest_turn(pending_ai, ""))
+            pending_ai = str(message.content or "")
+        else:
+            lines.append(_digest_turn(pending_ai or "", str(message.content or "")))
+            pending_ai = None
+    if pending_ai is not None:
+        lines.append(_digest_turn(pending_ai, ""))
+    opening = str(messages[1].content or "")
+    base, _, prior = opening.partition(_COMPACTION_MARKER)
+    digest = "\n".join([line for line in [prior.strip()] if line] + lines)
+    if len(digest) > _COMPACTION_MAX_CHARS:
+        digest = "... (oldest turns dropped)\n" + digest[-_COMPACTION_MAX_CHARS:]
+    summary = HumanMessage(content=base + _COMPACTION_MARKER + digest)
+    return [messages[0], summary, *kept]
+
+
 async def _run_specialist(
     profile: SpecialistProfile,
     mission: str,
@@ -1908,6 +1989,7 @@ async def _run_specialist(
             exhausted_by = "time"
             break
         iteration += 1
+        messages[:] = compact_specialist_messages(messages, _specialist_keep_turns())
         try:
             from app.services.agent.orchestrator import _ledger_llm_call
 

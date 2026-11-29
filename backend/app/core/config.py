@@ -170,6 +170,10 @@ class Settings(BaseSettings):
     # Scales every specialist's turn limit (bounded 0.5-4). Use for equal-budget
     # benchmark runs of bigger budgets without editing specialist profiles.
     AGENT_SPECIALIST_TURN_MULTIPLIER: float = 1.0
+    # Specialist turns kept verbatim in its prompt; older turns are folded into
+    # one digest (tools, outcomes, evidence ids) so long deep-mode runs do not
+    # resend their whole history every turn. 0 keeps the full history.
+    AGENT_SPECIALIST_KEEP_TURNS: int = 8
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
