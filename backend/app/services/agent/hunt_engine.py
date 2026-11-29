@@ -107,6 +107,8 @@ WORKER_RULES = """Worker rules:
 - Mark a negative "observed" only when you exhausted those variants; otherwise mark it
   "inferred" so the planner can re-check it rather than abandon the route.
 - Check recorded traffic (search_evidence) before re-sending a request already made.
+- sandbox_shell keeps a private workspace for this task: files you write (scripts,
+  cookies, downloaded JavaScript) are still there on your next call.
 - Sensitive content reachable without logging in is a finding by itself: an admin or
   debug interface, API docs, config, backup or source files, credentials. If an
   anonymous GET returned it, submit vulnerability_class "exposure" citing that GET's

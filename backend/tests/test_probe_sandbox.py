@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import os
+
 import pytest
 
 from app.core.config import settings
@@ -657,3 +659,88 @@ def test_relay_without_a_count_is_charged_in_full(monkeypatch):
         assert budget.used == rb.SANDBOX_JOB_REQUESTS
     finally:
         rb.current_request_budget.reset(token)
+
+
+# -- persistent per-task workspaces --------------------------------------------
+
+def _load_runner(monkeypatch, tmp_path):
+    import importlib.util
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox", "runner.py")
+    spec = importlib.util.spec_from_file_location("probe_runner_ws", path)
+    mod = importlib.util.module_from_spec(spec)
+    os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "WORKSPACE_ROOT", str(tmp_path / "ws"))
+    return mod
+
+
+def test_workspace_files_persist_between_shell_calls(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    ws = "ws-" + "a" * 24
+    first = runner.run_script("", 10, "http://127.0.0.1:9", command="echo hello > note.txt; pwd",
+                              workspace=ws)
+    assert first["ok"] and first["workspace"] == ws, first
+    second = runner.run_script("", 10, "http://127.0.0.1:9", command="cat note.txt", workspace=ws)
+    assert second["stdout"].strip() == "hello"
+    assert first["stdout"].strip() == str(tmp_path / "ws" / ws)
+    # Without a workspace a call starts empty and leaves nothing behind.
+    fresh = runner.run_script("", 10, "http://127.0.0.1:9", command="ls note.txt")
+    assert fresh["exit_code"] != 0
+
+
+def test_workspaces_are_separate_and_validated(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    a, b = "ws-" + "a" * 24, "ws-" + "b" * 24
+    assert runner.workspace_uid(a) != runner.workspace_uid(b)
+    assert runner.WS_UID_BASE <= runner.workspace_uid(a) < runner.WS_UID_BASE + runner.WS_UID_RANGE
+    path, _uid = runner.open_workspace(a)
+    assert oct(os.stat(path).st_mode)[-3:] == "700"
+    for bad in ("../etc", "short", "a/b" * 5, ""):
+        with pytest.raises(ValueError):
+            runner.open_workspace(bad)
+    bad = runner.run_script("", 5, "http://127.0.0.1:9", command="true", workspace="../../x")
+    assert bad["ok"] is False and "workspace unavailable" in bad["error"]
+
+
+def test_idle_and_oversized_workspaces(monkeypatch, tmp_path):
+    import time as _time
+
+    runner = _load_runner(monkeypatch, tmp_path)
+    old, new = "ws-" + "o" * 24, "ws-" + "n" * 24
+    old_path, _ = runner.open_workspace(old)
+    os.utime(old_path, (_time.time() - runner.WORKSPACE_TTL - 10,) * 2)
+    runner.open_workspace(new)  # opening any workspace sweeps idle ones
+    assert not os.path.exists(old_path)
+    monkeypatch.setattr(runner, "WORKSPACE_MAX_BYTES", 10)
+    path, _ = runner.open_workspace(new)
+    with open(os.path.join(path, "big"), "w") as handle:
+        handle.write("x" * 100)
+    with pytest.raises(ValueError, match="workspace is over"):
+        runner.open_workspace(new)
+
+
+def test_hunt_task_workspace_reaches_the_relay(monkeypatch):
+    import asyncio
+
+    from app.services.agent import custom_probe
+
+    sent = []
+
+    async def fake_relay(job, hosts, timeout_sec, **kw):
+        sent.append(job)
+        return {"ok": True, "requests_sent": 0}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay", fake_relay)
+    ws = custom_probe.sandbox_workspace_id("session-1", "nonce", "T1")
+    assert ws.startswith("ws-") and len(ws) == 27
+    assert ws != custom_probe.sandbox_workspace_id("session-2", "nonce", "T1")
+    token = custom_probe.current_sandbox_workspace.set(ws)
+    try:
+        result = asyncio.run(custom_probe.run_sandbox_shell("ls", allowed_hosts=["t.example"]))
+    finally:
+        custom_probe.current_sandbox_workspace.reset(token)
+    assert sent[0]["workspace"] == ws and result["workspace"] == ws
+    asyncio.run(custom_probe.run_sandbox_shell("ls", allowed_hosts=["t.example"]))
+    assert "workspace" not in sent[1]

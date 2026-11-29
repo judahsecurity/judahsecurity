@@ -414,6 +414,20 @@ SHELL_UNSUPPORTED_PATTERNS = (
 MAX_SHELL_TIMEOUT_SEC = 120.0
 
 
+from contextvars import ContextVar
+
+# The persistent probe-runner workspace for the current hunt task, set by the
+# hunt engine around each worker. Empty means each call starts fresh.
+current_sandbox_workspace: ContextVar[str] = ContextVar("current_sandbox_workspace", default="")
+
+
+def sandbox_workspace_id(session_id: str, hunt_nonce: str, task_id: str) -> str:
+    """Unguessable, per-session, per-task workspace id (runner: [A-Za-z0-9_-]{8,64})."""
+    import hashlib
+
+    return "ws-" + hashlib.sha256(f"{session_id}:{hunt_nonce}:{task_id}".encode()).hexdigest()[:24]
+
+
 def shell_command_violations(command: str) -> List[str]:
     import re
 
@@ -446,8 +460,15 @@ async def run_sandbox_shell(
     if violations:
         return {"ok": False, "error": "Sandbox rejected command", "violations": violations}
     timeout_sec = max(3.0, min(float(timeout_sec or 60), MAX_SHELL_TIMEOUT_SEC))
-    return await _post_to_relay({"command": command}, hosts, timeout_sec,
-                                method_policy=method_policy, oob_allowed=oob_allowed)
+    job: dict[str, Any] = {"command": command}
+    workspace = current_sandbox_workspace.get()
+    if workspace:
+        job["workspace"] = workspace
+    result = await _post_to_relay(job, hosts, timeout_sec,
+                                  method_policy=method_policy, oob_allowed=oob_allowed)
+    if workspace:
+        result["workspace"] = workspace
+    return result
 
 
 async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
@@ -537,6 +558,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,
+        "workspace_bytes": result.get("workspace_bytes")
+            if isinstance(result.get("workspace_bytes"), int) else None,
         "allowed_hosts": hosts,
         "runner_identity": result.get("runner_identity")
             if isinstance(result.get("runner_identity"), dict) else {},

@@ -368,8 +368,9 @@ services:
       - probe-egress
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
-    # Root only to drop each script to uid 65534; no other capabilities.
+      # Per-task workspaces live under /tmp/ws (64 MB each, 32 max, 30 min idle TTL).
+      - /tmp:size=512m,mode=1777
+    # Root only to drop each job to an unprivileged uid; no other capabilities.
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]

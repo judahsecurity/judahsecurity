@@ -7503,7 +7503,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         sqlmap --proxy="$PROBE_PROXY". Other TCP: prefix with proxychains4,
         e.g. proxychains4 nmap -sT -Pn -sV -p 22,3306,6379 host (connect scans
         only; SYN/UDP/OS detection are unavailable); connections are logged in
-        tcp. Nothing persists between calls.
+        tcp. Inside a hunt task, files persist between calls in the task's own
+        workspace (your working directory and HOME), so you can write a script
+        once and rerun it; outside one, each call starts empty.
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
@@ -11824,14 +11826,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             mission = worker_mission(intent, engine.facts)
             import time as _time
 
+            from app.services.agent.custom_probe import (
+                current_sandbox_workspace, sandbox_workspace_id,
+            )
+
             # Never past the hunt's own deadline, which would cancel the
             # worker before its wrap-up turn.
             remaining = engine.deadline - _time.monotonic() - 20
-            report = await _run_specialist(
-                profile, mission, [intent.target], self._cheap_llm(), self,
-                time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
-                turn_budget=worker_turns,
-            )
+            # One persistent sandbox workspace per hunt task.
+            ws_token = current_sandbox_workspace.set(
+                sandbox_workspace_id(str(session_id or ""), hunt_nonce, intent.id))
+            try:
+                report = await _run_specialist(
+                    profile, mission, [intent.target], self._cheap_llm(), self,
+                    time_budget_seconds=max(60.0, min(float(worker_seconds), remaining)),
+                    turn_budget=worker_turns,
+                )
+            finally:
+                current_sandbox_workspace.reset(ws_token)
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
                     "key_findings": list(getattr(report, "key_findings", []) or []),
@@ -11874,6 +11886,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.tools import current_session_id
         session_id = current_session_id.get()
         worker_seconds = max(60, int(getattr(settings, "AGENT_HUNT_WORKER_SECONDS", 540) or 540))
+        import secrets as _secrets
+
+        hunt_nonce = _secrets.token_hex(8)
         worker_turns = max(4, int(getattr(settings, "AGENT_HUNT_WORKER_TURNS", 24) or 24))
 
         engine = HuntEngine(

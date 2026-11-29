@@ -29,6 +29,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -863,6 +864,10 @@ class RelayHandler(BaseHTTPRequestHandler):
             max_requests = req.get("max_requests")
             max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
                             else max(0, min(int(max_requests), MAX_REQUESTS_PER_JOB)))
+            # A hunt task's persistent workspace (validated again by the runner).
+            workspace = str(req.get("workspace") or "")
+            if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
+                raise ValueError("invalid workspace")
             ceiling = MAX_SHELL_TIMEOUT if command else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
         except (ValueError, KeyError, TypeError):
@@ -882,6 +887,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
+                workspace=workspace,
             )
         finally:
             with _jobs_lock:
@@ -897,10 +903,10 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
-                   *, command: str = "", socks_url: str = "") -> dict:
+                   *, command: str = "", socks_url: str = "", workspace: str = "") -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem,
-                          "socks_url": socks_url}).encode()
+                          "socks_url": socks_url, "workspace": workspace}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
