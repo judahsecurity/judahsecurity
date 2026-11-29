@@ -319,3 +319,49 @@ def test_main_loop_skips_candidate_published_in_wave():
     assert step["tool_name"] == "create_finding"
     candidate["finding_id"] = "published-in-wave"
     assert _confirmed_candidate_publication_step(state, [], "https://app.test") is None
+
+
+@pytest.mark.asyncio
+async def test_stale_sibling_write_cannot_unlink_an_inwave_finding(manager, monkeypatch):
+    _seed_brain(manager)
+    published = _install_publication(manager, monkeypatch)
+    verifier_calls = []
+
+    async def fake_replay(_manager, cand):
+        _confirm(manager, cand.id)
+        return {"candidate_id": cand.id, "status": "confirmed"}
+
+    async def fake_verify(candidates, **_kwargs):
+        verifier_calls.append([candidate.id for candidate in candidates])
+        return []
+
+    async def fake_fireteam(*, mission, directives, report_callback, **_kwargs):
+        await manager.submit_finding_candidate(
+            title="Reflected XSS", target="https://app.test/search",
+            evidence="canary executed", severity="high", vulnerability_class="xss",
+        )
+        # A sibling read the brain before the replay ran ...
+        stale = dict(manager._engagement_brain)
+        for _ in range(20):
+            if published:
+                break
+            await asyncio.sleep(0)
+        assert published
+        # ... and writes it back after the finding was published.
+        manager._engagement_brain = stale
+        report = _report(mission, directives["xss"].lease_id)
+        await report_callback(report)
+        return FireteamResult(mission=mission, specialists_run=["xss"], reports=[report])
+
+    monkeypatch.setattr("app.services.agent.independent_verify.run_scoped_replays", fake_replay)
+    monkeypatch.setattr("app.services.agent.fireteam_service.run_fireteam", fake_fireteam)
+    monkeypatch.setattr("app.services.agent.independent_verify.run_independent_verifiers", fake_verify)
+    await manager.fireteam_dispatch(
+        mission="Test", targets=["https://app.test"], specialists=["xss"],
+    )
+
+    candidate = manager._engagement_brain["candidates"][0]
+    assert candidate["finding_id"] == "finding-1"
+    assert len(published) == 1
+    # The replay decided it; the stale "pending" copy starts no verifier agent.
+    assert verifier_calls == []

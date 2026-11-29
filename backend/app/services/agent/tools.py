@@ -528,6 +528,11 @@ class _InWaveVerify:
     reports: List[Dict[str, Any]] = field(default_factory=list)
     publications: List[Dict[str, Any]] = field(default_factory=list)
     published: set = field(default_factory=set)
+    # candidate_id -> {"finding_id", "published_at"}: re-applied when the wave
+    # merges its state, so a sibling's stale brain write cannot unlink it.
+    published_links: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # Candidates a scoped replay already decided; no verifier agent re-runs them.
+    replay_decided: set = field(default_factory=set)
     closed: bool = False
 
     def all_tasks(self) -> List[asyncio.Task]:
@@ -12309,6 +12314,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     state.replay_not_applicable.add((candidate_id, revision))
                     return
                 state.reports.append(report)
+                state.replay_decided.add(candidate_id)
             await self._publish_confirmed_candidates(state, {candidate_id})
         except asyncio.CancelledError:
             raise
@@ -12339,7 +12345,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         skip_replay_ids=set(state.replay_not_applicable),
                     ))
 
-            pending = [cand for cand in (self._pending_candidate(cid) for cid in candidate_ids) if cand]
+            pending = [
+                cand for cand in (self._pending_candidate(cid) for cid in candidate_ids)
+                if cand and cand.id not in state.replay_decided
+            ]
             if pending:
                 await asyncio.gather(*(_one(cand) for cand in pending))
             await self._publish_confirmed_candidates(state, candidate_ids)
@@ -12371,6 +12380,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             except Exception as exc:
                 logger.exception("In-wave publication failed for candidate %s", raw["id"])
                 result = f"error: {exc}"
+            linked = next((
+                row for row in (engagement_brain_from_dict(
+                    getattr(self, "_engagement_brain", None)).candidates or [])
+                if isinstance(row, dict) and row.get("id") == raw["id"] and row.get("finding_id")
+            ), None)
+            if linked:
+                state.published_links[raw["id"]] = {
+                    "finding_id": str(linked["finding_id"]),
+                    "published_at": str(linked.get("published_at") or ""),
+                }
             state.publications.append({
                 "candidate_id": raw["id"],
                 "title": args["title"],
@@ -13006,6 +13025,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             existing.status = hypothesis.status
                             existing.evidence = hypothesis.evidence
                             break
+            if inwave is not None:
+                for raw in brain.candidates or []:
+                    link = isinstance(raw, dict) and inwave.published_links.get(raw.get("id"))
+                    if link and not raw.get("finding_id"):
+                        raw.update(link)
             verified_hypotheses = {
                 str(raw.get("hypothesis_id") or "")
                 for raw in (brain.candidates or [])
