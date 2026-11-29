@@ -18,6 +18,8 @@ What it does:
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from typing import Optional
 
 from aegis_praetorium import (
@@ -39,9 +41,37 @@ class _AssetTableScopeResolver(ScopeResolver):
     a registered ``root_domain`` is a suffix of hostname.
     """
 
+    # Positive answers are reused briefly so a parallel hunt does not query the
+    # asset table on every tool call. Negative answers are never cached, so a
+    # newly registered asset is in scope at once; a removed one stops matching
+    # within the TTL.
+    _POSITIVE_TTL_SECONDS = 30.0
+    _CACHE_MAX = 4096
+
+    def __init__(self) -> None:
+        self._positive: dict = {}
+        self._lock = threading.Lock()
+
     def is_in_scope(self, hostname: str, *, org_id: Optional[int] = None) -> bool:
         if not hostname:
             return False
+        if org_id is not None:
+            key = (org_id, hostname.strip().lower())
+            now = time.monotonic()
+            with self._lock:
+                expires = self._positive.get(key)
+                if expires is not None and expires > now:
+                    return True
+            if self._query_in_scope(hostname, org_id=org_id):
+                with self._lock:
+                    if len(self._positive) >= self._CACHE_MAX:
+                        self._positive.clear()
+                    self._positive[key] = now + self._POSITIVE_TTL_SECONDS
+                return True
+            return False
+        return self._query_in_scope(hostname, org_id=org_id)
+
+    def _query_in_scope(self, hostname: str, *, org_id: Optional[int] = None) -> bool:
         if org_id is None:
             # Without an org_id we cannot make a tenant-scoped decision.
             # Fail open and let other Lictor hooks (SSRF, destructive flags)
@@ -96,12 +126,13 @@ def bootstrap_aegis_praetorium() -> None:
         enforce_scope=getattr(settings, "AGENT_ENFORCE_ORG_SCOPE", False),
         rate_capacity=getattr(settings, "AGENT_TOOL_RATE_CAPACITY", 30),
         rate_per_minute=getattr(settings, "AGENT_TOOL_RATE_PER_MINUTE", 30),
+        rate_scope=getattr(settings, "AGENT_TOOL_RATE_SCOPE", "session"),
     )
     set_config(cfg)
     set_scope_resolver(_AssetTableScopeResolver())
     logger.info(
         "aegis_praetorium configured: lictor=%s censor=%s augur=%s enforce_scope=%s "
-        "rate=%d/min (burst %d) — scope resolver: AssetTable",
+        "rate=%d/min (burst %d) per %s — scope resolver: AssetTable",
         cfg.lictor_enabled, cfg.censor_enabled, cfg.augur_enabled,
-        cfg.enforce_scope, cfg.rate_per_minute, cfg.rate_capacity,
+        cfg.enforce_scope, cfg.rate_per_minute, cfg.rate_capacity, cfg.rate_scope,
     )

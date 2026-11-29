@@ -43,6 +43,7 @@ class PraetoriumConfig:
     enforce_scope: bool = False              # use the registered ScopeResolver?
     rate_capacity: int = 30                  # token bucket burst size
     rate_per_minute: int = 30                # token bucket sustained refill
+    rate_scope: str = "org"                  # "org": one bucket per (org, tool); "session": per (org, session, tool)
     tool_output_max_chars: int = 20_000      # Augur output cap
 
 
@@ -73,6 +74,7 @@ def load_from_env() -> PraetoriumConfig:
         enforce_scope=_env_bool("AEGIS_ENFORCE_SCOPE", False),
         rate_capacity=_env_int("AEGIS_RATE_CAPACITY", 30),
         rate_per_minute=_env_int("AEGIS_RATE_PER_MINUTE", 30),
+        rate_scope=os.environ.get("AEGIS_RATE_SCOPE", "org").strip().lower() or "org",
         tool_output_max_chars=_env_int("AEGIS_TOOL_OUTPUT_MAX_CHARS", 20_000),
     )
 

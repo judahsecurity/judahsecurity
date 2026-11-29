@@ -294,9 +294,12 @@ class Settings(BaseSettings):
     # Restrict tool targets to assets in the calling org. Off by default to keep
     # ad-hoc recon usable; flip on for production multi-tenant deployments.
     AGENT_ENFORCE_ORG_SCOPE: bool = False
-    # Per-(org, tool) token-bucket rate limit.
+    # Lictor token-bucket rate limit per tool (scope below).
     AGENT_TOOL_RATE_CAPACITY: int = 30      # burst size
     AGENT_TOOL_RATE_PER_MINUTE: int = 30    # sustained refill
+    # "session": one bucket per assessment session and tool, so parallel runs
+    # in an org do not throttle each other. "org": one bucket per org and tool.
+    AGENT_TOOL_RATE_SCOPE: str = "session"
     # Censor input-validation gate (rejects malformed args before subprocess spawn).
     AGENT_CENSOR_ENABLED: bool = True
     # Augur output interpreter (smart nuclei/nmap/ffuf/etc filtering + next-step pivots).

@@ -218,3 +218,70 @@ def test_lictor_retains_port_when_enforcing_url_scope():
     finally:
         set_config(old_config)
         set_scope_resolver(old_resolver)
+
+
+def _rate_ctx(session_id, org_id=7, tool="execute_curl"):
+    return HookContext(
+        tool_name=tool, args="", parsed_args=[], command=[],
+        org_id=org_id, session_id=session_id,
+    )
+
+
+def test_rate_limit_session_scope_isolates_runs():
+    from aegis_praetorium import lictor
+
+    old_config = get_config()
+    old_buckets = dict(lictor._RATE_BUCKETS)
+    try:
+        lictor._RATE_BUCKETS.clear()
+        set_config(PraetoriumConfig(rate_capacity=2, rate_per_minute=1, rate_scope="session"))
+        assert lictor.rate_limit(_rate_ctx("run-a")).allowed
+        assert lictor.rate_limit(_rate_ctx("run-a")).allowed
+        blocked = lictor.rate_limit(_rate_ctx("run-a"))
+        assert not blocked.allowed and "per-session" in blocked.reason
+        # Another run in the same org has its own bucket.
+        assert lictor.rate_limit(_rate_ctx("run-b")).allowed
+    finally:
+        lictor._RATE_BUCKETS.clear()
+        lictor._RATE_BUCKETS.update(old_buckets)
+        set_config(old_config)
+
+
+def test_rate_limit_org_scope_is_shared_across_runs():
+    from aegis_praetorium import lictor
+
+    old_config = get_config()
+    old_buckets = dict(lictor._RATE_BUCKETS)
+    try:
+        lictor._RATE_BUCKETS.clear()
+        set_config(PraetoriumConfig(rate_capacity=1, rate_per_minute=1, rate_scope="org"))
+        assert lictor.rate_limit(_rate_ctx("run-a")).allowed
+        assert not lictor.rate_limit(_rate_ctx("run-b")).allowed
+    finally:
+        lictor._RATE_BUCKETS.clear()
+        lictor._RATE_BUCKETS.update(old_buckets)
+        set_config(old_config)
+
+
+def test_asset_scope_resolver_caches_only_positive_answers(monkeypatch):
+    from app.services.aegis_bootstrap import _AssetTableScopeResolver
+
+    resolver = _AssetTableScopeResolver()
+    answers = {"in.test": True, "out.test": False}
+    calls = []
+
+    def fake_query(hostname, *, org_id=None):
+        calls.append(hostname)
+        return answers[hostname]
+
+    monkeypatch.setattr(resolver, "_query_in_scope", fake_query)
+    assert resolver.is_in_scope("in.test", org_id=1)
+    assert resolver.is_in_scope("IN.test", org_id=1)
+    assert calls == ["in.test"]
+    assert not resolver.is_in_scope("out.test", org_id=1)
+    answers["out.test"] = True  # asset registered after the first refusal
+    assert resolver.is_in_scope("out.test", org_id=1)
+    assert calls == ["in.test", "out.test", "out.test"]
+    # Org isolation: a positive answer for one org is not reused for another.
+    answers["in.test"] = False
+    assert not resolver.is_in_scope("in.test", org_id=2)

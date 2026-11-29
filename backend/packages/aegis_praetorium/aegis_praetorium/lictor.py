@@ -342,20 +342,44 @@ class _TokenBucket:
             return False
 
 
-_RATE_BUCKETS: Dict[Tuple[Optional[int], str], _TokenBucket] = {}
+_RATE_BUCKETS: Dict[Tuple[Optional[int], Optional[str], str], _TokenBucket] = {}
 _RATE_BUCKETS_LOCK = Lock()
+_RATE_BUCKETS_MAX = 2048
+_RATE_BUCKET_IDLE_SECONDS = 600.0
+
+
+def _rate_key(ctx: HookContext, scope: str) -> Tuple[Optional[int], Optional[str], str]:
+    # Session scope gives each assessment run its own bucket, so parallel
+    # runs in one org do not throttle each other. Calls without a session id
+    # share the org bucket either way.
+    session = ctx.session_id if scope == "session" else None
+    return (ctx.org_id, session or None, ctx.tool_name)
+
+
+def _evict_idle_buckets(now: float) -> None:
+    """Drop buckets idle long enough to have refilled (caller holds the lock)."""
+    if len(_RATE_BUCKETS) <= _RATE_BUCKETS_MAX:
+        return
+    for key in [key for key, bucket in _RATE_BUCKETS.items()
+                if now - bucket.last_refill > _RATE_BUCKET_IDLE_SECONDS]:
+        del _RATE_BUCKETS[key]
 
 
 def rate_limit(ctx: HookContext) -> HookResult:
-    """Per-(org, tool) token-bucket rate limit. Defaults: 30 calls / min / tool / org."""
+    """Token-bucket rate limit per (org, tool), or per (org, session, tool).
+
+    Defaults: 30 calls / min / tool, one bucket per org (rate_scope="org").
+    """
     cfg = get_config()
     capacity = cfg.rate_capacity
     per_minute = cfg.rate_per_minute
     refill = max(per_minute, 1) / 60.0
-    key = (ctx.org_id, ctx.tool_name)
+    scope = getattr(cfg, "rate_scope", "org")
+    key = _rate_key(ctx, scope)
     with _RATE_BUCKETS_LOCK:
         bucket = _RATE_BUCKETS.get(key)
         if bucket is None:
+            _evict_idle_buckets(time.monotonic())
             bucket = _TokenBucket(capacity=capacity, refill_rate=refill)
             _RATE_BUCKETS[key] = bucket
     if bucket.take(1):
@@ -364,7 +388,7 @@ def rate_limit(ctx: HookContext) -> HookResult:
     return HookResult(
         allowed=False,
         reason=(
-            f"Lictor throttled {ctx.tool_name}: per-org rate limit "
+            f"Lictor throttled {ctx.tool_name}: per-{'session' if scope == 'session' else 'org'} rate limit "
             f"({per_minute}/min, burst {capacity}) exceeded. Wait or dispatch "
             f"as a background job."
         ),
