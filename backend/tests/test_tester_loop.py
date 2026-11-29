@@ -261,7 +261,8 @@ def test_forced_pipeline_crawl_then_enrich_then_fireteam():
         ],
     }
     step = forced_next_step(after_spawn)
-    assert step and step["tool_name"] == "wait_recon_workers"
+    # Enrichment runs in the background; the JS pipeline does not wait for it.
+    assert step and step["tool_name"] == "fingerprint_api"
 
     after_ferox = {
         **empty,
@@ -434,7 +435,7 @@ def test_observed_input_hunt_starts_before_enrichment_join_and_js_pipeline():
         "tool_name": "fireteam_dispatch", "success": True,
         "tool_args": wave["tool_args"],
     })
-    assert forced_next_step(state)["tool_name"] == "wait_recon_workers"
+    assert forced_next_step(state)["tool_name"] == "fingerprint_api"
 
     cmap["forms"].append({"method": "GET", "action": "/catalog", "inputs": ["q"]})
     second = forced_next_step(state)
@@ -465,7 +466,7 @@ def test_cms_followup_runs_with_observed_input_hunters_once():
         "tool_args": first["tool_args"],
     })
     assert loop_progress(state)["fireteam"] is False
-    assert forced_next_step(state)["tool_name"] == "wait_recon_workers"
+    assert forced_next_step(state)["tool_name"] == "fingerprint_api"
 
 
 def test_cms_followup_runs_without_input_and_does_not_complete_full_wave():
@@ -486,7 +487,7 @@ def test_cms_followup_runs_without_input_and_does_not_complete_full_wave():
         "tool_args": first["tool_args"],
     })
     assert loop_progress(state)["fireteam"] is False
-    assert forced_next_step(state)["tool_name"] == "wait_recon_workers"
+    assert forced_next_step(state)["tool_name"] == "fingerprint_api"
 
 
 def test_observed_input_hunt_precedes_wordpress_followups(monkeypatch):
@@ -526,7 +527,7 @@ def test_static_js_endpoint_without_observed_input_does_not_start_early_hunt():
         ],
     }
     assert observed_input_signature(state) == ""
-    assert forced_next_step(state)["tool_name"] == "wait_recon_workers"
+    assert forced_next_step(state)["tool_name"] == "fingerprint_api"
 
 
 def test_agent_inspects_javascript_after_observed_input_first_pass():
@@ -1155,3 +1156,44 @@ def test_operator_login_path_reaches_first_crawl_without_inline_credentials():
     assert first["tool_name"] == "execute_deep_crawl"
     assert json.loads(first["tool_args"]["args"])["login"] == login
     assert "hunter2" not in first["tool_args"]["args"]
+
+
+def _enrichment_running_state():
+    target = "https://app.example.com"
+    return {
+        "target_info": {"primary_target": target},
+        "capability_map": {"target": target, "scope": target},
+        "engagement_brain": {"hypotheses": [{"id": "h1"}], "threat_model": {"threats": []}},
+        "execution_trace": [
+            {"tool_name": "execute_deep_crawl", "success": True},
+            {"tool_name": "spawn_recon_workers", "success": True,
+             "tool_args": {"pack": "enrich"}},
+        ],
+    }
+
+
+def test_full_fireteam_starts_before_joining_enrichment():
+    state = _enrichment_running_state()
+    order = []
+    for _ in range(8):
+        step = forced_next_step(state)
+        if not step:
+            break
+        order.append(step["tool_name"])
+        state["execution_trace"].append({
+            "tool_name": step["tool_name"], "success": True,
+            "tool_args": step.get("tool_args") or {},
+        })
+        if step["tool_name"] == "wait_recon_workers":
+            break
+    assert order == [
+        "fingerprint_api", "fetch_lazy_chunks", "extract_js_endpoints",
+        "sync_engagement_brain", "fireteam_dispatch", "wait_recon_workers",
+    ]
+
+
+def test_legacy_mode_joins_enrichment_before_the_fireteam(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_FAST_FIRST_WAVE", False)
+    assert forced_next_step(_enrichment_running_state())["tool_name"] == "wait_recon_workers"

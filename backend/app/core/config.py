@@ -213,6 +213,11 @@ class Settings(BaseSettings):
     # forced, and the completion gate is unchanged in both modes.
     AGENT_STEERING_MODE: str = "strict"
     AGENT_STEERING_FREE_TURNS: int = 2
+    # Start the full fireteam without first joining background enrichment
+    # (two blocking 45s wait_recon_workers). Enrichment keeps running and the
+    # inputs it finds start their own wave; the waits move after the first
+    # full fireteam. False restores join-enrichment-first.
+    AGENT_FAST_FIRST_WAVE: bool = True
     # Add hunting-discipline rules (exhaust bypasses, depth over breadth,
     # re-examine negatives, hand off side clues) to Joshua and specialists.
     AGENT_HUNT_DISCIPLINE_PROMPT: bool = False

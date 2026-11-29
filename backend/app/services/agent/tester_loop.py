@@ -1306,6 +1306,23 @@ def _ready_hypothesis_wave(
     }
 
 
+def _fast_first_wave_enabled() -> bool:
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_FAST_FIRST_WAVE", True))
+    except Exception:
+        return True
+
+
+def _wait_recon_step() -> Dict[str, Any]:
+    return {
+        "tool_name": "wait_recon_workers",
+        "tool_args": {"timeout_sec": 45},
+        "thought": "Join background enrichment for additional paths and inputs.",
+    }
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1554,12 +1571,12 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         # A failing import or helper used to silently drop this gate.
         logger.exception("Tester-loop gate check failed")
 
-    if not dir_done and waits < 2:
-        return {
-            "tool_name": "wait_recon_workers",
-            "tool_args": {"timeout_sec": 45},
-            "thought": "Join background enrichment for additional paths and inputs.",
-        }
+    # Fast first wave: enrichment keeps running in the background and new
+    # inputs it finds start their own wave, so the full fireteam does not wait
+    # for it. Legacy mode joins enrichment first.
+    fast_first_wave = _fast_first_wave_enabled()
+    if not dir_done and waits < 2 and not fast_first_wave:
+        return _wait_recon_step()
 
     if "fingerprint_api" not in ran:
         return {
@@ -1624,6 +1641,9 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
                 "xss, sqli, ssrf, …). Fingerprints are not an assessment."
             ),
         }
+
+    if fast_first_wave and not dir_done and waits < 2:
+        return _wait_recon_step()
 
     hypothesis_wave = _ready_hypothesis_wave(state, trace, target)
     if hypothesis_wave:
