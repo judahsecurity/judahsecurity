@@ -1499,9 +1499,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     or captured.get("resource_type") not in {"xhr", "fetch"}
                     or (urlsplit(url).path or "/") != cell.get("path")):
                 raise ValueError("captured_post_shape_mismatch")
-            if (urlsplit(url).path or "/") not in (
-                getattr(self, "_scoped_body_replay_paths", None) or set()
-            ):
+            from app.services.agent.write_ledger import replay_approved
+
+            if not replay_approved(self, urlsplit(url).path or "/"):
                 raise ValueError("operator_approval_required")
             marker = "prowlxss" + secrets.token_hex(8) if cell["test_type"] == "xss" else ""
             suffix = marker or "'"
@@ -2258,8 +2258,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 or not allowed_discovery_path(str(cell.get("path") or "/"))):
             return {"success": False, "error": "invalid_coverage_lease",
                     "reason": _lease_failure_reason(cell, coverage_lease_id)}
-        if post_input and str(cell.get("path") or "/") not in (
-                getattr(self, "_scoped_body_replay_paths", None) or set()):
+        from app.services.agent.write_ledger import replay_approved
+
+        if post_input and not replay_approved(self, str(cell.get("path") or "/")):
             return {"success": False, "error": "operator_approval_required",
                     "reason": "POST path is not in body_replay_paths"}
         cmap = getattr(self, "_capability_map", None) or {}
@@ -2383,7 +2384,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 or captured.get("resource_type") not in {"xhr", "fetch"}
                 or (urlsplit(url).path or "/") != cell.get("path")):
             raise ValueError("captured_post_shape_mismatch")
-        if cell.get("path") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        from app.services.agent.write_ledger import replay_approved
+
+        if not replay_approved(self, str(cell.get("path") or "")):
             raise ValueError("operator_approval_required")
         a, b = factors
         replace = test_type == "path_traversal"
@@ -2707,7 +2710,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 != scoped_origin):
             return {"success": False, "error": "scope_mismatch"}
         path = str(cell.get("path") or "")
-        if path not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        from app.services.agent.write_ledger import replay_approved
+
+        if not replay_approved(self, path):
             return {"success": False, "error": "operator_approval_required",
                     "reason": "The exact XML POST path needs approved replay"}
         identity = str(cell.get("identity") or "anonymous")

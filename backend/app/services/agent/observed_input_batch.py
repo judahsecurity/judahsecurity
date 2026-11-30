@@ -279,7 +279,10 @@ async def run_observed_input_batch(
             "funnel": parameter_test_funnel(brain),
         }
     results: list[dict[str, Any]] = []
-    approved_post_paths = set(getattr(manager, "_scoped_body_replay_paths", None) or ())
+    from app.services.agent.write_ledger import replay_approved
+
+    def post_approved(path: str) -> bool:
+        return replay_approved(manager, path)
     # Authentication may be established after mapping. Reopen only cells that
     # this preflight blocked, and leave other policy decisions intact.
     identity_reopened = 0
@@ -287,7 +290,7 @@ async def run_observed_input_batch(
     for cell in brain.coverage_cells:
         if (cell.get("status") == "blocked"
                 and cell.get("first_pass_blocked_reason") == "post_path_not_approved"
-                and str(cell.get("path") or "") in approved_post_paths
+                and post_approved(str(cell.get("path") or ""))
                 and _origin(f"{urlsplit(active_origin).scheme}://{cell.get('host') or ''}") == active_origin):
             cell["status"] = "untested"
             policy_reopened += 1
@@ -318,7 +321,7 @@ async def run_observed_input_batch(
     identity_blocked = 0
     for cell in pending_first_pass_cells(brain, target=active_target):
         if (str(cell.get("method") or "").upper() == "POST"
-                and str(cell.get("path") or "") not in approved_post_paths):
+                and not post_approved(str(cell.get("path") or ""))):
             reason = "POST replay path requires operator approval for this run"
             cell["status"] = "blocked"
             cell["reason"] = reason

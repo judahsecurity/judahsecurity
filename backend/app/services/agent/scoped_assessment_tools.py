@@ -26,6 +26,7 @@ from app.services.agent.scoped_assessment import (
     planning, query_probe, sqli_boolean, sqli_string, sqli_time, sqli_union, technology,
 )
 from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
+from app.services.agent.write_ledger import replay_approved, scoped_writes_open
 
 
 SCOPED_ASSESSMENT_TOOLS = (
@@ -535,8 +536,7 @@ class ScopedAssessmentTools:
                 payload=xhr_payload_template,
             )
             if (captured_url != allowed + xhr_path or xhr_query_keys not in (None, [])
-                    or (urlsplit(captured_url).path or "/") not in
-                    (getattr(self, "_scoped_body_replay_paths", None) or set())
+                    or not replay_approved(self, urlsplit(captured_url).path or "/")
                     or browser.NONCE_MARKER.encode() not in changed):
                 raise ValueError("POST XHR must match an approved captured request")
             xhr_post = (baseline, changed, mime)
@@ -545,7 +545,7 @@ class ScopedAssessmentTools:
             if self._scoped_origin(form_action) != allowed:
                 raise ValueError("Form action is outside the assessment origin")
             action_path = urlsplit(form_action).path or "/"
-            if action_path not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+            if not replay_approved(self, action_path):
                 raise ValueError("POST form path was not approved by the assessment operator")
             if operation == "check_stored_xss":
                 if (self._scoped_origin(readback_url) != allowed
@@ -713,6 +713,7 @@ class ScopedAssessmentTools:
             result["traffic_store_dropped"] = dropped
             result["surface_inventory"] = build_surface_inventory(
                 result, body_replay_paths=getattr(self, "_scoped_body_replay_paths", None),
+                allow_all_bodies=scoped_writes_open(self),
             )
         observed = [
             {"method": row.get("method", "GET"), "url": allowed + row["path"]}
@@ -979,7 +980,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
@@ -1053,7 +1054,7 @@ class ScopedAssessmentTools:
         url, mime, variants, nonce = body_probe.plan_sql_boolean_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         if (body_probe.captured_volatile_post_fields(variants["baseline_first"], mime)
                 or browser_post_replay.has_replayable_source(private, [allowed])):
@@ -1092,7 +1093,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, quote_body, escaped_body = body_probe.plan_sql_error_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
@@ -1127,7 +1128,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed], payload=payload,
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         self._scoped_claim_posts(2)

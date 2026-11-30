@@ -221,3 +221,36 @@ def test_httpx_client_writes_are_recorded(monkeypatch):
     assert len(recorded) == 1
     args, kwargs = recorded[0]
     assert args[0] == "POST" and args[2] == 201 and kwargs["source"] == "http_client"
+
+
+# -- body replay and callbacks under the write rule ------------------------------
+
+def test_replay_is_approved_for_any_path_when_writes_are_open():
+    assert write_ledger.replay_approved(_manager(True, True), "/catalog/product/stock")
+    # No scope policy: only explicitly approved paths (agent runs always apply one).
+    assert not write_ledger.replay_approved(_manager(False), "/catalog/product/stock")
+    closed = _manager(True, False)
+    assert not write_ledger.replay_approved(closed, "/catalog/product/stock")
+    closed._scoped_body_replay_paths = {"/catalog/product/stock"}
+    assert write_ledger.replay_approved(closed, "/catalog/product/stock")
+
+
+def test_first_pass_no_longer_blocks_post_inputs_when_writes_are_open(monkeypatch):
+    """The first pass used to block every POST input ("POST replay path requires
+    operator approval"), so the stock checker's XML body was never tested."""
+    from app.services.agent import observed_input_batch as oib
+
+    source = open(oib.__file__, encoding="utf-8").read()
+    assert "approved_post_paths" not in source and "post_approved(" in source
+
+
+def test_oob_callbacks_follow_the_operator_switch(monkeypatch):
+    from app.services.agent.run_permissions import oob_callbacks_allowed
+
+    monkeypatch.setattr(settings, "AGENT_ALLOW_OOB_CALLBACKS", False, raising=False)
+    assert not oob_callbacks_allowed("Assess https://t.example")
+    monkeypatch.setattr(settings, "AGENT_ALLOW_OOB_CALLBACKS", True, raising=False)
+    assert oob_callbacks_allowed("Assess https://t.example")
+    # The run's own words or policy can still refuse callbacks.
+    assert not oob_callbacks_allowed("Assess https://t.example, no out-of-band callbacks")
+    assert not oob_callbacks_allowed("Assess https://t.example", {"oob_callbacks_allowed": False})

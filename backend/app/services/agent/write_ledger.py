@@ -218,6 +218,23 @@ def approved_deletes(manager: Any) -> set:
         | set(getattr(manager, "_scoped_csrf_cleanup_paths", None) or set()))
 
 
+def scoped_writes_open(manager: Any) -> bool:
+    """A scope policy is applied and it opens writes (not merely an unscoped run)."""
+    return (bool(getattr(manager, "_scoped_policy_applied", False))
+            and bool(getattr(manager, "_scoped_allow_writes", False)))
+
+
+def replay_approved(manager: Any, path: str) -> bool:
+    """May an observed POST body on ``path`` be replayed with test values?
+
+    With a scoped policy that opens writes (allow_writes) every in-scope path
+    may be; otherwise only the operator's body_replay_paths. Writes are
+    recorded either way.
+    """
+    return scoped_writes_open(manager) or str(path or "") in set(
+        getattr(manager, "_scoped_body_replay_paths", None) or ())
+
+
 def allow_writes(manager: Any) -> bool:
     """Writes other than DELETE are open: unscoped runs, or a policy with allow_writes."""
     return (not getattr(manager, "_scoped_policy_applied", False)

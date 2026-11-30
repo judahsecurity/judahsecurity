@@ -1549,7 +1549,9 @@ async def _verify_scoped_xml_xxe_candidate(
         return None
     failure = "Fresh XML callback did not reproduce the hunter signal"
     try:
-        if cell["path"] not in (getattr(tools_manager, "_scoped_body_replay_paths", None) or set()):
+        from app.services.agent.write_ledger import replay_approved
+
+        if not replay_approved(tools_manager, cell["path"]):
             raise ValueError("The exact XML POST path was not approved for replay")
         capture = tools_manager._scoped_capture_row(str(cell["capture_id"]))
         if (not capture or capture.get("identity") != identity

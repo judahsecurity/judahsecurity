@@ -305,6 +305,11 @@ class Settings(BaseSettings):
     # a created_record in the run ledger; DELETE always needs a person's
     # approval of the exact path (request_delete_approval).
     AGENT_ALLOW_WRITES: bool = False
+    # Out-of-band callbacks (Interactsh/OAST) for blind XXE, SSRF and
+    # injection proof. Sends a callback host to the target and polls a public
+    # callback service; off unless the operator turns it on (or the run's
+    # objective or policy authorizes it).
+    AGENT_ALLOW_OOB_CALLBACKS: bool = False
     # Give client-side, XSS and explorer workers sandbox_browser: a Playwright
     # script in headless Chromium inside probe-runner, every request through
     # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.
