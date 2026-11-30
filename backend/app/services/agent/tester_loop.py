@@ -1345,11 +1345,22 @@ def _first_pass_should_yield(trace: List[Dict[str, Any]], budget: Any) -> bool:
     return testing_used >= share * testing_total
 
 
-# The hunt engine starts by itself once the first pass has signals. It used to
-# run only when the model chose to call it, so a run could end with first-pass
-# signals nobody followed up. Bounded per run; a new signal set may start another.
-HUNT_AUTO_MAX_RUNS = 2
-HUNT_AUTO_SECONDS = 900
+# The hunt engine starts by itself once there are leads: first-pass signals,
+# map leads, or new things seen in live traffic. It used to run only when the
+# model chose to call it, and later at most twice per run. Now it is bounded
+# by time, the request ceiling and model spend (live_hunt.hunt_limits); a
+# run count applies only if AGENT_HUNT_AUTO_MAX_RUNS is set. Each new hunt
+# still needs a lead set it has not planned over.
+HUNT_AUTO_MAX_RUNS = 0  # default when the setting is absent: no count limit
+
+
+def _hunt_int(name: str, default: int) -> int:
+    from app.core.config import settings
+
+    try:
+        return int(getattr(settings, name, default))
+    except (TypeError, ValueError):
+        return default
 
 
 def _first_pass_signal_ids(state: Dict[str, Any]) -> List[str]:
@@ -1372,12 +1383,20 @@ def _first_pass_signal_ids(state: Dict[str, Any]) -> List[str]:
 
     ids += [row["key"] for row in facts_from_map(state.get("capability_map") or {})
             if not row["key"].startswith("map:scripts:")]
+    # New endpoints, parameters and server errors seen in live traffic.
+    from app.services.agent.live_hunt import inbox, live_traffic_enabled
+
+    if live_traffic_enabled():
+        box = inbox(create=False)
+        if box is not None:
+            ids += box.keys()
     return sorted(set(ids))
 
 
-def _hunt_engine_step(
-    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+def hunt_auto_args(
+    state: Dict[str, Any], target: str, trace: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
+    """run_hunt_engine arguments when there are unplanned leads, else None."""
     from app.core.config import settings
 
     if not getattr(settings, "AGENT_HUNT_ENGINE", False) or state.get("mode") == "pilot":
@@ -1390,18 +1409,36 @@ def _hunt_engine_step(
     budget = active_request_budget()
     if budget is not None and budget.exhausted:
         return None
-    runs = [step for step in trace if step.get("tool_name") == "run_hunt_engine"]
-    if len(runs) >= HUNT_AUTO_MAX_RUNS:
+    runs = [step for step in trace or [] if step.get("tool_name") == "run_hunt_engine"]
+    max_runs = _hunt_int("AGENT_HUNT_AUTO_MAX_RUNS", HUNT_AUTO_MAX_RUNS)
+    if max_runs > 0 and len(runs) >= max_runs:
+        return None
+    # A hunt the limits stopped (spend, request ceiling) is not retried.
+    if any(str(step.get("error") or "") in ("hunt_spend_limit", "hunt_request_ceiling")
+           for step in runs):
         return None
     signature = hashlib.sha256("\n".join(signals).encode()).hexdigest()[:16]
     if any((step.get("tool_args") or {}).get("signal_signature") == signature for step in runs):
         return None
+    from app.services.agent.live_hunt import hunt_limits
+
+    return {"target": target, "max_seconds": hunt_limits()["max_seconds"],
+            "max_rounds": _hunt_int("AGENT_HUNT_AUTO_MAX_ROUNDS", 40),
+            "max_intents": _hunt_int("AGENT_HUNT_AUTO_MAX_INTENTS", 96),
+            "signal_signature": signature, "signal_count": len(signals)}
+
+
+def _hunt_engine_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    args = hunt_auto_args(state, target, trace)
+    if args is None:
+        return None
     return {
         "tool_name": "run_hunt_engine",
-        "tool_args": {"target": target, "max_seconds": HUNT_AUTO_SECONDS,
-                      "signal_signature": signature, "signal_count": len(signals)},
-        "thought": (f"The first pass and crawl raised {len(signals)} signal(s); hand them to "
-                    "the hunt planner and parallel specialists before more discovery."),
+        "tool_args": args,
+        "thought": (f"{args['signal_count']} lead(s) from the first pass, the map and live "
+                    "traffic; hand them to the hunt planner and parallel specialists."),
     }
 
 

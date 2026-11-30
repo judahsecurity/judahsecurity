@@ -13,6 +13,13 @@ for new inputs, and runs a small bounded first-pass batch
 method policy, the request ceiling and the publication gate all still apply.
 Remaining inputs are tested by the normal pipeline after the crawl returns.
 
+Hunting during the crawl (``AGENT_HUNT_DURING_CRAWL``, live_hunt.py): once
+the partial map holds a lead, the hunt engine starts in the background, and
+each time the map grows it is woken to plan over the new facts. When the
+crawl returns, a few more first-pass batches run beside the hunt, and the
+crawl tool waits for the hunt before it returns, so the orchestrator still
+runs one tool at a time and keeps everything the hunt found.
+
 Gated by ``AGENT_STREAMING_FIRST_PASS``. Off in the bounded pilot.
 """
 
@@ -36,6 +43,8 @@ BATCH_CHECKS = 8
 BATCH_SECONDS = 60
 # After the crawl returns, let an in-flight batch finish (it holds leases).
 DRAIN_SECONDS = BATCH_SECONDS + 15
+# First-pass batches allowed beside a hunt that outlives the crawl.
+POST_CRAWL_BATCHES = 3
 # Blocks that only mean "the crawl has not captured this input's original
 # request yet"; the post-crawl pass must still try these inputs.
 _PREMATURE_BLOCKS = frozenset({"observed_query_baseline_missing"})
@@ -71,6 +80,8 @@ class StreamingFirstPass:
         self.inputs_seen = 0
         self.results: list[dict[str, Any]] = []
         self.errors: list[str] = []
+        self.hunt_task: Optional[asyncio.Task] = None
+        self.hunt_started_at = 0.0
 
     # -- called from the crawl ------------------------------------------------
     def notify(self, crawl_result: Any) -> None:
@@ -90,10 +101,66 @@ class StreamingFirstPass:
                 break
             try:
                 if self._seed_new_inputs():
+                    self._maybe_start_hunt()
+                    self._poke_hunt()
                     await self._run_batch()
+                    # First-pass signals can make the hunt ready.
+                    self._maybe_start_hunt()
             except Exception as exc:
                 self.errors.append(type(exc).__name__)
                 logger.warning("streaming first pass step failed: %s", type(exc).__name__)
+
+    # -- the hunt during the crawl ---------------------------------------------
+    def _maybe_start_hunt(self) -> None:
+        from app.services.agent.live_hunt import hunt_during_crawl_enabled
+
+        if self.hunt_task is not None or not hunt_during_crawl_enabled():
+            return
+        from app.services.agent.tester_loop import hunt_auto_args
+
+        state = {"engagement_brain": getattr(self.manager, "_engagement_brain", None) or {},
+                 "capability_map": getattr(self.manager, "_capability_map", None) or {},
+                 "mode": "agent"}
+        args = hunt_auto_args(state, self.target)
+        if args is None:
+            return
+        self.hunt_started_at = time.time()
+        self.hunt_task = asyncio.create_task(self.manager.run_hunt_engine(**args))
+        logger.info("hunt started during the crawl with %s lead(s)", args.get("signal_count"))
+
+    @staticmethod
+    def _poke_hunt() -> None:
+        from app.services.agent.live_hunt import inbox
+
+        box = inbox(create=False)
+        if box is not None:
+            box.poke()
+
+    async def finish_with_hunt(self) -> Optional[Dict[str, Any]]:
+        """After the crawl: test more inputs beside the hunt, then wait for it."""
+        if self.hunt_task is None:
+            return None
+        batches = 0
+        while not self.hunt_task.done() and batches < POST_CRAWL_BATCHES:
+            from app.services.agent.observed_input_batch import pending_first_pass_cells
+
+            if not pending_first_pass_cells(getattr(self.manager, "_engagement_brain", None) or {},
+                                            target=self.target):
+                break
+            try:
+                await self._run_batch()
+            except Exception as exc:
+                self.errors.append(type(exc).__name__)
+                break
+            batches += 1
+            self._poke_hunt()
+        try:
+            return await self.hunt_task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.errors.append(f"hunt_{type(exc).__name__}")
+            return None
 
     def _seed_new_inputs(self) -> bool:
         """Merge the partial map and seed cells; True when the input set grew."""
@@ -180,6 +247,10 @@ async def run_with_streaming_first_pass(
     tester = asyncio.create_task(stream.run())
     try:
         result = await crawl()
+    except BaseException:
+        if stream.hunt_task is not None:
+            stream.hunt_task.cancel()  # the crawl failed; do not leave a hunt behind
+        raise
     finally:
         crawl_progress_hook.reset(token)
         stream.crawl_done()
@@ -190,7 +261,36 @@ async def run_with_streaming_first_pass(
             stream.errors.append("drain_timeout")
         except Exception:
             stream.errors.append("tester_failed")
+    hunt = None
+    if stream.hunt_task is not None and isinstance(result, dict) and isinstance(
+            result.get("capability_map"), dict):
+        # Give the running hunt the crawl's whole map, not just the partial one.
+        from app.services.agent.capability_map import merge_capability_maps
+
+        try:
+            manager._capability_map = merge_capability_maps(
+                getattr(manager, "_capability_map", None), result["capability_map"])
+            stream._poke_hunt()
+        except Exception:
+            stream.errors.append("final_map_merge")
+    try:
+        hunt = await stream.finish_with_hunt()
+    except asyncio.CancelledError:
+        if stream.hunt_task is not None:
+            stream.hunt_task.cancel()
+        raise
     summary = stream.summary()
+    if isinstance(result, dict) and isinstance(hunt, dict):
+        result["hunt_during_crawl"] = {
+            "started_after_s": round(stream.hunt_started_at - stream.started_at, 1),
+            **{k: v for k, v in (hunt.get("hunt") or {}).items()
+               if k in ("rounds", "by_status", "stop_reason", "leads_received", "spend_usd",
+                        "elapsed_seconds")},
+        }
+        if isinstance(result.get("output"), str):
+            result["output"] += ("\n\n## Hunt started during the crawl\n"
+                                 f"Started {result['hunt_during_crawl']['started_after_s']}s into "
+                                 "the crawl.\n" + str(hunt.get("output") or "")[:6000])
     if isinstance(result, dict):
         result["streaming_first_pass"] = summary
         if summary["checks"] and isinstance(result.get("output"), str):

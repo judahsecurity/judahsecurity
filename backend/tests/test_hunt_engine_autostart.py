@@ -35,13 +35,21 @@ def test_not_repeated_for_the_same_signals_and_capped(monkeypatch):
     trace = [{"tool_name": "run_hunt_engine", "tool_args": step["tool_args"], "success": True}]
     assert tester_loop._hunt_engine_step(state, trace, TARGET) is None
 
-    # A new signal set gets one more run, up to the cap.
+    # A new signal set gets another run. No count limit by default: time,
+    # the request ceiling and spend bound the hunt instead.
     grown = _state("proof_signal", "proof_signal")
     second = tester_loop._hunt_engine_step(grown, trace, TARGET)
     assert second is not None
     trace.append({"tool_name": "run_hunt_engine", "tool_args": second["tool_args"]})
-    assert tester_loop._hunt_engine_step(_state("proof_signal", "proof_signal", "inconclusive"),
-                                         trace, TARGET) is None
+    third_state = _state("proof_signal", "proof_signal", "inconclusive")
+    assert tester_loop._hunt_engine_step(third_state, trace, TARGET) is not None
+    # An operator count limit still applies when set.
+    monkeypatch.setattr(settings, "AGENT_HUNT_AUTO_MAX_RUNS", 2, raising=False)
+    assert tester_loop._hunt_engine_step(third_state, trace, TARGET) is None
+    # A hunt stopped by its spend limit is not retried on new leads.
+    monkeypatch.setattr(settings, "AGENT_HUNT_AUTO_MAX_RUNS", 0, raising=False)
+    spent = [{"tool_name": "run_hunt_engine", "tool_args": {}, "error": "hunt_spend_limit"}]
+    assert tester_loop._hunt_engine_step(third_state, spent, TARGET) is None
 
 
 def test_skipped_in_pilot_and_when_the_budget_is_spent(monkeypatch):

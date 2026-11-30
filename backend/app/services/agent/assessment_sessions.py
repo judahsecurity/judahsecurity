@@ -192,16 +192,28 @@ async def configure_browser_origin(
     from app.services.agent.action_ledger import active_run_id
     from app.services.agent.write_ledger import WRITE_METHODS, record_write
 
+    from app.services.agent.live_hunt import current_lead_manager, observe_response
+    from app.services.agent.tools import current_session_id
+
     run_id = active_run_id.get()
+    lead_manager = current_lead_manager.get()
+    lead_session = current_session_id.get()
 
     def record_browser_write(response):
         try:
             request = response.request
-            if (request.method.upper() in WRITE_METHODS
-                    and origin(request.url) == expected_origin):
+            if origin(request.url) != expected_origin:
+                return
+            if request.method.upper() in WRITE_METHODS:
                 record_write(request.method, request.url, response.status,
                              headers=dict(response.headers or {}), source="browser",
                              run_id=run_id)
+            # API calls the page makes can be new leads. Page loads are the
+            # crawl's own map, not leads.
+            if lead_manager is not None and request.resource_type in ("xhr", "fetch"):
+                observe_response(request.method, request.url, response.status,
+                                 source="browser", manager=lead_manager,
+                                 session_id=lead_session)
         except Exception:
             pass
 

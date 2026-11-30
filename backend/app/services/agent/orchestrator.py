@@ -231,6 +231,10 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                       phase=phase, detail=type(exc).__name__)
         raise
     append_action(run_id, action_id, "completed", kind, target=target, phase=phase)
+    # Inside a hunt, count this call against the hunt's spend limit.
+    from app.services.agent.live_hunt import record_llm_spend
+
+    record_llm_spend(llm, response)
     return response
 
 
@@ -2876,6 +2880,12 @@ class AgentOrchestrator:
         if tool_name == "fireteam_dispatch":
             from app.services.agent.assessment_depth import fireteam_dispatch_cap
             tool_cap = fireteam_dispatch_cap(float(tool_cap))
+        # A hunt (alone or alongside the crawl) gets its own time limit, not
+        # the generic 600 s cap that used to cancel a 900 s hunt part way.
+        from app.services.agent.live_hunt import tool_cap_seconds
+
+        tool_cap = tool_cap_seconds(tool_name, tool_args if isinstance(tool_args, dict) else {},
+                                    float(tool_cap))
         remaining = self._turn_time_remaining()
         tool_timeout = (
             max(1.0, min(float(tool_cap), remaining))

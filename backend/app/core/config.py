@@ -261,6 +261,19 @@ class Settings(BaseSettings):
     AGENT_HUNT_WORKER_TURNS: int = 24
     AGENT_HUNT_MAX_ROUNDS: int = 8
     AGENT_HUNT_MAX_INTENTS: int = 24
+    # Test as leads appear (live_hunt.py). Hunt during the crawl once the
+    # partial map holds a lead; feed new endpoints, parameters and server
+    # errors from live traffic to a running hunt; keep the hunt open until
+    # its time, the request ceiling or its model spend runs out.
+    AGENT_HUNT_DURING_CRAWL: bool = False
+    AGENT_HUNT_LIVE_TRAFFIC: bool = False
+    AGENT_HUNT_AUTO_SECONDS: int = 1800      # one automatic hunt
+    AGENT_HUNT_AUTO_MAX_RUNS: int = 0        # 0 = no count limit (each needs new leads)
+    AGENT_HUNT_AUTO_MAX_ROUNDS: int = 40
+    AGENT_HUNT_AUTO_MAX_INTENTS: int = 96
+    AGENT_HUNT_LINGER_SECONDS: int = 90      # idle wait for new leads before stopping
+    AGENT_HUNT_MAX_SPEND_USD: float = 25.0   # model spend of all hunts in a run; 0 = none
+    AGENT_HUNT_TURN_RESERVE_SECONDS: int = 600  # left for the pipeline and the report
     # spa_client covers client-side classes (template injection, DOM sinks,
     # prototype pollution, vulnerable JS libraries) that no other hunt worker can.
     AGENT_HUNT_SPECIALISTS: str = ("sqli,xss,ssrf,injection,server_injection,"

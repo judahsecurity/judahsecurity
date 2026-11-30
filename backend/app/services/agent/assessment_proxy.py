@@ -113,13 +113,17 @@ async def _reject_proxy_error_page(response) -> None:
 
 
 async def _record_write_response(response) -> None:
+    """Record writes and look for new leads in any counted client's responses."""
     request = response.request
     if request.extensions.get("prowl_write_recorded"):
-        return
+        return  # the agent's own exchange records (and observes) itself
+    from app.services.agent.live_hunt import observe_response
     from app.services.agent.write_ledger import record_write
 
     record_write(request.method, str(request.url), response.status_code,
                  headers=dict(response.headers), source="http_client")
+    observe_response(request.method, str(request.url), response.status_code,
+                     source="http_client")
 
 
 def assessment_httpx_options() -> dict:

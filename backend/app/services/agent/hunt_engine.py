@@ -568,6 +568,7 @@ class HuntEngine:
         seed_facts: Optional[Callable[[], List[Dict[str, Any]]]] = None,
         known_evidence: Optional[Callable[[str], bool]] = None,
         confirmed: Optional[Callable[[], List[Dict[str, str]]]] = None,
+        linger_seconds: float = 0.0,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -587,6 +588,12 @@ class HuntEngine:
         # cancel or redirect long-running work instead of only reacting to
         # completions (AntiFox's kill/steer). Bounded by the deadline.
         self.planner_tick = max(0.5, float(planner_tick))
+        # Open-ended hunting: with nothing left to run, wait this long for a
+        # new lead (live traffic, a growing crawl map) before stopping.
+        self.linger_seconds = max(0.0, float(linger_seconds or 0))
+        self._lead_event = asyncio.Event()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self.leads_received = 0
 
         self.intents: List[Intent] = []
         self.rounds = 0
@@ -783,8 +790,54 @@ class HuntEngine:
             return ""
         return "retry names no fact recorded after the earlier attempt"
 
+    def notify(self) -> None:
+        """New leads exist (live traffic, a growing map): re-plan soon.
+
+        Safe to call from any thread; a no-op before the hunt starts.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        def _set() -> None:
+            self.leads_received += 1
+            self._lead_event.set()
+            self._wake.set()
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            _set()
+        else:
+            loop.call_soon_threadsafe(_set)
+
+    async def _wait_for_leads(self) -> bool:
+        """Idle: True once a new lead arrives within the linger window."""
+        if self.rounds >= self.max_rounds or self._halt_reason():
+            return False
+        if self._lead_event.is_set():
+            return True
+        if self.linger_seconds <= 0:
+            return False
+        wait = min(self.linger_seconds, self.deadline - time.monotonic())
+        if wait <= 0:
+            return False
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            try:
+                await asyncio.wait_for(self._lead_event.wait(),
+                                       timeout=min(5.0, max(0.05, end - time.monotonic())))
+                return True
+            except asyncio.TimeoutError:
+                if self._halt_reason():
+                    return False
+        return False
+
     async def _plan_round(self) -> int:
         self.rounds += 1
+        self._lead_event.clear()
         self._sync_facts()
         try:
             text = await asyncio.wait_for(self._plan(self._prompt()), timeout=PLANNER_TIMEOUT_SECONDS)
@@ -814,8 +867,9 @@ class HuntEngine:
         return time.monotonic() >= self.deadline
 
     def _halt_reason(self) -> str:
-        if self._should_stop():
-            return "stopped"
+        stop = self._should_stop()
+        if stop:
+            return stop if isinstance(stop, str) else "stopped"
         if self._out_of_time():
             return "deadline"
         return ""
@@ -829,11 +883,17 @@ class HuntEngine:
             if halt:
                 self.stop_reason = halt
                 break
-            if self._planner_done and not busy:
-                self.stop_reason = "planner_done"
-                break
-            if not busy and (idle_rounds >= 1 or self.rounds >= self.max_rounds):
-                self.stop_reason = "idle" if idle_rounds else "max_rounds"
+            if not busy and (self._planner_done or idle_rounds >= 1
+                             or self.rounds >= self.max_rounds):
+                # Open-ended: new leads reopen a finished or idle plan.
+                if await self._wait_for_leads():
+                    self._planner_done = False
+                    added = await self._plan_round()
+                    idle_rounds = 0 if added else idle_rounds + 1
+                    continue
+                halt = self._halt_reason()
+                self.stop_reason = halt or ("planner_done" if self._planner_done
+                                            else "idle" if idle_rounds else "max_rounds")
                 break
             # Wait for a worker to finish, a periodic tick, or the deadline,
             # then debounce. The tick lets the planner re-plan (and cancel
@@ -847,6 +907,8 @@ class HuntEngine:
             if woke:
                 await asyncio.sleep(self.debounce)
             self._wake.clear()
+            if self._planner_done and self._lead_event.is_set():
+                self._planner_done = False  # a new lead reopens the plan
             if self._planner_done or self.rounds >= self.max_rounds or self._halt_reason():
                 continue
             # A bare tick with no finished work and a full queue is not a
@@ -902,6 +964,7 @@ class HuntEngine:
 
     async def run(self) -> Dict[str, Any]:
         started = time.monotonic()
+        self._loop = asyncio.get_running_loop()
         workers = [asyncio.create_task(self._worker_loop()) for _ in range(self.workers)]
         try:
             await self._planner_loop()
@@ -928,6 +991,7 @@ class HuntEngine:
             "facts": [f.brief() for f in self.facts][-60:],
             "todo": list(self.todo),
             "stop_reason": self.stop_reason,
+            "leads_received": self.leads_received,
             "elapsed_seconds": round(elapsed, 1),
         }
 
@@ -936,6 +1000,10 @@ def format_summary(summary: Dict[str, Any]) -> str:
     lines = [f"Hunt engine: {summary['rounds']} planning rounds, {len(summary['tasks'])} tasks "
              f"({', '.join(f'{k}={v}' for k, v in sorted(summary['by_status'].items())) or 'none'}); "
              f"{len(summary.get('facts') or [])} facts; stopped: {summary['stop_reason']}."]
+    if summary.get("leads_received") or summary.get("spend_usd") is not None:
+        lines.append(f"New leads taken in while hunting: {summary.get('leads_received') or 0}; "
+                     f"model spend ${float(summary.get('spend_usd') or 0):.2f} "
+                     f"(run total ${float(summary.get('run_spend_usd') or 0):.2f}).")
     for task in summary["tasks"]:
         lines.append(f"- {task['id']} [{task['status']}{'/' + task['verdict'] if task.get('verdict') else ''}] "
                      f"{task['specialist']}: {task['title']}"

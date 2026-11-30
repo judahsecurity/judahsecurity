@@ -3487,6 +3487,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
     async def _execute_impl(self, tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool with the given arguments."""
+        # Responses this tool receives are checked against this manager's
+        # scope and map for new leads (live_hunt.py).
+        from app.services.agent.live_hunt import current_lead_manager
+
+        current_lead_manager.set(self)
         tool_args = dict(tool_args or {}) if isinstance(tool_args, dict) else {}
         if self._scoped_policy_applied and tool_name in {"run_custom_probe", "run_poc_python"}:
             from app.services.agent.custom_probe import custom_probe_mode
@@ -7499,6 +7504,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             record_write(request.get("method", ""), url, status,
                          headers=response.get("headers"), body=body,
                          source="probe_sandbox", evidence_id=evidence_id)
+            from app.services.agent.live_hunt import observe_response
+
+            observe_response(request.get("method", ""), url, status, source="probe_sandbox",
+                             evidence_id=evidence_id, manager=self)
             index.append({"evidence_id": evidence_id, "method": request.get("method"),
                           "url": url, "status": status, "length": response.get("length")})
         return index
@@ -10766,6 +10775,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                                   success=resp.status_code < 400)
         record_write(method, url, resp.status_code, headers=dict(resp.headers), body=body_text,
                      source="http_exchange", evidence_id=artifact_id)
+        from app.services.agent.live_hunt import observe_response
+
+        observe_response(method, url, resp.status_code, source="http_exchange",
+                         evidence_id=artifact_id or "", manager=self)
         capture = None
         if (identity not in (None, "anonymous") and not hypothesis_id and not run
                 and 200 <= resp.status_code < 300 and req.method == method
@@ -11967,8 +11980,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def _plan(prompt: str) -> str:
             from langchain_core.messages import HumanMessage
-            response = await self._cheap_llm().ainvoke([HumanMessage(content=prompt)])
-            from app.services.agent.orchestrator import llm_text
+
+            from app.services.agent.orchestrator import _ledger_llm_call, llm_text
+            # Ledgered (and so metered against the hunt's spend limit).
+            response = await _ledger_llm_call(
+                self._cheap_llm(), [HumanMessage(content=prompt)], kind="agent_hunt_plan",
+                target=active_target, phase="hunt")
             return llm_text(response.content)
 
         def _overview(intents: List[Intent]) -> str:
@@ -12015,10 +12032,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         ensure_prior_findings(self, active_target)
 
+        from app.services.agent import live_hunt
+
+        lead_box = live_hunt.inbox()
+
         def _seed_facts() -> List[Dict[str, Any]]:
             current_map = getattr(self, "_capability_map", None) or {}
+            # Leads from live traffic (live_hunt.py) join the map and brain facts.
             return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
-                    *facts_from_map(current_map)]
+                    *facts_from_map(current_map),
+                    *(lead_box.facts() if lead_box is not None else [])]
 
         # The main model called run_hunt_engine again and again in one run. A
         # repeat with nothing new since the last hunt re-plans the same facts.
@@ -12042,7 +12065,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             except Exception:
                 return False
 
-        from app.services.agent.run_control import is_stop_requested
         from app.services.agent.tools import current_session_id
         session_id = current_session_id.get()
         worker_seconds = max(60, int(getattr(settings, "AGENT_HUNT_WORKER_SECONDS", 540) or 540))
@@ -12050,6 +12072,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         hunt_nonce = _secrets.token_hex(8)
         worker_turns = max(4, int(getattr(settings, "AGENT_HUNT_WORKER_TURNS", 24) or 24))
+        # Bounded by time, the request ceiling and model spend, not a run count.
+        limits = live_hunt.hunt_limits(max_seconds)
+        early_stop = live_hunt.hunt_stop_reason(self, session_id)
+        if early_stop:
+            return {"success": False, "error": f"hunt_{early_stop}",
+                    "output": f"The hunt cannot start: {early_stop.replace('_', ' ')} reached."}
 
         engine = HuntEngine(
             plan=_plan, run_worker=_run_worker, overview=_overview, in_scope=_in_scope,
@@ -12058,15 +12086,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             workers=workers or getattr(settings, "AGENT_HUNT_WORKERS", DEFAULT_WORKERS),
             max_rounds=max_rounds or getattr(settings, "AGENT_HUNT_MAX_ROUNDS", DEFAULT_MAX_ROUNDS),
             max_intents=max_intents or getattr(settings, "AGENT_HUNT_MAX_INTENTS", DEFAULT_MAX_INTENTS),
-            max_seconds=max_seconds,
-            should_stop=lambda: is_stop_requested(session_id),
+            max_seconds=limits["max_seconds"],
+            should_stop=lambda: live_hunt.hunt_stop_reason(self, session_id),
+            linger_seconds=limits["linger_seconds"],
             seed_facts=_seed_facts, known_evidence=_known_evidence,
             confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
         )
-        summary = await engine.run()
+        meter = live_hunt.run_spend_meter(self)
+        spend_before = float(meter.get("usd") or 0)
+        meter_token = live_hunt.hunt_spend_meter.set(meter)
+        manager_token = live_hunt.current_lead_manager.set(self)
+        if lead_box is not None:
+            lead_box.add_listener(engine.notify)
+        try:
+            summary = await engine.run()
+        finally:
+            if lead_box is not None:
+                lead_box.remove_listener(engine.notify)
+            live_hunt.current_lead_manager.reset(manager_token)
+            live_hunt.hunt_spend_meter.reset(meter_token)
+        summary["spend_usd"] = round(float(meter.get("usd") or 0) - spend_before, 4)
+        summary["run_spend_usd"] = round(float(meter.get("usd") or 0), 4)
         brain_after = getattr(self, "_engagement_brain", None)
         if isinstance(brain_after, dict):
             from datetime import datetime
