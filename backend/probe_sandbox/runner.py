@@ -20,6 +20,7 @@ import resource
 import shutil
 import signal
 import subprocess
+from typing import Optional
 import sys
 import tempfile
 import threading
@@ -51,6 +52,9 @@ WORKSPACE_MAX_BYTES = int(os.environ.get("PROBE_WORKSPACE_MAX_BYTES", str(64 * 1
 WS_UID_BASE, WS_UID_RANGE = 61000, 2000
 _WORKSPACE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _workspace_lock = threading.Lock()
+# Last use per workspace. Root cannot touch the mtime of a directory a job uid
+# owns (no FOWNER), so idle time is tracked here; after a restart, the mtime.
+_last_used: dict = {}
 
 # The image this runner was built from, pinned by the deployment (compose sets
 # it to the image digest). Part of the identity a job's provenance is bound to.
@@ -129,13 +133,18 @@ def _limits(browser: bool = False) -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False) -> None:
+def _drop_privileges(uid: int = PROBE_UID, gid: int = PROBE_GID, browser: bool = False,
+                     cwd: str = "") -> None:
     os.setsid()
     _limits(browser)
     if os.getuid() == 0:
         os.setgroups([])
         os.setgid(gid)
         os.setuid(uid)
+    # After the drop: Popen(cwd=...) would chdir as root, which cannot enter
+    # a directory the job uid owns (no DAC_OVERRIDE).
+    if cwd:
+        os.chdir(cwd)
 
 
 def workspace_uid(workspace: str) -> int:
@@ -143,7 +152,55 @@ def workspace_uid(workspace: str) -> int:
     return WS_UID_BASE + digest % WS_UID_RANGE
 
 
-def _dir_bytes(path: str) -> int:
+# The runner is root with only SETUID, SETGID, CHOWN and KILL (compose
+# cap_drop ALL): no DAC_OVERRIDE or FOWNER. Root therefore cannot enter, write
+# or chmod a directory once it belongs to a job uid. So: write job files while
+# root owns them and hand them over children first; take a tree back
+# (chown to root, top down) before deleting it; and measure a workspace as its
+# own uid.
+
+def _give(paths: list, uid: int, gid: int) -> None:
+    """chown to the job uid; pass children before their directory."""
+    if os.getuid() != 0:
+        return
+    for item in paths:
+        os.lchown(item, uid, gid)
+
+
+def _reclaim(path: str) -> None:
+    """Make root the owner of a whole tree again (top down), so it can be removed."""
+    if os.getuid() != 0:
+        return
+    try:
+        os.lchown(path, 0, 0)
+    except OSError:
+        return
+    if os.path.isdir(path) and not os.path.islink(path):
+        try:
+            os.chmod(path, 0o700)
+            names = os.listdir(path)
+        except OSError:
+            return
+        for name in names:
+            _reclaim(os.path.join(path, name))
+
+
+def _remove(path: str) -> None:
+    _reclaim(path)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _dir_bytes(path: str, uid: Optional[int] = None) -> int:
+    if uid is not None and os.getuid() == 0:
+        # Root cannot read a workspace uid's 0700 tree; ask du as that uid.
+        try:
+            out = subprocess.run(  # noqa: S603 - fixed argv
+                ["du", "-sb", path], capture_output=True, timeout=20,
+                preexec_fn=lambda: (os.setgroups([]), os.setgid(uid), os.setuid(uid)),
+            )
+            return int(out.stdout.split()[0])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return 0
     total = 0
     for root, _dirs, files in os.walk(path):
         for name in files:
@@ -163,16 +220,17 @@ def _sweep_workspaces(keep: str = "") -> None:
         return
     now = time.time()
     live = []
+    entries = [(_last_used.get(name, mtime), path, name) for mtime, path, name in entries]
     for mtime, path, name in entries:
         if name != keep and now - mtime > WORKSPACE_TTL:
-            shutil.rmtree(path, ignore_errors=True)
+            _remove(path)
         else:
             live.append((mtime, path, name))
     live.sort()
     while len(live) > MAX_WORKSPACES:
         _mtime, path, name = live.pop(0)
         if name != keep:
-            shutil.rmtree(path, ignore_errors=True)
+            _remove(path)
 
 
 def open_workspace(workspace: str) -> tuple:
@@ -187,11 +245,10 @@ def open_workspace(workspace: str) -> tuple:
         path = os.path.join(WORKSPACE_ROOT, workspace)
         if not os.path.isdir(path):
             os.makedirs(path, mode=0o700)
-        if os.getuid() == 0:
-            os.chown(path, uid, uid)
-        os.chmod(path, 0o700)
-        os.utime(path)
-    if _dir_bytes(path) > WORKSPACE_MAX_BYTES:
+            os.chmod(path, 0o700)  # before the handover: root cannot chmod it after
+            _give([path], uid, uid)
+        _last_used[workspace] = time.time()
+    if _dir_bytes(path, uid) > WORKSPACE_MAX_BYTES:
         raise ValueError(f"workspace is over {WORKSPACE_MAX_BYTES // (1024 * 1024)} MB; "
                          "delete files you no longer need")
     return path, uid
@@ -232,8 +289,9 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             return {"ok": False, "error": f"workspace unavailable: {exc}",
                     "runner_identity": RUNNER_IDENTITY}
         gid = uid
-        jobdir = os.path.join(workdir, ".job")
-        os.makedirs(jobdir, exist_ok=True)
+        # Job files (script, CA, proxychains config) go in their own directory:
+        # root can no longer write inside the workspace once the uid owns it.
+        jobdir = tempfile.mkdtemp(prefix="job-")
     else:
         workdir = tempfile.mkdtemp(prefix="probe-")
         jobdir = workdir
@@ -250,9 +308,9 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         chains = _proxychains_conf(socks_url) if socks_url else ""
         with open(chains_path, "w", encoding="ascii") as handle:
             handle.write(chains)
-        if os.getuid() == 0:
-            for item in {workdir, jobdir, path, ca_path, chains_path}:
-                os.chown(item, run_uid, run_gid)
+        # Files first, then their directory; the workspace already belongs to the uid.
+        _give([path, ca_path, chains_path, jobdir]
+              + ([workdir] if workdir != jobdir and not workspace else []), run_uid, run_gid)
         # All TLS goes through probe-egress, which re-signs with its CA, so the
         # proxy CA is the only trust root a script needs. Each toolchain reads
         # a different variable.
@@ -279,9 +337,10 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
-            argv, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
+            argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command),
+            preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
+                                                cwd=workdir),
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
@@ -299,11 +358,11 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
             "runner_identity": RUNNER_IDENTITY,
-            **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir)} if workspace else {}),
+            **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir, run_uid)}
+               if workspace else {}),
         }
     finally:
-        if not workspace:
-            shutil.rmtree(workdir, ignore_errors=True)
+        _remove(jobdir)  # the workspace (if any) stays; the per-job files do not
 
 
 class Handler(BaseHTTPRequestHandler):

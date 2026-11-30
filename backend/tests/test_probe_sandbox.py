@@ -672,7 +672,18 @@ def _load_runner(monkeypatch, tmp_path):
     mod = importlib.util.module_from_spec(spec)
     os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "WORKSPACE_ROOT", str(tmp_path / "ws"))
+    # Job uids must be able to reach their workspace (they chdir into it
+    # after dropping privileges); pytest's own temp root is 0700.
+    import atexit
+    import shutil
+    import tempfile
+
+    base = tempfile.mkdtemp(dir="/var/tmp" if os.path.isdir("/var/tmp") else None,
+                            prefix="prowl-ws-")
+    os.chmod(base, 0o755)
+    atexit.register(shutil.rmtree, base, True)
+    monkeypatch.setattr(mod, "WORKSPACE_ROOT", os.path.join(base, "ws"))
+    mod._test_base = base
     return mod
 
 
@@ -684,7 +695,7 @@ def test_workspace_files_persist_between_shell_calls(monkeypatch, tmp_path):
     assert first["ok"] and first["workspace"] == ws, first
     second = runner.run_script("", 10, "http://127.0.0.1:9", command="cat note.txt", workspace=ws)
     assert second["stdout"].strip() == "hello"
-    assert first["stdout"].strip() == str(tmp_path / "ws" / ws)
+    assert first["stdout"].strip() == os.path.join(runner.WORKSPACE_ROOT, ws)
     # Without a workspace a call starts empty and leaves nothing behind.
     fresh = runner.run_script("", 10, "http://127.0.0.1:9", command="ls note.txt")
     assert fresh["exit_code"] != 0
@@ -711,6 +722,7 @@ def test_idle_and_oversized_workspaces(monkeypatch, tmp_path):
     old, new = "ws-" + "o" * 24, "ws-" + "n" * 24
     old_path, _ = runner.open_workspace(old)
     os.utime(old_path, (_time.time() - runner.WORKSPACE_TTL - 10,) * 2)
+    runner._last_used[old] = _time.time() - runner.WORKSPACE_TTL - 10
     runner.open_workspace(new)  # opening any workspace sweeps idle ones
     assert not os.path.exists(old_path)
     monkeypatch.setattr(runner, "WORKSPACE_MAX_BYTES", 10)
@@ -719,6 +731,64 @@ def test_idle_and_oversized_workspaces(monkeypatch, tmp_path):
         handle.write("x" * 100)
     with pytest.raises(ValueError, match="workspace is over"):
         runner.open_workspace(new)
+
+
+_CAPPED_SCENARIO = r"""
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+os.environ["PROBE_WORKSPACE_ROOT"] = sys.argv[2]
+os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
+import runner
+proxy = "http://127.0.0.1:9"
+out = {}
+r = runner.run_script("print(__import__('os').getuid())", 10, proxy)
+out["script"] = [r["ok"], r.get("stdout", "").strip(), r.get("error")]
+ws = "ws-" + "c" * 24
+r = runner.run_script("", 10, proxy, command="echo kept > f.txt; head -c 3000 /dev/zero > z", workspace=ws)
+out["ws1"] = [r["ok"], r.get("error")]
+r = runner.run_script("", 10, proxy, command="cat f.txt", workspace=ws)
+out["ws2"] = [r["ok"], r.get("stdout", "").strip(), r.get("workspace_bytes", 0) >= 3000]
+runner._last_used[ws] = time.time() - runner.WORKSPACE_TTL - 10
+runner.open_workspace("ws-" + "d" * 24)
+out["swept"] = not os.path.exists(os.path.join(sys.argv[2], ws))
+out["leftovers"] = [n for n in os.listdir(runner.tempfile.gettempdir()) if n.startswith(("probe-", "job-"))]
+print(repr(out))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "getuid") or os.getuid() != 0
+                    or not __import__("shutil").which("setpriv"),
+                    reason="needs root and setpriv to drop capabilities")
+def test_runner_works_with_only_the_compose_capabilities(tmp_path):
+    """The runner container has only SETUID, SETGID, CHOWN and KILL (no
+    DAC_OVERRIDE or FOWNER). Every job used to fail there with PermissionError
+    (chown into a job-owned directory, chdir as root, utime, cleanup)."""
+    import ast
+    import shutil
+    import subprocess
+    import tempfile
+
+    base = tempfile.mkdtemp(dir="/var/tmp", prefix="prowl-caps-")
+    try:
+        os.chmod(base, 0o755)  # job uids must traverse to their directories
+        tmp = os.path.join(base, "tmp")
+        os.mkdir(tmp)
+        os.chmod(tmp, 0o1777)
+        script = tmp_path / "scenario.py"
+        script.write_text(_CAPPED_SCENARIO)
+        runner_dir = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox")
+        result = subprocess.run(
+            ["setpriv", "--bounding-set=-all,+setuid,+setgid,+chown,+kill", "--inh-caps=-all",
+             "python3", "-I", str(script), os.path.abspath(runner_dir), os.path.join(base, "ws")],
+            capture_output=True, text=True, timeout=120, env={**os.environ, "TMPDIR": tmp})
+        assert result.returncode == 0, result.stderr[-2000:]
+        out = ast.literal_eval(result.stdout.strip().splitlines()[-1])
+        assert out["script"][0] and out["script"][1] == "65534", out
+        assert out["ws1"] == [True, None], out
+        assert out["ws2"] == [True, "kept", True], out
+        assert out["swept"] and out["leftovers"] == [], out
+    finally:
+        subprocess.run(["rm", "-rf", "--one-file-system", base], check=False)
 
 
 def test_hunt_task_workspace_reaches_the_relay(monkeypatch):
