@@ -81,8 +81,10 @@ _CLAIM_PATTERNS = (
     ("client_prototype_pollution", r"\bclient[ -]?side prototype pollution\b"),
     ("ssti", r"\bSSTI\b|server[ -]?side template injection|\btemplate injection\b"),
     ("jwt", r"\bJWT\b|JSON web token|\balg(?:orithm)?[\s:=\"']*none\b"),
+    # XXE before SSRF: a blind XXE's callback is a server-side request, so
+    # XXE claims routinely mention SSRF; SSRF claims rarely mention XXE.
+    ("xxe", r"\bXXE\b|XML external entit(?:y|ies)"),
     ("ssrf", r"\bSSRF\b|server[ -]?side request forgery"),
-    ("xxe", r"\bXXE\b|XML external entity"),
     ("command_injection", r"\b(?:OS|shell|command) injection\b|\bRCE\b|remote code execution"),
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
@@ -108,12 +110,21 @@ def inferred_vulnerability_class(candidate) -> str:
     return ""
 
 
+def claimed_vulnerability_classes(candidate) -> set:
+    """Every class the title or description names."""
+    text = " ".join(str(getattr(candidate, k, "") or "") for k in ("title", "description"))
+    return {name for name, pattern in _CLAIM_PATTERNS if re.search(pattern, text, re.IGNORECASE)}
+
+
 def proof_kind_allowed(candidate, kind: str) -> tuple[bool, str]:
     explicit = str(getattr(candidate, "vulnerability_class", "") or "").strip().lower()
     inferred = inferred_vulnerability_class(candidate)
     if explicit and explicit not in PROOFS_BY_CLASS:
         return False, f"Unsupported vulnerability class: {explicit}"
-    if explicit and inferred and explicit != inferred:
+    # A conflict only when the claim never names the declared class ("XXE in the
+    # stock checker, leading to SSRF" is an XXE claim that also mentions SSRF).
+    if explicit and inferred and explicit != inferred and (
+            explicit not in claimed_vulnerability_classes(candidate)):
         return False, f"Vulnerability class {explicit} conflicts with the {inferred} claim"
     claim_class = explicit or inferred
     if not claim_class:

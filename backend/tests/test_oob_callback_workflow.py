@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.agent.evidence_store import (
     VerificationRun,
     evidence_store,
@@ -165,3 +167,23 @@ def test_registration_failure_is_structured(monkeypatch):
         "error": "interactsh-client not installed",
         "callback_observed": False,
     }
+
+
+def test_xml_entity_url_becomes_the_fresh_callback():
+    """Models wrote the XXE body with their own callback host in the entity and
+    no placeholder; the workflow used to reject it."""
+    body = ('<?xml version="1.0"?><!DOCTYPE s [<!ENTITY xxe SYSTEM "http://made-up.oast.fun/x">]>'
+            "<stockCheck><productId>&xxe;</productId><storeId>1</storeId></stockCheck>")
+    _url, _headers, sent = _inject_callback(
+        url="https://app.test/catalog/product/stock", payload_url="https://fresh.oast.test",
+        location="body_xml", field="", headers={"Content-Type": "application/xml"}, body=body)
+    assert 'SYSTEM "https://fresh.oast.test"' in sent and "made-up" not in sent
+
+
+def test_location_aliases_and_a_useful_error():
+    _u, _h, data = _inject_callback(url="https://app.test/x", payload_url="https://f.oast.test",
+                                    location="json", field="webhook", headers={}, body="{}")
+    assert data == {"webhook": "https://f.oast.test"}
+    with pytest.raises(ValueError, match="ENTITY x SYSTEM"):
+        _inject_callback(url="https://app.test/x", payload_url="u", location="raw", field="",
+                         headers={}, body="<a>1</a>")
