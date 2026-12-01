@@ -78,6 +78,38 @@ def append_action(run_id: str | None, action_id: str, event: str, tool_name: str
         db.commit()
 
 
+def stalled_idle_seconds() -> int:
+    """No ledger events for this long means the run's process is gone."""
+    from app.core.config import settings
+
+    return max(720, int(getattr(settings, "AGENT_TOOL_HARD_TIMEOUT_SECONDS", 600)) + 120)
+
+
+def close_stalled_runs(now: datetime | None = None) -> list[str]:
+    """Close runs still marked running whose process died (an out-of-memory
+    kill or a restart): no events for stalled_idle_seconds(). The app used to
+    show such a run as running forever. Safe with several processes, because
+    a live run keeps writing events (tool and model calls)."""
+    from sqlalchemy import func
+
+    now = now or datetime.utcnow()
+    idle = stalled_idle_seconds()
+    closed: list[str] = []
+    with SessionLocal() as db:
+        running = db.query(AgentRunLedger).filter(AgentRunLedger.status == "running",
+                                                  AgentRunLedger.ended_at.is_(None)).all()
+        for row in running:
+            last = db.query(func.max(AgentActionReceipt.created_at)).filter(
+                AgentActionReceipt.run_id == row.id).scalar() or row.started_at
+            if (now - last).total_seconds() > idle:
+                closed.append(row.id)
+    for run_id in closed:
+        finish_run(run_id, "error", f"The run stopped responding: no activity for over "
+                                    f"{idle // 60} minutes (the backend process ended, for example "
+                                    "an out-of-memory kill or a restart)")
+    return closed
+
+
 def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
     if not run_id:
         return

@@ -3468,6 +3468,9 @@ class AgentOrchestrator:
             # Test results land in the application graph (throttled).
             self._sync_app_graph(state.get("organization_id"), state.get("session_id"),
                                  force=False)
+            from app.services.agent.memory_watch import maybe_report
+
+            maybe_report(self.tool_manager, str(state.get("session_id") or ""))
             open_n = len(
                 [
                     h

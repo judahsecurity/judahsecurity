@@ -318,6 +318,23 @@ def api_info():
     }
 
 
+_stalled_run_task = None
+
+
+async def _stalled_run_loop():
+    """Close agent runs whose process died (no activity), now and every 5 minutes."""
+    from app.services.agent.action_ledger import close_stalled_runs
+
+    while True:
+        try:
+            closed = await asyncio.to_thread(close_stalled_runs)
+            if closed:
+                logger.warning("Closed %d agent run(s) that stopped responding", len(closed))
+        except Exception:
+            logger.debug("stalled run check failed", exc_info=True)
+        await asyncio.sleep(300)
+
+
 @app.on_event("startup")
 async def startup_event():
     """Run on application startup."""
@@ -361,8 +378,9 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
-    global _evidence_cleanup_task
+    global _evidence_cleanup_task, _stalled_run_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
+    _stalled_run_task = asyncio.create_task(_stalled_run_loop())
 
 
 @app.on_event("shutdown")
@@ -370,6 +388,8 @@ async def shutdown_event():
     """Run on application shutdown."""
     if _evidence_cleanup_task is not None:
         _evidence_cleanup_task.cancel()
+    if _stalled_run_task is not None:
+        _stalled_run_task.cancel()
     logger.info("Shutting down application")
 
 

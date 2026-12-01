@@ -7788,6 +7788,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             samples.sort(key=lambda sample: (not bool(urlsplit(sample["url"]).query), sample["url"]))
         else:
             samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
+            self._remember_samples(samples, origin)
         rows = summarize_samples(samples, fallback_origin=origin, limit=max(1, min(int(limit or 40), 80)))
         if pilot is not None:
             for row in rows:
@@ -7950,12 +7951,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             samples.sort(key=lambda sample: (not bool(urlsplit(sample["url"]).query), sample["url"]))
         else:
             samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
+            self._remember_samples(samples, origin)
         if sample_ref:
             matches = [(i, row) for i, row in enumerate(samples)
                        if isinstance(row, dict)
                        and sample_reference(row, fallback_origin=origin) == sample_ref]
             # The reference is a hash of the normalized request, so several
             # matches are copies of the same request: any of them will do.
+            if not matches and pilot is None:
+                # The map keeps ~60 samples; a reference listed earlier may have
+                # been pushed out. Every listed sample is remembered by its ref.
+                remembered = (getattr(self, "_sample_refs", None) or {}).get(sample_ref)
+                if isinstance(remembered, dict):
+                    samples = [*samples, remembered]
+                    matches = [(len(samples) - 1, remembered)]
             if not matches:
                 return json.dumps({
                     "ok": False,
@@ -8055,6 +8064,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             }, indent=2)[:_tool_output_max_chars()]
         except Exception as exc:
             return json.dumps({"ok": False, "error": f"mutate send failed: {exc}"})
+
+    def _remember_samples(self, samples: List[Dict[str, Any]], origin: str) -> None:
+        """Keep every listed sample by its reference (bounded), so a reference
+        stays usable after the map drops the sample."""
+        from collections import OrderedDict
+
+        from app.services.agent.request_mutate import sample_reference
+
+        index = getattr(self, "_sample_refs", None)
+        if not isinstance(index, OrderedDict):
+            index = OrderedDict()
+        for sample in samples or []:
+            if not isinstance(sample, dict):
+                continue
+            try:
+                ref = sample_reference(sample, fallback_origin=origin)
+            except Exception:
+                continue
+            index[ref] = dict(sample)
+            index.move_to_end(ref)
+        while len(index) > 500:
+            index.popitem(last=False)
+        self._sample_refs = index
 
     async def mutate_list(
         self,
