@@ -53,7 +53,9 @@ PROOFS_BY_CLASS = {
     # A version inside a published range is a lead. A CVE whose behavior is
     # proven is filed under that behavior's class (traversal, SSTI, ...);
     # version-only claims are capped at low by finding_gate.
-    "known_cve": frozenset(),
+    # A version banner in a fetched script with a known fixed version above
+    # it (client_first_pass.py); the verifier re-fetches the script.
+    "known_cve": frozenset({"library_version"}),
     "account_enumeration": frozenset(),
 }
 
@@ -239,6 +241,21 @@ def validate_proof(
     allowed, reason = proof_kind_allowed(candidate, kind)
     if not allowed:
         return False, reason
+    if kind == "library_version":
+        from app.services.agent.client_first_pass import library_finding
+
+        item = row("artifact_id")
+        marker = str(proof.get("contains") or "")
+        request = ((item or {}).get("payload") or {}).get("request") or {}
+        response = ((item or {}).get("payload") or {}).get("response") or {}
+        if (not item or item.get("kind") != "http_exchange" or request.get("method") != "GET"
+                or not successful(item) or len(marker) < 8
+                or marker not in str(response.get("body") or "")):
+            return False, "Cite a fresh GET of the script whose body contains the version banner"
+        hit = library_finding(marker)
+        if not hit or hit["library"] != str(proof.get("library") or ""):
+            return False, "The banner does not show a version with a known advisory"
+        return True, ""
     if kind == "hygiene_recheck":
         from app.services.agent.hygiene_checks import evaluate
 

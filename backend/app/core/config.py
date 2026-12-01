@@ -251,6 +251,9 @@ class Settings(BaseSettings):
     # actuator, server-status, phpinfo...) once per target; hits become
     # exposure candidates (exposure_check.py). About a dozen requests.
     AGENT_EXPOSURE_CHECK: bool = True
+    # Library versions + browser probes for client-side issues, early in the
+    # run (client_first_pass.py), so the time limit cannot starve them.
+    AGENT_CLIENT_FIRST_PASS: bool = True
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.

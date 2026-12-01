@@ -380,6 +380,8 @@ DETERMINISTIC_REPLAY_CLASSES = frozenset({
     "sql_injection", "xss", "crlf", "open_redirect", "cors", "race_condition",
     "dom_open_redirect", "client_template_injection", "client_prototype_pollution",
     "ssti", "command_injection", "path_traversal", "nosql", "csrf", "jwt",
+    # Deterministic rechecks (hygiene_checks.py).
+    "missing_hsts", "cookie_httponly", "password_autocomplete", "request_url_override",
 })
 
 
@@ -389,8 +391,10 @@ def _pending_candidate_verify_step(
     for candidate in ((state.get("engagement_brain") or {}).get("candidates") or []):
         if not isinstance(candidate, dict) or candidate.get("status") != "pending":
             continue
+        library = (candidate.get("vulnerability_class") == "known_cve"
+                   and candidate.get("test_type") == "vulnerable_js_library")
         if (candidate.get("vulnerability_class") not in DETERMINISTIC_REPLAY_CLASSES
-                and candidate.get("specialist") not in {"sqli", "xss"}):
+                and candidate.get("specialist") not in {"sqli", "xss"} and not library):
             continue
         candidate_id = str(candidate.get("id") or "")
         revision = max(1, int(candidate.get("revision") or 1))
@@ -1289,6 +1293,44 @@ def _ready_hypothesis_wave(
     }
 
 
+def _client_first_pass_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """After the crawl: library versions once, then browser probes whenever the
+    JavaScript inventory has client cells nobody probed (up to 3 runs; the
+    inventory grows after inspect_js)."""
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_CLIENT_FIRST_PASS", True) or state.get("mode") == "pilot":
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    runs = sum(1 for step in trace if step.get("tool_name") == "client_first_pass")
+    if runs >= 3:
+        return None
+    from app.services.agent.client_first_pass import pending_client_cells
+    from app.services.agent.exposure_check import _origin
+
+    origin = _origin(target)
+    brain = state.get("engagement_brain") or {}
+    libraries_done = runs > 0 or any(
+        isinstance(row, dict) and row.get("kind") == "client_first_pass"
+        and row.get("target") == origin for row in (brain.get("recon_observations") or []))
+    cmap = state.get("capability_map") or {}
+    pending = bool(pending_client_cells(brain))
+    if not ((not libraries_done and (cmap.get("js_files") or cmap.get("js_sources"))) or pending):
+        return None
+    return {
+        "tool_name": "client_first_pass",
+        "tool_args": {"target": target},
+        "thought": ("Prowl: check first-party script versions and probe client-side sinks "
+                    "(template injection, DOM redirect, prototype pollution) before input testing."),
+    }
+
+
 def _exposure_check_step(
     state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
 ) -> Optional[Dict[str, Any]]:
@@ -1649,6 +1691,12 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
                           "max_pages": 10, "max_actions": 3},
             "thought": "Prowl: capture browser actions, inputs, and first-party API traffic for specialist work.",
         }
+
+    # Client-side issues and vulnerable libraries, once, before the input
+    # first pass: they used to wait for a specialist the time limit cut off.
+    client_pass = _client_first_pass_step(state, trace, target)
+    if client_pass:
+        return client_pass
 
     # Test the inputs already mapped before spending requests on more
     # discovery: seed their hypotheses, then run the bounded SQLi/XSS first

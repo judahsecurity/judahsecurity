@@ -850,6 +850,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "scoped_stored_xss_assigned": self.scoped_stored_xss_assigned,
             "probe_observed_input_batch": self.probe_observed_input_batch,
             "check_exposures": self.check_exposures,
+            "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
             "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
@@ -1668,6 +1669,35 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return {"success": True, "created_records": rows,
                 "output": (f"{len(rows)} records created or changed this session:\n"
                            + "\n".join(lines)) if rows else "No records created this session."}
+
+    async def client_first_pass(self, target: str = "", **_: Any) -> Dict[str, Any]:
+        """Client-side first pass: vulnerable library versions in first-party
+        scripts, then browser probes (AngularJS template injection, DOM open
+        redirect, prototype pollution) on the client cells the JavaScript
+        inventory seeded. Hits become candidates for the independent verifier.
+        """
+        from app.services.agent.client_first_pass import format_result, run_client_first_pass
+
+        cmap = getattr(self, "_capability_map", None) or {}
+        active = str(target or getattr(self, "_fallback_target", "")
+                     or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
+        result = await run_client_first_pass(self, active, cmap)
+        brain = getattr(self, "_engagement_brain", None)
+        if result.get("success") and isinstance(brain, dict):
+            from datetime import datetime
+
+            rows = list(brain.get("recon_observations") or [])
+            rows.append({
+                "id": f"client-first-pass-{result.get('origin')}", "kind": "client_first_pass",
+                "target": result.get("origin"), "source": "client_first_pass",
+                "value": (f"{len(result.get('libraries') or [])} vulnerable libraries, "
+                          f"{len(result.get('client') or [])} client probes"),
+                "observed_at": datetime.utcnow().isoformat() + "Z",
+            })
+            brain["recon_observations"] = rows[-200:]
+        return {"success": bool(result.get("success")), "output": format_result(result),
+                "client_first_pass": result,
+                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
 
     async def check_exposures(self, target: str = "", **_: Any) -> Dict[str, Any]:
         """Request well-known sensitive paths anonymously; submit signature hits.

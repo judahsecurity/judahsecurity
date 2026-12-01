@@ -552,6 +552,9 @@ def test_agent_inspects_javascript_after_observed_input_first_pass():
             )
         ],
     }
+    # Script versions first (client_first_pass.py), then the input first pass.
+    assert forced_next_step(state)["tool_name"] == "client_first_pass"
+    state["execution_trace"].append({"tool_name": "client_first_pass", "success": True})
     assert forced_next_step(state)["tool_name"] == "probe_observed_input_batch"
     cell.update(status="inconclusive", first_pass_outcome="inconclusive")
     step = forced_next_step(state)

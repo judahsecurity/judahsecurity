@@ -111,6 +111,8 @@ ALWAYS_FORCED_TOOLS = frozenset({
     "run_hunt_engine",
     # One anonymous GET per well-known sensitive path, once per target.
     "check_exposures",
+    # Library versions + bounded client-side browser probes, once per target.
+    "client_first_pass",
     "independent_verify",
     "submit_finding_candidate",
     "create_finding",

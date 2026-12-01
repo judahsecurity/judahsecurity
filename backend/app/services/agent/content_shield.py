@@ -247,6 +247,7 @@ TARGET_CONTENT_TOOLS = frozenset({
     "check_cve_applicability", "execute_wpscan", "execute_nuclei",
     "execute_ffuf", "execute_feroxbuster", "execute_katana", "execute_httpx",
     "execute_whatweb", "llm_red_team", "web_search", "probe_observed_input_batch",
+    "client_first_pass",
     "fireteam_dispatch",
 })
 

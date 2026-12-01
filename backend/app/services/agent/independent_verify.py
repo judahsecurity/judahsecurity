@@ -810,6 +810,9 @@ async def run_independent_verifiers(
                 replayed = await _verify_hygiene_candidate(tools_manager, cand, run)
                 if replayed is not None:
                     return replayed
+                replayed = await _verify_library_candidate(tools_manager, cand, run)
+                if replayed is not None:
+                    return replayed
                 replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
                 if replayed is not None:
                     return replayed
@@ -871,6 +874,41 @@ async def run_independent_verifiers(
             }
 
     return list(await asyncio.gather(*(_one(c) for c in pending)))
+
+
+async def _verify_library_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Fetch the script again and recompute the version and its advisories."""
+    from app.services.agent.client_first_pass import LIBRARY_TEST_TYPE, library_finding
+
+    if cand.vulnerability_class != "known_cve" or cand.test_type != LIBRARY_TEST_TYPE:
+        return None
+    failure = "A fresh fetch of the script did not show a vulnerable version banner"
+    try:
+        result = await tools_manager._http_exchange(
+            "GET", cand.target, use_auth_session=False, follow_redirects=False, timeout=20,
+            max_response_bytes=1024 * 1024, map_traffic=False)
+        hit = library_finding(str(result.get("_body_text") or ""))
+        evidence_id = str(result.get("evidence_id") or "")
+        if hit and evidence_id:
+            summary = (f"Fresh fetch: {hit['name']} {hit['version']} ("
+                       + ", ".join(a["id"] for a in hit["advisories"]) + ")")
+            verified = apply_verdict(
+                tools_manager, candidate_id=cand.id, verdict="confirmed", evidence=summary,
+                evidence_ids=[evidence_id],
+                proof={"kind": "library_version", "artifact_id": evidence_id,
+                       "contains": hit["banner"], "library": hit["library"]})
+            if verified and verified.status == "confirmed":
+                return {"candidate_id": cand.id, "title": cand.title, "status": "confirmed",
+                        "verifier_summary": summary, "key_findings": [], "tool_calls": 1,
+                        "error": None}
+    except Exception as exc:
+        failure = f"Library recheck failed: {type(exc).__name__}"
+    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                  evidence=failure, summary=failure)
+    return {"candidate_id": cand.id, "title": cand.title, "status": "inconclusive",
+            "verifier_summary": failure, "key_findings": [], "tool_calls": 1, "error": None}
 
 
 async def _verify_hygiene_candidate(
