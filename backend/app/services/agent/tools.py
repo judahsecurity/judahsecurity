@@ -7954,11 +7954,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             matches = [(i, row) for i, row in enumerate(samples)
                        if isinstance(row, dict)
                        and sample_reference(row, fallback_origin=origin) == sample_ref]
-            if len(matches) != 1:
+            # The reference is a hash of the normalized request, so several
+            # matches are copies of the same request: any of them will do.
+            if not matches:
                 return json.dumps({
                     "ok": False,
-                    "error": "sample_ref missing or ambiguous — refresh list_captured_requests",
-                    "matches": len(matches),
+                    "error": "sample_ref not found — call list_captured_requests and use a current sample_ref",
+                    "matches": 0,
                 })
             idx, sample = matches[0]
         else:
@@ -8064,7 +8066,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         """Single-shot mutation list (paths/params/xss/passwords/subdomains). Not a ReAct loop."""
         from app.services.agent.single_shot_mutate import generate_mutations
 
-        blob = observed or ""
+        # Models pass observed as a list and count as text; accept both.
+        if isinstance(observed, (list, tuple, set)):
+            observed = " ".join(str(item) for item in observed)
+        elif isinstance(observed, dict):
+            observed = " ".join(str(value) for value in observed.values())
+        try:
+            count = int(str(count).strip() or 30)
+        except (TypeError, ValueError):
+            count = 30
+        blob = str(observed or "")
         if not blob:
             cmap = getattr(self, "_capability_map", None) or {}
             if isinstance(cmap, dict):
