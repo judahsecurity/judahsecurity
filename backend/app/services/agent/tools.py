@@ -10783,7 +10783,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.live_hunt import observe_response
 
         observe_response(method, url, resp.status_code, source="http_exchange",
-                         evidence_id=artifact_id or "", manager=self)
+                         evidence_id=artifact_id or "", manager=self,
+                         identity=str(identity or "anonymous"),
+                         location=str(resp.headers.get("location") or ""))
         capture = None
         if (identity not in (None, "anonymous") and not hypothesis_id and not run
                 and 200 <= resp.status_code < 300 and req.method == method
@@ -12006,6 +12008,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             if profile is None:
                 return {"verdict": "blocked", "summary": "unknown specialist"}
             mission = worker_mission(intent, engine.facts)
+            from app.services.app_graph import graph_neighborhood
+
+            around = graph_neighborhood(self, intent.target)
+            if around:
+                mission += "\n\n" + around
             import time as _time
 
             from app.services.agent.custom_probe import (
@@ -12044,9 +12051,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         def _seed_facts() -> List[Dict[str, Any]]:
             current_map = getattr(self, "_capability_map", None) or {}
             # Leads from live traffic (live_hunt.py) join the map and brain facts.
+            from app.services.app_graph import graph_facts
+
             return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
                     *facts_from_map(current_map),
-                    *(lead_box.facts() if lead_box is not None else [])]
+                    *(lead_box.facts() if lead_box is not None else []),
+                    # Paths and test status from the application graph (app_graph.py).
+                    *graph_facts(self)]
 
         # The main model called run_hunt_engine again and again in one run. A
         # repeat with nothing new since the last hunt re-plans the same facts.

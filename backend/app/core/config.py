@@ -265,6 +265,9 @@ class Settings(BaseSettings):
     # partial map holds a lead; feed new endpoints, parameters and server
     # errors from live traffic to a running hunt; keep the hunt open until
     # its time, the request ceiling or its model spend runs out.
+    # Application graph per asset (services/app_graph.py): page/endpoint
+    # edges, test status, login boundaries; read by the hunt planner.
+    AGENT_APP_GRAPH: bool = True
     AGENT_HUNT_DURING_CRAWL: bool = False
     AGENT_HUNT_LIVE_TRAFFIC: bool = False
     AGENT_HUNT_AUTO_SECONDS: int = 1800      # one automatic hunt

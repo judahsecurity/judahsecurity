@@ -233,10 +233,18 @@ current_lead_manager: ContextVar[Any] = ContextVar("current_lead_manager", defau
 
 def observe_response(method: str, url: str, status: Any, *, source: str = "",
                      evidence_id: str = "", manager: Any = None,
-                     session_id: Optional[str] = None) -> Optional[str]:
-    """Hook for every transport. Never raises; a no-op when disabled or out of scope."""
+                     session_id: Optional[str] = None, identity: str = "",
+                     location: str = "") -> Optional[str]:
+    """Hook for every transport. Never raises; a no-op when disabled or out of scope.
+
+    In-scope responses also feed the application graph (statuses per identity,
+    redirects), which works whether or not live-traffic leads are on.
+    """
     try:
-        if not live_traffic_enabled():
+        from app.services.app_graph import graph_enabled
+
+        graph_on = graph_enabled()
+        if not live_traffic_enabled() and not graph_on:
             return None
         manager = manager if manager is not None else current_lead_manager.get()
         if manager is None:
@@ -251,6 +259,15 @@ def observe_response(method: str, url: str, status: Any, *, source: str = "",
         if target and _host(target) and _host(url) != _host(target) and not getattr(
                 manager, "_scoped_policy_applied", False):
             return None  # unscoped runs: only the assessment host itself
+        if graph_on:
+            from app.services.app_graph import live_graph
+
+            graph = live_graph(manager)
+            if graph is not None:
+                graph.observe(method, url, status, identity=identity,
+                              location=location, host=_host(url))
+        if not live_traffic_enabled():
+            return None
         box = inbox(session_id)
         if box is None:
             return None

@@ -578,8 +578,12 @@ def persist_capability_map(
     *,
     source: str = "interceptor",
     asset_id: Optional[int] = None,
+    brain: Optional[Dict[str, Any]] = None,
+    live_graph: Optional[Dict[str, Any]] = None,
+    session_id: str = "",
 ) -> int:
-    """Fold an Application Capability Map into sitemap_entries for the target host."""
+    """Fold an Application Capability Map into sitemap_entries for the target host,
+    and into the asset's application graph (app_graph.py)."""
     if not cmap or not organization_id:
         return 0
     target = str(cmap.get("target") or "").strip()
@@ -739,6 +743,13 @@ def persist_capability_map(
                 fetch_and_store_spec(asset, url, source="openapi")
     except Exception as e:
         logger.debug("rest inventory from capability map skipped: %s", e)
+    try:
+        from app.services.app_graph import sync_asset_graph
+
+        sync_asset_graph(db, organization_id, asset, cmap, brain=brain, live=live_graph,
+                         session_id=session_id)
+    except Exception as e:
+        logger.warning("app graph sync skipped: %s", e)
     return n
 
 
@@ -749,6 +760,9 @@ def persist_capability_map_safe(
     source: str = "interceptor",
     db: Optional[Session] = None,
     asset_id: Optional[int] = None,
+    brain: Optional[Dict[str, Any]] = None,
+    live_graph: Optional[Dict[str, Any]] = None,
+    session_id: str = "",
 ) -> int:
     if not organization_id or not cmap:
         return 0
@@ -758,7 +772,8 @@ def persist_capability_map_safe(
             from app.db.database import SessionLocal
 
             db = SessionLocal()
-        n = persist_capability_map(db, int(organization_id), cmap, source=source, asset_id=asset_id)
+        n = persist_capability_map(db, int(organization_id), cmap, source=source, asset_id=asset_id,
+                                   brain=brain, live_graph=live_graph, session_id=session_id)
         if own:
             db.commit()
         return n

@@ -68,7 +68,7 @@ import secrets
 import shutil
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit
 
 from app.services.crawl_priority import route_family, route_visit_allowed
@@ -483,6 +483,9 @@ class CrawlResult:
     action_checkpoints: List[Dict[str, Any]] = field(default_factory=list)
     js_file_actions: Dict[str, str] = field(default_factory=dict)
     js_endpoint_sources: Dict[str, Set[str]] = field(default_factory=dict)
+    # Which page made which request (app_graph.py): (page path, "calls" or
+    # "loads_script", method, request path). Paths only, no query values.
+    page_requests: Set[Tuple[str, str, str, str]] = field(default_factory=set)
     reflection_observations: List[Dict[str, Any]] = field(default_factory=list)
     # Value-free links: an id-like field of one response sent in a later
     # request (agent/value_flow.py). Producer, field, consumer, location.
@@ -997,6 +1000,17 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                             else:
                                 result.network_requests_dropped += 1
                         rtype = req.resource_type
+                        if rtype in ("xhr", "fetch", "script") and len(result.page_requests) < 800:
+                            try:
+                                page_path = urlparse(req.frame.url).path or "/"
+                            except Exception:
+                                page_path = ""
+                            if page_path and _in_scope(urlparse(url).netloc, scope_apex):
+                                result.page_requests.add((
+                                    page_path[:300],
+                                    "loads_script" if rtype == "script" else "calls",
+                                    str(req.method or "GET").upper(),
+                                    (urlparse(url).path or "/")[:300]))
                         if rtype == "script" or url.split("?")[0].endswith(".js"):
                             if _in_scope(urlparse(url).netloc, scope_apex):
                                 script_url = url.split("?")[0]

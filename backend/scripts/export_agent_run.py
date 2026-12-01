@@ -107,6 +107,15 @@ def list_sessions(target: str, limit: int = 10) -> list:
     return rows
 
 
+def _graph_summary(cmap: Dict[str, Any], brain: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    try:
+        from app.services.app_graph import build_graph, graph_summary
+
+        return graph_summary(build_graph(cmap, brain, session_id=session_id))
+    except Exception as exc:  # the export must not fail on the graph
+        return {"error": type(exc).__name__}
+
+
 def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
     """Export a whole session: every run in it (continuations and resumes each
     get their own run record) and the session's saved assessment state."""
@@ -192,6 +201,8 @@ def export_run(session_id: Optional[str] = None, target: Optional[str] = None) -
              "after_s": round((a.created_at - actions[0].created_at).total_seconds(), 1)}
             for a in actions if a.event == "created_record"
         ][:500],
+        # Application graph from the saved map and brain (app_graph.py).
+        "app_graph": _graph_summary(cmap, brain, sid),
         # Why actions failed, from the ledger (already redacted, 300 chars).
         "failed_actions": [
             {"tool": a.tool_name, "event": a.event, "detail": a.detail,
