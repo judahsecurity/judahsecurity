@@ -197,3 +197,70 @@ def test_export_has_a_graph_section():
     summary = _graph_summary(_map(), {}, "s")
     assert summary["edges_by_relation"]["flows_value"] == 1 and summary["nodes"] > 5
     assert any("Id chain" in fact for fact in summary["facts"])
+
+
+# -- step 2: identities and stored input ------------------------------------------------
+
+def test_written_values_are_distinctive_fields_only():
+    pairs = dict(ag.written_values("postId=1&comment=prowlcanary7781+hello&name=tester42&email=a%40b.example"))
+    assert pairs["comment"] == "prowlcanary7781 hello" and pairs["name"] == "tester42"
+    assert "postId" not in pairs  # too short to recognise
+    assert dict(ag.written_values('{"review":{"text":"Great gin, canary z91kq"},"ok":true}')) == \
+        {"review.text": "Great gin, canary z91kq"}
+    assert dict(ag.written_values("<stockCheck><note>xmlcanary55aa</note></stockCheck>")) == \
+        {"note": "xmlcanary55aa"}
+
+
+def test_a_value_written_here_and_shown_there_becomes_a_renders_edge():
+    graph = ag.LiveGraph()
+    body = "postId=3&comment=prowlcanary7781&name=tester42"
+    # The write's own response echoing the value is not a render.
+    assert graph.find_renders("POST", T + "/post/comment", 302, body) == []
+    graph.remember_write("POST", T + "/post/comment", 302, body, identity="user_a")
+    assert graph.find_renders("POST", T + "/post/comment", 200, "prowlcanary7781") == []
+    page = "<p>tester42</p><p>prowlcanary7781</p>"
+    found = graph.find_renders("GET", T + "/post?postId=3", 200, page, identity="anonymous")
+    assert {(e["src"], e["dst"], e["detail"]["field"]) for e in found} == {
+        ("POST /post/comment", "GET /post", "comment"), ("POST /post/comment", "GET /post", "name")}
+    # Seen once; error pages and failed writes don't count.
+    assert graph.find_renders("GET", T + "/post?postId=3", 200, page, identity="anonymous") == []
+    assert graph.remember_write("POST", T + "/x", 500, "a=zzzzzzzz9") == 0
+    assert graph.find_renders("GET", T + "/err", 500, "prowlcanary7781") == []
+
+
+def test_stored_input_and_single_identity_facts():
+    live = ag.LiveGraph()
+    live.remember_write("POST", T + "/post/comment", 302, "comment=prowlcanary7781", identity="user_a")
+    live.find_renders("GET", T + "/post?postId=3", 200, "x prowlcanary7781 y", identity="anonymous")
+    live.observe("GET", T + "/api/orders/9", 200, identity="user_a")
+    live.observe("GET", T + "/catalog", 200, identity="anonymous")
+    graph = ag.build_graph(_map(), {}, live.snapshot())
+    facts = {f["key"]: f["summary"] for f in ag.facts_from_graph(graph)}
+    stored = facts["graph:renders:POST /post/comment:GET /post:comment"]
+    assert "another identity sees it" in stored and "canary" in stored
+    single = facts["graph:single:GET /api/orders/{id}"]
+    assert "only requested as user_a" in single and "anonymous" in single
+    # Stored input comes first when the list is capped.
+    assert ag.facts_from_graph(graph)[0]["key"].startswith("graph:renders:")
+
+
+def test_exchange_hook_and_crawl_identity(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_APP_GRAPH", True, raising=False)
+    manager = SimpleNamespace()
+    ag.observe_exchange(manager, "POST", T + "/post/comment", 302,
+                        request_body=b"comment=prowlcanary7781", identity="user_a")
+    found = ag.observe_exchange(manager, "GET", T + "/post?postId=3", 200,
+                                response_body="... prowlcanary7781 ...", identity="user_b")
+    assert found and found[0]["detail"] == {"field": "comment", "written_as": "user_a",
+                                            "shown_to": "user_b"}
+    edges = ag.edges_from_map({"target": T, "page_requests": [
+        {"page": "/my-account", "rel": "calls", "method": "GET", "path": "/api/orders",
+         "identity": "user_a"}]})
+    assert edges[0]["identity"] == "user_a"
+
+    from app.services.agent.capability_map import build_capability_map_from_crawl
+    from app.services.deep_crawl_service import CrawlResult
+
+    crawl = CrawlResult(target=T, scope="shop.test")
+    crawl.page_requests = {("/my-account", "calls", "GET", "/api/orders", "user_a")}
+    assert build_capability_map_from_crawl(crawl).page_requests[0]["identity"] == "user_a"

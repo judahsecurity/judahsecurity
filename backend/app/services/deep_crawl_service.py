@@ -485,7 +485,7 @@ class CrawlResult:
     js_endpoint_sources: Dict[str, Set[str]] = field(default_factory=dict)
     # Which page made which request (app_graph.py): (page path, "calls" or
     # "loads_script", method, request path). Paths only, no query values.
-    page_requests: Set[Tuple[str, str, str, str]] = field(default_factory=set)
+    page_requests: Set[Tuple[str, str, str, str, str]] = field(default_factory=set)
     reflection_observations: List[Dict[str, Any]] = field(default_factory=list)
     # Value-free links: an id-like field of one response sent in a later
     # request (agent/value_flow.py). Producer, field, consumer, location.
@@ -913,6 +913,7 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                         approved_post_paths=opts.get("approved_post_paths"),
                         approved_delete_paths=opts.get("approved_delete_paths"),
                         phase="discovery",
+                        identity=str(opts.get("identity") or ""),
                     )
                 # Registered after the scope route so it runs first (Playwright
                 # runs matching routes in reverse registration order); skipped
@@ -1010,7 +1011,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                                     page_path[:300],
                                     "loads_script" if rtype == "script" else "calls",
                                     str(req.method or "GET").upper(),
-                                    (urlparse(url).path or "/")[:300]))
+                                    (urlparse(url).path or "/")[:300],
+                                    str(opts.get("identity") or "")[:40]))
                         if rtype == "script" or url.split("?")[0].endswith(".js"):
                             if _in_scope(urlparse(url).netloc, scope_apex):
                                 script_url = url.split("?")[0]

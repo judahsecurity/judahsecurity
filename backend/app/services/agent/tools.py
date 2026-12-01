@@ -7513,6 +7513,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
             observe_response(request.get("method", ""), url, status, source="probe_sandbox",
                              evidence_id=evidence_id, manager=self)
+            from app.services.app_graph import observe_exchange
+
+            observe_exchange(self, request.get("method", ""), url, status,
+                             request_body=request.get("body"), response_body=body)
             index.append({"evidence_id": evidence_id, "method": request.get("method"),
                           "url": url, "status": status, "length": response.get("length")})
         return index
@@ -10784,8 +10788,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         observe_response(method, url, resp.status_code, source="http_exchange",
                          evidence_id=artifact_id or "", manager=self,
-                         identity=str(identity or "anonymous"),
+                         identity=str(label or "anonymous"),
                          location=str(resp.headers.get("location") or ""))
+        from app.services.app_graph import observe_exchange
+
+        # Where values the agent wrote are shown later (stored input).
+        observe_exchange(self, method, url, resp.status_code, request_body=raw_body,
+                         response_body=body_text, identity=str(label or "anonymous"),
+                         content_type=str(hdrs.get("Content-Type") or hdrs.get("content-type") or "")
+                         if isinstance(hdrs, dict) else "")
         capture = None
         if (identity not in (None, "anonymous") and not hypothesis_id and not run
                 and 200 <= resp.status_code < 300 and req.method == method

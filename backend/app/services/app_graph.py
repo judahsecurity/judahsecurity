@@ -91,6 +91,15 @@ def edge_key(rel: str, src: str, dst: str, identity: str = "") -> str:
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
+def row_key(row: Dict[str, Any]) -> str:
+    """An edge's identity. For value edges the field is part of it: two fields
+    flowing (or shown) between the same endpoints are two edges."""
+    extra = ""
+    if row.get("rel") in ("flows_value", "renders"):
+        extra = "|" + str((row.get("detail") or {}).get("field") or "")
+    return edge_key(row["rel"], row["src"], row["dst"], str(row.get("identity") or "") + extra)
+
+
 def _host(value: str) -> str:
     return (urlsplit(str(value or "")).hostname or "").lower()
 
@@ -140,7 +149,8 @@ def edges_from_map(cmap: Any) -> List[Dict[str, Any]]:
     for row in cmap.get("page_requests") or []:
         if isinstance(row, dict) and row.get("rel") in ("calls", "loads_script") and row.get("page"):
             rows.append(_edge(row["rel"], node_label("GET", row["page"]),
-                              node_label(str(row.get("method") or "GET"), row.get("path") or "/")))
+                              node_label(str(row.get("method") or "GET"), row.get("path") or "/"),
+                              identity=str(row.get("identity") or "")))
 
     # Older maps: API samples carry the browser action that sent them.
     pages_by_action = {}
@@ -184,7 +194,7 @@ def edges_from_map(cmap: Any) -> List[Dict[str, Any]]:
     unique: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         if row["src"] != row["dst"]:
-            unique.setdefault(edge_key(row["rel"], row["src"], row["dst"], row["identity"]), row)
+            unique.setdefault(row_key(row), row)
     return list(unique.values())
 
 
@@ -267,12 +277,106 @@ def test_state_from_brain(brain: Any, *, session_id: str = "") -> Dict[str, Dict
 
 # -- live traffic --------------------------------------------------------------------
 
+MAX_WRITTEN_VALUES = 300
+MAX_SCAN_BYTES = 512 * 1024
+_BORING = frozenset({"true", "false", "null", "undefined", "application/json", "submit",
+                     "password", "username", "en-us", "utf-8", "text/html"})
+
+
+def written_values(body: Any, content_type: str = "") -> List[Tuple[str, str]]:
+    """(field, value) pairs distinctive enough to recognise if the app shows them later."""
+    import json as _json
+
+    if isinstance(body, (bytes, bytearray)):
+        body = body.decode("utf-8", "replace")
+    pairs: List[Tuple[str, str]] = []
+
+    def take(field: str, value: Any) -> None:
+        text = str(value) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+        text = text.strip()
+        if (8 <= len(text) <= 200 and re.search(r"[A-Za-z]", text) and len(set(text)) > 3
+                and text.lower() not in _BORING and len(pairs) < 40):
+            pairs.append((str(field)[:80], text))
+
+    def walk(data: Any, path: str = "") -> None:
+        if isinstance(data, dict):
+            for key, value in list(data.items())[:100]:
+                walk(value, f"{path}.{key}" if path else str(key))
+        elif isinstance(data, list):
+            for item in data[:50]:
+                walk(item, path + "[]")
+        else:
+            take(path or "body", data)
+
+    if isinstance(body, dict):
+        walk(body)
+        return pairs
+    text = str(body or "")[:64 * 1024]
+    if not text:
+        return pairs
+    if text.lstrip()[:1] in "{[":
+        try:
+            walk(_json.loads(text))
+            return pairs
+        except ValueError:
+            pass
+    if "=" in text and "<" not in text[:20]:
+        for key, value in parse_qsl(text, keep_blank_values=True)[:100]:
+            take(key, value)
+        return pairs
+    for match in re.finditer(r"<([A-Za-z][\w.-]*)[^>]*>([^<]{8,200})</\1>", text):
+        take(match.group(1), match.group(2))
+    return pairs
+
+
 class LiveGraph:
-    """What live traffic adds during a run: statuses per identity, redirects."""
+    """What live traffic adds during a run: statuses per identity, redirects,
+    and where values the agent wrote are shown later (renders)."""
 
     def __init__(self) -> None:
         self.statuses: Dict[str, Dict[str, int]] = defaultdict(dict)
         self.edges: Dict[str, Dict[str, Any]] = {}
+        # value -> (write label, field, identity). In memory only: these are
+        # the agent's own test inputs; nothing here is persisted or reported.
+        self._written: Dict[str, Tuple[str, str, str]] = {}
+
+    def remember_write(self, method: str, url: str, status: int, body: Any, *,
+                       identity: str = "", content_type: str = "") -> int:
+        if str(method or "").upper() not in ("POST", "PUT", "PATCH") or not (200 <= int(status or 0) < 400):
+            return 0
+        label = node_label(method, url)
+        added = 0
+        for field, value in written_values(body, content_type):
+            if value not in self._written:
+                if len(self._written) >= MAX_WRITTEN_VALUES:
+                    self._written.pop(next(iter(self._written)))
+                self._written[value] = (label, field, identity or "unknown")
+                added += 1
+        return added
+
+    def find_renders(self, method: str, url: str, status: int, body: Any, *,
+                     identity: str = "") -> List[Dict[str, Any]]:
+        """Edges write -> this response, for each remembered value it contains."""
+        if not self._written or not (200 <= int(status or 0) < 300):
+            return []
+        if isinstance(body, (bytes, bytearray)):
+            body = body.decode("utf-8", "replace")
+        text = str(body or "")[:MAX_SCAN_BYTES]
+        if not text:
+            return []
+        label = node_label(method, url)
+        found = []
+        for value, (write_label, field, write_identity) in list(self._written.items()):
+            if write_label == label or value not in text:
+                continue
+            row = _edge("renders", write_label, label, identity=identity or "unknown",
+                        detail={"field": field, "written_as": write_identity,
+                                "shown_to": identity or "unknown"})
+            key = row_key(row)
+            if key not in self.edges and len(self.edges) < 2000:
+                self.edges[key] = row
+                found.append(row)
+        return found
 
     def observe(self, method: str, url: str, status: int, *, identity: str = "",
                 location: str = "", host: str = "") -> None:
@@ -289,7 +393,7 @@ class LiveGraph:
         if 300 <= status < 400 and location and _on_host(location, host) and len(self.edges) < 2000:
             row = _edge("redirects_to", label, node_label("GET", location), identity=identity,
                         detail={"status": status})
-            self.edges.setdefault(edge_key(row["rel"], row["src"], row["dst"], row["identity"]), row)
+            self.edges.setdefault(row_key(row), row)
 
     def snapshot(self) -> Dict[str, Any]:
         return {"statuses": {k: dict(v) for k, v in self.statuses.items()},
@@ -307,6 +411,26 @@ def live_graph(manager: Any) -> Optional[LiveGraph]:
         except Exception:
             return None
     return graph
+
+
+def observe_exchange(manager: Any, method: str, url: str, status: Any, *,
+                     request_body: Any = None, response_body: Any = None,
+                     identity: str = "", content_type: str = "") -> List[Dict[str, Any]]:
+    """For transports that see bodies (agent HTTP exchanges, the probe sandbox):
+    remember what the agent wrote and spot where it is shown. Never raises."""
+    if not graph_enabled():
+        return []
+    try:
+        graph = live_graph(manager)
+        if graph is None:
+            return []
+        found = graph.find_renders(method, url, int(status or 0), response_body, identity=identity)
+        graph.remember_write(method, url, int(status or 0), request_body, identity=identity,
+                             content_type=content_type)
+        return found
+    except Exception:
+        logger.debug("app graph exchange observation failed", exc_info=True)
+        return []
 
 
 def graph_enabled() -> bool:
@@ -353,7 +477,7 @@ def build_graph(cmap: Any, brain: Any = None, live: Optional[Dict[str, Any]] = N
     edges: Dict[str, Dict[str, Any]] = {}
     for row in list(prior_edges) + edges_from_map(cmap) + list(live.get("edges") or []):
         if isinstance(row, dict) and row.get("rel") and row.get("src") and row.get("dst"):
-            edges.setdefault(edge_key(row["rel"], row["src"], row["dst"], row.get("identity", "")),
+            edges.setdefault(row_key(row),
                              row)
     return {"nodes": nodes, "edges": list(edges.values())}
 
@@ -459,7 +583,41 @@ def facts_from_graph(graph: Dict[str, Any], *, session_id: str = "") -> List[Dic
                  "endpoint; check method switching, path variants and header overrides "
                  "(X-Original-URL) against it", target=_split_label(label)[1])
 
-    # 6. Earlier runs: what was already tested on this host (dead ends included).
+    # 6. Stored input: a value written at one endpoint shown by another.
+    stored = [e for e in edges if e.get("rel") == "renders"]
+    for edge in stored[:6]:
+        detail = edge.get("detail") or {}
+        cross = (detail.get("written_as") and detail.get("shown_to")
+                 and detail["written_as"] != detail["shown_to"] and "unknown" not in
+                 (detail["written_as"], detail["shown_to"]))
+        tested = _tested(nodes.get(edge["src"], {}), frozenset({"stored_xss", "xss", "ssti",
+                                                                "html_injection"}))
+        fact(f"renders:{edge['src']}:{edge['dst']}:{detail.get('field')}",
+             f"Stored input: field {detail.get('field') or '?'} written via {edge['src']} "
+             f"(as {detail.get('written_as') or '?'}) is shown by {edge['dst']} "
+             f"(to {detail.get('shown_to') or '?'})"
+             + ("; another identity sees it, so stored XSS there reaches other users" if cross else "")
+             + ("" if tested else ". No stored XSS/injection test recorded: write a harmless "
+                "canary there and check how this page renders it"),
+             target=_split_label(edge["src"])[1], parameter=str(detail.get("field") or ""))
+
+    # 7. Exercised as one signed-in identity only.
+    identities = sorted({i for n in nodes.values() for i in (n.get("statuses") or {})
+                         if i not in ("unknown", "")})
+    if len(identities) >= 1:
+        single = []
+        for label, node in nodes.items():
+            seen = [i for i in (node.get("statuses") or {}) if i not in ("unknown", "")]
+            if (len(seen) == 1 and seen[0] != "anonymous" and node.get("kind") in ("api", "form")
+                    and 200 <= int((node.get("statuses") or {}).get(seen[0]) or 0) < 300):
+                single.append((label, seen[0]))
+        for label, identity in single[:5]:
+            others = [i for i in identities if i != identity] or ["anonymous"]
+            fact(f"single:{label}", f"{label} was only requested as {identity}: request it as "
+                 f"{' and as '.join(others[:2])} (and with {identity}'s ids as another user)",
+                 target=_split_label(label)[1])
+
+    # 8. Earlier runs: what was already tested on this host (dead ends included).
     earlier = []
     for label, node in nodes.items():
         for key, test in (node.get("tests") or {}).items():
@@ -471,6 +629,11 @@ def facts_from_graph(graph: Dict[str, Any], *, session_id: str = "") -> List[Dic
              f"{parameter} -> {test.get('outcome')} ({str(test.get('at') or '')[:10]}). Retest only "
              "with a different technique or identity", target=_split_label(label)[1],
              parameter=parameter)
+    # Most actionable first when the list is capped.
+    order = ("graph:renders:", "graph:chain:", "graph:authz:", "graph:single:", "graph:reach:",
+             "graph:hidden:", "graph:hub:", "graph:earlier:")
+    facts.sort(key=lambda f: next((i for i, p in enumerate(order) if f["key"].startswith(p)),
+                                  len(order)))
     return facts[:MAX_GRAPH_FACTS]
 
 
@@ -561,7 +724,7 @@ def save_graph(db: Any, organization_id: int, asset_id: int, graph: Dict[str, An
         AppGraphEdge.organization_id == organization_id, AppGraphEdge.asset_id == asset_id)}
     added_edges = 0
     for edge in graph.get("edges") or []:
-        key = edge_key(edge["rel"], edge["src"], edge["dst"], edge.get("identity", ""))
+        key = row_key(edge)
         row = existing_edges.get(key)
         if row is None:
             if len(existing_edges) + added_edges >= MAX_EDGES_PER_ASSET:

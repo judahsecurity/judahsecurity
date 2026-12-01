@@ -190,9 +190,10 @@ def build_capability_map_from_crawl(crawl: Any) -> CapabilityMap:
             surface_inventory=build_application_surface_inventory(crawl),
             value_flows=[dict(f) for f in getattr(crawl, "value_flows", []) or []][:100],
             page_requests=[
-                {"page": page, "rel": rel, "method": method, "path": path}
-                for page, rel, method, path in sorted(getattr(crawl, "page_requests", set()) or [])
-                if not (rel == "calls" and is_static_asset(path))
+                {"page": row[0], "rel": row[1], "method": row[2], "path": row[3],
+                 **({"identity": row[4]} if len(row) > 4 and row[4] else {})}
+                for row in sorted(getattr(crawl, "page_requests", set()) or [])
+                if len(row) >= 4 and not (row[1] == "calls" and is_static_asset(row[3]))
             ][:600],
             js_endpoint_sources=[
                 {"endpoint": endpoint, "scripts": sorted(scripts)[:5]}

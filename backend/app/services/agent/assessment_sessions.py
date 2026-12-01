@@ -150,6 +150,7 @@ async def configure_browser_origin(
     approved_post_paths: list[str] | None = None,
     approved_delete_paths: list[str] | None = None,
     phase: str = "testing",
+    identity: str = "",
 ) -> None:
     """Apply the same exact-origin boundary to browser and crawler contexts.
 
@@ -213,7 +214,7 @@ async def configure_browser_origin(
             if lead_manager is not None and request.resource_type in ("xhr", "fetch"):
                 observe_response(request.method, request.url, response.status,
                                  source="browser", manager=lead_manager,
-                                 session_id=lead_session)
+                                 session_id=lead_session, identity=identity)
         except Exception:
             pass
 
