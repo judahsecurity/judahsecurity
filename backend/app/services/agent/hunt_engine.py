@@ -116,8 +116,12 @@ WORKER_RULES = """Worker rules:
   debug interface, API docs, config, backup or source files, credentials. If an
   anonymous GET returned it, submit vulnerability_class "exposure" citing that GET's
   evidence_id and quote at least 12 characters from the body in the evidence.
-- Prove with evidence. Submit a finding candidate only for what you triggered in this
-  run; the independent verifier decides.
+- Prove with evidence. Submit a finding candidate (submit_finding_candidate) as soon as
+  a request shows the issue, only for what you triggered in this run: cite that request's
+  evidence_ids and set proof_marker to the text in its response that shows it. The
+  independent verifier decides; if it cannot confirm, your request is replayed and the
+  finding is marked reproduced when the marker comes back. Do not only describe a finding
+  in your summary: submit it.
 - In your final done JSON add "facts": an array with one object per distinct
   conclusion: {"summary": "one sentence", "confidence": "observed"|"inferred",
   "negative": true|false, "evidence_ids": ["execution-owned evidence_id"], "detail": "short"}.

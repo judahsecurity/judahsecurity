@@ -67,6 +67,12 @@ class FindingCandidate:
     # "needs_analyst_review": inconclusive, but hunter evidence plus a completed
     # self-challenge make it worth a human look instead of a silent drop.
     review_status: str = ""
+    # Text in the hunter's response that shows the behaviour (a canary, an
+    # error message). replay_verify.py looks for it when it replays the request.
+    proof_marker: str = ""
+    # replay_verify.py: {"status": "reproduced" | "not_reproduced", markers,
+    # hunter/replay evidence ids, at}. Never sets status; only review_status.
+    reproduction: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -842,10 +848,19 @@ async def run_independent_verifiers(
                     live = _candidate(_brain(tools_manager), cand.id)
             finally:
                 verification_run.reset(token)
+            # Not confirmed: replay the hunter's own request (replay_verify.py).
+            reproduction = None
+            if not live or live.status != "confirmed":
+                from app.services.agent.replay_verify import reproduce_candidate
+
+                reproduction = await reproduce_candidate(tools_manager, cand.id)
+                live = _candidate(_brain(tools_manager), cand.id) or live
             return {
                 "candidate_id": cand.id,
                 "title": cand.title,
                 "status": (live.status if live else "inconclusive"),
+                "review_status": (live.review_status if live else ""),
+                "reproduction": reproduction or {},
                 "verifier_summary": (report.summary or "")[:1500],
                 "key_findings": list(report.key_findings or [])[:8],
                 "tool_calls": len(report.tool_calls or []),
@@ -2265,7 +2280,9 @@ def apply_verdict(
             )
             c.verifier_run_id = run.id
             c.review_status = (
-                "needs_analyst_review"
+                "reproduced"
+                if verdict != "confirmed" and (c.reproduction or {}).get("status") == "reproduced"
+                else "needs_analyst_review"
                 if verdict == "inconclusive" and c.challenge and c.evidence_ids
                 else ""
             )
@@ -2384,8 +2401,10 @@ def submit_candidate(
     proof_escalation_id: str = "",
     vulnerability_class: str = "",
     challenge: Optional[Dict[str, str]] = None,
+    proof_marker: str = "",
 ) -> FindingCandidate:
     vulnerability_class = str(vulnerability_class or "").strip().lower()
+    proof_marker = str(proof_marker or "").strip()[:200]
     challenge = dict(challenge or {})
     if coverage_cell_id and not proof_escalation_id:
         proof_escalation_id = next(
@@ -2473,6 +2492,8 @@ def submit_candidate(
                 )
                 if challenge:
                     c.challenge = challenge
+                if proof_marker:
+                    c.proof_marker = proof_marker
                 if c.status == "pending":
                     c.review_status = ""
                 if c.coverage_cell_id:
@@ -2493,6 +2514,7 @@ def submit_candidate(
                 return c
     cand = FindingCandidate(
         id=cid,
+        proof_marker=proof_marker,
         title=title,
         description=description,
         severity=(severity or "medium").lower(),
@@ -2534,6 +2556,59 @@ def submit_candidate(
             proof_run_id=cand.proof_run_id,
         )
     return cand
+
+
+_NEGATIVE_FINDING = re.compile(
+    r"\b(?:not|no|never|none|without|unable|failed|clean|blocked|refused|denied|"
+    r"rejected|negative|inconclusive|could not|did not|does not|is not)\b", re.IGNORECASE)
+
+
+def lift_hunt_findings(tools_manager: Any, report: Any) -> List[FindingCandidate]:
+    """Back-fill for hunt workers: a report whose verdict is proven, or whose
+    per-check results are proven, becomes candidates even if the worker never
+    called submit_finding_candidate. Negative statements are never lifted."""
+    from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+    try:
+        verdict = str(getattr(report, "verdict", "") or "").lower()
+        proven_checks = [r for r in (getattr(report, "hypothesis_results", None) or [])
+                         if isinstance(r, dict) and str(r.get("verdict") or "").lower() == "proven"
+                         and str(r.get("evidence") or "").strip()]
+        if verdict != "proven" and not proven_checks:
+            return []
+        brain = engagement_brain_from_dict(getattr(tools_manager, "_engagement_brain", None))
+        before = {c.get("id") if isinstance(c, dict) else getattr(c, "id", "")
+                  for c in brain.candidates or []}
+        if verdict == "proven":
+            class _Positive:
+                pass
+
+            positive = _Positive()
+            positive.__dict__.update({k: getattr(report, k, None) for k in (
+                "specialist", "summary", "mission", "hypothesis_ids", "coverage_cell_id",
+                "tool_calls")})
+            positive.key_findings = [k for k in (getattr(report, "key_findings", None) or [])
+                                     if not _NEGATIVE_FINDING.search(str(k))]
+            ingest_report_findings(brain, [positive])
+        evidence_ids = [eid for call in (getattr(report, "tool_calls", None) or [])
+                        for eid in (getattr(call, "evidence_ids", None) or [])]
+        for result in proven_checks[:6]:
+            submit_candidate(
+                brain, title=str(result.get("evidence"))[:200],
+                description=str(getattr(report, "summary", "") or "")[:2000],
+                severity="high", target=str(result.get("target") or ""),
+                evidence=str(result.get("evidence"))[:4000],
+                specialist=str(getattr(report, "specialist", "") or ""),
+                hypothesis_id=str(result.get("hypothesis_id") or ""),
+                evidence_ids=evidence_ids[:20])
+        tools_manager._engagement_brain = brain.to_dict()
+        return [c for c in (candidate_from_dict(r) if isinstance(r, dict) else r
+                            for r in brain.candidates or []) if c and c.id not in before]
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("hunt finding back-fill failed", exc_info=True)
+        return []
 
 
 def ingest_report_findings(

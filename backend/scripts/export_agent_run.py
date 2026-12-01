@@ -22,7 +22,8 @@ from collections import Counter
 from typing import Any, Dict, Optional
 
 CANDIDATE_FIELDS = ("id", "title", "vulnerability_class", "severity", "target", "status",
-                    "specialist", "verifier_summary", "parameter", "evidence_ids")
+                    "review_status", "reproduction", "specialist", "verifier_summary",
+                    "parameter", "evidence_ids")
 
 
 def _find_run(db: Any, session_id: Optional[str], target: Optional[str]):

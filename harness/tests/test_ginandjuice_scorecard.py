@@ -103,7 +103,7 @@ def test_cli_prints_scorecards_and_comparison(tmp_path, capsys):
     other.write_text(json.dumps([{"title": "XXE in stock check"}]))
     assert sc.main([str(prowl), "--compare", str(other)]) == 0
     out = capsys.readouterr().out
-    assert "Core issues: 2/9 detected (1 verified, 1 unverified)" in out
+    assert "Core issues: 2/9 detected (1 verified, 0 reproduced, 1 unverified)" in out
     assert "GJ-XXE-STOCK" in out and "core detected" in out
     assert sc.main([str(prowl), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["run"]["core_detected"] == 2

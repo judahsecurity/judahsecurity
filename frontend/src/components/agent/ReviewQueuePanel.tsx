@@ -17,6 +17,7 @@ export type AgentCandidate = {
   review_status?: string;
   challenge?: Record<string, string>;
   proof_gap?: { reason?: string; next_step?: string };
+  reproduction?: { status?: string; markers?: string[]; replay_evidence_id?: string; replay_status?: number };
 };
 
 const CHALLENGE_LABELS: Record<string, string> = {
@@ -30,8 +31,10 @@ const CHALLENGE_LABELS: Record<string, string> = {
 };
 
 /**
- * Inconclusive candidates that carry hunter evidence and a completed
- * self-challenge. Verification could not prove them, so they need a person.
+ * Candidates verification could not confirm but that are worth a person's
+ * time: "reproduced" ones (replaying the hunter's request showed the same
+ * proof marker again) first, then inconclusive ones with hunter evidence and
+ * a completed self-challenge.
  */
 export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string; refreshKey?: unknown }) {
   const [rows, setRows] = useState<AgentCandidate[]>([]);
@@ -42,7 +45,12 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
     api.listAgentCandidates(sessionId)
       .then((data: { candidates?: AgentCandidate[] }) => {
         if (!active) return;
-        setRows((data.candidates || []).filter((c) => c.review_status === "needs_analyst_review"));
+        const rank = (c: AgentCandidate) => (c.review_status === "reproduced" ? 0 : 1);
+        setRows(
+          (data.candidates || [])
+            .filter((c) => c.review_status === "reproduced" || c.review_status === "needs_analyst_review")
+            .sort((a, b) => rank(a) - rank(b)),
+        );
       })
       .catch(() => { if (active) setRows([]); });
     return () => { active = false; };
@@ -59,8 +67,9 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
       </CardHeader>
       <CardContent className="space-y-3 text-xs">
         <p className="text-muted-foreground">
-          Independent verification could not prove these, but the hunter left evidence and
-          argued against its own claim. They are not findings until someone confirms them.
+          Independent verification could not prove these. &quot;Reproduced&quot; means replaying the
+          hunter&apos;s own request showed the same proof again; the others carry hunter evidence and a
+          self-review. None is a finding until someone confirms it.
         </p>
         {rows.map((row) => (
           <div key={row.id} className="rounded border border-border p-2">
@@ -71,11 +80,23 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
               aria-expanded={open === row.id}
             >
               <span className="font-medium">{row.title}</span>
+              {row.review_status === "reproduced" && (
+                <Badge className="ml-auto shrink-0 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">Reproduced</Badge>
+              )}
               {row.severity && (
                 <Badge variant="outline" className="ml-auto shrink-0 capitalize">{row.severity}</Badge>
               )}
             </button>
             {row.target && <p className="mt-1 break-all text-muted-foreground">{row.target}</p>}
+            {row.reproduction?.status === "reproduced" && (
+              <p className="mt-1">
+                <span className="text-muted-foreground">Replay showed: </span>
+                <span className="font-mono">{(row.reproduction.markers || []).slice(0, 2).join(", ")}</span>
+                {row.reproduction.replay_evidence_id && (
+                  <span className="text-muted-foreground"> (evidence {row.reproduction.replay_evidence_id})</span>
+                )}
+              </p>
+            )}
             {row.proof_gap?.reason && (
               <p className="mt-1"><span className="text-muted-foreground">Proof gap: </span>{row.proof_gap.reason}</p>
             )}

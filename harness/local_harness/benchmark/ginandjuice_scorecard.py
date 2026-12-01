@@ -4,6 +4,8 @@ Turns "it should find more" into a number. Each expected issue in
 ``ground_truth/GINANDJUICE.json`` lands in exactly one bucket:
 
 - ``verified``    a matching candidate the independent verifier confirmed
+- ``reproduced``  not confirmed, but replaying the hunter's own request showed the
+                  same proof marker again (Prowl's replay_verify.py)
 - ``unverified``  found (pending, inconclusive, or reported by a tool with no
                   verifier) but not confirmed
 - ``refuted``     found, and every match was refuted by the verifier
@@ -42,7 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 GROUND_TRUTH = Path(__file__).resolve().parent / "ground_truth" / "GINANDJUICE.json"
-BUCKETS = ("verified", "unverified", "refuted", "missed")
+BUCKETS = ("verified", "reproduced", "unverified", "refuted", "missed")
 # Coverage test types and tools that show Prowl attempted a class.
 CLASS_TEST_TYPES = {
     "sql_injection": {"sqli", "sql_injection"},
@@ -69,6 +71,10 @@ def load_ground_truth(path: Path = GROUND_TRUTH) -> Dict[str, Any]:
 def _status_of(row: Dict[str, Any], source: str) -> str:
     if source == "prowl":
         status = str(row.get("status") or "pending").lower()
+        if status not in ("confirmed", "refuted") and (
+                str(row.get("review_status") or "") == "reproduced"
+                or str((row.get("reproduction") or {}).get("status") or "") == "reproduced"):
+            return "reproduced"
         return status if status in ("confirmed", "refuted", "inconclusive", "pending") else "pending"
     verified = row.get("verified")
     if verified is True or str(row.get("status") or "").lower() in ("confirmed", "verified"):
@@ -131,6 +137,8 @@ def score_run(run: Dict[str, Any], truth: Dict[str, Any]) -> Dict[str, Any]:
         statuses = {f["status"] for f in matched}
         if "confirmed" in statuses:
             bucket = "verified"
+        elif "reproduced" in statuses:
+            bucket = "reproduced"
         elif statuses & {"pending", "inconclusive", "reported"}:
             bucket = "unverified"
         elif statuses == {"refuted"}:
@@ -139,7 +147,7 @@ def score_run(run: Dict[str, Any], truth: Dict[str, Any]) -> Dict[str, Any]:
             bucket = "missed"
         row = {"id": item["id"], "title": item["title"], "tier": item.get("tier", "core"),
                "bucket": bucket, "matches": [f"{f['id']}:{f['status']}" for f in matched][:6]}
-        if bucket in ("missed", "refuted", "unverified") and run["source"] == "prowl":
+        if bucket in ("missed", "refuted", "unverified", "reproduced") and run["source"] == "prowl":
             row["likely_cause"] = _likely_cause(item, run["export"], bucket)
         rows.append(row)
     extras = [f for f in run["findings"] if f["id"] not in claimed]
@@ -148,7 +156,7 @@ def score_run(run: Dict[str, Any], truth: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "label": run["label"], "source": run["source"], "rows": rows,
         "core_total": len(core), "core": counts,
-        "core_detected": counts["verified"] + counts["unverified"],
+        "core_detected": counts["verified"] + counts["reproduced"] + counts["unverified"],
         "hygiene_detected": sum(1 for r in rows if r["tier"] == "hygiene" and r["bucket"] != "missed"),
         "extras": {
             "confirmed": [f["title"] for f in extras if f["status"] == "confirmed"],
@@ -178,6 +186,8 @@ def _state_warning(run: Dict[str, Any]) -> str:
 def _likely_cause(item: Dict[str, Any], export: Dict[str, Any], bucket: str) -> str:
     if bucket == "refuted":
         return "found, but the verifier refuted every match; read its verdict"
+    if bucket == "reproduced":
+        return "reproduced by replaying the hunter's request; independent proof still pending"
     if bucket == "unverified":
         return "found but not confirmed: verification still pending or inconclusive"
     if not item.get("classes"):
@@ -206,7 +216,7 @@ def format_scorecard(card: Dict[str, Any]) -> str:
     c = card["core"]
     lines = [f"Gin & Juice Shop scorecard: {card['label']} ({card['source']})",
              f"Core issues: {card['core_detected']}/{card['core_total']} detected "
-             f"({c['verified']} verified, {c['unverified']} unverified), "
+             f"({c['verified']} verified, {c['reproduced']} reproduced, {c['unverified']} unverified), "
              f"{c['refuted']} refuted, {c['missed']} missed. "
              f"Hygiene: {card['hygiene_detected']} found."]
     if card.get("warning"):
@@ -240,6 +250,7 @@ def format_comparison(a: Dict[str, Any], b: Dict[str, Any]) -> str:
     lines.append(f"{'core detected':<26} {a['core_detected']}/{a['core_total']:<16} "
                  f"{b['core_detected']}/{b['core_total']}")
     lines.append(f"{'core verified':<26} {a['core']['verified']:<18} {b['core']['verified']:<18}")
+    lines.append(f"{'core reproduced':<26} {a['core']['reproduced']:<18} {b['core']['reproduced']:<18}")
     lines.append(f"{'false positives caught':<26} {len(a['extras']['refuted']):<18} "
                  f"{len(b['extras']['refuted']):<18}")
     return "\n".join(lines)

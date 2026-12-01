@@ -12044,6 +12044,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 )
             finally:
                 current_sandbox_workspace.reset(ws_token)
+            # Like AntiFox's transcript back-fill: a worker that proved something
+            # but only described it still yields a candidate for verification.
+            from app.services.agent.independent_verify import lift_hunt_findings
+
+            lift_hunt_findings(self, report)
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
                     "key_findings": list(getattr(report, "key_findings", []) or []),
@@ -12324,8 +12329,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         proof_escalation_id: str = "",
         vulnerability_class: str = "",
         challenge: Any = None,
+        proof_marker: str = "",
     ) -> str:
         """Queue a medium+ finding for independent verification.
+
+        proof_marker: text in the cited response that shows the behaviour (the
+        canary you injected, a database error, 49 for {{7*7}}). If the
+        verifier cannot confirm, the request is replayed and the candidate is
+        marked reproduced when the marker comes back.
 
         challenge: the hunter's adversarial self-review, an object with
         reachability, preconditions, downstream_controls, scope,
@@ -12493,6 +12504,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             proof_escalation_id=proof_escalation_id or "",
             vulnerability_class=vulnerability_class or "",
             challenge=clean_challenge,
+            proof_marker=proof_marker or "",
         )
         if coverage_cell_id and evidence_ids:
             for cell in brain.coverage_cells:
