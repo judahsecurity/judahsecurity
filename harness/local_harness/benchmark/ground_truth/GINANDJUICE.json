@@ -132,7 +132,9 @@
       "id": "GJ-REQUEST-URL-OVERRIDE",
       "title": "Request URL override (X-Original-URL / X-Rewrite-URL)",
       "tier": "core",
-      "classes": [],
+      "classes": [
+        "request_url_override"
+      ],
       "keywords": "url.?override|x-original-url|x-rewrite-url",
       "endpoint_hint": "",
       "parameter_hint": "header",
@@ -144,7 +146,9 @@
       "id": "GJ-COOKIE-NO-HTTPONLY",
       "title": "Cookie without the HttpOnly flag",
       "tier": "hygiene",
-      "classes": [],
+      "classes": [
+        "cookie_httponly"
+      ],
       "keywords": "httponly",
       "endpoint_hint": "",
       "parameter_hint": "",
@@ -156,7 +160,9 @@
       "id": "GJ-HSTS",
       "title": "Strict transport security not enforced",
       "tier": "hygiene",
-      "classes": [],
+      "classes": [
+        "missing_hsts"
+      ],
       "keywords": "strict.?transport|\\bhsts\\b",
       "endpoint_hint": "",
       "parameter_hint": "",
@@ -168,7 +174,9 @@
       "id": "GJ-PASSWORD-AUTOCOMPLETE",
       "title": "Password field with autocomplete enabled",
       "tier": "hygiene",
-      "classes": [],
+      "classes": [
+        "password_autocomplete"
+      ],
       "keywords": "autocomplete",
       "endpoint_hint": "/login",
       "parameter_hint": "",

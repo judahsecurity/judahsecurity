@@ -23,6 +23,12 @@ Keep observations, candidates, confirmed findings, refutations, and inconclusive
 # Keep unsupported classes inconclusive until they have their own validator.
 PROOFS_BY_CLASS = {
     "exposure": frozenset({"response_match", "public_directory_index"}),
+    # Deterministic hygiene checks (hygiene_checks.py): the verifier runs the
+    # same check again with fresh requests; the result is recomputed here.
+    "missing_hsts": frozenset({"hygiene_recheck"}),
+    "cookie_httponly": frozenset({"hygiene_recheck"}),
+    "password_autocomplete": frozenset({"hygiene_recheck"}),
+    "request_url_override": frozenset({"hygiene_recheck"}),
     "sql_injection": frozenset({"numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
     "xss": frozenset({"browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),
@@ -233,6 +239,25 @@ def validate_proof(
     allowed, reason = proof_kind_allowed(candidate, kind)
     if not allowed:
         return False, reason
+    if kind == "hygiene_recheck":
+        from app.services.agent.hygiene_checks import evaluate
+
+        check = str(proof.get("check") or "")
+        ids = [i for i in proof.get("artifact_ids") or [] if isinstance(i, str)]
+        if check != str(getattr(candidate, "vulnerability_class", "") or "") or not ids:
+            return False, "The recheck must name the candidate's check and cite its requests"
+        records = []
+        for artifact_id in ids:
+            item = store.records.get(artifact_id) if artifact_id in evidence_ids else None
+            request = ((item or {}).get("payload") or {}).get("request") or {}
+            headers = {str(name).lower() for name in (request.get("headers") or {})}
+            if (not item or item.get("kind") != "http_exchange" or request.get("method") != "GET"
+                    or item.get("identity") != "anonymous"
+                    or headers & {"authorization", "cookie", "proxy-authorization"}):
+                return False, "Hygiene proof requires fresh anonymous GETs from this verification"
+            records.append(item)
+        return (True, "") if evaluate(check, records) else (
+            False, "The fresh recheck no longer shows the issue")
     if kind in _SERVER_INJECTION_KINDS or kind in {"scoped_csrf_state_change", "scoped_jwt_forgery",
                                                     "scoped_jwt_key_url_fetch"}:
         ok, why = _validate_hunter_verifier_pair(store, candidate, proof, evidence_ids, kind)

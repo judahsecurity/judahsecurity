@@ -120,6 +120,12 @@ def test_an_empty_session_warns_instead_of_listing_misses(tmp_path):
 
 
 def test_issue_types_without_a_check_say_so(tmp_path):
-    card = sc.score_run(sc.load_run(_prowl_export(tmp_path, CANDIDATES)), sc.load_ground_truth())
-    assert _rows(card)["GJ-HSTS"]["likely_cause"] == "Prowl has no check for this issue type yet"
+    truth = sc.load_ground_truth()
+    truth = {**truth, "expected_findings": [*truth["expected_findings"], {
+        "id": "GJ-UNCHECKED", "title": "Something Prowl cannot test", "tier": "hygiene",
+        "classes": [], "keywords": "nothing-matches-this", "endpoint_hint": "", "needs": []}]}
+    card = sc.score_run(sc.load_run(_prowl_export(tmp_path, CANDIDATES)), truth)
+    assert _rows(card)["GJ-UNCHECKED"]["likely_cause"] == "Prowl has no check for this issue type yet"
+    # The hygiene issues have checks now (hygiene_checks.py).
+    assert _rows(card)["GJ-HSTS"]["likely_cause"] != "Prowl has no check for this issue type yet"
     assert card["warning"] == ""

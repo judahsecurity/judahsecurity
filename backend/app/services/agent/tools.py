@@ -1683,6 +1683,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         active = str(target or getattr(self, "_fallback_target", "")
                      or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
         result = await run_exposure_checks(self, active, cmap)
+        # Hygiene checks (HSTS, HttpOnly cookies, password autocomplete, URL
+        # override headers) run in the same once-per-target step.
+        from app.services.agent.hygiene_checks import format_result as format_hygiene
+        from app.services.agent.hygiene_checks import run_hygiene_checks
+
+        hygiene = await run_hygiene_checks(self, active, cmap)
         brain = getattr(self, "_engagement_brain", None)
         if result.get("success") and isinstance(brain, dict):
             # Durable "already checked" marker: the run snapshot keeps the
@@ -1697,8 +1703,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "observed_at": datetime.utcnow().isoformat() + "Z",
             })
             brain["recon_observations"] = rows[-200:]
-        return {"success": bool(result.get("success")), "output": format_result(result),
-                "exposure": result,
+        return {"success": bool(result.get("success")),
+                "output": format_result(result) + "\n\n" + format_hygiene(hygiene),
+                "exposure": result, "hygiene": hygiene,
                 "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
 
     async def probe_observed_input_batch(
@@ -10747,6 +10754,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             session["cookies"] = [dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
                                        secure=c.secure, expires=c.expires) for c in client.cookies.jar]
         body_text = resp.text or ""
+        from app.services.agent.hygiene_checks import cookie_flags as _cookie_flags
+
         if resp.status_code == 401:
             session["authenticated"] = False
         exchange = {
@@ -10755,6 +10764,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "principal_id": session.get("identity_check", {}).get("expected"),
                         "headers": dict(req.headers), "body": raw_body or "", "body_len": len(raw_body or "")},
             "response": {"status": resp.status_code, "url": str(resp.url), "headers": dict(resp.headers),
+                         # Every Set-Cookie (dict() keeps one): names and flags only, no
+                         # values. The key avoids "cookie", which redaction blanks.
+                         "jar_flags": _cookie_flags(resp.headers.get_list("set-cookie")),
                          "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
                          "elapsed_s": round(_time.monotonic() - start, 3)},
         }

@@ -807,6 +807,9 @@ async def run_independent_verifiers(
             run = VerificationRun(uuid.uuid4().hex, cand.id, cand.revision, cand.nonce)
             token = verification_run.set(run)
             try:
+                replayed = await _verify_hygiene_candidate(tools_manager, cand, run)
+                if replayed is not None:
+                    return replayed
                 replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
                 if replayed is not None:
                     return replayed
@@ -868,6 +871,39 @@ async def run_independent_verifiers(
             }
 
     return list(await asyncio.gather(*(_one(c) for c in pending)))
+
+
+async def _verify_hygiene_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Run the same deterministic hygiene check again with fresh requests."""
+    from app.services.agent.hygiene_checks import HYGIENE_CLASSES, run_checks
+
+    check = str(cand.vulnerability_class or "")
+    if check not in HYGIENE_CLASSES:
+        return None
+    try:
+        results = await run_checks(tools_manager, cand.target,
+                                   getattr(tools_manager, "_capability_map", None), only=[check])
+        row = results.get(check) or {}
+    except Exception as exc:
+        row = {"issue": None, "error": type(exc).__name__}
+    if row.get("issue") and row.get("evidence_ids"):
+        ids = list(row["evidence_ids"])
+        verified = apply_verdict(
+            tools_manager, candidate_id=cand.id, verdict="confirmed",
+            evidence=f"Fresh recheck: {row['issue']}", evidence_ids=ids,
+            proof={"kind": "hygiene_recheck", "check": check, "artifact_ids": ids})
+        if verified and verified.status == "confirmed":
+            return {"candidate_id": cand.id, "title": cand.title, "status": "confirmed",
+                    "verifier_summary": f"Fresh recheck: {row['issue']}",
+                    "key_findings": [], "tool_calls": len(ids), "error": None}
+    failure = ("Fresh recheck did not show the issue" if not row.get("error")
+               else f"Recheck failed: {row['error']}")
+    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                  evidence=failure, summary=failure)
+    return {"candidate_id": cand.id, "title": cand.title, "status": "inconclusive",
+            "verifier_summary": failure, "key_findings": [], "tool_calls": 1, "error": None}
 
 
 async def _verify_scoped_client_candidate(
