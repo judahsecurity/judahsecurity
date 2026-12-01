@@ -161,6 +161,13 @@ def _process_capture_results(
                 )
             except Exception:
                 pass
+            # Saved HTML becomes an evidence file: login-form analysis and
+            # web-secret rules for the page this screenshot shows.
+            try:
+                from app.services.sitemap_evidence_service import record_screenshot_evidence
+                record_screenshot_evidence(db, asset, screenshot)
+            except Exception:
+                pass
         else:
             total_failed += 1
     return (total_captured, total_failed, assets_updated)
