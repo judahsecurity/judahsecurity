@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # Library versions + browser probes for client-side issues, early in the
     # run (client_first_pass.py), so the time limit cannot starve them.
     AGENT_CLIENT_FIRST_PASS: bool = True
+    # Hunters must cite what the verifier needs (proof_packet.py): refused once,
+    # by name, when missing; a repeat is accepted and verified last.
+    AGENT_PROOF_PACKET: bool = False
+    # Verify hunt candidates while the hunt runs (not only after it ends).
+    AGENT_HUNT_VERIFY_INLINE: bool = True
     AGENT_HUNT_WORKERS: int = 3
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.

@@ -12097,8 +12097,42 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return brain_overview(getattr(self, "_engagement_brain", None) or {}, intents,
                                   budget.snapshot() if budget else None)
 
+        # Candidates are verified as their worker finishes, not after the
+        # whole hunt (fireteams always did this; the hunt did not).
+        verify_tasks: List[asyncio.Task] = []
+        verify_slots = asyncio.Semaphore(2)
+        verify_scheduled: set = set()
+
+        def _pending_ids() -> List[str]:
+            brain_now = getattr(self, "_engagement_brain", None) or {}
+            return [str(c.get("id")) for c in (brain_now.get("candidates") or [])
+                    if isinstance(c, dict) and c.get("status") == "pending" and c.get("id")]
+
+        async def _verify_inline(candidate_ids: List[str]) -> None:
+            from app.services.agent.engagement_brain import engagement_brain_from_dict as _from
+            from app.services.agent.independent_verify import (
+                candidate_from_dict as _cand, run_independent_verifiers as _verify,
+            )
+            from app.services.agent.replay_verify import reproduce_open_candidates
+
+            async with verify_slots:
+                try:
+                    # Replay first: cheap, and a reproduced candidate is the
+                    # strongest sign the verifier will be able to confirm.
+                    await reproduce_open_candidates(self, candidate_ids)
+                    live = _from(getattr(self, "_engagement_brain", None))
+                    cands = [c for c in (_cand(r) for r in live.candidates or [])
+                             if c and c.id in candidate_ids and c.status == "pending"]
+                    if cands:
+                        await _verify(cands, llm=self._cheap_llm(), tools_manager=self,
+                                      targets=[active_target], max_parallel=2)
+                except Exception:
+                    logger.warning("inline hunt verification failed", exc_info=True)
+
         async def _run_worker(intent: Intent) -> Dict[str, Any]:
             from app.services.agent.fireteam_service import _run_specialist, get_specialist
+
+            pending_before = set(_pending_ids())
 
             profile = get_specialist(intent.specialist)
             if profile is None:
@@ -12134,6 +12168,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             from app.services.agent.independent_verify import lift_hunt_findings
 
             lift_hunt_findings(self, report)
+            if getattr(settings, "AGENT_HUNT_VERIFY_INLINE", True):
+                fresh = [cid for cid in _pending_ids()
+                         if cid not in pending_before and cid not in verify_scheduled]
+                verify_scheduled.update(fresh)
+                if fresh:
+                    verify_tasks.append(asyncio.create_task(_verify_inline(fresh)))
             return {"verdict": getattr(report, "verdict", ""),
                     "summary": getattr(report, "summary", ""),
                     "key_findings": list(getattr(report, "key_findings", []) or []),
@@ -12220,6 +12260,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             lead_box.add_listener(engine.notify)
         try:
             summary = await engine.run()
+            if verify_tasks:
+                done, unfinished = await asyncio.wait(verify_tasks, timeout=300)
+                for task in unfinished:
+                    task.cancel()
+                summary["verified_while_hunting"] = len(done)
         finally:
             if lead_box is not None:
                 lead_box.remove_listener(engine.notify)
@@ -12570,6 +12615,35 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ),
                     "",
                 )
+        # The hunter's proof packet (proof_packet.py): refuse once, by name,
+        # what the verifier will need; a repeat is accepted and verified last.
+        packet: Dict[str, Any] = {}
+        if (getattr(settings, "AGENT_PROOF_PACKET", False)
+                and not execution_owned_submission.get()
+                and not (coverage_cell_id and evidence_ids)):
+            from app.services.agent.evidence_store import evidence_store as _evidence_store
+            from app.services.agent.independent_verify import normalized_endpoint
+            from app.services.agent.proof_packet import assess as assess_packet
+
+            packet = assess_packet(_evidence_store(self), vulnerability_class=claim_class or "",
+                                   evidence_ids=list(evidence_ids or []),
+                                   proof_marker=proof_marker or "")
+            if not packet["complete"]:
+                refusals = getattr(self, "_packet_refusals", None)
+                if not isinstance(refusals, dict):
+                    refusals = {}
+                    self._packet_refusals = refusals
+                key = f"{claim_class or 'unclassified'}|{normalized_endpoint(target or '')}"
+                if not refusals.get(key):
+                    refusals[key] = 1
+                    return json.dumps({
+                        "error": "proof_packet_incomplete",
+                        "missing": packet["missing"],
+                        "detail": ("The independent verifier needs this to judge the finding. "
+                                   "Run the test that produces it, cite those evidence_ids "
+                                   "(and proof_marker), then submit again. A second submission "
+                                   "without it is accepted but verified last."),
+                    })
         cand = submit_candidate(
             brain,
             title=title or "",
@@ -12595,6 +12669,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             challenge=clean_challenge,
             proof_marker=proof_marker or "",
         )
+        if packet:
+            for raw in brain.candidates or []:
+                if isinstance(raw, dict) and raw.get("id") == cand.id:
+                    raw["proof_packet"] = packet
         if coverage_cell_id and evidence_ids:
             for cell in brain.coverage_cells:
                 if (cell.get("id") == coverage_cell_id
@@ -12661,8 +12739,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         candidate_id: str = "",
         max_parallel: int = 3,
         candidate_revision: int = 0,
+        candidate_ids: str = "",
     ) -> str:
-        """Spawn a fresh verifier agent per pending candidate (no hunter transcript)."""
+        """Spawn a fresh verifier agent per pending candidate (no hunter transcript).
+
+        candidate_ids: comma-separated ids to verify together (in parallel);
+        replaces candidate_id when given.
+        """
         from app.services.agent.engagement_brain import engagement_brain_from_dict
         from app.services.agent.independent_verify import (
             candidate_from_dict,
@@ -12676,10 +12759,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             for c in (candidate_from_dict(raw) for raw in (brain.candidates or []))
             if c
         ]
-        if candidate_id:
+        batch = [c.strip() for c in str(candidate_ids or "").split(",") if c.strip()]
+        if batch:
+            cands = [c for c in cands if c.id in batch]
+        elif candidate_id:
             wanted = candidate_id.strip()
             cands = [c for c in cands if c.id == wanted or c.title == wanted]
-        if candidate_revision and any(c.revision != candidate_revision for c in cands):
+        if not batch and candidate_revision and any(c.revision != candidate_revision for c in cands):
             return json.dumps({"error": "candidate_revision_changed",
                                "candidate_id": candidate_id})
         threat_slice = ""

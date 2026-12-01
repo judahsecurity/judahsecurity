@@ -122,6 +122,10 @@ WORKER_RULES = """Worker rules:
   independent verifier decides; if it cannot confirm, your request is replayed and the
   finding is marked reproduced when the marker comes back. Do not only describe a finding
   in your summary: submit it.
+- Cite what the verifier needs or the submission is refused once by name: SQLi, the
+  true/false (or error/control) pair; XSS, the response or browser check showing your
+  marker; XXE/SSRF, the run_oob_callback_workflow callback; redirect/CRLF, the response
+  whose Location or headers carry your marker; exposure, the anonymous GET.
 - In your final done JSON add "facts": an array with one object per distinct
   conclusion: {"summary": "one sentence", "confidence": "observed"|"inferred",
   "negative": true|false, "evidence_ids": ["execution-owned evidence_id"], "detail": "short"}.

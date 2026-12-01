@@ -385,34 +385,75 @@ DETERMINISTIC_REPLAY_CLASSES = frozenset({
 })
 
 
+VERIFY_BATCH = 4
+
+
+def verification_priority(candidate: Dict[str, Any]) -> int:
+    """Lower first: reproduced, complete proof packet, scripted class verifier,
+    the rest, and incomplete packets last."""
+    if (candidate.get("reproduction") or {}).get("status") == "reproduced":
+        return 0
+    packet = candidate.get("proof_packet") or {}
+    if packet.get("complete"):
+        return 1
+    library = (candidate.get("vulnerability_class") == "known_cve"
+               and candidate.get("test_type") == "vulnerable_js_library")
+    if (candidate.get("vulnerability_class") in DETERMINISTIC_REPLAY_CLASSES
+            or candidate.get("specialist") in {"sqli", "xss"} or library):
+        return 2
+    if packet and not packet.get("complete"):
+        return 4
+    return 3
+
+
+def _verify_attempts(trace: List[Dict[str, Any]], candidate_id: str, revision: int) -> int:
+    count = 0
+    for step in trace:
+        if step.get("tool_name") != "independent_verify":
+            continue
+        args = step.get("tool_args") or {}
+        batch = [c for c in str(args.get("candidate_ids") or "").split(",") if c]
+        if candidate_id in batch or (args.get("candidate_id") == candidate_id
+                                     and int(args.get("candidate_revision") or 1) == revision):
+            count += 1
+    return count
+
+
 def _pending_candidate_verify_step(
     state: Dict[str, Any], trace: List[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
+    """Every pending candidate that cites evidence, best-supported first, in
+    parallel batches. Only scripted classes used to be verified here, one per
+    step; the rest waited for the model to ask."""
+    eligible = []
     for candidate in ((state.get("engagement_brain") or {}).get("candidates") or []):
         if not isinstance(candidate, dict) or candidate.get("status") != "pending":
             continue
-        library = (candidate.get("vulnerability_class") == "known_cve"
-                   and candidate.get("test_type") == "vulnerable_js_library")
-        if (candidate.get("vulnerability_class") not in DETERMINISTIC_REPLAY_CLASSES
-                and candidate.get("specialist") not in {"sqli", "xss"} and not library):
-            continue
         candidate_id = str(candidate.get("id") or "")
         revision = max(1, int(candidate.get("revision") or 1))
-        attempts = sum(
-            step.get("tool_name") == "independent_verify"
-            and (step.get("tool_args") or {}).get("candidate_id") == candidate_id
-            and int((step.get("tool_args") or {}).get("candidate_revision") or 1) == revision
-            for step in trace
-        )
-        if not candidate_id or attempts >= 2:
+        priority = verification_priority(candidate)
+        # Scripted class verifiers find their own receipts; a model verifier
+        # needs something cited to work from.
+        if not candidate_id or (priority > 2 and not candidate.get("evidence_ids")):
             continue
-        return {
-            "tool_name": "independent_verify",
-            "tool_args": {"candidate_id": candidate_id,
-                          "candidate_revision": revision, "max_parallel": 1},
-            "thought": "Repeat the positive input proof independently before more discovery work.",
-        }
-    return None
+        if _verify_attempts(trace, candidate_id, revision) >= 2:
+            continue
+        eligible.append((priority, candidate_id, revision))
+    if not eligible:
+        return None
+    eligible.sort(key=lambda row: row[0])
+    batch = eligible[:VERIFY_BATCH]
+    _priority, first_id, first_revision = batch[0]
+    args: Dict[str, Any] = {"candidate_id": first_id, "candidate_revision": first_revision,
+                            "max_parallel": 3 if len(batch) > 1 else 1}
+    if len(batch) > 1:
+        args["candidate_ids"] = ",".join(cid for _p, cid, _r in batch)
+    return {
+        "tool_name": "independent_verify",
+        "tool_args": args,
+        "thought": (f"Verify {len(batch)} pending finding(s), best-supported first, before more "
+                    "discovery work."),
+    }
 
 
 def _unsubmitted_first_pass_proofs(

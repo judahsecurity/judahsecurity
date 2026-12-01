@@ -73,6 +73,8 @@ class FindingCandidate:
     # replay_verify.py: {"status": "reproduced" | "not_reproduced", markers,
     # hunter/replay evidence ids, at}. Never sets status; only review_status.
     reproduction: Dict[str, Any] = field(default_factory=dict)
+    # proof_packet.py at submission: {"complete": bool, "missing": [...], "kinds": [...]}.
+    proof_packet: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -827,6 +829,15 @@ async def run_independent_verifiers(
     async def _one(cand: FindingCandidate) -> Dict[str, Any]:
         async with sem:
             mission = verifier_mission(cand, threat_slice=threat_slice)
+            try:
+                from app.services.agent.evidence_store import evidence_store as _store
+                from app.services.agent.proof_packet import summary_for_verifier
+
+                packet_text = summary_for_verifier(_store(tools_manager), cand)
+                if packet_text:
+                    mission += "\n\n" + packet_text
+            except Exception:
+                pass
             if cand.hypothesis_id in (getattr(tools_manager, '_proof_plans', {}) or {}):
                 mission += (f"\nA controlled workflow is registered for hypothesis {cand.hypothesis_id}. "
                             "Call run_authorization_proof with this hypothesis_id and no plan to reproduce it. "
