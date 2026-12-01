@@ -220,6 +220,11 @@ def nodes_from_map(cmap: Any) -> Dict[str, Dict[str, Any]]:
     for link in cmap.get("discovered_links") or []:
         if isinstance(link, dict) and _on_host(str(link.get("url") or ""), host):
             add(node_label("GET", link.get("url") or "/"), "page", link.get("query_keys") or [])
+    for sample in cmap.get("api_samples") or []:
+        if isinstance(sample, dict) and _on_host(str(sample.get("url") or ""), host):
+            url = str(sample.get("url") or "")
+            add(node_label(str(sample.get("method") or "GET"), url), "api",
+                [k for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)])
     for row in cmap.get("api_endpoints") or []:
         if isinstance(row, dict):
             path = str(row.get("path") or "")
@@ -479,6 +484,17 @@ def build_graph(cmap: Any, brain: Any = None, live: Optional[Dict[str, Any]] = N
         if isinstance(row, dict) and row.get("rel") and row.get("src") and row.get("dst"):
             edges.setdefault(row_key(row),
                              row)
+    # Every endpoint an edge names is a node (stored-input writes, redirect
+    # targets, ...), except "* /x": a path named in JS with no known method.
+    for row in edges.values():
+        for label, role in ((row["src"], "src"), (row["dst"], "dst")):
+            if label.startswith("* ") or label in nodes:
+                continue
+            method = _split_label(label)[0]
+            kind = ("script" if label.endswith(".js") else
+                    "form" if method != "GET" else "page")
+            nodes[label] = {"kind": kind, "parameters": [], "statuses": {}, "tests": {},
+                            "candidates": [], "prior": False}
     return {"nodes": nodes, "edges": list(edges.values())}
 
 
@@ -583,17 +599,33 @@ def facts_from_graph(graph: Dict[str, Any], *, session_id: str = "") -> List[Dic
                  "endpoint; check method switching, path variants and header overrides "
                  "(X-Original-URL) against it", target=_split_label(label)[1])
 
-    # 6. Stored input: a value written at one endpoint shown by another.
-    stored = [e for e in edges if e.get("rel") == "renders"]
-    for edge in stored[:6]:
+    # 6. Stored input: values written at one endpoint shown by another (one
+    # fact per write/page pair, listing every field).
+    grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for edge in edges:
+        if edge.get("rel") != "renders":
+            continue
+        detail = edge.get("detail") or {}
+        row = grouped.setdefault((edge["src"], edge["dst"]), {
+            "src": edge["src"], "dst": edge["dst"],
+            "detail": {"field": "", "written_as": detail.get("written_as"),
+                       "shown_to": detail.get("shown_to")}})
+        fields = [f for f in row["detail"]["field"].split(", ") if f]
+        if detail.get("field") and detail["field"] not in fields:
+            fields.append(str(detail["field"]))
+        row["detail"]["field"] = ", ".join(fields)
+        if (detail.get("written_as") and detail.get("shown_to")
+                and detail["written_as"] != detail["shown_to"]):
+            row["detail"].update(written_as=detail["written_as"], shown_to=detail["shown_to"])
+    for edge in list(grouped.values())[:6]:
         detail = edge.get("detail") or {}
         cross = (detail.get("written_as") and detail.get("shown_to")
                  and detail["written_as"] != detail["shown_to"] and "unknown" not in
                  (detail["written_as"], detail["shown_to"]))
         tested = _tested(nodes.get(edge["src"], {}), frozenset({"stored_xss", "xss", "ssti",
                                                                 "html_injection"}))
-        fact(f"renders:{edge['src']}:{edge['dst']}:{detail.get('field')}",
-             f"Stored input: field {detail.get('field') or '?'} written via {edge['src']} "
+        fact(f"renders:{edge['src']}:{edge['dst']}",
+             f"Stored input: {detail.get('field') or 'a field'} written via {edge['src']} "
              f"(as {detail.get('written_as') or '?'}) is shown by {edge['dst']} "
              f"(to {detail.get('shown_to') or '?'})"
              + ("; another identity sees it, so stored XSS there reaches other users" if cross else "")

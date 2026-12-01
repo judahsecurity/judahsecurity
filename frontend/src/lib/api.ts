@@ -1258,6 +1258,11 @@ class ApiClient {
     return response.data as Blob;
   }
 
+  async getAssetAppGraph(assetId: number) {
+    const response = await this.client.get(`/assets/${assetId}/app-graph`);
+    return response.data;
+  }
+
   async getAssetApiSpec(assetId: number, index: number = 0) {
     const response = await this.client.get(`/assets/${assetId}/api-specs/${index}`);
     return response.data;

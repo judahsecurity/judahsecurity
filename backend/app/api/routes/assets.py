@@ -3352,3 +3352,51 @@ def fix_ip_address_fields(
         "fixed_count": fixed_count,
         "message": f"Fixed {fixed_count} IP_ADDRESS assets with missing ip_address field"
     }
+
+
+@router.get("/{asset_id}/app-graph")
+def get_asset_app_graph(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """The asset's application graph: endpoint nodes with test status, edges
+    between them (links, calls, forms, id flows, stored input, redirects) and
+    the leads the agent's planner derives from it. Value-free."""
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if not check_org_access(current_user, asset.organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    from app.services.app_graph import build_graph, facts_from_graph, load_asset_graph
+
+    nodes, edges = load_asset_graph(db, int(asset.organization_id), int(asset.id))
+    graph = build_graph({}, None, None, nodes, edges)
+    node_rows = []
+    for label, node in list(graph["nodes"].items())[:1500]:
+        method, _, shape = label.partition(" ")
+        node_rows.append({
+            "id": label, "method": method, "shape": shape, "kind": node.get("kind") or "page",
+            "parameters": list(node.get("parameters") or [])[:40],
+            "statuses": dict(node.get("statuses") or {}),
+            "tests": [{"test": key, **value} for key, value in (node.get("tests") or {}).items()
+                      if isinstance(value, dict)][:60],
+            "candidates": list(node.get("candidates") or [])[:20],
+        })
+    edge_rows = [{"source": e["src"], "target": e["dst"], "rel": e["rel"],
+                  "identity": e.get("identity") or "", "detail": e.get("detail") or {}}
+                 for e in graph["edges"][:4000]]
+    by_rel: dict = {}
+    for edge in edge_rows:
+        by_rel[edge["rel"]] = by_rel.get(edge["rel"], 0) + 1
+    return {
+        "asset_id": asset.id,
+        "nodes": node_rows,
+        "edges": edge_rows,
+        "facts": [{"key": f["key"], "summary": f["summary"], "target": f.get("target", "")}
+                  for f in facts_from_graph(graph)],
+        "summary": {"nodes": len(graph["nodes"]), "edges": len(graph["edges"]),
+                    "edges_by_relation": by_rel,
+                    "nodes_with_tests": sum(1 for n in graph["nodes"].values() if n.get("tests")),
+                    "truncated": len(graph["nodes"]) > 1500 or len(graph["edges"]) > 4000},
+    }

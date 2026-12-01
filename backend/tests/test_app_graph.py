@@ -236,7 +236,7 @@ def test_stored_input_and_single_identity_facts():
     live.observe("GET", T + "/catalog", 200, identity="anonymous")
     graph = ag.build_graph(_map(), {}, live.snapshot())
     facts = {f["key"]: f["summary"] for f in ag.facts_from_graph(graph)}
-    stored = facts["graph:renders:POST /post/comment:GET /post:comment"]
+    stored = facts["graph:renders:POST /post/comment:GET /post"]
     assert "another identity sees it" in stored and "canary" in stored
     single = facts["graph:single:GET /api/orders/{id}"]
     assert "only requested as user_a" in single and "anonymous" in single
@@ -264,3 +264,20 @@ def test_exchange_hook_and_crawl_identity(monkeypatch):
     crawl = CrawlResult(target=T, scope="shop.test")
     crawl.page_requests = {("/my-account", "calls", "GET", "/api/orders", "user_a")}
     assert build_capability_map_from_crawl(crawl).page_requests[0]["identity"] == "user_a"
+
+
+def test_every_edge_endpoint_is_a_node_and_api_samples_are_api():
+    live = ag.LiveGraph()
+    live.remember_write("POST", T + "/post/comment", 302, "comment=prowlcanary7781", identity="user_a")
+    live.find_renders("GET", T + "/post?postId=3", 200, "prowlcanary7781", identity="anonymous")
+    graph = ag.build_graph(_map(), {}, live.snapshot())
+    assert graph["nodes"]["POST /post/comment"]["kind"] == "form"
+    assert graph["nodes"]["GET /api/orders"]["kind"] == "api"
+    # Paths named in JS without a method stay edge-only ("* /x").
+    assert not any(label.startswith("* ") for label in graph["nodes"])
+    # One stored-input lead per write/page pair, every field listed.
+    live.remember_write("POST", T + "/post/comment", 302, "name=tester42zz", identity="user_a")
+    live.find_renders("GET", T + "/post?postId=3", 200, "tester42zz", identity="anonymous")
+    facts = [f for f in ag.facts_from_graph(ag.build_graph(_map(), {}, live.snapshot()))
+             if f["key"].startswith("graph:renders:")]
+    assert len(facts) == 1 and "comment, name" in facts[0]["summary"]
