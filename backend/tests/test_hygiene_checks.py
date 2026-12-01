@@ -140,3 +140,30 @@ def test_proof_rules():
     assert not validate_proof(store, Cand(), {**proof, "check": "cookie_httponly"}, [ok_id])[0]
     assert not validate_proof(store, Cand(), {**proof, "artifact_ids": [with_cookie]}, [with_cookie])[0]
     assert not validate_proof(store, Cand(), proof, [])[0]  # not cited
+
+
+def test_code_checks_submit_with_self_challenge_on_but_models_still_cannot(monkeypatch):
+    """The box runs AGENT_SELF_CHALLENGE=true. Code-side checks (exposure,
+    hygiene, library) were refused there for lacking a hunter self-review."""
+    import json
+
+    from app.core.config import settings
+    from app.services.agent import client_first_pass as cfp
+
+    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True, raising=False)
+    manager = _manager()
+    _site(manager)
+    result = asyncio.run(hc.run_hygiene_checks(manager, T + "/", manager._capability_map))
+    assert {row["check"] for row in result["issues"]} == set(hc.HYGIENE_CLASSES)
+    assert len(engagement_brain_from_dict(manager._engagement_brain).candidates) == 4
+
+    hit = {"name": "AngularJS", "version": "1.7.7", "banner": "AngularJS v1.7.7",
+           "url": T + "/a.js", "evidence_id": result["issues"][0]["evidence_ids"][0],
+           "advisories": [{"id": "CVE-2019-10768", "summary": "x"}]}
+    assert asyncio.run(cfp._submit_library(manager, hit)) == "submitted"
+
+    # A tool call from the model, with evidence but no self-review: refused.
+    refused = json.loads(asyncio.run(manager.submit_finding_candidate(
+        title="SQL injection in category", target=T + "/catalog", evidence="trust me",
+        evidence_ids=[hit["evidence_id"]], vulnerability_class="sql_injection")))
+    assert refused["error"] == "self_challenge_required"

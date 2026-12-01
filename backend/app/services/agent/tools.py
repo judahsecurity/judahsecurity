@@ -12418,7 +12418,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Coverage-cell handoffs carry execution-owned proof receipts and come
         # from the deterministic pipeline; every other claim argues against
         # itself before it reaches the verifier.
-        if self_challenge_required() and missing_challenge and not (coverage_cell_id and evidence_ids):
+        from app.services.agent.independent_verify import execution_owned_submission
+
+        if (self_challenge_required() and missing_challenge
+                and not (coverage_cell_id and evidence_ids)
+                and not (execution_owned_submission.get() and evidence_ids)):
             return json.dumps({
                 "error": "self_challenge_required",
                 "missing": missing_challenge,

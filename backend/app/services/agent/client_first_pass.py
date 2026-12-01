@@ -31,6 +31,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
+from app.services.agent.independent_verify import (  # noqa: E402
+    submission_error, submit_execution_owned,
+)
+
 logger = logging.getLogger(__name__)
 
 CLIENT_CLASSES = frozenset({"dom_open_redirect", "client_template_injection",
@@ -148,7 +152,8 @@ async def check_libraries(manager: Any, target: str, capability_map: Any = None)
 async def _submit_library(manager: Any, hit: Dict[str, Any]) -> str:
     ids = ", ".join(a["id"] for a in hit["advisories"])
     try:
-        await manager.submit_finding_candidate(
+        response = await submit_execution_owned(
+            manager, 
             title=f"Vulnerable JavaScript dependency: {hit['name']} {hit['version']} ({ids})",
             description=(f"{urlsplit(hit['url']).path} declares {hit['banner']!r}. Known advisories "
                          "for this version: " + "; ".join(f"{a['id']}: {a['summary']}"
@@ -157,6 +162,9 @@ async def _submit_library(manager: Any, hit: Dict[str, Any]) -> str:
             evidence=f"Anonymous GET {hit['url']} -> 200; banner {hit['banner']!r}",
             specialist="client_first_pass", evidence_ids=[hit["evidence_id"]],
             vulnerability_class="known_cve", proof_marker=hit["banner"])
+        error = submission_error(response)
+        if error:
+            return f"error: {error}"
         _tag(manager, hit["url"], LIBRARY_TEST_TYPE)
         return "submitted"
     except Exception as exc:
@@ -239,14 +247,16 @@ async def _submit_client(manager: Any, cell: Dict[str, Any], evidence_id: str) -
     page = origin + str(cell.get("page_path") or cell.get("path") or "/")
     source = str(cell.get("parameter") or "")
     try:
-        await manager.submit_finding_candidate(
+        response = await submit_execution_owned(
+            manager, 
             title=f"{TITLES.get(test_type, test_type)} on {urlsplit(page).path} via {source}",
             description=(f"The browser probe on {source} of {urlsplit(page).path} showed the "
                          f"{test_type.replace('_', ' ')} behaviour with a harmless marker."),
             severity="medium", target=page, evidence=f"Browser probe evidence {evidence_id}",
             specialist="client_first_pass", coverage_cell_id=str(cell.get("id") or ""),
             evidence_ids=[evidence_id], vulnerability_class=test_type)
-        return "submitted"
+        error = submission_error(response)
+        return f"error: {error}" if error else "submitted"
     except Exception as exc:
         logger.exception("client candidate submission failed")
         return f"error: {type(exc).__name__}"

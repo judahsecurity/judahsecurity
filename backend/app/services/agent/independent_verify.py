@@ -111,6 +111,37 @@ def normalize_challenge(raw: Any) -> tuple[Dict[str, str], List[str]]:
     return clean, missing
 
 
+# Set only by deterministic checks in code (exposure, hygiene, library,
+# client first pass): their candidates come from recorded evidence, not a
+# model's claim, so they skip the hunter self-challenge. A ContextVar, so a
+# tool call's arguments can never set it.
+from contextvars import ContextVar as _ContextVar
+
+execution_owned_submission: _ContextVar[bool] = _ContextVar("execution_owned_submission",
+                                                            default=False)
+
+
+async def submit_execution_owned(manager: Any, **kwargs: Any) -> Any:
+    """submit_finding_candidate for a deterministic check in code."""
+    token = execution_owned_submission.set(True)
+    try:
+        return await manager.submit_finding_candidate(**kwargs)
+    finally:
+        execution_owned_submission.reset(token)
+
+
+def submission_error(response: Any) -> str:
+    """The error a submit_finding_candidate response carries, or ""."""
+    if isinstance(response, str):
+        try:
+            data = json.loads(response)
+        except ValueError:
+            return ""
+        if isinstance(data, dict) and data.get("error"):
+            return str(data["error"])[:120]
+    return ""
+
+
 def self_challenge_required() -> bool:
     from app.core.config import settings
 

@@ -27,6 +27,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin, urlsplit
 
+from app.services.agent.independent_verify import (  # noqa: E402
+    submission_error, submit_execution_owned,
+)
+
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 512 * 1024
@@ -223,7 +227,8 @@ async def _submit(manager: Any, check: ExposureCheck, url: str, hit: Dict[str, A
     if not hit.get("evidence_id"):
         return "no_evidence"
     try:
-        response = await manager.submit_finding_candidate(
+        response = await submit_execution_owned(
+            manager, 
             title=f"{check.title}: {urlsplit(url).path}",
             description=(f"{check.impact} An anonymous GET with no cookies or "
                          f"credentials returned HTTP 200 and the response body contains "

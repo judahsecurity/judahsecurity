@@ -29,6 +29,10 @@ import secrets
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit
 
+from app.services.agent.independent_verify import (  # noqa: E402
+    submission_error, submit_execution_owned,
+)
+
 logger = logging.getLogger(__name__)
 
 HYGIENE_CLASSES = ("missing_hsts", "cookie_httponly", "password_autocomplete",
@@ -259,11 +263,16 @@ async def run_hygiene_checks(manager: Any, target: str, capability_map: Any = No
         if not row.get("issue") or not row.get("evidence_ids"):
             continue
         try:
-            await manager.submit_finding_candidate(
+            response = await submit_execution_owned(
+            manager, 
                 title=f"{TITLES[check]} on {urlsplit(origin).netloc}",
                 description=f"{TITLES[check]}: {row['issue']}.", severity=SEVERITY[check],
                 target=origin + "/", evidence=row["issue"], specialist="hygiene_check",
                 evidence_ids=row["evidence_ids"], vulnerability_class=check)
+            error = submission_error(response)
+            if error:
+                logger.warning("hygiene candidate %s refused: %s", check, error)
+                continue
             # The candidate's test_type names the check for the verifier.
             _tag_candidate(manager, check, origin)
             issues.append({"check": check, "issue": row["issue"], "evidence_ids": row["evidence_ids"]})
