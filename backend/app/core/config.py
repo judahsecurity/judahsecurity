@@ -257,6 +257,19 @@ class Settings(BaseSettings):
     # Hunters must cite what the verifier needs (proof_packet.py): refused once,
     # by name, when missing; a repeat is accepted and verified last.
     AGENT_PROOF_PACKET: bool = False
+    # At submission, attach the exchange that showed the bug (proof_receipt.py)
+    # from recorded traffic; replay and the verifier start from it.
+    AGENT_PROOF_RECEIPT: bool = True
+    # Before a run stops on its request ceiling, spend cap, time budget or a
+    # planning stall, replay open candidates and verify the best-supported
+    # ones (final_verification.py). The request budget holds back
+    # AGENT_FINAL_VERIFY_REQUESTS (at most 5% of the ceiling) and planning
+    # stops at (1 - AGENT_FINAL_VERIFY_SPEND_SHARE) of the spend cap to pay for it.
+    AGENT_FINAL_VERIFY: bool = True
+    AGENT_FINAL_VERIFY_SECONDS: int = 480
+    AGENT_FINAL_VERIFY_CANDIDATES: int = 6
+    AGENT_FINAL_VERIFY_REQUESTS: int = 60
+    AGENT_FINAL_VERIFY_SPEND_SHARE: float = 0.1
     # Verify hunt candidates while the hunt runs (not only after it ends).
     AGENT_HUNT_VERIFY_INLINE: bool = True
     AGENT_HUNT_WORKERS: int = 3

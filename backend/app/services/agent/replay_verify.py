@@ -69,6 +69,13 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _headers_text(response: Dict[str, Any]) -> str:
+    headers = response.get("headers") or {}
+    if isinstance(headers, dict):
+        return "\n".join(f"{k}: {v}" for k, v in headers.items())
+    return _text(headers)
+
+
 def proof_markers(candidate: Any, request: Dict[str, Any], response: Dict[str, Any]) -> List[str]:
     """What in the hunter's response shows the behaviour, most specific first."""
     body = _text(response.get("body") or response.get("body_preview"))
@@ -76,6 +83,11 @@ def proof_markers(candidate: Any, request: Dict[str, Any], response: Dict[str, A
     explicit = str(getattr(candidate, "proof_marker", "") or "").strip()
     if explicit and explicit in body:
         markers.append(explicit)
+    receipt_marker = str((getattr(candidate, "receipt", None) or {}).get("marker") or "").strip()
+    headers = _headers_text(response)
+    for marker in (explicit, receipt_marker):
+        if marker and marker not in markers and (marker in body or marker in headers):
+            markers.append(marker)
     sent = unquote_plus(_text(request.get("url"))) + "\n" + unquote_plus(_text(request.get("body")))
     for token in dict.fromkeys(_TOKEN.findall(sent)):
         if len(markers) >= 4:
@@ -92,7 +104,10 @@ def proof_markers(candidate: Any, request: Dict[str, Any], response: Dict[str, A
 def replayable(candidate: Any, store: Any) -> List[Tuple[str, Dict[str, Any], Dict[str, Any], List[str]]]:
     """(evidence id, request, response, markers) for each cited exchange worth replaying."""
     rows = []
-    for evidence_id in list(getattr(candidate, "evidence_ids", None) or [])[:12]:
+    receipt_id = str((getattr(candidate, "receipt", None) or {}).get("evidence_id") or "")
+    cited = list(getattr(candidate, "evidence_ids", None) or [])
+    ordered = list(dict.fromkeys([receipt_id, *cited] if receipt_id else cited))
+    for evidence_id in ordered[:12]:
         row = _record(store, str(evidence_id))
         if not row or row.get("kind") != "http_exchange":
             continue
@@ -133,12 +148,17 @@ async def reproduce_candidate(tools_manager: Any, candidate_id: str) -> Optional
             headers = {str(k): str(v) for k, v in (request.get("headers") or {}).items()
                        if str(k).lower() not in _SKIP_HEADERS}
             identity = str(request.get("identity") or "anonymous")
+            # A marker in a header (Location, Set-Cookie) is only visible on
+            # the first response: do not follow the redirect.
+            in_headers = any(m in _headers_text(_response) and m not in _text(
+                _response.get("body") or _response.get("body_preview")) for m in markers)
             result = await tools_manager._http_exchange(
                 method=str(request.get("method") or "GET").upper(), url=str(request["url"]),
                 headers=headers, body=request.get("body") or None,
                 identity=None if identity in ("legacy", "anonymous") else identity,
-                map_traffic=False)
-            replay_body = _text(result.get("_body_text"))
+                follow_redirects=not in_headers, map_traffic=False)
+            replay_body = (_text(result.get("_body_text")) + "\n"
+                           + _headers_text((result.get("response") or {})))
             seen = [m for m in markers if m in replay_body]
             record = {
                 "status": REVIEW_STATUS if seen else "not_reproduced",

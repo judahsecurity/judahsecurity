@@ -65,7 +65,8 @@ def _request(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _marker_in_body(rows: List[Dict[str, Any]], marker: str) -> bool:
-    return bool(marker) and any(marker in str(_response(r).get("body") or "") for r in rows)
+    return bool(marker) and any(marker in str(_response(r).get("body") or _response(r).get("body_preview") or "")
+                                for r in rows)
 
 
 def _marker_in_headers(rows: List[Dict[str, Any]], marker: str) -> bool:
@@ -137,7 +138,8 @@ def summary_for_verifier(store: Any, candidate: Any, limit: int = 6) -> str:
         request, response = _request(row), _response(row)
         marker = str(getattr(candidate, "proof_marker", "") or "")
         shows = (" (response contains the proof marker)"
-                 if marker and marker in str(response.get("body") or "") else "")
+                 if marker and marker in str(response.get("body") or response.get("body_preview") or "")
+                 else "")
         if request:
             rows.append(f"- {evidence_id}: {row.get('kind')} {request.get('method', 'GET')} "
                         f"{request.get('url', '')} -> {response.get('status', '?')}{shows}")

@@ -56,6 +56,17 @@ class RequestBudgetExhausted(RuntimeError):
     """The operator's request ceiling (or discovery's share of it) is spent."""
 
 
+# Set only while final_verification.py runs: it may spend final_reserve.
+final_phase: ContextVar[bool] = ContextVar("request_budget_final_phase", default=False)
+
+
+def final_reserve_for(limit: int) -> int:
+    from app.core.config import settings
+
+    wanted = max(0, int(getattr(settings, "AGENT_FINAL_VERIFY_REQUESTS", 60) or 0))
+    return min(wanted, max(0, int(limit)) // 20)
+
+
 @dataclass
 class RequestBudget:
     limit: int
@@ -64,8 +75,18 @@ class RequestBudget:
     used: int = 0
     discovery_used: int = 0
     refused: int = 0
+    # Held back for the final verification step (final_verification.py):
+    # ordinary work stops this many requests short of the ceiling, so a run
+    # that hits it can still replay and verify what it found. Never exceeds
+    # the operator's limit.
+    final_reserve: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _recent: Deque[float] = field(default_factory=deque, repr=False)
+
+    def _cap(self) -> int:
+        if final_phase.get():
+            return self.limit
+        return max(0, self.limit - self.final_reserve)
 
     @property
     def discovery_limit(self) -> int:
@@ -73,7 +94,7 @@ class RequestBudget:
 
     @property
     def exhausted(self) -> bool:
-        return self.used >= self.limit
+        return self.used >= self._cap()
 
     @property
     def discovery_exhausted(self) -> bool:
@@ -106,7 +127,7 @@ class RequestBudget:
         """(used, 0.0) when a request was reserved, else (0, seconds to wait)."""
         if True:
             with self._lock:
-                if self.used >= self.limit:
+                if self.used >= self._cap():
                     self.refused += 1
                     raise RequestBudgetExhausted(
                         f"Request ceiling reached: {self.used}/{self.limit} target requests used. "
@@ -138,7 +159,7 @@ class RequestBudget:
         own traffic (the probe sandbox). Returns how many were granted, 0 when
         the ceiling (or discovery's share) is spent. Refund the unused part."""
         with self._lock:
-            room = self.limit - self.used
+            room = self._cap() - self.used
             if phase == DISCOVERY:
                 room = min(room, self.discovery_limit - self.discovery_used)
             granted = max(0, min(int(wanted), room))
@@ -163,7 +184,8 @@ class RequestBudget:
             return {"limit": self.limit, "used": self.used, "reserve": self.reserve,
                     "discovery_limit": self.discovery_limit,
                     "discovery_used": self.discovery_used, "refused": self.refused,
-                    "rate_per_second": self.rate_per_second}
+                    "rate_per_second": self.rate_per_second,
+                    "final_reserve": self.final_reserve}
 
 
 current_request_budget: ContextVar[Optional[RequestBudget]] = ContextVar(
@@ -194,12 +216,15 @@ def budget_for_session(organization_id: int, session_id: str, limit: int) -> Req
         reserve = int(round(limit * reserve_fraction()))
         from app.core.config import settings
         rate = max(0, int(getattr(settings, "AGENT_TARGET_REQUESTS_PER_SECOND", 0)))
+        final = final_reserve_for(limit)
         if budget is None:
-            budget = RequestBudget(limit=limit, reserve=reserve, rate_per_second=rate)
+            budget = RequestBudget(limit=limit, reserve=reserve, rate_per_second=rate,
+                                   final_reserve=final)
             _budgets[key] = budget
         elif limit != budget.limit or rate != budget.rate_per_second:
             with budget._lock:
                 budget.limit, budget.reserve, budget.rate_per_second = limit, reserve, rate
+                budget.final_reserve = final
         return budget
 
 

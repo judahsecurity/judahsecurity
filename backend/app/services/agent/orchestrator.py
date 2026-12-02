@@ -1368,7 +1368,13 @@ class AgentOrchestrator:
                 }
 
         limit_usd = price_limit_usd(get_price_limit(session_id) or state.get("price_limit_usd"))
-        if over_budget(state.get("token_usage"), limit_usd):
+        # Planning stops a little short of the cap: the rest pays for verifying
+        # what was found before the run ends (final_verification.py).
+        planning_limit = limit_usd
+        if limit_usd and getattr(settings, "AGENT_FINAL_VERIFY", True):
+            share = min(max(float(getattr(settings, "AGENT_FINAL_VERIFY_SPEND_SHARE", 0.1) or 0), 0.0), 0.5)
+            planning_limit = limit_usd * (1.0 - share)
+        if over_budget(state.get("token_usage"), planning_limit):
             spent = float((state.get("token_usage") or {}).get("cost_usd") or 0)
             msg = (
                 f"Spend cap reached (${spent:.4f} of ${limit_usd:.2f}). "
@@ -3710,9 +3716,17 @@ class AgentOrchestrator:
                 "token_usage": state.get("token_usage"),
             }
 
+        # Before stopping on a budget, replay and verify what the run already
+        # submitted (final_verification.py), then save unwritten leads.
+        verified_brain, verify_note = await self._verify_before_stop(state, completion_reason)
+        if verified_brain is not None:
+            state = {**state, "engagement_brain": verified_brain}
         settlement_brain, settlement_note = await self._settle_unsubmitted_leads(
             state, completion_reason,
         )
+        settlement_note = verify_note + settlement_note
+        if settlement_brain is None:
+            settlement_brain = verified_brain
 
         report_prompt = FINAL_REPORT_PROMPT.format(
             objective=state.get("original_objective", ""),
@@ -3749,6 +3763,30 @@ class AgentOrchestrator:
         if settlement_brain is not None:
             out["engagement_brain"] = settlement_brain
         return out
+
+    async def _verify_before_stop(
+        self, state: AgentState, completion_reason: str,
+    ) -> tuple[Optional[dict], str]:
+        """Replay and verify submitted candidates before a budget stop.
+
+        Returns ``(brain_or_None, report_note)``; never raises.
+        """
+        from app.services.agent import final_verification
+
+        manager = self.tool_manager
+        if manager is None or not final_verification.applies(completion_reason):
+            return None, ""
+        try:
+            if not getattr(manager, "_engagement_brain", None) and state.get("engagement_brain"):
+                manager._engagement_brain = state.get("engagement_brain")
+            summary = await final_verification.verify_before_stop(manager, completion_reason)
+        except Exception as exc:
+            logger.warning("Final verification skipped: %s", type(exc).__name__)
+            return None, ""
+        if not any(summary.get(k) for k in ("replayed", "verified")):
+            return None, ""
+        await self._emit_status({"type": "final_verification", **summary})
+        return dict(getattr(manager, "_engagement_brain", None) or {}), final_verification.report_note(summary)
 
     async def _settle_unsubmitted_leads(
         self, state: AgentState, completion_reason: str,

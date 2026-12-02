@@ -132,7 +132,7 @@ def redact_artifact(value):
 
 
 class EvidenceStore:
-    def __init__(self, max_records: int = 512, namespace: str = ""):
+    def __init__(self, max_records: int = 2000, namespace: str = ""):
         self._records: OrderedDict[str, dict] = OrderedDict()
         self.records = _RecordsView(self)
         self.max_records = max_records
@@ -144,6 +144,9 @@ class EvidenceStore:
         self.max_bytes = 64 * 1024 * 1024
         self._lock = threading.RLock()
         self._historical_ids: set[str] = set()
+        # Evidence a candidate cites: never evicted from memory, so the
+        # verifier and replay can always read it (proof receipts).
+        self._pinned: set[str] = set()
         self._load_persisted()
 
     def _root(self) -> Path | None:
@@ -204,10 +207,7 @@ class EvidenceStore:
                 record = self._load_file(candidate, artifact_id)
                 if record is not None:
                     self._remember(record, historical=True)
-                    while len(self._records) > self.max_records or self.total_bytes > self.max_bytes:
-                        removed_id, removed = self._records.popitem(last=False)
-                        self.total_bytes -= int(removed.get("size_bytes") or 0)
-                        self._historical_ids.discard(removed_id)
+                    self._evict()
                     return record
         return None
 
@@ -234,10 +234,33 @@ class EvidenceStore:
             loaded.append(record)
         for record in sorted(loaded, key=lambda item: item["created_at"]):
             self._remember(record, historical=True)
+        self._evict()
+
+    def pin(self, ids: Any) -> list[str]:
+        """Keep these records in memory for the rest of the run; returns the ids that exist."""
+        kept = []
+        with self._lock:
+            for artifact_id in ids or []:
+                artifact_id = str(artifact_id or "")
+                if self._get_record(artifact_id) is not None:
+                    self._pinned.add(artifact_id)
+                    kept.append(artifact_id)
+        return kept
+
+    def _evict(self) -> None:
+        """Drop the oldest unpinned records from memory only.
+
+        The persisted copy stays on disk (bounded by retention), so an evicted
+        id still resolves through _get_record. Deleting it here used to make
+        evidence cited by an early candidate disappear before verification.
+        """
         while len(self._records) > self.max_records or self.total_bytes > self.max_bytes:
-            removed_id, removed = self._records.popitem(last=False)
+            victim = next((key for key in self._records if key not in self._pinned), None)
+            if victim is None:
+                break
+            removed = self._records.pop(victim)
             self.total_bytes -= int(removed.get("size_bytes") or 0)
-            self._historical_ids.discard(removed_id)
+            self._historical_ids.discard(victim)
 
     def _delete_persisted(self, artifact_id: str) -> None:
         path = self._persisted_path(artifact_id)
@@ -260,6 +283,7 @@ class EvidenceStore:
                 if removed:
                     self.total_bytes -= int(removed.get("size_bytes") or 0)
             self._historical_ids.clear()
+            self._pinned.clear()
             root = self._root()
             if root and not memory_only:
                 for artifact in (*(root / self.namespace).glob("*.json"),
@@ -332,11 +356,7 @@ class EvidenceStore:
         }
         with self._lock:
             self._remember(record)
-            while len(self.records) > self.max_records or self.total_bytes > self.max_bytes:
-                removed_id, removed = self._records.popitem(last=False)
-                self.total_bytes -= removed["size_bytes"]
-                self._historical_ids.discard(removed_id)
-                self._delete_persisted(removed_id)
+            self._evict()
             root = self._root()
             if root:
                 from app.services.agent.observability import redact_string

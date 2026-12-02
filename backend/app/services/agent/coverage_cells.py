@@ -1240,12 +1240,9 @@ def record_coverage_cell(
     existing = next(
         (c for c in brain.coverage_cells if c.get("id") == proposed["id"]), None
     )
-    if coverage_lease_id and (
-        not existing or existing.get("lease_id") != coverage_lease_id
-    ):
-        raise ValueError(
-            "Coverage lease is missing, expired, or belongs to another executor"
-        )
+    # A stale or sibling lease no longer refuses the receipt (it used to raise
+    # "Coverage lease is missing, expired, or belongs to another executor"):
+    # the test ran, so its coverage is recorded and the cell's lease cleared.
     updated = _merge_cell(existing or proposed, proposed)
     updated["status"] = _status(status)
     updated["reason"] = _text(reason)[:500]
@@ -1294,6 +1291,49 @@ class CoverageCellLease:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def adopt_coverage_lease(
+    cell: dict[str, Any] | None,
+    lease_id: str,
+    *,
+    owner: str = "adopted",
+    lease_seconds: int = 1800,
+    now: float | None = None,
+) -> tuple[str, str]:
+    """Make the caller's lease valid instead of failing the action.
+
+    Leases exist to stop two executors racing one cell, not to refuse work.
+    In practice models cite a lease that expired, was released, or belongs to
+    a sibling, and every such call used to fail ("invalid_coverage_lease").
+    This takes over any open cell for the caller: an expired, released or
+    never-leased cell is (re)leased to the cited id (or a fresh one), and a
+    live lease held by someone else is shared (the cited id becomes current).
+
+    Returns (lease_id to use, settled status). ``settled`` is non-empty when
+    the cell is already terminal: the caller should report the recorded
+    result and skip re-testing. ``("", "missing_cell")`` when there is no cell.
+    """
+    if not cell:
+        return _text(lease_id), "missing_cell"
+    status = _text(cell.get("status"))
+    if status in CELL_TERMINAL or status == "blocked":
+        return _text(lease_id), status
+    current = time.time() if now is None else float(now)
+    lease = _text(lease_id) or uuid.uuid4().hex
+    live_same = (status == "leased" and cell.get("lease_id") == lease
+                 and float(cell.get("lease_deadline") or 0) > current)
+    if live_same:
+        return lease, ""
+    cell.update(
+        status="leased",
+        lease_id=lease,
+        lease_owner=_text(cell.get("lease_owner")) or owner,
+        lease_started_at=current,
+        lease_deadline=current + max(60, int(lease_seconds)),
+        lease_adopted=int(cell.get("lease_adopted") or 0) + 1,
+    )
+    return lease, ""
 
 
 def recover_expired_coverage_leases(
@@ -1454,6 +1494,7 @@ def release_coverage_cell_lease(
     if not cell or cell.get("lease_id") != lease_id:
         return None
     ids = list(dict.fromkeys(_text(v) for v in (evidence_ids or []) if _text(v)))
+
     cell["evidence_ids"] = list(
         dict.fromkeys([*(cell.get("evidence_ids") or []), *ids])
     )

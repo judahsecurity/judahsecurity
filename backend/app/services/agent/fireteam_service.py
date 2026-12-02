@@ -1167,6 +1167,36 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
 
 _SPECIALISTS_BY_NAME: dict[str, SpecialistProfile] = {s.name: s for s in DEFAULT_SPECIALISTS}
 
+# Tools through which a specialist sends its own HTTP to the target.
+SENDS_HTTP_TOOLS = frozenset({
+    "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
+    "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
+    "scoped_assessment_probe", "scoped_assessment_probe_assigned",
+})
+
+
+def sandbox_first_guidance(allowed_tools: Iterable[str]) -> str:
+    """Prompt text: test inputs in the sandbox, search traffic before re-sending."""
+    allowed_tools = set(allowed_tools)
+    lines = ["Testing inputs:"]
+    if "sandbox_shell" in allowed_tools:
+        lines.append(
+            "- Use sandbox_shell first for testing an input: one curl or a short python "
+            "script per idea, varying encoding, context, method and content type freely. "
+            "Every exchange it sends is recorded with an evidence_id; cite those ids and "
+            "set proof_marker when you submit. Fall back to the structured tools when a "
+            "class needs their receipt (assigned coverage cells, browser XSS checks).")
+    if "sandbox_browser" in allowed_tools:
+        lines.append(
+            "- For a real browser use sandbox_browser (Chromium in the isolated runner) "
+            "rather than execute_browser, which runs inside the platform process; keep "
+            "execute_browser for flows that need a registered test identity's session.")
+    if "search_evidence" in allowed_tools:
+        lines.append(
+            "- Before re-sending a request, search_evidence for it: the response is "
+            "probably already recorded.")
+    return "\n".join(lines)
+
 
 def get_specialist(name: str) -> Optional[SpecialistProfile]:
     return _SPECIALISTS_BY_NAME.get(name)
@@ -1815,15 +1845,30 @@ async def _run_specialist(
                          if name not in ("run_custom_probe", "run_poc_python")]
     from app.core.config import settings as _settings
 
-    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_SHELL", False)
-            and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
+    # The sandbox shell is the default way to test an input (AntiFox's
+    # workers run curl/sqlmap directly): every specialist that sends its own
+    # HTTP gets it, not only the ones that list run_custom_probe. Fewer
+    # argument contracts to get wrong; every exchange is still scoped,
+    # metered and recorded as evidence.
+    sandbox_shell_on = (custom_probe_mode() == "isolated"
+                        and getattr(_settings, "AGENT_SANDBOX_SHELL", False))
+    if sandbox_shell_on and "sandbox_shell" not in allowed_tools and (
+            set(allowed_tools) & SENDS_HTTP_TOOLS):
         allowed_tools.append("sandbox_shell")
-    # Client-side work needs a real browser the model can drive (AntiFox's
-    # Playwright skill); its traffic still goes through probe-egress.
-    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_BROWSER", False)
-            and profile.name in {"spa_client", "xss", "explorer"}
-            and "sandbox_browser" not in allowed_tools):
+    # Browser checks go to the sandbox Chromium (probe runner), not the one
+    # inside the backend process: every specialist that has execute_browser
+    # also gets sandbox_browser and is told to prefer it.
+    sandbox_browser_on = (custom_probe_mode() == "isolated"
+                          and getattr(_settings, "AGENT_SANDBOX_BROWSER", False))
+    if sandbox_browser_on and "sandbox_browser" not in allowed_tools and (
+            profile.name in {"spa_client", "xss", "explorer"} or "execute_browser" in allowed_tools):
         allowed_tools.append("sandbox_browser")
+    # Recorded traffic first (AntiFox: "check the traffic, don't curl the same
+    # URL again"): anyone who sends HTTP can search what was already sent.
+    if set(allowed_tools) & SENDS_HTTP_TOOLS:
+        allowed_tools.extend(t for t in ("search_evidence", "read_evidence") if t not in allowed_tools)
+    if "sandbox_shell" in allowed_tools or "sandbox_browser" in allowed_tools:
+        suffix += "\n\n" + sandbox_first_guidance(allowed_tools)
     from app.services.agent.request_budget import active as _active_budget, is_unmetered_tool
 
     if _active_budget() is not None:

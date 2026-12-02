@@ -1847,7 +1847,8 @@ def test_oversized_evidence_is_bounded_and_cannot_confirm(manager):
         verification_run.reset(token)
 
 
-def test_evidence_eviction_removes_persisted_artifact(manager, tmp_path, monkeypatch):
+def test_evidence_eviction_keeps_persisted_artifact(manager, tmp_path, monkeypatch):
+    """Memory eviction must not destroy evidence a candidate may still cite."""
     from app.services.agent.evidence_store import EvidenceStore
 
     monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
@@ -1856,10 +1857,22 @@ def test_evidence_eviction_removes_persisted_artifact(manager, tmp_path, monkeyp
     first_path = tmp_path / store.id / f"{first}.json"
     assert first_path.exists()
     second = store.record("tool_output", {"message": "second"})
-    assert not first_path.exists()
+    assert first not in store._records and first_path.exists()
+    assert store.records[first]["payload"] == {"message": "first"}  # rehydrates from disk
     assert (tmp_path / store.id / f"{second}.json").exists()
     store.clear()
     assert not (tmp_path / store.id).exists()
+
+
+def test_pinned_evidence_is_never_evicted(manager):
+    from app.services.agent.evidence_store import EvidenceStore
+
+    store = EvidenceStore(max_records=2)
+    cited = store.record("http_exchange", {"request": {"url": "https://a.test/x"}})
+    assert store.pin([cited, "0" * 32]) == [cited]
+    for n in range(5):
+        store.record("tool_output", {"n": n})
+    assert cited in store._records and len(store._records) == 2
 
 
 def test_evidence_rehydrates_within_same_session_namespace(tmp_path, monkeypatch):

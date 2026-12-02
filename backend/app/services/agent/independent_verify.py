@@ -75,6 +75,9 @@ class FindingCandidate:
     reproduction: Dict[str, Any] = field(default_factory=dict)
     # proof_packet.py at submission: {"complete": bool, "missing": [...], "kinds": [...]}.
     proof_packet: Dict[str, Any] = field(default_factory=dict)
+    # proof_receipt.py at submission: the exact exchange that showed the bug
+    # (request without credentials, marker, where, excerpt, control id).
+    receipt: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -833,6 +836,11 @@ async def run_independent_verifiers(
                 from app.services.agent.evidence_store import evidence_store as _store
                 from app.services.agent.proof_packet import summary_for_verifier
 
+                from app.services.agent.proof_receipt import brief_for_verifier
+
+                receipt_text = brief_for_verifier(cand)
+                if receipt_text:
+                    mission += "\n\n" + receipt_text
                 packet_text = summary_for_verifier(_store(tools_manager), cand)
                 if packet_text:
                     mission += "\n\n" + packet_text

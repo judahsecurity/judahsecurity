@@ -14,7 +14,7 @@ import re as _re
 import signal
 from collections import deque
 from copy import deepcopy
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from contextvars import ContextVar
 from sqlalchemy.orm import Session
 
@@ -1043,6 +1043,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return {"success": False, "error": "invalid_operation", "output": "Unknown probe operation"}
         return await self._scoped_assessment_operation(operation, body)
 
+    def _adopt_coverage_lease(self, brain: Any, cell: Optional[Dict[str, Any]],
+                              coverage_lease_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Accept a stale, released or sibling lease instead of failing the call.
+
+        Returns (lease id to use, early result). The early result is set only
+        when the cell already has a terminal result: the call reports it as a
+        success and nothing is re-sent. A missing cell falls through to the
+        caller's own error.
+        """
+        from app.services.agent.coverage_cells import adopt_coverage_lease
+
+        lease, settled = adopt_coverage_lease(cell, coverage_lease_id)
+        if settled == "missing_cell":
+            return lease, None
+        if settled:
+            return lease, {
+                "success": True, "skipped": True, "coverage_cell_id": (cell or {}).get("id"),
+                "status": settled, "evidence_ids": list((cell or {}).get("evidence_ids") or []),
+                "output": (f"This input is already {settled}; its recorded result stands and "
+                           "nothing was re-sent. Pick an open cell or a different input."),
+            }
+        self._engagement_brain = brain.to_dict()
+        return lease, None
+
     async def scoped_input_probe_assigned(
         self, coverage_cell_id: str, coverage_lease_id: str,
         technique: str = "html_body", variant: str = "base",
@@ -1068,6 +1092,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
         method = str((cell or {}).get("method") or "").upper()
         form_xss = bool(cell and cell.get("test_type") == "xss"
@@ -1294,6 +1321,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
         method = str((cell or {}).get("method") or "").upper()
         get_input = method == "GET" and location == "query"
@@ -1781,6 +1811,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -1898,6 +1931,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         test_type = str((cell or {}).get("test_type") or "")
         source_kind, separator, field = str((cell or {}).get("parameter") or "").partition(":")
         if (not cell or cell.get("status") != "leased"
@@ -2073,6 +2109,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
@@ -2113,6 +2152,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -2181,6 +2223,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -2277,6 +2322,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         location, separator, parameter = str((cell or {}).get("parameter") or "").partition(":")
         method = str((cell or {}).get("method") or "").upper()
         get_input = method == "GET" and location == "query"
@@ -2638,6 +2686,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -2725,6 +2776,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -2836,6 +2890,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         location, separator, field = str((cell or {}).get("parameter") or "").partition(":")
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
@@ -2916,6 +2973,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return _settled
         lease_error = (
             "missing_cell" if not cell else
             "not_leased" if cell.get("status") != "leased" else
@@ -6450,6 +6510,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return json.dumps(_settled)
         if (not cell or cell.get("status") != "leased" or
                 cell.get("lease_id") != coverage_lease_id or
                 float(cell.get("lease_deadline") or 0) <= time.time() or
@@ -6541,6 +6604,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         cell = next((row for row in brain.coverage_cells
                      if row.get("id") == coverage_cell_id), None)
+        coverage_lease_id, _settled = self._adopt_coverage_lease(brain, cell, coverage_lease_id)
+        if _settled:
+            return json.dumps(_settled)
         if (not cell or cell.get("status") != "leased"
                 or cell.get("lease_id") != coverage_lease_id
                 or float(cell.get("lease_deadline") or 0) <= time.time()
@@ -7878,9 +7944,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             categories=categories,
         )
         results: List[Dict[str, Any]] = []
+        # Send by reference, not index: the map changes while workers run, so
+        # an index into this snapshot can point at another request (or none).
+        from app.services.agent.request_mutate import sample_reference
+
+        self._remember_samples(samples, origin)
         for mutation in plan["mutations"]:
+            try:
+                ref = sample_reference(samples[int(mutation["sample_index"])], fallback_origin=origin)
+            except Exception:
+                ref = ""
             raw = await self.mutate_captured_request(
                 sample_index=mutation["sample_index"],
+                sample_ref=ref,
                 location=mutation["location"],
                 field=mutation["field"],
                 value=mutation["value"],
@@ -7962,6 +8038,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 # The map keeps ~60 samples; a reference listed earlier may have
                 # been pushed out. Every listed sample is remembered by its ref.
                 remembered = (getattr(self, "_sample_refs", None) or {}).get(sample_ref)
+                if not isinstance(remembered, dict):
+                    # Models often pass an evidence_id here; any recorded
+                    # exchange is a valid request to mutate.
+                    remembered = self._sample_from_evidence(sample_ref)
                 if isinstance(remembered, dict):
                     samples = [*samples, remembered]
                     matches = [(len(samples) - 1, remembered)]
@@ -8064,6 +8144,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             }, indent=2)[:_tool_output_max_chars()]
         except Exception as exc:
             return json.dumps({"ok": False, "error": f"mutate send failed: {exc}"})
+
+    def _sample_from_evidence(self, reference: str) -> Optional[Dict[str, Any]]:
+        """A recorded http_exchange (by evidence id) as a mutate sample."""
+        from app.services.agent.evidence_store import evidence_store
+
+        ref = str(reference or "").strip()
+        ref = ref[4:] if ref.startswith("req-") else ref
+        try:
+            row = evidence_store(self).records.get(ref)
+        except Exception:
+            row = None
+        if not isinstance(row, dict) or row.get("kind") != "http_exchange":
+            return None
+        request = (row.get("payload") or {}).get("request") or {}
+        if not isinstance(request, dict) or not request.get("url"):
+            return None
+        headers = {str(k): str(v) for k, v in (request.get("headers") or {}).items()
+                   if str(k).lower() not in {"cookie", "authorization", "content-length", "host"}}
+        return {"method": str(request.get("method") or "GET").upper(), "url": str(request["url"]),
+                "headers": headers, "body": request.get("body") or "", "evidence_id": ref}
 
     def _remember_samples(self, samples: List[Dict[str, Any]], origin: str) -> None:
         """Keep every listed sample by its reference (bounded), so a reference
@@ -12615,6 +12715,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ),
                     "",
                 )
+        # The receipt (proof_receipt.py): the exchange that showed the bug,
+        # found in this run's recorded traffic while the claim is fresh. Its
+        # ids are cited and pinned, replay starts from it, and the verifier is
+        # handed it verbatim instead of searching for it.
+        receipt: Dict[str, Any] = {}
+        if getattr(settings, "AGENT_PROOF_RECEIPT", True):
+            try:
+                from app.services.agent.evidence_store import evidence_store as _receipt_store
+                from app.services.agent.proof_receipt import find_receipt, receipt_ids
+
+                _store_for_receipt = _receipt_store(self)
+                receipt = find_receipt(
+                    _store_for_receipt, vulnerability_class=claim_class or vulnerability_class or "",
+                    target=target or "", proof_marker=proof_marker or "",
+                    evidence_ids=list(evidence_ids or [])) or {}
+                if receipt:
+                    ids = receipt_ids(receipt)
+                    evidence_ids = list(dict.fromkeys([*ids, *(evidence_ids or [])]))
+                    proof_marker = proof_marker or str(receipt.get("marker") or "")
+                    _store_for_receipt.pin(evidence_ids)
+            except Exception:
+                logger.warning("proof receipt lookup failed", exc_info=True)
+                receipt = {}
         # The hunter's proof packet (proof_packet.py): refuse once, by name,
         # what the verifier will need; a repeat is accepted and verified last.
         packet: Dict[str, Any] = {}
@@ -12669,10 +12792,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             challenge=clean_challenge,
             proof_marker=proof_marker or "",
         )
-        if packet:
+        if packet or receipt:
             for raw in brain.candidates or []:
                 if isinstance(raw, dict) and raw.get("id") == cand.id:
-                    raw["proof_packet"] = packet
+                    if packet:
+                        raw["proof_packet"] = packet
+                    if receipt:
+                        raw["receipt"] = receipt
         if coverage_cell_id and evidence_ids:
             for cell in brain.coverage_cells:
                 if (cell.get("id") == coverage_cell_id
@@ -12683,6 +12809,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return json.dumps(
             {
                 "candidate": cand.to_dict(),
+                "receipt": ({"evidence_id": receipt.get("evidence_id"), "marker": receipt.get("marker"),
+                             "where": receipt.get("where"), "source": receipt.get("source")}
+                            if receipt else "none found: cite the exchange whose response shows the "
+                            "issue and give proof_marker, or the verifier starts from nothing"),
                 "hint": (
                     "Call independent_verify (or wait for the fireteam second wave). "
                     "create_finding only after verdict=confirmed."
