@@ -22,7 +22,7 @@ from collections import Counter
 from typing import Any, Dict, Optional
 
 CANDIDATE_FIELDS = ("id", "title", "vulnerability_class", "severity", "target", "status",
-                    "review_status", "reproduction", "specialist", "verifier_summary",
+                    "review_status", "reproduction", "proof_packet", "specialist", "verifier_summary",
                     "parameter", "evidence_ids")
 
 
