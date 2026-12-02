@@ -10636,19 +10636,29 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.evidence_store import evidence_store
         return json.dumps(evidence_store(self).read(evidence_id, offset, limit))
 
-    async def search_evidence(self, query: str, kind: str = "http_exchange", limit: int = 5) -> str:
-        """Search recorded, redacted HTTP exchanges in this session by text.
+    async def search_evidence(self, query: str = "", kind: str = "http_exchange", limit: int = 5,
+                              host: str = "", path: str = "", method: str = "",
+                              status: Any = None, page: int = 1, **kwargs: Any) -> str:
+        """Search every HTTP exchange this session recorded (agent requests,
+        sandbox curl/sqlmap/browser traffic), not only recent ones.
 
-        Use before re-requesting a URL: find leaked paths, internal hosts, stack
-        traces, key names or error formats in responses already seen. Every
-        term must match. Read a hit in full with read_evidence(evidence_id, offset).
+        Use it before re-sending a request: the response is probably already
+        recorded. query: words that must all appear (3+ characters each) in
+        the URL, request body or response (a canary, an error fragment, a
+        path, a key name). Narrow with host, path ("/catalog"), method or
+        status (500). Returns total, a page of evidence_id/method/url/status/
+        length rows with an excerpt; read one in full with
+        read_evidence(evidence_id, offset); next page with page=2.
         """
         from app.services.agent.evidence_store import evidence_store
         try:
-            hits = evidence_store(self).search(query, kind=kind, limit=limit)
+            found = evidence_store(self).search_page(
+                query, kind=kind, limit=limit, host=host, path=path, method=method,
+                status=status, page=page)
         except ValueError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
-        return json.dumps({"ok": True, "count": len(hits), "matches": hits})
+        return json.dumps({"ok": True, "total": found["total"], "page": found["page"],
+                           "count": len(found["matches"]), "matches": found["matches"]})
 
     async def register_test_identity(self, name: str, target: str, cookies=None, headers=None,
                                      storage_state=None, role: str = "", tenant: str = "") -> str:

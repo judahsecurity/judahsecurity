@@ -128,8 +128,22 @@ def _markers_for(row_request: Dict[str, Any], row_response: Dict[str, Any], *,
     return [(marker, "body") for marker in inferred]
 
 
-def _rows(store: Any, evidence_ids: Iterable[str], target: str) -> List[Tuple[str, Dict[str, Any], bool]]:
-    """(evidence id, record, cited) — cited first, then recent traffic to the endpoint."""
+def _indexed_ids(store: Any, marker: str, host: str, path: str) -> List[str]:
+    """Exchanges anywhere in the run whose text holds the marker (traffic index)."""
+    if len(marker) < 3:
+        return []
+    try:
+        found = store.search_page(marker, host=host,
+                                  path=path if path not in ("", "/") else "", limit=10)
+    except Exception:
+        return []
+    return [hit["evidence_id"] for hit in found.get("matches") or []]
+
+
+def _rows(store: Any, evidence_ids: Iterable[str], target: str,
+          marker: str = "") -> List[Tuple[str, Dict[str, Any], bool]]:
+    """(evidence id, record, cited) — cited first, then traffic to the endpoint
+    holding the marker (whole run), then recent traffic to the endpoint."""
     seen: set = set()
     rows: List[Tuple[str, Dict[str, Any], bool]] = []
     for evidence_id in list(evidence_ids or [])[:20]:
@@ -144,6 +158,16 @@ def _rows(store: Any, evidence_ids: Iterable[str], target: str) -> List[Tuple[st
     path, host = _path(target), _host(target)
     if not path and not host:
         return rows
+    for evidence_id in _indexed_ids(store, marker, host, path):
+        if evidence_id in seen:
+            continue
+        try:
+            row = store.records.get(evidence_id)
+        except Exception:
+            row = None
+        if isinstance(row, dict) and row.get("kind") == "http_exchange":
+            seen.add(evidence_id)
+            rows.append((evidence_id, row, False))
     try:
         with store._lock:
             recent = list(store._records.values())[-MAX_SCAN:]
@@ -172,7 +196,7 @@ def find_receipt(store: Any, *, vulnerability_class: str = "", target: str = "",
     """
     cls = _text(vulnerability_class).strip().lower()
     explicit = _text(proof_marker).strip()
-    rows = _rows(store, evidence_ids, target)
+    rows = _rows(store, evidence_ids, target, explicit)
     for evidence_id, row, cited in rows:
         request, response = _exchange(row)
         if not request.get("url") or _text(request.get("method")).upper() == "DELETE":
