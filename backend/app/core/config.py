@@ -234,6 +234,10 @@ class Settings(BaseSettings):
     # End a turn after this many planning steps in a row start no tool, instead
     # of letting the model re-plan until the iteration budget runs out. 0 = off.
     AGENT_MAX_IDLE_PLANNING_TURNS: int = 4
+    # Idle planning turns go to the hunt engine (when it has something new to
+    # plan) from this many in a row, at most AGENT_HUNT_IDLE_HANDOFFS per run.
+    AGENT_HUNT_HANDOFF_AFTER_IDLE: int = 2
+    AGENT_HUNT_IDLE_HANDOFFS: int = 3
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,
     # crawls, maps) may use only (1 - AGENT_TESTING_RESERVE_FRACTION) of it;

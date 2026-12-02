@@ -154,6 +154,9 @@ def test_hunt_verifies_a_workers_candidates_when_it_finishes(monkeypatch):
         def notify(self):
             pass
 
+        def memory(self):
+            return {"facts": [], "routes": [], "todo": []}
+
         async def run(self):
             await self._run_worker(hunt_engine.Intent(id="T1", title="xss", specialist="xss",
                                                       target=T + "/blog", parameter="search",

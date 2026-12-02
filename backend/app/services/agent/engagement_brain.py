@@ -125,6 +125,9 @@ class EngagementBrain:
     observation_events: List[Dict[str, Any]] = field(default_factory=list)
     followup_proposals: List[Dict[str, Any]] = field(default_factory=list)
     assignment_chains: List[Dict[str, Any]] = field(default_factory=list)
+    # Facts, tried routes and to-do carried from one hunt to the next
+    # (hunt_engine.HuntEngine.memory).
+    hunt_memory: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -157,6 +160,7 @@ class EngagementBrain:
             "observation_events": list(self.observation_events or []),
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
+            "hunt_memory": dict(self.hunt_memory or {}),
         }
 
 

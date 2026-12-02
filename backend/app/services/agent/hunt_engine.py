@@ -32,6 +32,7 @@ verifier decides true or false positive as before.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -51,6 +52,8 @@ WORKER_TIMEOUT_SECONDS = 600
 
 MAX_FACTS_IN_PROMPT = 40
 MAX_TODO_ITEMS = 12
+MAX_MEMORY_FACTS = 40
+MAX_MEMORY_ROUTES = 40
 
 PLANNER_PROMPT = """You plan follow-up testing for an authorized web assessment. You do not run
 tools; you decide which focused tasks the specialist workers run next.
@@ -577,6 +580,7 @@ class HuntEngine:
         known_evidence: Optional[Callable[[str], bool]] = None,
         confirmed: Optional[Callable[[], List[Dict[str, str]]]] = None,
         linger_seconds: float = 0.0,
+        prior: Optional[Dict[str, Any]] = None,
     ):
         self._plan = plan
         self._run_worker = run_worker
@@ -618,6 +622,9 @@ class HuntEngine:
         self.facts: List[Fact] = []
         self._fact_keys: set = set()
         self.todo: List[Dict[str, Any]] = []
+        # Finished routes from earlier hunts in this run (see load_prior).
+        self.prior_routes: List[Intent] = []
+        self.load_prior(prior)
 
     # -- facts ----------------------------------------------------------------
     def add_fact(self, *, summary: str, source: str, confidence: str = "observed",
@@ -643,6 +650,63 @@ class HuntEngine:
         if key:
             self._fact_keys.add(key)
         return fact
+
+    # -- memory across hunts ---------------------------------------------------
+    def load_prior(self, prior: Optional[Dict[str, Any]]) -> None:
+        """Start from what earlier hunts in this run concluded.
+
+        Each hunt used to start from the brain alone, so the workers'
+        conclusions (negative ones included) and the routes already tried were
+        lost, and the next hunt re-planned them. AntiFox's planner keeps one
+        graph for the whole run. Earlier facts come back as facts, earlier
+        finished tasks as routes the retry rule applies to (a retry must cite a
+        fact recorded after them), and open to-do items as the to-do list.
+        """
+        if not isinstance(prior, dict):
+            return
+        ids: Dict[str, str] = {}
+        for row in (prior.get("facts") or [])[-MAX_MEMORY_FACTS:]:
+            if not isinstance(row, dict) or not row.get("summary"):
+                continue
+            key = "prior:" + hashlib.sha1("|".join(
+                str(row.get(k) or "") for k in ("summary", "target", "parameter")).encode()).hexdigest()[:16]
+            fact = self.add_fact(summary=str(row["summary"]), source="earlier_hunt",
+                                 confidence=str(row.get("confidence") or "inferred"),
+                                 negative=bool(row.get("negative")),
+                                 target=str(row.get("target") or ""),
+                                 parameter=str(row.get("parameter") or ""),
+                                 evidence_ids=row.get("evidence_ids") or [], key=key,
+                                 verify_evidence=False)
+            if fact is not None and row.get("id"):
+                ids[str(row["id"])] = fact.id
+        for n, row in enumerate((prior.get("routes") or [])[-MAX_MEMORY_ROUTES:]):
+            if not isinstance(row, dict) or row.get("status") not in ("done", "failed"):
+                continue
+            self.prior_routes.append(Intent(
+                id=f"P{n + 1}", title=str(row.get("title") or "")[:200],
+                specialist=str(row.get("specialist") or ""), target=str(row.get("target") or ""),
+                parameter=str(row.get("parameter") or ""), objective="", round=0,
+                status=str(row["status"]), verdict=str(row.get("verdict") or ""),
+                summary=str(row.get("result") or "")[:300],
+                yields=[ids[y] for y in row.get("yields") or [] if y in ids],
+                # Every earlier fact predates this hunt: a retry needs a new one.
+                fact_seq=len(self.facts)))
+        self.todo = [dict(t) for t in prior.get("todo") or []
+                     if isinstance(t, dict) and t.get("step") and not t.get("done")][:MAX_TODO_ITEMS]
+
+    def memory(self) -> Dict[str, Any]:
+        """What the next hunt (and the outer planner) should start from."""
+        def _fact_row(fact: Fact) -> Dict[str, Any]:
+            row = fact.brief()
+            row.pop("from_task", None)
+            return row
+
+        facts = [_fact_row(f) for f in self.facts if f.source in ("task", "earlier_hunt")]
+        routes = [i.brief() for i in self.prior_routes + self.intents
+                  if i.status in ("done", "failed")]
+        return {"facts": facts[-MAX_MEMORY_FACTS:], "routes": routes[-MAX_MEMORY_ROUTES:],
+                "todo": [dict(t) for t in self.todo][:MAX_TODO_ITEMS],
+                "updated_at": time.time()}
 
     def _sync_facts(self) -> None:
         if self._seed_facts is None:
@@ -717,7 +781,7 @@ class HuntEngine:
             max_intents=MAX_INTENTS_PER_ROUND, scope=self.scope_label,
             specialists=", ".join(self.specialists), objective=self.objective[:1500],
             facts=self._facts_view(), todo=self._todo_view(),
-            overview=self._overview(self.intents),
+            overview=self._overview(self.prior_routes[-10:] + self.intents),
         )
 
     def _accept(self, row: Dict[str, Any]) -> Optional[Intent]:
@@ -752,7 +816,7 @@ class HuntEngine:
                         target=target, parameter=parameter, objective=objective,
                         round=self.rounds, parents=parents, differs_by=differs_by,
                         fact_seq=len(self.facts))
-        same = [i for i in self.intents if i.key() == intent.key()]
+        same = [i for i in self.prior_routes + self.intents if i.key() == intent.key()]
         if any(i.status in ("queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
             return None
@@ -1021,4 +1085,40 @@ def format_summary(summary: Dict[str, Any]) -> str:
                      f"({'; '.join(r['reason'] for r in summary['rejected'][:5])}).")
     lines.append("Workers submit candidates only; the independent verifier decides true or "
                  "false positive before anything is published.")
+    return "\n".join(lines)
+
+
+def memory_note(memory: Any, *, max_facts: int = 12, max_routes: int = 12) -> str:
+    """Fixed-size view of the hunt memory for the outer planner's prompt.
+
+    The outer loop and the hunt engine used to plan blind to each other: the
+    outer planner re-tried routes hunt workers had closed, and stalled once
+    the coverage gates refused "complete". This shows it the same facts,
+    closed routes and to-do list the hunt planner works from.
+    """
+    if not isinstance(memory, dict):
+        return ""
+    facts = [f for f in memory.get("facts") or [] if isinstance(f, dict)]
+    routes = [r for r in memory.get("routes") or [] if isinstance(r, dict)]
+    todo = [t for t in memory.get("todo") or [] if isinstance(t, dict) and not t.get("done")]
+    if not (facts or routes or todo):
+        return ""
+    lines = ["", "## Hunt engine memory (shared with run_hunt_engine)"]
+    if facts:
+        lines.append("Facts workers established (newest last; negative = ruled out):")
+        for f in facts[-max_facts:]:
+            where = " ".join(x for x in (f.get("target") or "", f.get("parameter") or "") if x)
+            lines.append(f"- {'NEG ' if f.get('negative') else ''}{str(f.get('summary'))[:200]}"
+                         + (f" [{where[:120]}]" if where else ""))
+    if routes:
+        lines.append("Routes already tried (do not repeat without a new fact):")
+        for r in routes[-max_routes:]:
+            lines.append(f"- {r.get('specialist')} {str(r.get('target') or '')[:120]}"
+                         f"{' ' + str(r.get('parameter')) if r.get('parameter') else ''}"
+                         f" -> {r.get('verdict') or r.get('status')}")
+    if todo:
+        lines.append("Hunt to-do (open):")
+        lines.extend(f"- [ ] {str(t.get('step'))[:200]}" for t in todo[:MAX_TODO_ITEMS])
+    lines.append("To work these, call run_hunt_engine (it plans over this memory); or test one "
+                 "directly. Planning without starting a check hands the turn to the hunt engine.")
     return "\n".join(lines)

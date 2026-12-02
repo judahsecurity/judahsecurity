@@ -1143,6 +1143,19 @@ class AgentOrchestrator:
 
         return wordpress_hunt_note(state)
 
+    def _hunt_memory_note(self, state: AgentState) -> str:
+        """The hunt engine's facts, closed routes and to-do (fixed size)."""
+        try:
+            from app.services.agent.hunt_engine import memory_note
+
+            brain = getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
+            if not isinstance(brain, dict) or not brain.get("hunt_memory"):
+                brain = state.get("engagement_brain") or {}
+            return memory_note(brain.get("hunt_memory") if isinstance(brain, dict) else None)
+        except Exception:
+            logger.debug("hunt memory note failed", exc_info=True)
+            return ""
+
     def _registry_hunt_note(self, state: AgentState) -> str:
         from app.services.agent.registry_surface import registry_hunt_note
 
@@ -1287,6 +1300,15 @@ class AgentOrchestrator:
             # turn here would cancel it.
             return updates
         idle = int(state.get("idle_planning_turns") or 0) + 1
+        handoff = self._idle_hunt_handoff(state, idle)
+        if handoff is not None:
+            # Hand the turn to the event-driven hunt engine instead of
+            # re-planning: it plans from the same facts, closed routes and
+            # to-do list (hunt_memory) and runs workers in parallel.
+            self._hand_turn_to_hunt(updates, handoff, idle)
+            updates["idle_planning_turns"] = 0
+            updates["hunt_handoffs"] = int(state.get("hunt_handoffs") or 0) + 1
+            return updates
         updates["idle_planning_turns"] = idle
         limit = int(getattr(settings, "AGENT_MAX_IDLE_PLANNING_TURNS", 4) or 0)
         if limit and idle >= limit:
@@ -1297,6 +1319,44 @@ class AgentOrchestrator:
             )
             logger.warning("Planning stalled after %d idle turns; ending the turn", idle)
         return updates
+
+    def _idle_hunt_handoff(self, state: AgentState, idle: int) -> Optional[Dict[str, Any]]:
+        """run_hunt_engine arguments for an idle planning turn, or None.
+
+        From the AGENT_HUNT_HANDOFF_AFTER_IDLE-th idle turn in a row, at most
+        AGENT_HUNT_IDLE_HANDOFFS times per run, and only when the hunt has
+        something new to plan (tools.hunt_handoff_args).
+        """
+        if state.get("mode") == "pilot":
+            return None
+        most = int(getattr(settings, "AGENT_HUNT_IDLE_HANDOFFS", 3) or 0)
+        after = max(1, int(getattr(settings, "AGENT_HUNT_HANDOFF_AFTER_IDLE", 2) or 1))
+        if most <= 0 or idle < after or int(state.get("hunt_handoffs") or 0) >= most:
+            return None
+        manager = getattr(self, "tool_manager", None)
+        ready = getattr(manager, "hunt_handoff_args", None)
+        if ready is None:
+            return None
+        try:
+            return ready()
+        except Exception:
+            logger.exception("hunt handoff check failed")
+            return None
+
+    @staticmethod
+    def _hand_turn_to_hunt(updates: Dict[str, Any], args: Dict[str, Any], idle: int) -> None:
+        note = (f"{idle} planning steps in a row started no check; handing the open work to "
+                "the hunt engine (same facts, closed routes and to-do).")
+        decision = dict(updates.get("_decision") or {})
+        decision.update({"action": "use_tool", "tool_name": "run_hunt_engine",
+                         "tool_args": dict(args)})
+        updates["_decision"] = decision
+        step = dict(updates.get("_current_step") or {})
+        step.update({"tool_name": "run_hunt_engine", "tool_args": dict(args),
+                     "decision_source": "forced",
+                     "thought": ((step.get("thought") or "") + " | " + note).strip(" |")})
+        updates["_current_step"] = step
+        logger.info("Idle planning: %s", note)
 
     @staticmethod
     def _background_work_pending() -> bool:
@@ -1988,6 +2048,7 @@ class AgentOrchestrator:
             if state.get("mode") != "pilot":
                 tool_recommendations += self._wordpress_hunt_note(state)
                 tool_recommendations += self._registry_hunt_note(state)
+                tool_recommendations += self._hunt_memory_note(state)
                 # Break unproductive loops: if the model has been hammering one tool
                 # without new findings, steer it to a different, higher-value action.
                 tool_recommendations += self._repetition_guard_note(state, phase)

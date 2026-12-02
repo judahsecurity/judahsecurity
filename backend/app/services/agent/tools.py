@@ -12180,6 +12180,53 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
+    def _hunt_seed_facts(self, lead_box: Any = None) -> List[Dict[str, Any]]:
+        """Facts a hunt starts from: brain, map, live-traffic leads, app graph."""
+        from app.services.agent.hunt_engine import facts_from_brain, facts_from_map
+        from app.services.app_graph import graph_facts
+
+        current_map = getattr(self, "_capability_map", None) or {}
+        return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
+                *facts_from_map(current_map),
+                # Leads from live traffic (live_hunt.py).
+                *(lead_box.facts() if lead_box is not None else []),
+                # Paths and test status from the application graph (app_graph.py).
+                *graph_facts(self)]
+
+    def hunt_handoff_args(self, target: str = "") -> Optional[Dict[str, Any]]:
+        """run_hunt_engine arguments when a hunt could start now, else None.
+
+        For the outer planner's idle turns: the hunt is enabled, not a pilot,
+        the limits allow it, and something changed since the last hunt (it
+        refuses to re-plan the same facts).
+        """
+        from app.core.config import settings
+        from app.services.agent import live_hunt
+        from app.services.agent.hunt_engine import hunt_fact_signature
+        from app.services.agent.pilot_policy import current_pilot
+
+        if not getattr(settings, "AGENT_HUNT_ENGINE", False) or current_pilot() is not None:
+            return None
+        cmap = getattr(self, "_capability_map", None) or {}
+        active_target = str(target or getattr(self, "_fallback_target", "")
+                            or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
+        if not active_target:
+            return None
+        try:
+            if live_hunt.hunt_stop_reason(self, current_session_id.get()):
+                return None
+            signature = hunt_fact_signature(self._hunt_seed_facts(live_hunt.inbox(create=False)))
+        except Exception:
+            logger.debug("hunt handoff check failed", exc_info=True)
+            return None
+        brain = getattr(self, "_engagement_brain", None) or {}
+        previous = [row for row in (brain.get("recon_observations") or [])
+                    if isinstance(row, dict) and row.get("kind") == "hunt_engine"]
+        if previous and previous[-1].get("signature") == signature:
+            return None
+        return {"target": active_target,
+                "max_seconds": live_hunt.hunt_limits()["max_seconds"]}
+
     async def run_hunt_engine(
         self, target: str = "", max_seconds: float = 900.0,
         workers: int = 0, max_rounds: int = 0, max_intents: int = 0,
@@ -12195,8 +12242,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.core.config import settings
         from app.services.agent.hunt_engine import (
             DEFAULT_MAX_INTENTS, DEFAULT_MAX_ROUNDS, DEFAULT_WORKERS,
-            HuntEngine, Intent, brain_overview, confirmed_inputs, facts_from_brain,
-            facts_from_map, format_summary, worker_mission,
+            HuntEngine, Intent, brain_overview, confirmed_inputs, format_summary,
+            worker_mission,
         )
         from app.services.agent.pilot_policy import current_pilot
 
@@ -12335,15 +12382,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         lead_box = live_hunt.inbox()
 
         def _seed_facts() -> List[Dict[str, Any]]:
-            current_map = getattr(self, "_capability_map", None) or {}
-            # Leads from live traffic (live_hunt.py) join the map and brain facts.
-            from app.services.app_graph import graph_facts
-
-            return [*facts_from_brain(getattr(self, "_engagement_brain", None) or {}, current_map),
-                    *facts_from_map(current_map),
-                    *(lead_box.facts() if lead_box is not None else []),
-                    # Paths and test status from the application graph (app_graph.py).
-                    *graph_facts(self)]
+            return self._hunt_seed_facts(lead_box)
 
         # The main model called run_hunt_engine again and again in one run. A
         # repeat with nothing new since the last hunt re-plans the same facts.
@@ -12393,6 +12432,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             linger_seconds=limits["linger_seconds"],
             seed_facts=_seed_facts, known_evidence=_known_evidence,
             confirmed=lambda: confirmed_inputs(getattr(self, "_engagement_brain", None) or {}),
+            # Earlier hunts' facts, closed routes and to-do (one memory per run).
+            prior=(brain_now or {}).get("hunt_memory") if isinstance(brain_now, dict) else None,
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
@@ -12430,6 +12471,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "observed_at": datetime.utcnow().isoformat() + "Z",
             })
             brain_after["recon_observations"] = rows[-200:]
+            brain_after["hunt_memory"] = engine.memory()
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
         return {"success": True, "output": format_summary(summary), "hunt": summary,
