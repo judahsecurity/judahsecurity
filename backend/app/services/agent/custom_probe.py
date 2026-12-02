@@ -74,6 +74,7 @@ FORBIDDEN_NAMES = {
 MAX_SOURCE_CHARS = 12_000
 DEFAULT_TIMEOUT_SEC = 20
 MAX_OUTPUT_CHARS = 20_000
+MAX_JOB_EXCHANGES = 1000
 
 _RUNNER = r'''
 import json, re, time, math, base64, hashlib, hmac, datetime, collections, typing, decimal, uuid, sys
@@ -588,9 +589,13 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "stderr": str(result.get("stderr") or "")[:2000],
         "error": result.get("error"),
         "egress": (result.get("egress") or [])[:200],
-        "exchanges": [item for item in (result.get("exchanges") or [])[:200]
+        # The relay already bounds a job's recording (8 MB); keep every
+        # exchange it sent so the request that showed the issue is citable.
+        # Anything cut here is counted, so the model is told to rerun it.
+        "exchanges": [item for item in (result.get("exchanges") or [])[:MAX_JOB_EXCHANGES]
                       if isinstance(item, dict)],
-        "exchanges_dropped": int(result.get("exchanges_dropped") or 0),
+        "exchanges_dropped": int(result.get("exchanges_dropped") or 0)
+            + max(0, len(result.get("exchanges") or []) - MAX_JOB_EXCHANGES),
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,

@@ -1043,6 +1043,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return {"success": False, "error": "invalid_operation", "output": "Unknown probe operation"}
         return await self._scoped_assessment_operation(operation, body)
 
+    def _brain_digest(self) -> Any:
+        """What a tool result says about the engagement state: counts and the
+        newest items, not the whole brain.
+
+        Tool results used to carry the full engagement brain (tens of KB) and
+        were then cut at AGENT_TOOL_OUTPUT_MAX_CHARS, often mid-JSON, so the
+        useful part of the result could be lost and every call cost thousands
+        of tokens. The orchestrator syncs state from the manager directly.
+        get_engagement_brain still returns the whole thing on request.
+        AGENT_COMPACT_TOOL_RESULTS=false restores the old behaviour.
+        """
+        brain = getattr(self, "_engagement_brain", None) or {}
+        if not getattr(settings, "AGENT_COMPACT_TOOL_RESULTS", True):
+            return brain
+        from app.services.agent.compact_results import brain_digest
+
+        return brain_digest(brain)
+
     def _adopt_coverage_lease(self, brain: Any, cell: Optional[Dict[str, Any]],
                               coverage_lease_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Accept a stale, released or sibling lease instead of failing the call.
@@ -7581,6 +7599,23 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             audit("mcp.disconnect", organization_id=org_id, actor=f"user:{user_id}", target=name)
         return f"Disconnected '{name}'." if ok else f"No MCP session named '{name}'."
 
+    def _sandbox_result_text(self, result: Dict[str, Any]) -> str:
+        """Sandbox result as valid JSON within the output limit (compact_results.py)."""
+        limit = int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)
+        if not getattr(settings, "AGENT_COMPACT_TOOL_RESULTS", True):
+            return json.dumps(result, default=str)[:limit]
+        from app.services.agent.compact_results import compact_sandbox_result
+        from app.services.agent.evidence_store import evidence_store
+
+        def _spill(stdout: str) -> str:
+            try:
+                return evidence_store(self).record("sandbox_stdout", {"stdout": stdout},
+                                                   test_type="sandbox_stdout")
+            except Exception:
+                return ""
+
+        return compact_sandbox_result(result, max_chars=limit, spill=_spill)
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -7698,7 +7733,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "bodies with search_evidence, and cite the evidence_id in "
                 "submit_finding_candidate instead of pasting stdout."
             )
-        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return self._sandbox_result_text(result)
 
     async def sandbox_shell(
         self,
@@ -7744,7 +7779,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
             )
-        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return self._sandbox_result_text(result)
 
     async def sandbox_browser(
         self,
@@ -7795,7 +7830,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "a client-side issue, run the matching structured browser check so the "
                 "independent verifier can replay it."
             )
-        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return self._sandbox_result_text(result)
 
     def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
         """The method policy probe-egress enforces on sandbox traffic.
@@ -11478,7 +11513,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "hypothesis_planning": planning,
                 "followup_planning": followup_planning,
                 "prompt_view": format_engagement_brain_for_prompt(self._engagement_brain),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
                 "parameter_coverage": {
                     name: {
                         "total": sum(1 for c in brain.coverage_cells if c.get("source") == "parameter_inventory" and c.get("specialist") == name),
@@ -11549,7 +11584,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
         self._engagement_brain = brain.to_dict()
         return json.dumps(
-            {"updated": hyp.to_dict(), "engagement_brain": self._engagement_brain},
+            {"updated": hyp.to_dict(), "engagement": self._brain_digest()},
             indent=2,
         )[:_tool_output_max_chars()]
 
@@ -11615,7 +11650,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "boosted_methodologies": [h.to_dict() for h in boosted],
                 "suggested_specialists": specialists_from_open_hypotheses(brain),
                 "next_steps": brain.next_steps,
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -11689,7 +11724,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "primitives": outcome["primitives"],
                 "queued": [h.to_dict() for h in outcome["queued"]],
                 "one_step_away": outcome["one_step_away"],
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -11717,7 +11752,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
         self._engagement_brain = brain.to_dict()
         return json.dumps(
-            {"logged": rec.to_dict(), "engagement_brain": self._engagement_brain},
+            {"logged": rec.to_dict(), "engagement": self._brain_digest()},
             indent=2,
         )[:_tool_output_max_chars()]
 
@@ -11774,7 +11809,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     "and queue_finding_followups(vuln_type='default_login')."
                     )
                 ),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -11976,7 +12011,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "brain_view": format_engagement_brain_for_prompt(self._engagement_brain),
                 "markdown": markdown[:8000],
                 "note": note_status,
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -12052,7 +12087,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             {
                 "updated": patched.to_dict(),
                 "prompt_view": format_threat_model_for_prompt(brain.threat_model),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -12817,7 +12852,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     "Call independent_verify (or wait for the fireteam second wave). "
                     "create_finding only after verdict=confirmed."
                 ),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -13080,7 +13115,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             {
                 "row": row,
                 "coverage": coverage_progress(brain),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
@@ -13104,7 +13139,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "methodology": methodology_progress(
                     brain, cmap=cmap if isinstance(cmap, dict) else {}
                 ),
-                "engagement_brain": self._engagement_brain,
+                "engagement": self._brain_digest(),
             },
             indent=2,
         )[:_tool_output_max_chars()]
