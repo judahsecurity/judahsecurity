@@ -109,3 +109,48 @@ def test_prior_hunt_brief_includes_replay_and_last_prompt():
     assert "execute_httpx" in brief
     assert "Focus on GraphQL" in brief
     assert "Do not re-run" in brief
+
+
+def _step(i, **extra):
+    return {"iteration": i, "phase": "informational", "tool_name": "execute_nuclei",
+            "thought": f"step {i}", "success": True, **extra}
+
+
+def test_compact_keeps_evidence_refs_and_dead_ends():
+    trace = [_step(i, artifact_id=f"art{i}", tool_args={"target": f"https://h{i}.example.test"})
+             for i in range(16)]
+    trace[2] = _step(2, tool_name="execute_ffuf", success=False,
+                     error_message="timeout after 300s",
+                     tool_args={"url": "https://app.example.test/FUZZ"})
+    compacted, brief = compact_execution_trace(trace, keep_recent=8)
+    summary = compacted[0]
+    assert [r["id"] for r in summary["evidence_refs"]][:2] == ["art0", "art1"]
+    assert "art7" in brief and "art8" not in brief  # recent steps keep their own output
+    assert "search_evidence_lines" in brief
+    assert summary["dead_ends"] == ["execute_ffuf https://app.example.test/FUZZ: timeout after 300s"]
+    assert "Failed attempts" in brief
+
+
+def test_repeated_compaction_accumulates_instead_of_forgetting():
+    first, _ = compact_execution_trace(
+        [_step(i, artifact_id=f"a{i}", actionable_findings=["admin panel at /admin"] if i == 0 else [])
+         for i in range(16)],
+        keep_recent=8,
+    )
+    more = first + [_step(100 + i, tool_name="execute_httpx", artifact_id=f"b{i}") for i in range(8)]
+    second, brief = compact_execution_trace(more, keep_recent=8)
+    summary = second[0]
+    ids = [r["id"] for r in summary["evidence_refs"]]
+    assert "a0" in ids and "b0" not in ids and "a15" in ids
+    assert summary["tool_counts"]["execute_nuclei"] == 16
+    assert "admin panel at /admin" in brief
+
+
+def test_auto_compact_on_trace_size_before_step_limit():
+    small = [_step(i, tool_output="x" * 100) for i in range(14)]
+    big = [_step(i, tool_output="x" * 20000) for i in range(14)]
+    assert not should_auto_compact(small, threshold=24, char_threshold=120000)
+    assert should_auto_compact(big, threshold=24, char_threshold=120000)
+    # Too few steps to fold anything: size alone never triggers.
+    assert not should_auto_compact(big[:10], threshold=24, char_threshold=120000)
+    assert not should_auto_compact(big, threshold=24, char_threshold=0)

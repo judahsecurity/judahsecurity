@@ -466,6 +466,37 @@ def test_evidence_search_matches_all_terms_newest_first(tmp_path, monkeypatch):
         store.search("ab")
 
 
+def test_evidence_line_search_finds_rows_in_one_artifact(tmp_path, monkeypatch):
+    from app.services.agent.evidence_store import EvidenceStore
+
+    monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
+    store = EvidenceStore(namespace="t")
+    rows = [f"[info] https://app.example.test/p{i}" for i in range(500)]
+    rows[120] = "[critical] [CVE-2024-0001] https://app.example.test/admin"
+    rows[121] = "[high] exposed-panel https://app.example.test/panel"
+    artifact = store.record("tool_output", {"output": "\n".join(rows)})
+    out = store.search_lines(artifact, "critical|high", context=1)
+    assert out["total_lines"] == 500 and out["total_matches"] == 2
+    # Overlapping context windows are not repeated.
+    assert [m["line"] for m in out["matches"]] == [121, 122]
+    assert "p119" in out["matches"][0]["text"] and "p122" in out["matches"][1]["text"]
+    assert out["matches"][1]["text"].count("CVE-2024-0001") == 0
+    capped = store.search_lines(artifact, "info", limit=3)
+    assert capped["returned"] == 3 and capped["total_matches"] == 498
+    # An invalid regex falls back to a literal search instead of failing.
+    assert store.search_lines(artifact, "[CVE-2024-0001")["total_matches"] == 1
+    exchange = store.record("http_exchange", {
+        "request": {"method": "GET", "url": "https://app.example.test/"},
+        "response": {"status": 200, "body": "<html>\n<!-- internal: db01.corp -->\n</html>"},
+    })
+    hit = store.search_lines(exchange, "db01", context=0)
+    assert hit["matches"][0]["text"] == "<!-- internal: db01.corp -->"
+    with pytest.raises(ValueError):
+        store.search_lines(artifact, "(a+)+$")
+    with pytest.raises(ValueError):
+        store.search_lines("missing", "x")
+
+
 @pytest.mark.asyncio
 async def test_search_evidence_tool_is_registered_and_offered_to_specialists():
     from app.services.agent import content_shield, pilot_policy
@@ -473,6 +504,10 @@ async def test_search_evidence_tool_is_registered_and_offered_to_specialists():
     assert "search_evidence" in content_shield.TARGET_CONTENT_TOOLS
     assert "search_evidence" in pilot_policy.PILOT_LOCAL_TOOLS
     assert fireteam_service._action_kind("search_evidence", {}) == "read"
+    for name in ("search_evidence_lines",):
+        assert name in content_shield.TARGET_CONTENT_TOOLS
+        assert name in pilot_policy.PILOT_LOCAL_TOOLS
+        assert fireteam_service._action_kind(name, {}) == "read"
 
 
 def test_turn_multiplier_scales_and_is_bounded(monkeypatch):

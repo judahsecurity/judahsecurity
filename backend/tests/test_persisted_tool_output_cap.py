@@ -14,7 +14,8 @@ def test_cap_truncates_with_evidence_pointer_and_lengths():
     capped = cap_trace_step(step, 10)
     assert capped is not step and step["tool_output"] == "x" * 50
     assert capped["tool_output"].startswith("x" * 10 + "\n...[truncated 40 of 50 chars.")
-    assert "read_evidence('ev1')" in capped["tool_output"]
+    assert "read_evidence('ev1', offset)" in capped["tool_output"]
+    assert "search_evidence_lines('ev1', pattern)" in capped["tool_output"]
     assert capped["tool_output_chars"] == 50 and capped["tool_output_truncated"] is True
 
 

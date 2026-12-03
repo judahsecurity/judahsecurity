@@ -191,6 +191,9 @@ class Settings(BaseSettings):
     AGENT_PRICE_LIMIT_USD: float = 20.0
     # Auto-compact the execution trace once it exceeds this many steps.
     AGENT_COMPACT_TRACE_STEPS: int = 24
+    # ...or earlier, once the trace's tool output and reasoning exceed this many
+    # characters (about 30k tokens). 0 disables size-based compaction.
+    AGENT_COMPACT_TRACE_CHARS: int = 120000
     # Timeout for attaching an external MCP server (Burp/Caido).
     AGENT_MCP_CONNECT_TIMEOUT_SECONDS: float = 8.0
     # External MCP isolation (mcp_client.py): concurrency limits, the bounded

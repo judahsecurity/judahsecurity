@@ -12,6 +12,8 @@ from app.services.agent.observability import redact_string
 
 _KEEP_RECENT = 8
 _MAX_BRIEF = 6000
+_MAX_EVIDENCE_REFS = 24
+_MAX_DEAD_ENDS = 12
 
 
 def session_cost_usd(token_usage: Optional[Dict[str, Any]]) -> float:
@@ -81,40 +83,105 @@ def _passive_browser_signature(tool_args: Dict[str, Any]) -> str:
         return ""
 
 
+def _step_target(step: Dict[str, Any]) -> str:
+    args = step.get("tool_args")
+    if not isinstance(args, dict):
+        return ""
+    for key in ("url", "target", "domain", "host", "url_template"):
+        value = args.get(key)
+        if isinstance(value, str) and value:
+            return redact_string(value)[:120]
+    return ""
+
+
 def compact_execution_trace(
     trace: List[Dict[str, Any]],
     *,
     keep_recent: int = _KEEP_RECENT,
 ) -> Tuple[List[Dict[str, Any]], str]:
-    """Collapse older steps into one summary step. Returns (new_trace, brief)."""
+    """Collapse older steps into one summary step. Returns (new_trace, brief).
+
+    The summary keeps what the next steps need and cannot re-derive cheaply:
+    tool counts, actionable notes, failed approaches (so they are not retried)
+    and evidence IDs of dropped outputs (so they can be re-read with
+    read_evidence / search_evidence_lines instead of re-running the tool).
+    A previous summary step is folded in, so repeated compaction accumulates
+    rather than forgets.
+    """
     steps = [s for s in (trace or []) if isinstance(s, dict)]
     if len(steps) <= keep_recent + 4:
         return steps, ""
 
     older, recent = steps[:-keep_recent], steps[-keep_recent:]
-    tools = Counter()
+    tools: Counter = Counter()
     findings: List[str] = []
     passive_signatures: set[str] = set()
+    evidence_refs: List[Dict[str, str]] = []
+    dead_ends: List[str] = []
+
+    def add_ref(ref: Dict[str, str]) -> None:
+        if ref.get("id") and all(r.get("id") != ref["id"] for r in evidence_refs):
+            evidence_refs.append(ref)
+
+    def add_dead_end(text: str) -> None:
+        if text and text not in dead_ends:
+            dead_ends.append(text)
+
     for step in older:
         passive_signatures.update(step.get("passive_browser_signatures") or [])
-        if step.get("tool_name") == "execute_browser" and step.get("success"):
-            signature = _passive_browser_signature(step.get("tool_args") or {})
-            if signature:
-                passive_signatures.add(signature)
-        name = step.get("tool_name")
-        if name:
-            tools[str(name)] += 1
+        if step.get("tool_name") == "compact_context":
+            tools.update({str(k): int(v) for k, v in (step.get("tool_counts") or {}).items()})
+            for ref in step.get("evidence_refs") or []:
+                if isinstance(ref, dict):
+                    add_ref(ref)
+            for text in step.get("dead_ends") or []:
+                add_dead_end(str(text))
+        else:
+            if step.get("tool_name") == "execute_browser" and step.get("success"):
+                signature = _passive_browser_signature(step.get("tool_args") or {})
+                if signature:
+                    passive_signatures.add(signature)
+            name = step.get("tool_name")
+            if name:
+                tools[str(name)] += 1
+            if name and step.get("artifact_id"):
+                add_ref({
+                    "id": str(step["artifact_id"]),
+                    "tool": str(name),
+                    "target": _step_target(step),
+                    "iteration": str(step.get("iteration") or ""),
+                })
+            if name and step.get("success") is False:
+                reason = redact_string(str(step.get("error_message") or "failed"))[:120]
+                target = _step_target(step)
+                add_dead_end(f"{name}{' ' + target if target else ''}: {reason}")
         for finding in step.get("actionable_findings") or []:
             text = redact_string(str(finding))[:240]
             if text and text not in findings:
                 findings.append(text)
 
+    # Newest references and failures are the most useful; keep a bounded tail.
+    evidence_refs = evidence_refs[-_MAX_EVIDENCE_REFS:]
+    dead_ends = dead_ends[-_MAX_DEAD_ENDS:]
     tool_line = ", ".join(f"{n}×{c}" for n, c in tools.most_common(16)) or "none"
     finding_line = "; ".join(findings[:12]) or "none recorded"
-    brief = (
-        f"Compacted {len(older)} earlier steps. Tools: {tool_line}. "
-        f"Actionable notes: {finding_line}."
-    )[:_MAX_BRIEF]
+    lines = [
+        f"Compacted {len(older)} earlier steps. Tools: {tool_line}.",
+        f"Actionable notes: {finding_line}.",
+    ]
+    if dead_ends:
+        lines.append("Failed attempts (do not repeat unchanged): " + "; ".join(dead_ends) + ".")
+    if evidence_refs:
+        refs = "; ".join(
+            f"{r['tool']}{' ' + r['target'] if r.get('target') else ''} -> {r['id']}"
+            for r in evidence_refs
+        )
+        lines.append(
+            "Earlier outputs are stored, not lost; re-read with "
+            "search_evidence_lines(id, pattern) or read_evidence(id) instead of "
+            f"re-running: {refs}."
+        )
+    brief = "\n".join(lines)[:_MAX_BRIEF]
 
     compact_step = {
         "iteration": older[-1].get("iteration") or 0,
@@ -126,17 +193,49 @@ def compact_execution_trace(
         "success": True,
         "actionable_findings": findings[:8],
         "passive_browser_signatures": sorted(passive_signatures)[:100],
+        "tool_counts": dict(tools),
+        "evidence_refs": evidence_refs,
+        "dead_ends": dead_ends,
     }
     return [compact_step, *recent], brief
 
 
-def should_auto_compact(trace: List[Any], threshold: Optional[int] = None) -> bool:
+def trace_output_chars(trace: List[Any]) -> int:
+    """Characters of tool output and reasoning the trace puts in the prompt."""
+    total = 0
+    for step in trace or []:
+        if not isinstance(step, dict):
+            continue
+        for key in ("tool_output", "output_analysis", "thought"):
+            value = step.get(key)
+            if isinstance(value, str):
+                total += len(value)
+    return total
+
+
+def should_auto_compact(
+    trace: List[Any],
+    threshold: Optional[int] = None,
+    char_threshold: Optional[int] = None,
+) -> bool:
+    """Compact on step count, or earlier when the trace's text gets large.
+
+    A few big scanner outputs can fill the context window long before the step
+    limit is reached, so size is checked as well as length.
+    """
     limit = threshold if threshold is not None else int(
         getattr(settings, "AGENT_COMPACT_TRACE_STEPS", 24) or 24
     )
-    if limit <= 0:
-        return False
-    return len([s for s in (trace or []) if isinstance(s, dict)]) >= limit
+    char_limit = char_threshold if char_threshold is not None else int(
+        getattr(settings, "AGENT_COMPACT_TRACE_CHARS", 0) or 0
+    )
+    steps = [s for s in (trace or []) if isinstance(s, dict)]
+    if limit > 0 and len(steps) >= limit:
+        return True
+    # Size compaction needs older steps to fold; below this nothing can shrink.
+    if char_limit > 0 and len(steps) > _KEEP_RECENT + 4:
+        return trace_output_chars(steps) >= char_limit
+    return False
 
 
 def format_prior_hunt_brief(

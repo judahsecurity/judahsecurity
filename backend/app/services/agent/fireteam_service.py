@@ -1146,7 +1146,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
         role="Open-ended application tester with the isolated probe sandbox shell",
         allowed_tools=[
             "sandbox_shell",
-            "read_evidence", "search_evidence", "list_test_identities",
+            "read_evidence", "search_evidence", "search_evidence_lines", "list_test_identities",
             "submit_finding_candidate", "record_surface_coverage", "update_hypothesis",
         ],
         max_iterations=12,
@@ -1770,7 +1770,8 @@ async def _run_specialist(
             if tool not in {"scoped_assessment_probe_assigned", "scoped_assessment_candidate"}
         ]
     allowed_tools.extend(
-        t for t in ("read_evidence", "search_evidence", "list_test_identities") if t not in allowed_tools
+        t for t in ("read_evidence", "search_evidence", "search_evidence_lines", "list_test_identities")
+        if t not in allowed_tools
     )
     if profile.name in ("auth_logic", "independent_verifier", "api_logic", "coverage"):
         allowed_tools.extend(

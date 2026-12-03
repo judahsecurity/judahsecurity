@@ -518,7 +518,7 @@ def parse_executor_summary(report: Any) -> ExecutorSummary:
 
 # Tools that read or write notes rather than test the target.
 _BOOKKEEPING_TOOLS = frozenset({
-    "save_note", "search_memory", "store_memory", "read_evidence", "search_evidence",
+    "save_note", "search_memory", "store_memory", "read_evidence", "search_evidence", "search_evidence_lines",
     "update_hypothesis", "get_engagement_brain", "list_test_identities",
     "list_captured_requests", "lookup_methodology_procedure", "validate_finding",
     "submit_finding_candidate", "record_surface_coverage", "search_peer_traces",

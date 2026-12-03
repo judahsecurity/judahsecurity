@@ -131,6 +131,35 @@ def redact_artifact(value):
     return redact_value(value)
 
 
+_MAX_LINE_PATTERN = 200
+_MAX_LINE_CHARS = 2000
+# Rejects the classic catastrophic-backtracking shapes such as (a+)+ or (.*)*.
+_NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
+
+
+def _artifact_text(payload: Any) -> str:
+    """Line-oriented text of a stored artifact, for search_lines().
+
+    Tool output keeps its own lines; an HTTP exchange is its metadata followed
+    by the response body; anything else is indented JSON so it still has lines.
+    """
+    if isinstance(payload, dict):
+        output = payload.get("output")
+        if isinstance(output, str):
+            error = payload.get("error")
+            return output + (f"\n{error}" if isinstance(error, str) and error else "")
+        response = payload.get("response")
+        if isinstance(response, dict) and isinstance(response.get("body"), str):
+            meta = {
+                "request": payload.get("request"),
+                "response": {k: v for k, v in response.items() if k != "body"},
+            }
+            return json.dumps(meta, indent=1, default=str) + "\n" + response["body"]
+    if isinstance(payload, str):
+        return payload
+    return json.dumps(payload, indent=1, default=str)
+
+
 class EvidenceStore:
     def __init__(self, max_records: int = 512, namespace: str = ""):
         self._records: OrderedDict[str, dict] = OrderedDict()
@@ -413,6 +442,61 @@ class EvidenceStore:
             if len(hits) >= limit:
                 break
         return hits
+
+    def search_lines(
+        self,
+        artifact_id: str,
+        pattern: str,
+        *,
+        context: int = 2,
+        limit: int = 20,
+        ignore_case: bool = True,
+    ) -> dict:
+        """Regex search inside one artifact, returning matching lines with context.
+
+        Scanner output (nuclei, ffuf, katana) is line-oriented, so this lets the
+        agent pull the relevant rows out of a large truncated output instead of
+        paging through it with read().
+        """
+        record = self.records.get(artifact_id)
+        if record is None:
+            raise ValueError("Unknown or expired evidence artifact")
+        pattern = str(pattern or "")
+        if not pattern or len(pattern) > _MAX_LINE_PATTERN:
+            raise ValueError(f"pattern must be 1-{_MAX_LINE_PATTERN} characters")
+        if _NESTED_QUANTIFIER.search(pattern):
+            raise ValueError("nested quantifiers are not allowed; simplify the pattern")
+        try:
+            regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+        except re.error:
+            regex = re.compile(re.escape(pattern), re.IGNORECASE if ignore_case else 0)
+        context = max(0, min(int(context), 5))
+        limit = max(1, min(int(limit), 50))
+        lines = _artifact_text(record["payload"]).splitlines()
+        matches, total, last_end = [], 0, -1
+        for index, line in enumerate(lines):
+            if not regex.search(line[:_MAX_LINE_CHARS]):
+                continue
+            total += 1
+            if len(matches) >= limit:
+                continue
+            start = max(0, index - context, last_end + 1)
+            end = min(len(lines) - 1, index + context)
+            matches.append({
+                "line": index + 1,
+                "text": "\n".join(
+                    line[:_MAX_LINE_CHARS] for line in lines[start:end + 1]
+                ),
+            })
+            last_end = end
+        return {
+            "evidence_id": artifact_id,
+            "kind": record.get("kind"),
+            "total_lines": len(lines),
+            "total_matches": total,
+            "returned": len(matches),
+            "matches": matches,
+        }
 
     def read(self, artifact_id: str, offset: int = 0, limit: int = 6000) -> dict:
         record = self.records.get(artifact_id)

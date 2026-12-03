@@ -502,7 +502,8 @@ def cap_trace_step(step: Any, max_chars: int) -> Any:
     if not isinstance(output, str) or len(output) <= max_chars:
         return step
     capped = dict(step)
-    pointer = (f" Full output: read_evidence('{step['artifact_id']}')."
+    pointer = (f" Full output: search_evidence_lines('{step['artifact_id']}', pattern) "
+               f"or read_evidence('{step['artifact_id']}', offset)."
                if step.get("artifact_id") else "")
     capped["tool_output"] = (
         output[:max_chars]

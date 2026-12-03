@@ -766,6 +766,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "record_verify_verdict": self.record_verify_verdict,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
+            "search_evidence_lines": self.search_evidence_lines,
             "run_assessment_workflow": self.run_assessment_workflow,
             # Private scoped executor: run binding and bearer tokens stay in Aegis.
             "scoped_assessment_observe": self.scoped_assessment_observe,
@@ -3229,7 +3230,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         try:
             result = await self._execute_impl(tool_name, tool_args)
             from app.services.agent.evidence_store import evidence_store
-            if tool_name not in ("read_evidence", "search_evidence"):
+            if tool_name not in ("read_evidence", "search_evidence", "search_evidence_lines"):
                 artifact_id = evidence_store(self).record("tool_output", result, success=result.get("success", False))
                 result.setdefault("artifact_id", artifact_id)
             self.record_invocation(tool_name, tool_args, result)
@@ -3985,7 +3986,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         payload["artifact_id"] = evidence_store(self).record("tool_output", {"output": output})
                         payload["output"] = (
                             output[:max_chars]
-                            + f"\n\n... (truncated; read_evidence({payload['artifact_id']}) for remaining output)"
+                            + f"\n\n... (truncated; search_evidence_lines('{payload['artifact_id']}', pattern) "
+                            f"for matching rows, read_evidence('{payload['artifact_id']}', offset) to page)"
                         )
                     return payload
                 else:
@@ -10048,6 +10050,23 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         except ValueError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
         return json.dumps({"ok": True, "count": len(hits), "matches": hits})
+
+    async def search_evidence_lines(self, evidence_id: str, pattern: str, context: int = 2,
+                                    limit: int = 20, ignore_case: bool = True) -> str:
+        """Regex search inside one stored artifact; returns matching lines with context.
+
+        Use on a truncated scanner output (the artifact_id in a "truncated" note)
+        to pull out the rows that matter, e.g. pattern "critical|high" on nuclei
+        output or "Status: 200" on ffuf output, instead of paging with read_evidence.
+        """
+        from app.services.agent.evidence_store import evidence_store
+        try:
+            result = evidence_store(self).search_lines(
+                evidence_id, pattern, context=context, limit=limit, ignore_case=ignore_case,
+            )
+        except ValueError as exc:
+            return json.dumps({"ok": False, "error": str(exc)})
+        return json.dumps({"ok": True, **result})
 
     async def register_test_identity(self, name: str, target: str, cookies=None, headers=None,
                                      storage_state=None, role: str = "", tenant: str = "") -> str:
