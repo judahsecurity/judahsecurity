@@ -615,7 +615,7 @@ async def spawn_workers(
             async def _run(record: WorkerRecord = rec, k: str = kind) -> None:
                 from app.core.config import settings
                 from app.services.agent.action_fingerprint import action_fingerprint
-                from app.services.agent.action_ledger import active_run_id, append_action
+                from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
                 run_id = active_run_id.get()
                 fingerprint = action_fingerprint(
@@ -626,7 +626,7 @@ async def spawn_workers(
                 capture_token = _capture_context.set((target, observations))
                 timeout = float(_KIND_TIMEOUT_SEC.get(k, 120.0))
                 try:
-                    append_action(run_id, record.id, "started", f"recon_worker:{k}",
+                    await append_action_async(run_id, record.id, "started", f"recon_worker:{k}",
                                   target=target, fingerprint=fingerprint)
                     record.status = "running"
                     await _emit(f"Recon stream [{k}] started on {target}")

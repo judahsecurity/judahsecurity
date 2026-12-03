@@ -215,11 +215,11 @@ def redact_tool_args(tool_args):
 async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                            phase: str = "", timeout: float | None = None):
     """Show model planning, analysis, and reporting even before a tool runs."""
-    from app.services.agent.action_ledger import active_run_id, append_action
+    from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
     run_id = active_run_id.get()
     action_id = uuid.uuid4().hex
-    append_action(run_id, action_id, "started", kind, target=target, phase=phase)
+    await append_action_async(run_id, action_id, "started", kind, target=target, phase=phase)
     try:
         call = llm.ainvoke(messages)
         response = await asyncio.wait_for(call, timeout=timeout) if timeout else await call
@@ -228,10 +228,10 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                       phase=phase, detail="Model call cancelled")
         raise
     except Exception as exc:
-        append_action(run_id, action_id, "failed", kind, target=target,
+        await append_action_async(run_id, action_id, "failed", kind, target=target,
                       phase=phase, detail=type(exc).__name__)
         raise
-    append_action(run_id, action_id, "completed", kind, target=target, phase=phase)
+    await append_action_async(run_id, action_id, "completed", kind, target=target, phase=phase)
     return response
 
 
@@ -801,10 +801,10 @@ class AgentOrchestrator:
                 from app.services.agent.assessment_kickoff import run_assessment_kickoff
                 from app.services.interceptor_service import queue_early_pentester_crawl
                 from app.services.agent import recon_workers
-                from app.services.agent.action_ledger import active_run_id, append_action
+                from app.services.agent.action_ledger import active_run_id, append_action_async
 
                 kickoff_action_id = uuid.uuid4().hex
-                append_action(active_run_id.get(), kickoff_action_id, "started",
+                await append_action_async(active_run_id.get(), kickoff_action_id, "started",
                               "assessment_kickoff", target=seed)
                 queue_action_id = uuid.uuid4().hex
                 kickoff_coro = run_assessment_kickoff(seed)
@@ -832,7 +832,7 @@ class AgentOrchestrator:
                     kickoff = await asyncio.wait_for(kickoff_coro, timeout=28.0)
                     queued, streams = {}, []
                 else:
-                    append_action(active_run_id.get(), queue_action_id, "started",
+                    await append_action_async(active_run_id.get(), queue_action_id, "started",
                                   "queue_early_interceptor", target=seed)
                     # Under an operator method policy (always on in Prowl mode)
                     # the remote Interceptor worker cannot enforce GET/HEAD-only
@@ -877,7 +877,7 @@ class AgentOrchestrator:
                 if isinstance(kickoff, Exception):
                     logger.warning("assessment kickoff failed: %s", kickoff)
                     kickoff = {}
-                append_action(
+                await append_action_async(
                     active_run_id.get(), kickoff_action_id,
                     "completed" if isinstance(kickoff, dict) and kickoff.get("success") else "failed",
                     "assessment_kickoff", target=seed,
@@ -890,7 +890,7 @@ class AgentOrchestrator:
                 if not acr_seed and not cve_only:
                     policy_skip = (isinstance(queued, dict)
                                    and queued.get("note") == "skipped_operator_method_policy")
-                    append_action(
+                    await append_action_async(
                         active_run_id.get(), queue_action_id,
                         "skipped" if policy_skip else
                         "completed" if isinstance(queued, dict) and queued.get("job_id") else "failed",
@@ -2071,7 +2071,7 @@ class AgentOrchestrator:
                     + "\n\n"
                     + steer_prompt
                 )
-            llm = self._resolve_llm(state, LLMTask.REASONING)
+            llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REASONING)
             from app.services.agent.prompt_cache import system_message_for
 
             messages = [
@@ -3253,7 +3253,7 @@ class AgentOrchestrator:
             step_data["analysis_deferred"] = True
         else:
             try:
-                llm = self._resolve_llm(state, LLMTask.OFFENSIVE)
+                llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.OFFENSIVE)
                 response = await _ledger_llm_call(
                     llm, [HumanMessage(content=analysis_prompt)], kind="agent_analyze",
                     target=(state.get("target_info") or {}).get("primary_target") or "",
@@ -3726,7 +3726,7 @@ class AgentOrchestrator:
         )
         
         try:
-            llm = self._resolve_llm(state, LLMTask.REPORT)
+            llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REPORT)
             response = await _ledger_llm_call(
                 llm, [HumanMessage(content=report_prompt)], kind="agent_report",
                 target=(state.get("target_info") or {}).get("primary_target") or "",

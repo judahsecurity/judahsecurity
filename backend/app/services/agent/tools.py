@@ -5,6 +5,7 @@ Tools for the AI agent to interact with the ASM platform.
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -517,6 +518,21 @@ from app.services.agent.assessment_capabilities import AssessmentCapabilities, C
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 
 
+
+def _in_worker_thread(func):
+    """Expose a synchronous database tool as a coroutine run in a worker thread.
+
+    These tools only open their own database sessions and change no shared
+    agent state, so running them off the event loop keeps one agent's
+    queries from stalling every other run in the process. Context variables
+    (tenant, run id) are copied into the thread by ``asyncio.to_thread``.
+    """
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        return await asyncio.to_thread(func, *args, **kwargs)
+
+    return wrapper
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     """Manager for ASM platform tools accessible by the AI agent."""
     
@@ -899,7 +915,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                  not in prior_links]
                     if new_links:
                         try:
-                            from app.services.agent.action_ledger import active_run_id, append_action
+                            from app.services.agent.action_ledger import active_run_id, append_action_async
                             from app.services.agent.evidence_store import evidence_store
 
                             link_id = evidence_store(self).record(
@@ -907,7 +923,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                 target=capability_map.get("scope") or "",
                             )
                             payload["evidence_ids"] = [link_id]
-                            append_action(
+                            await append_action_async(
                                 active_run_id.get(), os.urandom(16).hex(), "completed", "link_discovery",
                                 target=capability_map.get("scope") or "", phase="surface_mapping",
                                 detail=f"{len(new_links)} in-scope links observed; query values omitted",
@@ -3047,7 +3063,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     async def execute(self, tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute once for concurrent identical recon calls in this run."""
         from app.services.agent.action_fingerprint import action_fingerprint
-        from app.services.agent.action_ledger import active_run_id, append_action
+        from app.services.agent.action_ledger import active_run_id, append_action_async
         from app.services.agent.evidence_store import verification_run
         from app.services.agent.pilot_policy import current_pilot
         from app.services.agent.tool_singleflight import SHAREABLE_TOOLS
@@ -3062,7 +3078,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             key = (run_id, "pilot_contract", tool_name, argument_hash)
             cached = self._nonretryable_failures.get(key)
             if cached:
-                append_action(run_id, os.urandom(16).hex(), "skipped", tool_name,
+                await append_action_async(run_id, os.urandom(16).hex(), "skipped", tool_name,
                               detail="Suppressed identical pilot tool-contract error")
                 return {
                     "success": False,
@@ -3089,7 +3105,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             if len(prior) >= 2:
                 evidence = [str(prior[-1].get("artifact_id") or "")]
                 evidence = [item for item in evidence if item]
-                append_action(run_id, os.urandom(16).hex(), "skipped", tool_name,
+                await append_action_async(run_id, os.urandom(16).hex(), "skipped", tool_name,
                               target=current_seed_target.get() or "",
                               detail="Third identical Pilot comparison suppressed",
                               evidence_ids=evidence)
@@ -3127,7 +3143,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         (run_id, "curl_contract", contract.error.partition(";")[0])
                     )
                     if cached:
-                        append_action(
+                        await append_action_async(
                             run_id, os.urandom(16).hex(), "skipped", tool_name,
                             target=target, detail="Suppressed repeated curl contract failure",
                         )
@@ -3153,7 +3169,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if cached and (
                     tool_name != "execute_browser" or _time.time() - cached[0] < 60
                 ):
-                    append_action(
+                    await append_action_async(
                         run_id, os.urandom(16).hex(), "skipped", tool_name,
                         target=target, detail="Suppressed exact repeat of non-retryable failure",
                     )
@@ -3197,7 +3213,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         evidence_ids = list(referenced) if isinstance(referenced, list) else []
         if result.get("artifact_id"):
             evidence_ids.append(result["artifact_id"])
-        append_action(
+        await append_action_async(
             run_id, os.urandom(16).hex(), "skipped", tool_name,
             target=target, detail="Reused identical in-flight result",
             fingerprint=fingerprint, evidence_ids=evidence_ids,
@@ -3207,7 +3223,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     async def _execute_recorded(self, tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool with the given arguments."""
         from app.services.agent.action_fingerprint import action_fingerprint
-        from app.services.agent.action_ledger import active_run_id, append_action
+        from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
         from app.services.agent.evidence_store import verification_run
 
         run_id = active_run_id.get()
@@ -3224,7 +3240,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             tool_args=args_dict, secret_key=settings.SECRET_KEY,
             verifier_run_id=verifier.id if verifier else "",
         )
-        append_action(run_id, action_id, "started", tool_name, target=target,
+        await append_action_async(run_id, action_id, "started", tool_name, target=target,
                       fingerprint=fingerprint)
         try:
             result = await self._execute_impl(tool_name, tool_args)
@@ -3244,7 +3260,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                           fingerprint=fingerprint)
             raise
         except Exception as exc:
-            append_action(run_id, action_id, "failed", tool_name,
+            await append_action_async(run_id, action_id, "failed", tool_name,
                           target=target, detail=type(exc).__name__,
                           fingerprint=fingerprint)
             raise
@@ -3259,7 +3275,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             # The action ledger excludes raw arguments and output. A stable
             # reason code distinguishes bad browser args from a true host deny.
             failure_code += f":{str(result.get('reason') or 'unspecified')[:40]}"
-        append_action(run_id, action_id, "completed" if completed else "failed",
+        await append_action_async(run_id, action_id, "completed" if completed else "failed",
                       tool_name, target=target,
                       detail="finding_published" if published else failure_code[:300],
                       fingerprint=fingerprint,
@@ -3690,10 +3706,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         )
                         evidence_ids.append(traffic_id)
                         try:
-                            from app.services.agent.action_ledger import active_run_id, append_action
+                            from app.services.agent.action_ledger import active_run_id, append_action_async
 
                             in_scope_count = sum(bool(row.get("in_scope")) for row in requests)
-                            append_action(
+                            await append_action_async(
                                 active_run_id.get(), os.urandom(16).hex(), "completed",
                                 "browser_traffic_capture", phase="surface_mapping",
                                 target=(browser_spec.get("allowed_origin") or browser_spec.get("url")
@@ -3750,9 +3766,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             cell["first_pass_signal"] = "browser_execution" if executed else "browser_no_execution"
                         linked_browser_proof = True
                     try:
-                        from app.services.agent.action_ledger import active_run_id, append_action
+                        from app.services.agent.action_ledger import active_run_id, append_action_async
 
-                        append_action(
+                        await append_action_async(
                             active_run_id.get(), os.urandom(16).hex(), "completed", "browser_xss_check",
                             target=observation.get("url", ""), phase="logic_testing",
                             detail=("dialog observed; independent finding verification required"
@@ -3775,7 +3791,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     capability_map = getattr(self, "_capability_map", None)
                 if tool_name in {"execute_deep_crawl", "execute_interceptor"} and result.get("success") and isinstance(capability_map, dict):
                     try:
-                        from app.services.agent.action_ledger import active_run_id, append_action
+                        from app.services.agent.action_ledger import active_run_id, append_action_async
 
                         run_id = active_run_id.get()
                         target_origin = str(capability_map.get("target") or "")
@@ -3796,7 +3812,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                 target=target_origin,
                             )
                             evidence_ids.append(link_id)
-                            append_action(
+                            await append_action_async(
                                 run_id, os.urandom(16).hex(), "completed", "link_discovery",
                                 target=target_origin, phase="surface_mapping",
                                 detail=f"{len(links)} in-scope links observed; query values omitted",
@@ -3810,7 +3826,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                 target=target_origin,
                             )
                             evidence_ids.append(parameter_id)
-                            append_action(
+                            await append_action_async(
                                 run_id, os.urandom(16).hex(), "completed", "parameter_discovery",
                                 target=target_origin, phase="surface_mapping",
                                 detail=f"{len(parameters)} named inputs observed; no vulnerability inferred",
@@ -3825,7 +3841,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                 test_type="benign_get_canary", success=True,
                             )
                             evidence_ids.append(reflection_id)
-                            append_action(
+                            await append_action_async(
                                 run_id, os.urandom(16).hex(), "completed", "parameter_reflection_check",
                                 target=target_origin, phase="surface_mapping",
                                 detail=(f"{observation.get('path', '/')} "
@@ -4102,7 +4118,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "error": str(e)
             }
     
-    async def query_assets(
+    @_in_worker_thread
+    def query_assets(
         self,
         asset_type: Optional[str] = None,
         search: Optional[str] = None,
@@ -4165,7 +4182,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
     
-    async def query_vulnerabilities(
+    @_in_worker_thread
+    def query_vulnerabilities(
         self,
         severity: Optional[str] = None,
         status: Optional[str] = None,
@@ -4252,7 +4270,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             raise PilotDenied("This metered port probe is available only in a bounded pilot")
         return await probe_ports(pilot, protocol, ports)
 
-    async def query_ports(
+    @_in_worker_thread
+    def query_ports(
         self,
         port: Optional[int] = None,
         service: Optional[str] = None,
@@ -4324,7 +4343,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
     
-    async def query_technologies(
+    @_in_worker_thread
+    def query_technologies(
         self,
         category: Optional[str] = None,
         name: Optional[str] = None,
@@ -4420,7 +4440,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             logger.exception("query_graph failed")
             return json.dumps({"error": str(e)})
     
-    async def analyze_attack_surface(self) -> str:
+    @_in_worker_thread
+    def analyze_attack_surface(self) -> str:
         """
         Get a comprehensive attack surface summary.
         
@@ -4484,7 +4505,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
-    async def rank_attack_surface(
+    @_in_worker_thread
+    def rank_attack_surface(
         self,
         target: Optional[str] = None,
         limit: int = 20,
@@ -4645,7 +4667,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return "vuln-scan"
         return "vuln-scan"
     
-    async def get_asset_details(
+    @_in_worker_thread
+    def get_asset_details(
         self,
         asset_id: Optional[int] = None,
         # Accept common LLM argument name variations
@@ -4731,7 +4754,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
     
-    async def search_cve(self, cve_id: str) -> str:
+    @_in_worker_thread
+    def search_cve(self, cve_id: str) -> str:
         """
         Search for CVE information in the database.
         
@@ -5273,7 +5297,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         db.flush()
         return new_asset
 
-    async def add_asset(
+    @_in_worker_thread
+    def add_asset(
         self,
         value: str,
         asset_type: Optional[str] = None,
@@ -5351,7 +5376,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
 
-    async def create_scan(
+    @_in_worker_thread
+    def create_scan(
         self,
         scan_type: str,
         targets: Optional[List[str]] = None,
@@ -6394,7 +6420,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             report = report[:max_chars] + "\n\n... (truncated)"
         return report
 
-    async def save_note(
+    @_in_worker_thread
+    def save_note(
         self,
         category: str,
         content: str,
@@ -8076,7 +8103,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         request_compact(session_id)
         return "Compact queued. The next reasoning turn will summarize older steps and keep the recent window."
 
-    async def load_prior_hunt(self, source_session_id: str) -> str:
+    @_in_worker_thread
+    def load_prior_hunt(self, source_session_id: str) -> str:
         """Load a prior conversation's compact brief into this hunt (CAI /load)."""
         from app.db.database import SessionLocal
         from app.services.agent.run_control import queue_load_brief
