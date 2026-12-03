@@ -1285,6 +1285,48 @@ def all_tool_docs() -> dict:
     return docs
 
 
+LOADED_TOOL_DOCS_MAX = 15
+LOADED_TOOL_DOCS_HEADING = "### Full docs for tools you loaded with describe_tools"
+
+
+def _described_names(tool_args: object) -> list:
+    names = tool_args.get("names") if isinstance(tool_args, dict) else None
+    if isinstance(names, str):
+        return [n for n in re.split(r"[\s,]+", names) if n]
+    if isinstance(names, list):
+        return [str(n).strip() for n in names if str(n).strip()]
+    return []
+
+
+def loaded_tool_docs(trace: list) -> str:
+    """Full docs for every tool the planner has read with describe_tools.
+
+    In index mode the planner sees one line per tool. Docs it loads stay in the
+    tools block for the rest of the run, so they are not lost once the step
+    that returned them scrolls out of the trace. The block changes only when a
+    new tool is described, which keeps the cached prompt prefix stable.
+    """
+    wanted: list = []
+    for step in trace or []:
+        if not isinstance(step, dict) or step.get("tool_name") != "describe_tools":
+            continue
+        if step.get("success") is False:
+            continue
+        for name in _described_names(step.get("tool_args")):
+            if name in wanted:
+                wanted.remove(name)
+            wanted.append(name)
+    if not wanted:
+        return ""
+    docs = all_tool_docs()
+    lines = list(dict.fromkeys(
+        docs[name] for name in sorted(wanted[-LOADED_TOOL_DOCS_MAX:]) if name in docs
+    ))
+    if not lines:
+        return ""
+    return "\n\n" + LOADED_TOOL_DOCS_HEADING + "\n" + "\n".join(lines)
+
+
 def _split_react_template() -> tuple:
     """Split REACT_SYSTEM_PROMPT into (static head+tail, dynamic state) templates.
 

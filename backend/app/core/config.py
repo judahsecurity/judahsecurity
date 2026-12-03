@@ -244,6 +244,14 @@ class Settings(BaseSettings):
     # ~15k tokens) or "index" (one line per tool, ~3.6k tokens; the agent calls
     # describe_tools for full docs). Benchmark "index" before making it default.
     AGENT_TOOL_DOCS_MODE: str = "full"
+    # Planner decisions through the provider's native tool calling (a forced
+    # submit_decision call validated against the decision schema) instead of
+    # pulling a JSON object out of free text. Providers that do not support
+    # tool binding fall back to the text format.
+    AGENT_NATIVE_DECISION: bool = False
+    # Read each tool's output in the planner's next decision instead of a
+    # separate analysis model call, so a tool step costs one call, not two.
+    AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are
