@@ -6,6 +6,7 @@ Tool arguments and raw output are deliberately excluded from this audit surface.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from contextvars import ContextVar
@@ -52,6 +53,16 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
         ))
         db.commit()
     return run_id
+
+
+async def append_action_async(run_id: str | None, *args, **kwargs) -> None:
+    """``append_action`` in a worker thread so the ledger write (a row lock and
+    a commit) never blocks the event loop that every running agent shares.
+
+    Keep the synchronous call inside ``except CancelledError`` and ``finally``
+    blocks, where an await can itself be cancelled and drop the receipt.
+    """
+    await asyncio.to_thread(append_action, run_id, *args, **kwargs)
 
 
 def append_action(run_id: str | None, action_id: str, event: str, tool_name: str,

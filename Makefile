@@ -2,7 +2,7 @@
 .PHONY: help build up down restart logs shell db-shell init-db clean dev dev-graph deploy \
 	harness-install harness-test harness-batch harness-benchmark \
 	agent-run agent-playbooks agent-status agent-benchmark agent-benchmark-baseline \
-	agent-subscription
+	agent-subscription backend-lock deps-audit
 
 # Default target
 help:
@@ -113,6 +113,24 @@ test:
 # Show service status
 status:
 	docker-compose ps
+
+# --- Dependency hygiene ----------------------------------------------------
+# backend/requirements.in lists direct dependencies; backend/requirements.txt is
+# the pip-compile lock (every transitive package pinned) that the images install.
+# Run after editing requirements.in. Compiles inside python:3.11-slim so the
+# lock matches the backend image. Add UPGRADE=1 to refresh every pin.
+backend-lock:
+	docker run --rm -v "$(CURDIR)/backend:/src" -w /src python:3.11-slim sh -c \
+		"pip install -q pip-tools && pip-compile -q --strip-extras --annotation-style=line \
+		--output-file=requirements.txt $(if $(UPGRADE),--upgrade) requirements.in"
+
+# Same checks as .github/workflows/dependency-audit.yml.
+deps-audit:
+	cd frontend && npm audit --audit-level=high
+	cd website && npm audit --audit-level=high
+	pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
+	for f in aegis-vanguard/requirements.txt aegis-claude-sdk/requirements.txt; do pip-audit --progress-spinner off -r $$f || exit 1; done
+	cd aegis-oracle && govulncheck ./...
 
 # --- Aegis Harness ---------------------------------------------------------
 # Batch scanning and detection-accuracy benchmarking for the Aegis Vanguard

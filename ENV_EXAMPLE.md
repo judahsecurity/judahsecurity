@@ -262,7 +262,18 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Planner tool docs: "full" (default, ~15k tokens/step) or "index" (one line per
 # tool, ~3.6k tokens; the agent calls describe_tools for details). The fixed
 # prompt prefix is cached on Anthropic either way. Benchmark before switching.
+# Tools the agent reads with describe_tools keep their full docs in the prompt
+# for the rest of the run.
 # AGENT_TOOL_DOCS_MODE=full
+
+# Planner decisions through native tool calling (a forced submit_decision call
+# checked against the decision schema) instead of JSON parsed out of text.
+# Models that cannot bind tools keep answering in text.
+# AGENT_NATIVE_DECISION=false
+# Planner reads each tool's output in its next decision instead of a separate
+# analysis model call: one model call per tool step instead of two. Pilot mode
+# keeps its separate analysis.
+# AGENT_FOLD_OUTPUT_ANALYSIS=false
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of
 # scope. The default rule blocks government/military domains (.gov, .mil,

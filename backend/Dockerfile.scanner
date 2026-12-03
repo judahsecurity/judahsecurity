@@ -68,10 +68,10 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; 
 
 # Install Go tools (GAU, puredns, subjack, jsluice, uncover) built with a recent toolchain
 # Debian bookworm ships Go 1.19 which is too old; use a pinned Go from golang.org.
-# Keep Go at 1.25.1 and pin subjack to the v3.0.0 commit; @latest requires Go 1.26.
+# Go 1.26.x (1.25 is out of support). subjack stays pinned to its v3.0.0 commit.
 # Every tool is pinned: an @latest that raises its Go requirement breaks the build.
-ENV GOTOOLCHAIN=go1.25.1
-ENV GO_VERSION=1.25.1
+ENV GOTOOLCHAIN=go1.26.11
+ENV GO_VERSION=1.26.11
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then GO_ARCH="arm64"; else GO_ARCH="amd64"; fi && \
     curl -sSfL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tgz && \
@@ -111,7 +111,7 @@ RUN chmod +x /tools/*
 # Atlas (pius binary)  - attack-surface cartographer
 # Argus (titus binary) - all-seeing secrets scanner
 # =============================================================================
-FROM golang:1.25-bookworm AS praetorian-builder
+FROM golang:1.26-bookworm AS praetorian-builder
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV GOBIN=/praetorian-bin
 RUN mkdir -p /praetorian-bin && \
@@ -200,11 +200,12 @@ WORKDIR /app
 
 # Copy Python requirements and install FIRST (before binaries)
 # This is important because pip's httpx package installs a CLI that would overwrite our binary.
-# We also need the local `packages/` tree because requirements.txt has editable
-# installs (`-e packages/asm_scanner_core`, etc.) that pip resolves at install time.
+# requirements.txt is the pip-compile lock of requirements.in (every transitive
+# package pinned). The local `packages/` tree is then installed editable.
 COPY requirements.txt .
 COPY packages/ ./packages/
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Install ParamSpider for URL parameter discovery (from GitHub since not on PyPI)
 RUN pip install --no-cache-dir git+https://github.com/devanshbatham/ParamSpider.git || echo "ParamSpider installation skipped"

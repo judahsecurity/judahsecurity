@@ -111,6 +111,15 @@ python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \
   --callback-suffix YOUR_CONTROLLED_OAST_SUFFIX   # optional; else SSRF positive is skipped
 ```
 
+The `efficient` preset is `model_led` plus the planner efficiency flags:
+native decisions (`AGENT_NATIVE_DECISION`), tool output read in the next
+decision instead of a separate analysis call (`AGENT_FOLD_OUTPUT_ANALYSIS`),
+and index tool docs (`AGENT_TOOL_DOCS_MODE=index`). Compare it with
+`--configs model_led,efficient`. Each report carries `model_calls` (with a
+per-task split in each case) and `input_tokens` beside cost. Turn the flags on
+by default only when `efficient` matches `model_led` on verified recall and
+false positives in every class, with fewer model calls and lower cost.
+
 Results land in `runs/ab/<config>/report.json` and `runs/ab/comparison.json`.
 Re-running skips cases that already have findings; `--score-only` rescores and
 `--dry-run` prints the plan.

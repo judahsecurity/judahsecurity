@@ -214,3 +214,28 @@ def test_passing_cases_have_no_miss_reason_and_mode_breaks_comparability(tmp_pat
     assessment["assessment_mode"] = "deep"
     assessment_path.write_text(json.dumps(assessment))
     assert score_corpus(path)["by_class"]["idor"]["comparable_runs"] is False
+
+
+def test_model_calls_and_input_tokens_are_reported_per_case_and_class(tmp_path):
+    for name in ("positive", "negative"):
+        _run(tmp_path, name, target=f"https://{name}.test", specialist="api_authz",
+             state="negative_with_evidence", attempts=1)
+        path = tmp_path / name / "product_assessment.json"
+        assessment = json.loads(path.read_text())
+        assessment["token_usage"].update({
+            "call_count": 120, "input_tokens": 900_000,
+            "calls_by_task": {"reasoning": 70, "offensive": 50},
+        })
+        path.write_text(json.dumps(assessment))
+    expected = [{"id": "owner-read", "category": "idor", "endpoint": "/private/1"}]
+    corpus = {"cases": [_case("positive", "positive", expected=expected),
+                        _case("negative", "negative", expected=[])]}
+    corpus_path = tmp_path / "corpus.json"
+    corpus_path.write_text(json.dumps(corpus))
+
+    report = score_corpus(corpus_path)
+
+    assert report["cases"][0]["model_calls"] == 120
+    assert report["cases"][0]["model_calls_by_task"] == {"reasoning": 70, "offensive": 50}
+    assert report["by_class"]["idor"]["model_calls"] == 240
+    assert report["by_class"]["idor"]["input_tokens"] == 1_800_000

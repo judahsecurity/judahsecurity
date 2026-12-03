@@ -2427,11 +2427,11 @@ async def run_fireteam(
 
     async def _run(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
         async with sem:
-            from app.services.agent.action_ledger import active_run_id, append_action
+            from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
             action_id = uuid.uuid4().hex
             run_id = active_run_id.get()
-            append_action(run_id, action_id, "started", f"specialist:{p.name}",
+            await append_action_async(run_id, action_id, "started", f"specialist:{p.name}",
                           target=targets_list[0] if targets_list else "")
             label = f"{p.epithet} ({p.name})" if p.epithet else p.name
             if progress_callback:
@@ -2491,7 +2491,7 @@ async def run_fireteam(
                     await progress_callback(label, "error" if rep.error else "done")
                 except Exception:
                     pass
-            append_action(
+            await append_action_async(
                 run_id, action_id,
                 "interrupted" if rep.rewrite_hint.startswith("execution_timeout") else
                 "failed" if rep.error else "completed",
