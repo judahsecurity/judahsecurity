@@ -143,6 +143,9 @@ def score_case(case: dict, root: Path) -> dict:
         "missed": judged.missed,
         "false_positives": judged.false_positives,
         "cost_usd": assessment.get("cost_usd"),
+        "model_calls": (assessment.get("token_usage") or {}).get("call_count"),
+        "model_calls_by_task": (assessment.get("token_usage") or {}).get("calls_by_task") or {},
+        "input_tokens": (assessment.get("token_usage") or {}).get("input_tokens"),
         "duration_seconds": (assessment.get("ledger_metrics") or {}).get("duration_seconds"),
         "test_actions": (assessment.get("ledger_metrics") or {}).get("test_actions"),
         "miss_reason": reason,
@@ -216,6 +219,8 @@ def score_corpus(corpus_path: Path) -> dict:
             "negative_rejections_with_evidence": sum(bool(r.get("negative_with_evidence"))
                                                      for r in scored if r["polarity"] == "negative"),
             "cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in scored), 4),
+            "model_calls": sum(int(r.get("model_calls") or 0) for r in scored),
+            "input_tokens": sum(int(r.get("input_tokens") or 0) for r in scored),
             "duration_seconds": round(sum(float(r.get("duration_seconds") or 0) for r in scored), 1),
             "true_positives": tp,
             "verified_true_positives": verified_tp,

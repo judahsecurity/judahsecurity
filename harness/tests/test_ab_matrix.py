@@ -98,3 +98,11 @@ def test_deep_presets_pass_the_assessment_mode_flag(tmp_path):
     # deep differs from model_led only in budget, so the A/B isolates it.
     assert ab_matrix.PRESETS["deep"] == ab_matrix.PRESETS["model_led"]
     assert ab_matrix.PRESETS["deep_sandbox"] == ab_matrix.PRESETS["model_led_sandbox"]
+
+
+def test_efficient_preset_changes_only_the_planner_efficiency_flags():
+    efficient, baseline = ab_matrix.PRESETS["efficient"], ab_matrix.PRESETS["model_led"]
+    changed = {key for key in efficient if efficient[key] != baseline.get(key)}
+    assert changed == {"AGENT_NATIVE_DECISION", "AGENT_FOLD_OUTPUT_ANALYSIS", "AGENT_TOOL_DOCS_MODE"}
+    assert efficient["AGENT_TOOL_DOCS_MODE"] == "index"
+    assert "model_calls" in ab_matrix.COMPARE_FIELDS

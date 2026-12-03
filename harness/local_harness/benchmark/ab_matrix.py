@@ -41,6 +41,9 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_RECHECK_WEAK_NEGATIVES": "false",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
     # The compose defaults on this branch, without the sandbox containers.
     "model_led": {
@@ -51,6 +54,9 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
         "AGENT_CUSTOM_PROBE_MODE": "off",
         "AGENT_SANDBOX_SHELL": "false",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
     # model_led plus sandbox_shell; needs probe-egress/probe-runner reachable
     # at AGENT_PROBE_RUNNER_URL with AGENT_PROBE_RUNNER_TOKEN set.
@@ -62,6 +68,9 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_RECHECK_WEAK_NEGATIVES": "true",
         "AGENT_CUSTOM_PROBE_MODE": "isolated",
         "AGENT_SANDBOX_SHELL": "true",
+        "AGENT_NATIVE_DECISION": "false",
+        "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_TOOL_DOCS_MODE": "full",
     },
 }
 
@@ -71,11 +80,20 @@ PRESETS: Dict[str, Dict[str, str]] = {
 # model_led vs deep comparison isolates the budget dimension.
 PRESETS["deep"] = dict(PRESETS["model_led"])
 PRESETS["deep_sandbox"] = dict(PRESETS["model_led_sandbox"])
+# model_led plus the planner efficiency flags: native decisions, the tool
+# output read in the next decision (one model call per step), index tool docs.
+PRESETS["efficient"] = {
+    **PRESETS["model_led"],
+    "AGENT_NATIVE_DECISION": "true",
+    "AGENT_FOLD_OUTPUT_ANALYSIS": "true",
+    "AGENT_TOOL_DOCS_MODE": "index",
+}
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
 
 COMPARE_FIELDS = ("passed", "true_positives", "verified_true_positives", "false_positives",
                   "false_negatives", "recall", "verified_recall", "precision",
-                  "incomplete_or_error", "cost_usd", "duration_seconds")
+                  "incomplete_or_error", "cost_usd", "model_calls", "input_tokens",
+                  "duration_seconds")
 
 
 def _wait_for_port(port: int, timeout: float = 20.0) -> bool:
