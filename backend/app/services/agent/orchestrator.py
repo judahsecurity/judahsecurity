@@ -543,18 +543,24 @@ class AgentOrchestrator:
     # TURN WALL-CLOCK BUDGET
     # =========================================================================
 
-    def _start_turn_deadline(self) -> None:
+    def _start_turn_deadline(self, budget_override: Optional[float] = None) -> None:
         """Arm the per-turn wall-clock budget for the current invoke/resume.
 
         The deadline lives in a ContextVar so the sync routing functions and the
         tool-execution node can read it without threading it through LangGraph
         state (which isn't populated on resume paths).
+
+        ``budget_override`` lets a caller with its own, shorter wall-clock limit
+        (the autonomy worker) end the turn through the normal final-report path
+        instead of cancelling it mid-step. It can only shorten the budget.
         """
         budget = getattr(settings, "AGENT_TURN_BUDGET_SECONDS", 0) or 0
         hard_cap = getattr(settings, "AGENT_REQUEST_TIMEOUT_SECONDS", 3600) or 3600
         reserve = getattr(settings, "AGENT_FINAL_REPORT_RESERVE_SECONDS", 90) or 90
         if budget > 0:
             budget = min(budget, max(1, hard_cap - reserve))
+        if budget_override is not None and budget_override > 0:
+            budget = min(budget, budget_override) if budget > 0 else budget_override
         if budget > 0:
             _turn_deadline_var.set(time.monotonic() + float(budget))
         else:
@@ -3892,10 +3898,14 @@ class AgentOrchestrator:
         assessment_policy: Optional[Dict[str, Any]] = None,
         pilot_config: Optional[Dict[str, Any]] = None,
         assessment_mode: Optional[str] = None,
+        turn_budget_seconds: Optional[float] = None,
     ) -> InvokeResponse:
         """Main entry point for agent invocation.
         
         Args:
+            turn_budget_seconds: Soft wall-clock budget for this turn. When it
+                runs out the agent stops picking tools and writes its final
+                report, so the run's state and snapshot are saved.
             max_iterations: Override the default iteration cap. REST routes
                 pass AGENT_REST_MAX_ITERATIONS to keep responses under proxy
                 timeout limits.
@@ -3973,7 +3983,7 @@ class AgentOrchestrator:
             )
 
             _max_iterations_var.set(max_iterations)
-            self._start_turn_deadline()
+            self._start_turn_deadline(turn_budget_seconds)
             set_autonomous_mode(mode in ("agent", "pilot"))
             logger.info(f"[{user_id}/{session_id}] Invoking with: {question[:100]}... (mode={mode}, max_iter={max_iterations or 'default'}, depth={current_assessment_depth.get().name})")
             if price_limit_usd is not None:
