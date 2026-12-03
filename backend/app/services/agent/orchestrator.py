@@ -1884,13 +1884,14 @@ class AgentOrchestrator:
             target_info_formatted = json_dumps_safe(state.get("target_info") or {}, indent=2)
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
-            from app.services.agent.prompts import loaded_tool_docs, render_tool_docs
+            from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs, render_tool_docs
 
             docs_mode = str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")).lower()
             available_tools = render_tool_docs(get_phase_tools(phase), docs_mode)
             if docs_mode != "full":
                 # Docs the planner loaded with describe_tools stay in the prompt.
-                available_tools += loaded_tool_docs(merged_trace)
+                available_tools += loaded_tool_docs(
+                    merged_trace, CORE_TOOL_NAMES if docs_mode == "core" else frozenset())
             available_tools += self._unavailable_tools_note()
             try:
                 from app.services.agent.assessment_depth import assessment_depth

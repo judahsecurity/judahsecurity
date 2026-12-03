@@ -1346,13 +1346,14 @@ def _described_names(tool_args: object) -> list:
     return []
 
 
-def loaded_tool_docs(trace: list) -> str:
+def loaded_tool_docs(trace: list, skip: frozenset = frozenset()) -> str:
     """Full docs for every tool the planner has read with describe_tools.
 
     In index mode the planner sees one line per tool. Docs it loads stay in the
     tools block for the rest of the run, so they are not lost once the step
     that returned them scrolls out of the trace. The block changes only when a
     new tool is described, which keeps the cached prompt prefix stable.
+    Tools in ``skip`` already have full docs in the prompt and are left out.
     """
     wanted: list = []
     for step in trace or []:
@@ -1361,6 +1362,8 @@ def loaded_tool_docs(trace: list) -> str:
         if step.get("success") is False:
             continue
         for name in _described_names(step.get("tool_args")):
+            if name in skip:
+                continue
             if name in wanted:
                 wanted.remove(name)
             wanted.append(name)

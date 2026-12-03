@@ -165,3 +165,13 @@ def test_cache_marker_ttl_setting(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_PROMPT_CACHE_TTL", "5m")
     message = build_system_message("static", "tools", "dynamic")
     assert message.content[0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_loaded_docs_skip_tools_already_documented_in_core_mode():
+    from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs
+
+    trace = [{"tool_name": "describe_tools", "tool_args": {"names": ["execute_browser", "execute_nuclei"]}}]
+    block = loaded_tool_docs(trace, CORE_TOOL_NAMES)
+    assert "**execute_nuclei**" in block
+    assert "**execute_browser**" not in block
+    assert "**execute_browser**" in loaded_tool_docs(trace)
