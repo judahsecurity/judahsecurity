@@ -191,13 +191,13 @@ ENV EYEWITNESS_VENV="/opt/EyeWitness/eyewitness-venv/bin/python"
 ENV SCREENSHOTS_DIR="/app/data/screenshots"
 
 # Install Python dependencies (install BEFORE copying code for better caching).
-# We must also copy the local `packages/` tree here because requirements.txt
-# contains editable installs (`-e packages/asm_scanner_core`, etc.) that pip
-# needs to resolve at install time.
+# requirements.txt is the pip-compile lock of requirements.in (every transitive
+# package pinned). The local `packages/` tree is then installed editable.
 COPY requirements.txt .
 COPY packages/ ./packages/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt
+    pip install -r requirements.txt \
+    && pip install -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Restore ProjectDiscovery httpx after pip (Python httpx CLI would shadow it).
 RUN if [ -x /opt/projectdiscovery/httpx ]; then \

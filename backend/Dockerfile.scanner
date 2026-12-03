@@ -199,11 +199,12 @@ WORKDIR /app
 
 # Copy Python requirements and install FIRST (before binaries)
 # This is important because pip's httpx package installs a CLI that would overwrite our binary.
-# We also need the local `packages/` tree because requirements.txt has editable
-# installs (`-e packages/asm_scanner_core`, etc.) that pip resolves at install time.
+# requirements.txt is the pip-compile lock of requirements.in (every transitive
+# package pinned). The local `packages/` tree is then installed editable.
 COPY requirements.txt .
 COPY packages/ ./packages/
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Install ParamSpider for URL parameter discovery (from GitHub since not on PyPI)
 RUN pip install --no-cache-dir git+https://github.com/devanshbatham/ParamSpider.git || echo "ParamSpider installation skipped"
