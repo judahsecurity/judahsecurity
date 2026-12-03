@@ -3879,10 +3879,40 @@ class AgentOrchestrator:
             ],
         }
     
+    def _save_final_snapshot(self, state: AgentState, brain: Optional[Dict[str, Any]] = None) -> None:
+        """Save the run's state when it ends, however it ends.
+
+        Snapshots used to be written only on map updates and fireteam
+        dispatch, so a run stopped by the operator (or ending between those
+        points) exported no candidates and scored as finding nothing. The
+        tools manager holds the live brain (workers write to it directly).
+        """
+        org_id, session_id = state.get("organization_id"), state.get("session_id")
+        if not org_id or not session_id:
+            return
+        try:
+            from app.services.agent.run_snapshot import save_run_snapshot
+
+            manager = getattr(self, "tool_manager", None)
+            if not isinstance(brain, dict) or not brain:
+                live = getattr(manager, "_engagement_brain", None)
+                brain = live if isinstance(live, dict) and live else state.get("engagement_brain")
+            save_run_snapshot(org_id, session_id, {
+                **state,
+                "engagement_brain": brain,
+                "capability_map": (state.get("capability_map")
+                                   or getattr(manager, "_capability_map", None)),
+            })
+        except Exception:
+            logger.exception("final run snapshot failed")
+
     async def _generate_response_node(self, state: AgentState, config=None) -> dict:
         """Generate final response."""
         from app.services.agent.run_control import is_stop_requested
         if is_stop_requested(state.get("session_id")):
+            # A stopped run keeps what it found: export and the scorecard read
+            # this snapshot (otherwise a stopped run looks like it found nothing).
+            self._save_final_snapshot(state)
             return {
                 "messages": [AIMessage(content=(
                     "Stopped by operator. No further LLM or tool calls will run."
@@ -3922,6 +3952,7 @@ class AgentOrchestrator:
         settlement_note = verify_note + settlement_note
         if settlement_brain is None:
             settlement_brain = verified_brain
+        self._save_final_snapshot(state, settlement_brain)
 
         report_prompt = FINAL_REPORT_PROMPT.format(
             objective=state.get("original_objective", ""),

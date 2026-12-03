@@ -71,3 +71,22 @@ def test_stall_triggers_budget_settlement(reason):
     from app.services.agent.settlement import settlement_applies
 
     assert settlement_applies(reason)
+
+
+def test_stopped_run_saves_its_snapshot(monkeypatch):
+    from app.services.agent import run_control, run_snapshot
+
+    saved = {}
+    monkeypatch.setattr(run_snapshot, "save_run_snapshot",
+                        lambda org, sid, state: saved.update(org=org, sid=sid, state=state))
+    monkeypatch.setattr(run_control, "is_stop_requested", lambda sid: True)
+    orch = AgentOrchestrator()
+    from types import SimpleNamespace
+
+    orch.tool_manager = SimpleNamespace(
+        _engagement_brain={"candidates": [{"id": "c1", "status": "confirmed"}]}, _capability_map=None)
+    out = asyncio.run(orch._generate_response_node(
+        {"organization_id": 7, "session_id": "stop-1", "engagement_brain": {}}))
+    assert out["completion_reason"] == "Stopped by operator"
+    assert saved["org"] == 7 and saved["sid"] == "stop-1"
+    assert saved["state"]["engagement_brain"]["candidates"][0]["id"] == "c1"
