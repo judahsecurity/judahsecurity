@@ -1,0 +1,57 @@
+# Dependabot: weekly version-update PRs for every manifest in the platform,
+# grouped so minor/patch bumps arrive as one PR per directory. Security
+# updates are separate and open as soon as an advisory lands; enable them under
+# Settings -> Code security -> Dependabot security updates.
+#
+# backend/requirements.txt is a pip-compile lock of backend/requirements.in;
+# Dependabot recompiles it when it bumps a package.
+version: 2
+
+updates:
+  # --- npm -------------------------------------------------------------------
+  - package-ecosystem: npm
+    directories: ["/frontend", "/website"]
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Python ----------------------------------------------------------------
+  - package-ecosystem: pip
+    directories:
+      - "/backend"
+      - "/aegis-vanguard"
+      - "/aegis-claude-sdk"
+      - "/harness"
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Go --------------------------------------------------------------------
+  - package-ecosystem: gomod
+    directory: "/aegis-oracle"
+    schedule: { interval: weekly, day: monday }
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # --- Docker base images --------------------------------------------------
+  - package-ecosystem: docker
+    directories:
+      - "/frontend"
+      - "/backend"
+      - "/backend/probe_sandbox"
+      - "/aegis-vanguard"
+      - "/aegis-oracle"
+    schedule: { interval: weekly, day: monday }
+
+  # --- GitHub Actions ------------------------------------------------------
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions:
+        patterns: ["*"]

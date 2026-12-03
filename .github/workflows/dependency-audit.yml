@@ -1,0 +1,114 @@
+name: dependency audit
+
+# Fails when a dependency has a known high or critical vulnerability. Runs on
+# every PR and push to main that touches a manifest, and weekly so advisories
+# published after a merge still surface. `make deps-audit` runs the same checks
+# locally.
+
+on:
+  push:
+    branches: [main]
+    paths: &manifest_paths
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'website/package.json'
+      - 'website/package-lock.json'
+      - 'backend/requirements.in'
+      - 'backend/requirements.txt'
+      - 'aegis-vanguard/requirements.txt'
+      - 'aegis-claude-sdk/requirements.txt'
+      - 'harness/pyproject.toml'
+      - 'aegis-oracle/go.mod'
+      - 'aegis-oracle/go.sum'
+      - '**/Dockerfile*'
+      - '.github/workflows/dependency-audit.yml'
+  pull_request:
+    paths: *manifest_paths
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [frontend, website]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: npm audit (high and critical)
+        run: npm audit --audit-level=high
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pip-audit pip-tools
+      - name: Backend lock is in sync with requirements.in
+        working-directory: backend
+        run: |
+          pip-compile -q --strip-extras --annotation-style=line \
+            --output-file=requirements.txt requirements.in
+          git diff --exit-code -- requirements.txt \
+            || { echo "::error::backend/requirements.txt is stale. Run 'make backend-lock' and commit it."; exit 1; }
+      - name: Backend lock
+        run: pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
+      - name: Aegis Vanguard
+        run: pip-audit --progress-spinner off -r aegis-vanguard/requirements.txt
+      - name: Aegis Claude SDK
+        run: pip-audit --progress-spinner off -r aegis-claude-sdk/requirements.txt
+
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: aegis-oracle
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: aegis-oracle/go.mod
+          cache-dependency-path: aegis-oracle/go.sum
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: govulncheck
+        run: govulncheck ./...
+
+  images:
+    # The two light images are built and scanned in full. The backend and
+    # Vanguard images download many scanner tools and are covered by
+    # Dependabot's base-image updates instead.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frontend
+            context: frontend
+            file: frontend/Dockerfile
+          - name: aegis-oracle
+            context: aegis-oracle
+            file: aegis-oracle/Dockerfile
+    env:
+      TRIVY_IMAGE: aquasec/trivy:0.77.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.name }}
+        run: docker build -t audit/${{ matrix.name }}:ci -f ${{ matrix.file }} ${{ matrix.context }}
+      - name: Trivy scan (fixable high and critical)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --no-progress audit/${{ matrix.name }}:ci
