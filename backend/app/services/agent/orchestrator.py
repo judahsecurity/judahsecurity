@@ -235,6 +235,8 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
 
 
 _PLAN_UNAVAILABLE_REASON = "Planning model unavailable; assessment coverage remains incomplete"
+# How long a resolved per-org model is reused before org config is read again.
+_LLM_RESOLVE_TTL_SECONDS = 60.0
 
 
 def _is_plan_provider_timeout(exc: Exception) -> bool:
@@ -401,13 +403,22 @@ class AgentOrchestrator:
         the agent never hard-breaks on a misconfigured tenant.
         """
         org_id = state.get("organization_id")
+        # Resolution reads org config and provider keys from the DB (sync) on
+        # every plan/analyze call; reuse the result briefly so a config change
+        # still lands within a minute.
+        cache = self.__dict__.setdefault("_llm_cache", {})
+        key = (org_id, str(task))
+        hit = cache.get(key)
+        now = time.monotonic()
+        if hit and now - hit[0] < _LLM_RESOLVE_TTL_SECONDS:
+            return hit[1]
         try:
             from app.db.database import SessionLocal
             from app.services.agent.model_router import get_llm_for_task
 
             db = SessionLocal()
             try:
-                return get_llm_for_task(
+                llm = get_llm_for_task(
                     db, org_id, task,
                     temperature=0,
                     max_tokens=settings.AGENT_MAX_OUTPUT_TOKENS,
@@ -416,6 +427,8 @@ class AgentOrchestrator:
                 )
             finally:
                 db.close()
+            cache[key] = (now, llm)
+            return llm
         except Exception:
             logger.warning(
                 "Per-task LLM resolution failed for org=%s task=%s; using default provider",
@@ -1772,11 +1785,10 @@ class AgentOrchestrator:
             target_info_formatted = json_dumps_safe(state.get("target_info") or {}, indent=2)
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
-            available_tools = get_phase_tools(phase)
-            if str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "full")).lower() == "index":
-                from app.services.agent.prompts import tool_index
+            from app.services.agent.prompts import render_tool_docs
 
-                available_tools = tool_index(available_tools)
+            available_tools = render_tool_docs(
+                get_phase_tools(phase), str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")))
             available_tools += self._unavailable_tools_note()
             try:
                 from app.services.agent.assessment_depth import assessment_depth
@@ -3055,8 +3067,9 @@ class AgentOrchestrator:
         if not tool_output:
             tool_output = step_data.get("error_message") or "No output"
         
-        # Truncate for LLM
-        max_chars = settings.AGENT_TOOL_OUTPUT_MAX_CHARS
+        # Truncate for LLM. The analysis is advisory and the planner only sees a
+        # short excerpt of it, so it gets a smaller slice than the stored output.
+        max_chars = min(settings.AGENT_TOOL_OUTPUT_MAX_CHARS, settings.AGENT_ANALYZE_MAX_CHARS)
         truncated_output = tool_output[:max_chars] if len(tool_output) > max_chars else tool_output
         
         # Build analysis prompt
@@ -3064,7 +3077,7 @@ class AgentOrchestrator:
             tool_name=tool_name,
             tool_args=json_dumps_safe(step_data.get("tool_args") or {}),
             tool_output=truncated_output,
-            current_target_info=json_dumps_safe(state.get("target_info") or {}, indent=2),
+            current_target_info=json_dumps_safe(state.get("target_info") or {}),
         )
         
         if (step_data.get("success") and step_data.get("capability_map")
@@ -3081,7 +3094,7 @@ class AgentOrchestrator:
             step_data["analysis_skipped"] = "structured_capability_map"
         else:
             try:
-                llm = self._resolve_llm(state, LLMTask.OFFENSIVE)
+                llm = self._resolve_llm(state, settings.AGENT_ANALYZE_TASK or LLMTask.RECON)
                 response = await _ledger_llm_call(
                     llm, [HumanMessage(content=analysis_prompt)], kind="agent_analyze",
                     target=(state.get("target_info") or {}).get("primary_target") or "",

@@ -177,6 +177,13 @@ class Settings(BaseSettings):
     AGENT_MAX_OUTPUT_TOKENS: int = 4096  # Max tokens for LLM response (Claude/OpenAI); increase for long answers (e.g. 8192, 16384, 64000)
     AGENT_TOOL_OUTPUT_MAX_CHARS: int = 20000  # RedAmon-style default; truncation for LLM context
     AGENT_ANALYZE_TIMEOUT_SECONDS: int = 90  # Optional tool-output analysis must not stall an assessment.
+    # Per-step tool-output analysis: which model task runs it ("recon" = the
+    # cheaper model; set "offensive" for the flagship) and how much output it reads.
+    AGENT_ANALYZE_TASK: str = "recon"
+    AGENT_ANALYZE_MAX_CHARS: int = 8000
+    # Anthropic prompt-cache lifetime for the planner prefix: "5m" (default) or
+    # "1h" when tool steps often outlast five minutes between plan calls.
+    AGENT_PROMPT_CACHE_TTL: str = "5m"
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
@@ -241,9 +248,10 @@ class Settings(BaseSettings):
     # under the hard cap and the agent gets an execution_id. 0 disables.
     AGENT_TOOL_WAIT_SECONDS: int = 120
     # Tool docs in the planner prompt: "full" (every tool's full description,
-    # ~15k tokens) or "index" (one line per tool, ~3.6k tokens; the agent calls
-    # describe_tools for full docs). Benchmark "index" before making it default.
-    AGENT_TOOL_DOCS_MODE: str = "full"
+    # ~15k tokens), "core" (full docs for the core tools in
+    # prompts.CORE_TOOL_NAMES, one line for the rest) or "index" (one line per
+    # tool, ~3.6k tokens). The agent calls describe_tools for full docs.
+    AGENT_TOOL_DOCS_MODE: str = "core"
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are

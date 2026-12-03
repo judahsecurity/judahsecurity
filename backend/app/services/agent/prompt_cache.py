@@ -23,6 +23,18 @@ from langchain_core.messages import BaseMessage, SystemMessage
 CACHE_MARKER = {"type": "ephemeral"}
 
 
+def cache_marker() -> dict:
+    """The cache_control block; AGENT_PROMPT_CACHE_TTL="1h" keeps the prefix
+    cached across long tool steps (writes cost 2x instead of 1.25x)."""
+    try:
+        from app.core.config import settings
+
+        ttl = str(getattr(settings, "AGENT_PROMPT_CACHE_TTL", "") or "").strip().lower()
+    except Exception:  # pragma: no cover - settings unavailable
+        ttl = ""
+    return {**CACHE_MARKER, "ttl": "1h"} if ttl == "1h" else dict(CACHE_MARKER)
+
+
 def is_anthropic(llm: Any) -> bool:
     try:
         from langchain_anthropic import ChatAnthropic
@@ -39,7 +51,7 @@ def build_system_message(static: str, tools: str, dynamic: str) -> SystemMessage
             continue
         block = {"type": "text", "text": text}
         if cache:
-            block["cache_control"] = dict(CACHE_MARKER)
+            block["cache_control"] = cache_marker()
         blocks.append(block)
     return SystemMessage(content=blocks)
 
