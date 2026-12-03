@@ -2,8 +2,9 @@ FROM golang:1.24-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates
 
-# Install vulnx CLI for enrichment tool exec fallback
-RUN go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx@latest
+# Install vulnx CLI for enrichment tool exec fallback. Pinned: v2.1.0+ needs
+# Go >= 1.26.10 and this builder is Go 1.24 (@latest broke the build).
+RUN go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2
 
 WORKDIR /build
 COPY go.mod go.sum ./
