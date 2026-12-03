@@ -110,7 +110,7 @@ RUN chmod +x /tools/*
 # Atlas (pius binary)  - attack-surface cartographer
 # Argus (titus binary) - all-seeing secrets scanner
 # =============================================================================
-FROM golang:1.26-bookworm AS praetorian-builder
+FROM golang:1.27-bookworm AS praetorian-builder
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV GOBIN=/praetorian-bin
 RUN mkdir -p /praetorian-bin && \
