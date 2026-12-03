@@ -10,7 +10,7 @@ import asyncio
 import secrets
 from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit, urlunsplit
 
-from .browser_runtime import launch_options
+from .browser_runtime import shared_browser
 
 
 NONCE_MARKER = "__PROWL_NONCE__"
@@ -338,8 +338,6 @@ async def check_browser(
     client_test_type: str = "",
 ) -> tuple[dict, bytes | None]:
     """Execute one bounded browser check with HTTP and WebSocket origin routing."""
-    from playwright.async_api import async_playwright
-
     if operation not in ("map", "check_xss", "check_form_xss", "check_xhr_xss", "check_stored_xss", "check_client", "crawl", "inspect_js"):
         raise ValueError("Unsupported browser operation")
     if operation == "inspect_js":
@@ -479,8 +477,7 @@ async def check_browser(
     cleanup_success = False
     cleanup_status = None
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(**launch_options())
+    async with shared_browser() as browser:
         try:
             context_args = {"service_workers": "block", "ignore_https_errors": False}
             scoped_state = _storage_for_origin(storage_state, final_target)
