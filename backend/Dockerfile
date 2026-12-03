@@ -2,7 +2,7 @@
 # Judah Security ASM - Backend Dockerfile (Optimized)
 # Uses pre-built binaries instead of compiling for faster builds
 
-FROM python:3.11-slim AS base
+FROM python:3.15-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

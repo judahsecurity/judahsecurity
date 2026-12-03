@@ -24,7 +24,7 @@
 # - graphql-cop (GraphQL security auditor)
 # =============================================================================
 
-FROM python:3.11-slim-bookworm AS builder
+FROM python:3.15-slim-bookworm AS builder
 
 # Install build dependencies.
 # build-essential is required because jsluice pulls in go-tree-sitter which
@@ -143,7 +143,7 @@ RUN mkdir -p /aegis-zap && \
 # =============================================================================
 # Final Image
 # =============================================================================
-FROM python:3.11-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 LABEL maintainer="ASM Platform"
 LABEL description="Scanner worker with security scanning tools"
