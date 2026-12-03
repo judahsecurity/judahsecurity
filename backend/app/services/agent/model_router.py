@@ -419,6 +419,32 @@ def adapt_messages(llm, messages):
     return _adapt(llm, messages)
 
 
+# Bound by the planner as ``decision_tool=<OpenAI-format tool dict>`` so every
+# model in a fallback chain receives the tool in its own provider's format.
+DECISION_TOOL_KWARG = "decision_tool"
+
+
+def per_model_kwargs(llm, kwargs: dict) -> dict:
+    """Expand a ``decision_tool`` request into this model's tool-call kwargs.
+
+    A model that cannot bind tools gets none and answers in text, which the
+    planner still parses.
+    """
+    if DECISION_TOOL_KWARG not in kwargs:
+        return kwargs
+    out = dict(kwargs)
+    tool = out.pop(DECISION_TOOL_KWARG)
+    if not tool:
+        return out
+    try:
+        bound = llm.bind_tools([tool], tool_choice=tool["function"]["name"])
+    except Exception:
+        logger.debug("model %s cannot bind the decision tool", type(llm).__name__)
+        return out
+    out.update(getattr(bound, "kwargs", None) or {})
+    return out
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -523,7 +549,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                 llm = chain[i]
                 try:
                     result = llm._generate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager, **kwargs
+                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                        **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result
@@ -576,7 +603,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                 llm = chain[i]
                 try:
                     result = await llm._agenerate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager, **kwargs
+                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                        **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result

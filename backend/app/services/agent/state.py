@@ -154,6 +154,23 @@ class PhaseTransition(BaseModel):
     risks: List[str] = Field(default_factory=list)
 
 
+class OutputAnalysis(BaseModel):
+    """Analysis of tool output by the LLM."""
+    interpretation: str = ""
+    extracted_info: ExtractedTargetInfo = Field(default_factory=ExtractedTargetInfo)
+    actionable_findings: List[str] = Field(default_factory=list)
+    recommended_next_steps: List[str] = Field(default_factory=list)
+
+    @field_validator("interpretation", mode="before")
+    @classmethod
+    def coerce_interpretation(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        if isinstance(v, str):
+            return v
+        return str(v)
+
+
 class LLMDecision(BaseModel):
     """Structured decision from the LLM."""
     thought: str
@@ -165,6 +182,25 @@ class LLMDecision(BaseModel):
     user_question: Optional[UserQuestion] = None
     completion_reason: Optional[str] = None
     updated_todo_list: List[TodoItem] = Field(default_factory=list)
+    # Filled when the planner reads the previous tool's output itself
+    # (AGENT_FOLD_OUTPUT_ANALYSIS) instead of a separate analysis call.
+    last_output_analysis: Optional[OutputAnalysis] = None
+
+    @field_validator("last_output_analysis", mode="before")
+    @classmethod
+    def drop_malformed_analysis(cls, v: Any) -> Any:
+        """A malformed analysis must never cost the planner its decision."""
+        if not v:
+            return None
+        if isinstance(v, str):
+            return {"interpretation": v}
+        if not isinstance(v, dict):
+            return None
+        try:
+            return OutputAnalysis.model_validate(v)
+        except Exception:
+            text = v.get("interpretation")
+            return {"interpretation": text} if isinstance(text, str) else None
 
     @field_validator("thought", "reasoning", mode="before")
     @classmethod
@@ -199,23 +235,6 @@ class LLMDecision(BaseModel):
         if isinstance(v, list):
             return {"args": " ".join(str(x) for x in v)}
         return {"args": str(v)}
-
-
-class OutputAnalysis(BaseModel):
-    """Analysis of tool output by the LLM."""
-    interpretation: str = ""
-    extracted_info: ExtractedTargetInfo = Field(default_factory=ExtractedTargetInfo)
-    actionable_findings: List[str] = Field(default_factory=list)
-    recommended_next_steps: List[str] = Field(default_factory=list)
-
-    @field_validator("interpretation", mode="before")
-    @classmethod
-    def coerce_interpretation(cls, v: Any) -> str:
-        if v is None:
-            return ""
-        if isinstance(v, str):
-            return v
-        return str(v)
 
 
 class ConversationObjective(BaseModel):
