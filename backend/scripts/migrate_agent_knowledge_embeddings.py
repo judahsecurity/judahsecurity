@@ -13,6 +13,7 @@ import logging
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, text
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -23,7 +24,7 @@ if not DATABASE_URL:
     logger.error("DATABASE_URL not set")
     sys.exit(1)
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(sqlalchemy_database_url(DATABASE_URL))
 
 COLUMNS = [
     ("embedding",       "jsonb"),        # JSON list of floats; null = keyword-only search

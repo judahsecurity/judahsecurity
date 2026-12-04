@@ -92,7 +92,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends golang \
     && go install github.com/tomnomnom/assetfinder@latest \
     && go install github.com/lc/gau/v2/cmd/gau@latest \
     && go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1 \
-    && (GOTOOLCHAIN=go1.25.1 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@latest || echo "subfaster build skipped") \
+    && (GOTOOLCHAIN=go1.26.11 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@latest || echo "subfaster build skipped") \
     && (go install github.com/hahwul/dalfox/v2@latest || echo "dalfox build skipped") \
     && cp /root/go/bin/* /tools/
 
@@ -191,13 +191,13 @@ ENV EYEWITNESS_VENV="/opt/EyeWitness/eyewitness-venv/bin/python"
 ENV SCREENSHOTS_DIR="/app/data/screenshots"
 
 # Install Python dependencies (install BEFORE copying code for better caching).
-# We must also copy the local `packages/` tree here because requirements.txt
-# contains editable installs (`-e packages/asm_scanner_core`, etc.) that pip
-# needs to resolve at install time.
+# requirements.txt is the pip-compile lock of requirements.in (every transitive
+# package pinned). The local `packages/` tree is then installed editable.
 COPY requirements.txt .
 COPY packages/ ./packages/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt
+    pip install -r requirements.txt \
+    && pip install -e ./packages/asm_scanner_core -e ./packages/aegis_praetorium
 
 # Restore ProjectDiscovery httpx after pip (Python httpx CLI would shadow it).
 RUN if [ -x /opt/projectdiscovery/httpx ]; then \

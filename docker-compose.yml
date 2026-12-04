@@ -258,7 +258,7 @@ services:
 
   # nginx reverse proxy + TLS termination (Let's Encrypt)
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:1.30-alpine
     container_name: asm_nginx
     restart: unless-stopped
     environment:

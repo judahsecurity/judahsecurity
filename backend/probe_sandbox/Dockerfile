@@ -8,7 +8,7 @@ COPY probe_sandbox/egress.py probe_sandbox/runner.py /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress
-RUN pip install --no-cache-dir cryptography==41.0.7 \
+RUN pip install --no-cache-dir cryptography==51.0.0 \
     && useradd --system --no-create-home --uid 10001 egress
 CMD ["python", "-I", "/app/egress.py"]
 
@@ -18,7 +18,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bash curl wget jq ca-certificates \
        nmap proxychains4 netcat-openbsd \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir httpx==0.25.2 requests==2.31.0 pyjwt==2.8.0 sqlmap==1.9.12
+    && pip install --no-cache-dir httpx==0.25.2 requests==2.34.2 pyjwt==2.15.1 sqlmap==1.10.11
 ARG FFUF_VERSION=2.1.0
 RUN ARCH=$(dpkg --print-architecture) \
     && case "$ARCH" in arm64) FFUF_ARCH=arm64 ;; *) FFUF_ARCH=amd64 ;; esac \

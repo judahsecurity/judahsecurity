@@ -1,9 +1,15 @@
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates
 
-# Install vulnx CLI for enrichment tool exec fallback
-RUN go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx@latest
+# Install vulnx CLI for enrichment tool exec fallback. Built in a throwaway
+# module so its dependencies can be raised to patched releases (vulnx@latest
+# can lag behind golang.org/x security fixes).
+RUN mkdir /tmp/vulnx-build && cd /tmp/vulnx-build \
+    && go mod init vulnx-build \
+    && go get github.com/projectdiscovery/vulnx/v2/cmd/vulnx@latest golang.org/x/net@latest \
+    && go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx \
+    && cd / && rm -rf /tmp/vulnx-build
 
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -18,9 +24,11 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -ldflags="-s -w" -o aegis-oracle-cli ./cmd/aegis-oracle-cli
 
 # ── Runtime image ──────────────────────────────────────────────────────
-FROM alpine:3.21
+FROM alpine:3.24
 
-RUN apk add --no-cache ca-certificates tzdata && \
+# apk upgrade picks up Alpine security fixes published since the base tag.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata && \
     addgroup -S oracle && adduser -S oracle -G oracle
 
 WORKDIR /app
