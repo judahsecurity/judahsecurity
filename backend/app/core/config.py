@@ -267,6 +267,9 @@ class Settings(BaseSettings):
     # inputs all get the same response; hand off on the Nth distinct trip.
     AGENT_LOOP_BREAKERS: bool = False
     AGENT_LOOP_HANDOFF_TRIPS: int = 3
+    # One bug, one finding: create_finding merges a finding with the same
+    # deterministic fingerprint on the same asset instead of inserting a copy.
+    AGENT_FINDING_FINGERPRINTS: bool = False
     # In-process graph checkpoints: newest kept per session, and hours an idle
     # session's graph state is kept (0 = forever). An evicted session resumes
     # like after a restart, from its durable run snapshot.

@@ -33,6 +33,7 @@ _FLAGS: dict[str, tuple[str, tuple | None]] = {
     "parallel_tools": ("AGENT_PARALLEL_TOOLS", None),
     "wrap_up": ("AGENT_WRAP_UP", None),
     "loop_breakers": ("AGENT_LOOP_BREAKERS", None),
+    "finding_fingerprints": ("AGENT_FINDING_FINGERPRINTS", None),
 }
 
 

@@ -15,13 +15,14 @@ def server_off(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_PARALLEL_TOOLS", False)
     monkeypatch.setattr(settings, "AGENT_WRAP_UP", False)
     monkeypatch.setattr(settings, "AGENT_LOOP_BREAKERS", False)
+    monkeypatch.setattr(settings, "AGENT_FINDING_FINGERPRINTS", False)
 
 
 def test_server_defaults_follow_settings(server_off, monkeypatch):
     assert planner_flags.server_defaults() == {
         "native_decision": False, "fold_output_analysis": False, "tool_docs_mode": "full",
         "cache_situation": False, "parallel_tools": False, "wrap_up": False,
-        "loop_breakers": False}
+        "loop_breakers": False, "finding_fingerprints": False}
     monkeypatch.setattr(settings, "AGENT_TOOL_DOCS_MODE", "Index")
     assert planner_flags.server_defaults()["tool_docs_mode"] == "index"
     monkeypatch.setattr(settings, "AGENT_TOOL_DOCS_MODE", "bogus")
@@ -33,7 +34,7 @@ def test_org_override_beats_server_default(server_off):
     assert flags == {"native_decision": True, "fold_output_analysis": False,
                      "tool_docs_mode": "index", "cache_situation": False,
                      "parallel_tools": False, "wrap_up": False,
-        "loop_breakers": False}
+        "loop_breakers": False, "finding_fingerprints": False}
 
 
 def test_override_can_turn_a_server_flag_off(monkeypatch):

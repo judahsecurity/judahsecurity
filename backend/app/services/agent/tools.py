@@ -5660,6 +5660,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     )
                 }
                 trace_metadata["candidate_id"] = verified.id
+            from app.services.agent.finding_fingerprint import (
+                absorb, enabled_for, find_match, fingerprint, should_absorb,
+            )
+
+            finding_fp = fingerprint(
+                title=title or "", description=description or "",
+                target=target or target_clean, cve_id=cve_id or "",
+                vulnerability_class=str(getattr(verified, "vulnerability_class", "")
+                                        or kwargs.get("vulnerability_class") or ""),
+                parameter=str(getattr(verified, "parameter", "") or kwargs.get("parameter") or ""),
+            )
+            recurrence_of = None
+            if asset.id and enabled_for(org_id):
+                match = find_match(db, asset.id, finding_fp)
+                if should_absorb(match):
+                    note = absorb(match, title=title or "", severity=severity_enum,
+                                  session_id=current_session_id.get() or "")
+                    db.commit()
+                    logger.info("create_finding merged into #%s (%s)", match.id, finding_fp)
+                    return note
+                if match is not None:
+                    recurrence_of = match.id
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -5683,7 +5705,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                             "reason": "source_verified findings are "
                                             "capped at medium without a runtime proof"}
                            if severity_capped else None,
-                           "trace": trace_metadata},
+                           "trace": trace_metadata,
+                           "fingerprint": finding_fp,
+                           **({"recurrence_of": recurrence_of} if recurrence_of else {})},
             )
             db.add(vuln)
             db.commit()

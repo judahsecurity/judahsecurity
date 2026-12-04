@@ -299,11 +299,18 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # stops with the reason). Not in pilot mode.
 # AGENT_LOOP_BREAKERS=false
 # AGENT_LOOP_HANDOFF_TRIPS=3
+# One bug, one finding: create_finding merges a finding whose deterministic
+# fingerprint (CVE + host, else class + endpoint + parameter, else endpoint +
+# title) matches an open finding on the same asset, records the sighting, and
+# raises its severity if higher. Dismissed findings are not reopened; a
+# resolved one that returns is recorded as a recurrence. The fingerprint is
+# stored on every agent finding either way.
+# AGENT_FINDING_FINGERPRINTS=false
 # An organization can override these for itself (agent settings key
 # "planner_flags", org admins only), e.g. {"native_decision": true,
 # "fold_output_analysis": true, "tool_docs_mode": "index",
 # "cache_situation": true, "parallel_tools": true, "wrap_up": true,
-# "loop_breakers": true}. A run keeps the
+# "loop_breakers": true, "finding_fingerprints": true}. A run keeps the
 # flags it started with.
 
 # In-process agent graph state: newest checkpoints kept per session, and hours
