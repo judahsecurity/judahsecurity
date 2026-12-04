@@ -384,6 +384,15 @@ def update_project_settings_module(
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
+    if module == "agent" and "planner_flags" in body.config:
+        # Planner flags change how the agent plans for the whole organization.
+        _require_org_admin(current_user, target="agent.planner_flags")
+        from app.services.agent.planner_flags import validate_overrides
+
+        try:
+            body.config["planner_flags"] = validate_overrides(body.config["planner_flags"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if if_match and if_match.strip() != "*":
         current = ProjectSettings.config_version(db, org_id, module, lock=True)
         expected = {tag.strip() for tag in if_match.split(",")}

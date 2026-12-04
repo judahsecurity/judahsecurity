@@ -62,7 +62,7 @@ from app.services.agent.prompts import (
 from app.services.agent.tools import ASMToolsManager, set_tenant_context
 from app.services.agent.model_router import LLMTask
 from app.services.agent.confirmation_service import set_autonomous_mode
-from app.services.agent import evograph
+from app.services.agent import evograph, planner_flags
 from app.services.agent.tool_selector import get_tool_recommendations
 
 logger = logging.getLogger(__name__)
@@ -249,7 +249,7 @@ _PENDING_OUTPUT_LOOKBACK = 3
 
 def _fold_output_analysis(state: Any) -> bool:
     """Planner reads tool output itself (pilot mode keeps its separate analysis)."""
-    return (bool(getattr(settings, "AGENT_FOLD_OUTPUT_ANALYSIS", False))
+    return (bool(planner_flags.from_state(state)["fold_output_analysis"])
             and (state or {}).get("mode") != "pilot")
 
 
@@ -301,12 +301,15 @@ def _decision_tool() -> dict:
     }
 
 
-def _prepare_decision_llm(llm):
+def _prepare_decision_llm(llm, native: Optional[bool] = None):
     """Bind the decision tool when native decisions are enabled.
 
+    ``native`` is the run's resolved flag; None reads the server default.
     A model that cannot bind tools is returned unchanged and answers in text.
     """
-    if not getattr(settings, "AGENT_NATIVE_DECISION", False):
+    if native is None:
+        native = planner_flags.server_defaults()["native_decision"]
+    if not native:
         return llm
     from app.services.agent.model_router import (
         DECISION_TOOL_KWARG, ResilientFallbackChatModel,
@@ -1072,6 +1075,10 @@ class AgentOrchestrator:
 
         from app.services.agent.assessment_depth import assessment_depth
         depth = assessment_depth()
+        # Resolved once per run: an org override is trialled without a restart,
+        # and the run keeps the same behaviour even if the setting changes.
+        run_flags = await asyncio.to_thread(planner_flags.load_for_org, org_id)
+        logger.info("[%s] planner flags: %s", session_id, run_flags)
         out = {
             "current_iteration": 0,
             # Deep mode raises the floor; an explicit lower cap from a caller
@@ -1092,6 +1099,7 @@ class AgentOrchestrator:
             "original_objective": latest_message,
             "target_info": target_info,
             "pilot_policy": state.get("pilot_policy"),
+            "planner_flags": run_flags,
             "capability_map": None,
             "auth_session": None,
             "engagement_brain": None,
@@ -1858,6 +1866,7 @@ class AgentOrchestrator:
                 "action": "complete",
             })
         else:
+            run_flags = planner_flags.from_state(state)
             if _fold_output_analysis(state):
                 pending_output = _pending_output_step(merged_trace)
             execution_trace_formatted = format_execution_trace(merged_trace)
@@ -1866,7 +1875,7 @@ class AgentOrchestrator:
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
             available_tools = get_phase_tools(phase)
-            if str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "full")).lower() == "index":
+            if run_flags["tool_docs_mode"] == "index":
                 from app.services.agent.prompts import loaded_tool_docs, tool_index
 
                 available_tools = tool_index(available_tools) + loaded_tool_docs(merged_trace)
@@ -2054,7 +2063,7 @@ class AgentOrchestrator:
             )
 
             # Get LLM decision
-            if getattr(settings, "AGENT_NATIVE_DECISION", False):
+            if run_flags["native_decision"]:
                 steer_prompt = (
                     "Based on the current state, what is your next action? Submit it with the "
                     f"{DECISION_TOOL_NAME} tool. If that tool is unavailable, output EXACTLY ONE "
@@ -2083,7 +2092,8 @@ class AgentOrchestrator:
                     llm, messages,
                     target=(state.get("target_info") or {}).get("primary_target") or "",
                     phase=phase,
-                    prepare=_prepare_decision_llm,
+                    prepare=functools.partial(
+                        _prepare_decision_llm, native=run_flags["native_decision"]),
                 )
             except Exception as exc:
                 if not _is_plan_provider_timeout(exc):

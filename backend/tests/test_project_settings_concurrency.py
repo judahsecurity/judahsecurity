@@ -127,3 +127,17 @@ def test_approval_policy_keys_are_admin_only(client):
     assert client.put(url, json={"config": {"tool_confirmation_reviewer": "robot"}}).status_code == 422
     ok = client.put(url, json={"config": {"tool_confirmation_reviewer": "ai"}})
     assert ok.status_code == 200 and ok.json()["tool_confirmation_reviewer"] == "ai"
+
+
+def test_planner_flags_are_admin_only_and_validated(client):
+    url = "/organizations/1/settings/agent"
+    _as(client, "ANALYST")
+    assert client.put(url, json={"config": {"planner_flags": {"native_decision": True}}}).status_code == 403
+    _as(client, "ADMIN")
+    assert client.put(url, json={"config": {"planner_flags": {"turbo": True}}}).status_code == 422
+    assert client.put(url, json={"config": {"planner_flags": {"native_decision": "yes"}}}).status_code == 422
+    assert client.put(url, json={"config": {"planner_flags": {"tool_docs_mode": "partial"}}}).status_code == 422
+    ok = client.put(url, json={"config": {"planner_flags": {
+        "native_decision": True, "tool_docs_mode": "INDEX", "fold_output_analysis": None}}})
+    assert ok.status_code == 200
+    assert ok.json()["planner_flags"] == {"native_decision": True, "tool_docs_mode": "index"}

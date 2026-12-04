@@ -321,6 +321,8 @@ class AgentState(TypedDict, total=False):
     # Mode: assist | agent | pilot (bounded, analyst-supervised)
     mode: Optional[str]
     pilot_policy: Optional[Dict[str, Any]]
+    # Planner flags resolved at run start (server defaults + org override).
+    planner_flags: Optional[Dict[str, Any]]
     
     # Initial input (playbook)
     initial_todos: Optional[List[Dict[str, Any]]]

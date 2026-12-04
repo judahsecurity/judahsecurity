@@ -283,6 +283,9 @@ def default_agent_config():
         # Per-tool confirmation policy. Patterns support ``*`` suffix wildcards
         # (e.g. ``execute_*``). Values: "auto" (run), "confirm" (pause & ask),
         # "deny" (refuse outright). More specific patterns win.
+        # Per-org override of the server's planner flags (native_decision,
+        # fold_output_analysis, tool_docs_mode). Empty: server defaults.
+        "planner_flags": {},
         "tool_confirmation_policy": {
             # Active/destructive tools need approval; light recon is auto
             # (also enforced in confirmation_service.SAFE_RECON_TOOLS).
