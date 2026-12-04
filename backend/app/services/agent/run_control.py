@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import uuid
 from contextlib import contextmanager
@@ -97,16 +98,63 @@ def has_running_task(session_id: str) -> bool:
     return bool(task is not None and not task.done())
 
 
+_specialist_steers: dict[tuple, List[str]] = {}
+_specialist_stops: set[tuple] = set()
+_SPECIALIST_STEER = re.compile(r"^@([a-z][a-z0-9_]*)\s*[:,-]?\s*(.*)$", re.S | re.I)
+_STOP_WORDS = {"stop", "kill", "halt", "cancel", "abort"}
+
+
+def _specialist_target(message: str) -> Optional[Tuple[str, str]]:
+    """(specialist, instruction) for a steer addressed ``@<specialist> ...``."""
+    match = _SPECIALIST_STEER.match(message.strip())
+    if not match:
+        return None
+    name, text = match.group(1).lower(), match.group(2).strip()
+    try:
+        from app.services.agent.fireteam_service import get_specialist
+    except Exception:  # pragma: no cover - import guard
+        return None
+    return (name, text) if get_specialist(name) is not None else None
+
+
 def queue_steer(session_id: str, message: str) -> bool:
     """Queue an operator instruction for the next think node.
 
-    Returns True when a run is in flight (the steer will be consumed).
-    The message is still queued if no run is active so the next invoke sees it.
+    A steer addressed ``@<specialist> <instruction>`` goes to that fireteam
+    specialist instead, at its next turn; ``@<specialist> stop`` stops it
+    there (it still writes up its progress). Returns True when a run is in
+    flight (the steer will be consumed). The message is still queued if no run
+    is active so the next invoke sees it.
     """
     if not session_id or not (message or "").strip():
         return False
+    target = _specialist_target(message)
+    if target:
+        name, text = target
+        if text.lower().rstrip(".! ") in _STOP_WORDS:
+            _specialist_stops.add((session_id, name))
+        elif text:
+            _specialist_steers.setdefault((session_id, name), []).append(text[:4000])
+        return has_running_task(session_id)
     _steers.setdefault(session_id, []).append(message.strip()[:4000])
     return has_running_task(session_id)
+
+
+def drain_specialist_steers(session_id: Optional[str], specialist: str) -> List[str]:
+    if not session_id:
+        return []
+    return [n for n in _specialist_steers.pop((session_id, specialist), []) if n]
+
+
+def specialist_stop_requested(session_id: Optional[str], specialist: str) -> bool:
+    """True once per stop request (the stop is consumed by the specialist)."""
+    if not session_id:
+        return False
+    key = (session_id, specialist)
+    if key in _specialist_stops:
+        _specialist_stops.discard(key)
+        return True
+    return False
 
 
 def drain_steers(session_id: Optional[str]) -> List[str]:

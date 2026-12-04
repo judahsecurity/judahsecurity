@@ -819,7 +819,12 @@ async def steer_agent_run(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Inject an operator instruction into a live hunt without cancelling it."""
+    """Inject an operator instruction into a live hunt without cancelling it.
+
+    ``@<specialist> <instruction>`` (e.g. ``@xss focus on /search``) goes to
+    that running fireteam specialist at its next turn instead of the planner;
+    ``@<specialist> stop`` stops it there, after it writes up its progress.
+    """
     if request.session_id != session_id:
         raise HTTPException(status_code=400, detail="session_id mismatch")
     _require_session_org(db, current_user, session_id)

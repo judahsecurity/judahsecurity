@@ -596,7 +596,7 @@ def apply_executor_summary(
                 else:
                     node.status = NODE_RETRY
                     node.last_failure = (
-                        f"Budget exhausted before a result; progress: {summary.progress}"[:500]
+                        f"{_EXHAUSTED_PREFIX}{summary.progress}"[:500]
                         if summary.stop_reason == "exhausted" and summary.progress
                         else "No evidence-backed result for this hypothesis"
                     )
@@ -729,6 +729,23 @@ def compact_scheduler_mission(mission: str, *, ready_count: int, target: str = "
     )
 
 
+_EXHAUSTED_PREFIX = "Budget exhausted before a result; progress: "
+
+
+def _resume_lines(node: Optional[TaskNode]) -> List[str]:
+    """Where an earlier attempt at this task stopped, so a retry resumes there."""
+    # Retry nodes become ready again, and running once re-leased: show the
+    # note for any unfinished node that has a previous attempt on record.
+    if (node is None or not node.last_failure
+            or node.status in _TERMINAL or node.status == NODE_BLOCKED):
+        return []
+    if node.last_failure.startswith(_EXHAUSTED_PREFIX):
+        progress = node.last_failure[len(_EXHAUSTED_PREFIX):]
+        return [f"      resume: the previous attempt ran out of budget after: "
+                f"{progress[:400]}. Continue from there; do not redo it."]
+    return [f"      previous attempt: {node.last_failure[:300]}"]
+
+
 def format_executor_slice(
     brain: Any, specialist: str, *, hypothesis_id: str = ""
 ) -> str:
@@ -741,6 +758,10 @@ def format_executor_slice(
         and (not hypothesis_id or h.id == hypothesis_id)
     ]
     lines = [f"EXECUTOR SLICE — {specialist} ({len(hyps)} open cards)"]
+    try:
+        nodes = graph_from_dict(getattr(brain, "task_graph", None)).nodes
+    except Exception:
+        nodes = {}
     for h in hyps[:4]:
         mid = f" method={h.methodology_id}" if getattr(h, "methodology_id", "") else ""
         lines.append(f"  - id={h.id}{mid} [{h.priority}] {h.title}")
@@ -748,6 +769,7 @@ def format_executor_slice(
         lines.append(f"      pass: {h.pass_criteria} | kill: {h.kill_criteria}")
         if h.evidence:
             lines.append(f"      evidence: {h.evidence[:240]}")
+        lines.extend(_resume_lines(nodes.get(h.id)))
     creds = list(getattr(brain, "credentials", None) or [])
     if creds:
         lines.append("Credentials (redacted; reuse if your lane needs a session):")

@@ -1888,7 +1888,32 @@ async def _run_specialist(
         seconds = float(directive.max_seconds)
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
+    from app.services.agent.run_control import (
+        drain_specialist_steers, is_stop_requested, specialist_stop_requested,
+    )
+    from app.services.agent.tools import current_session_id
+
+    run_session = current_session_id.get()
     while iteration < max_iter:
+        if is_stop_requested(run_session):
+            # The whole run was stopped: no further model call, not even a wrap-up.
+            report.verdict = "inconclusive"
+            report.rewrite_hint = "stopped_by_operator"
+            report.summary = "Run stopped by the operator; remaining checks are open."
+            exhausted_by = "run_stopped"
+            break
+        if specialist_stop_requested(run_session, profile.name):
+            report.verdict = "inconclusive"
+            report.rewrite_hint = "stopped_by_operator"
+            report.summary = "Stopped by the operator; remaining checks are open."
+            exhausted_by = "stopped"
+            break
+        operator_notes = drain_specialist_steers(run_session, profile.name)
+        if operator_notes:
+            messages.append(HumanMessage(content=(
+                "OPERATOR STEER (follow this now, within your lane and scope):\n"
+                + "\n".join(f"- {note}" for note in operator_notes[-6:])
+            )))
         if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
             report.verdict = "inconclusive"
             report.rewrite_hint = "specialist reported spend budget exhausted"
@@ -2032,7 +2057,7 @@ async def _run_specialist(
 
     if exhausted_by:
         report.stop_reason = "exhausted"
-        if exhausted_by != "spend":
+        if exhausted_by not in ("spend", "run_stopped"):
             # A spend stop gets no further model call; every other budget stop
             # gets a bounded wrap-up so evidenced leads are written back.
             await _wrap_up_specialist(
