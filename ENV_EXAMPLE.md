@@ -259,12 +259,20 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Web app URL used for links in notifications (optional)
 # PUBLIC_APP_URL=https://prowl.example.com
 
-# Planner tool docs: "full" (default, ~15k tokens/step) or "index" (one line per
-# tool, ~3.6k tokens; the agent calls describe_tools for details). The fixed
-# prompt prefix is cached on Anthropic either way. Benchmark before switching.
-# Tools the agent reads with describe_tools keep their full docs in the prompt
-# for the rest of the run.
-# AGENT_TOOL_DOCS_MODE=full
+# Planner tool docs: "index" (default, one line per tool, ~3.6k tokens; the
+# agent calls describe_tools for details) or "full" (~15k tokens/step). The
+# fixed prompt prefix is cached on Anthropic either way. Tools the agent reads
+# with describe_tools keep their full docs in the prompt for the rest of the run.
+# AGENT_TOOL_DOCS_MODE=index
+
+# Lean run: code drives the pipeline (recon), then the hunt engine while it has
+# something new, then verification and the report. The planner model runs only
+# for operator steers. Needs AGENT_HUNT_ENGINE=true. Off by default.
+# AGENT_LEAN_RUN=false
+# Close coverage cells from recorded traffic (3+ distinct attack values of the
+# cell's class sent to that parameter, no candidate) at most every N seconds;
+# 0 turns it off and leaves coverage to record_surface_coverage.
+# AGENT_COVERAGE_FROM_TRAFFIC_SECONDS=30
 
 # Planner decisions through native tool calling (a forced submit_decision call
 # checked against the decision schema) instead of JSON parsed out of text.

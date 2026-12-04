@@ -234,9 +234,16 @@ class Settings(BaseSettings):
     # End a turn after this many planning steps in a row start no tool, instead
     # of letting the model re-plan until the iteration budget runs out. 0 = off.
     AGENT_MAX_IDLE_PLANNING_TURNS: int = 4
+    # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
+    # most this often, in seconds; 0 turns it off.
+    AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30
     # Idle planning turns go to the hunt engine (when it has something new to
     # plan) from this many in a row, at most AGENT_HUNT_IDLE_HANDOFFS per run.
     AGENT_HUNT_HANDOFF_AFTER_IDLE: int = 2
+    # Lean run: code drives recon (the pipeline), then the hunt engine, then
+    # verification and the report; the planner model runs only for operator
+    # steers. Needs AGENT_HUNT_ENGINE. Off by default until benchmarked.
+    AGENT_LEAN_RUN: bool = False
     AGENT_HUNT_IDLE_HANDOFFS: int = 3
     # Hard ceiling on target requests per session (0 = none). An operator's
     # assessment_policy.max_target_requests overrides it. Discovery (kickoff,

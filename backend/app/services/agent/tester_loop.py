@@ -1164,6 +1164,12 @@ def format_tester_loop_for_prompt(progress: Dict[str, Any], state: Optional[Dict
 
 _OVERRIDE_TOKENS = ("force complete", "defer methodologies", "defer remaining")
 SYSTEM_CVE_COMPLETE_REASON = "CVE applicability answered; defer methodologies"
+# Lean run (orchestrator._lean_next_step): the pipeline and the hunt engine
+# have no work left. Accepted only when AGENT_LEAN_RUN is on.
+SYSTEM_LEAN_COMPLETE_REASON = (
+    "Lean run finished: the assessment pipeline and the hunt engine have nothing new "
+    "to test. Coverage is incomplete; untested inputs remain unknown, not clean."
+)
 
 
 def completion_override_allowed(
@@ -1183,6 +1189,10 @@ def completion_override_allowed(
     ).lower()
     if any(token in operator_text for token in _OVERRIDE_TOKENS):
         return True
+    if (completion_reason or "").strip() == SYSTEM_LEAN_COMPLETE_REASON:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_LEAN_RUN", False))
     if (completion_reason or "").strip() == SYSTEM_CVE_COMPLETE_REASON:
         try:
             from app.services.agent.cve_applicability import is_cve_applicability_question

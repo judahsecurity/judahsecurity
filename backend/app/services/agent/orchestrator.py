@@ -6,6 +6,7 @@ Uses LangGraph for state management and LangChain for LLM interactions.
 Supports WebSocket streaming callbacks and cross-session learning via EvoGraph.
 """
 
+import copy
 import functools
 import json
 import logging
@@ -249,6 +250,20 @@ _NO_ANALYSIS_TOOLS = {
 
 DECISION_TOOL_NAME = "submit_decision"
 _PENDING_OUTPUT_LOOKBACK = 3
+
+
+def _lean_run(state: Dict[str, Any]) -> bool:
+    """AGENT_LEAN_RUN applies to web assessments with the hunt engine on."""
+    if not getattr(settings, "AGENT_LEAN_RUN", False) or not getattr(settings, "AGENT_HUNT_ENGINE", False):
+        return False
+    if (state or {}).get("mode") == "pilot":
+        return False
+    try:
+        from app.services.agent.tester_loop import primary_web_target
+
+        return bool(primary_web_target(state))
+    except Exception:
+        return False
 
 
 def _fold_output_analysis(state: Any) -> bool:
@@ -1941,6 +1956,17 @@ class AgentOrchestrator:
             except Exception:
                 logger.exception("advisory steering check failed")
 
+        # Lean run (AGENT_LEAN_RUN): code decides every step it can. Pipeline
+        # steps never wait for model turns; with no pipeline step left, the
+        # hunt engine takes the work while it has something new, then the run
+        # completes. The planner model is called only for an operator steer.
+        lean = None
+        if _lean_run(state) and not steer_notes:
+            if not forced and pipeline_suggestion:
+                forced = pipeline_suggestion
+            if not forced and not forced_complete:
+                lean = self._lean_next_step()
+
         pending_output = None
         if forced:
             cve_writeup = forced["tool_name"] in (
@@ -1972,6 +1998,27 @@ class AgentOrchestrator:
                 "thought": (forced["thought"] or "")[:400],
                 "action": "use_tool",
                 "tool_name": forced["tool_name"],
+            })
+        elif lean is not None:
+            from app.services.agent.tester_loop import SYSTEM_LEAN_COMPLETE_REASON
+
+            if lean.get("tool_name"):
+                decision = LLMDecision(
+                    thought=lean["thought"], reasoning="Lean run: code-driven step",
+                    action="use_tool", tool_name=lean["tool_name"],
+                    tool_args=lean.get("tool_args") or {},
+                )
+            else:
+                decision = LLMDecision(
+                    thought=lean["thought"], reasoning="Lean run: code-driven completion",
+                    action="complete", completion_reason=SYSTEM_LEAN_COMPLETE_REASON,
+                )
+            step_usage = {}
+            logger.info("[%s] Lean step: %s", user_id, decision.tool_name or "complete")
+            await self._emit_status({
+                "type": "thinking", "iteration": iteration, "phase": phase,
+                "thought": decision.thought[:400], "action": decision.action,
+                "tool_name": decision.tool_name,
             })
         elif forced_complete:
             from app.services.agent.tester_loop import SYSTEM_CVE_COMPLETE_REASON
@@ -2331,7 +2378,7 @@ class AgentOrchestrator:
             tool_args=tool_args_for_step,
             token_usage=step_usage,
             llm_model=step_usage.get("model") if isinstance(step_usage, dict) else None,
-            decision_source="forced" if forced else "model",
+            decision_source="forced" if (forced or lean is not None) else "model",
         )
         
         # Update todo list
@@ -3660,6 +3707,9 @@ class AgentOrchestrator:
             except Exception:
                 logger.exception("recon observation handoff failed")
 
+        settled_brain = self._settle_coverage_from_traffic(brain_update or state.get("engagement_brain"))
+        if settled_brain is not None:
+            brain_update = settled_brain
         if brain_update:
             updates["engagement_brain"] = brain_update
             try:
@@ -3879,6 +3929,46 @@ class AgentOrchestrator:
             ],
         }
     
+    def _lean_next_step(self) -> Dict[str, Any]:
+        """The lean run's next step once the pipeline has none: a hunt while
+        it has something new to plan, otherwise completion."""
+        ready = getattr(self.tool_manager, "hunt_handoff_args", None)
+        try:
+            args = ready() if ready else None
+        except Exception:
+            logger.exception("lean hunt check failed")
+            args = None
+        if args:
+            return {"tool_name": "run_hunt_engine", "tool_args": args,
+                    "thought": "Pipeline done; the hunt engine plans and tests the open leads."}
+        return {"thought": "Pipeline done and the hunt engine has nothing new to plan; "
+                           "verify open candidates and report."}
+
+    def _settle_coverage_from_traffic(self, brain: Any) -> Optional[Dict[str, Any]]:
+        """Close coverage cells the recorded traffic shows were tested
+        (coverage_from_traffic.py), at most every AGENT_COVERAGE_FROM_TRAFFIC_SECONDS.
+        Returns the updated brain when anything closed, else None."""
+        interval = float(getattr(settings, "AGENT_COVERAGE_FROM_TRAFFIC_SECONDS", 30) or 0)
+        if interval <= 0 or not isinstance(brain, dict) or not brain.get("coverage_cells"):
+            return None
+        now = time.monotonic()
+        if now - float(getattr(self, "_coverage_settled_at", 0.0) or 0.0) < interval:
+            return None
+        self._coverage_settled_at = now
+        try:
+            from app.services.agent.coverage_from_traffic import settle_cells
+            from app.services.agent.evidence_store import evidence_store
+
+            brain = copy.deepcopy(brain)
+            closed = settle_cells(brain, evidence_store(self.tool_manager))
+        except Exception:
+            logger.exception("coverage from traffic failed")
+            return None
+        if closed:
+            logger.info("Coverage from traffic: %d cell(s) settled", closed)
+            return brain
+        return None
+
     def _save_final_snapshot(self, state: AgentState, brain: Optional[Dict[str, Any]] = None) -> None:
         """Save the run's state when it ends, however it ends.
 

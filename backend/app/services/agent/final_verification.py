@@ -28,7 +28,7 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 STOP_MARKERS = ("time budget", "iteration budget", "planning stalled", "request ceiling",
-                "spend cap")
+                "spend cap", "lean run finished")
 MAX_REPLAYS = 12
 
 
