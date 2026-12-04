@@ -13,7 +13,7 @@ from app.services.agent.penetration_task_graph import (
     weak_negative_reason,
 )
 
-from tests.test_penetration_task_graph import _seeded_brain
+from test_penetration_task_graph import _seeded_brain
 
 
 def _leased():

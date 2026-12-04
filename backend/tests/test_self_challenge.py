@@ -17,7 +17,7 @@ from app.services.agent.independent_verify import (
 from app.services.agent.prompts import SELF_CHALLENGE_GUIDANCE, render_system_prompt
 from app.services.agent.tools import ASMToolsManager
 
-from tests.test_agent_prompt_rendering import CONTEXT
+from test_agent_prompt_rendering import CONTEXT
 
 CHALLENGE = {
     "reachability": "Anonymous internet user reaches /api/orders/{id} directly.",

@@ -12,7 +12,7 @@ from app.services.agent.model_led import (
 )
 from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, render_system_prompt
 
-from tests.test_agent_prompt_rendering import CONTEXT
+from test_agent_prompt_rendering import CONTEXT
 
 FINGERPRINT = {"tool_name": "fingerprint_api", "tool_args": {}, "thought": "fingerprint"}
 

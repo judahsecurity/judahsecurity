@@ -1,0 +1,1314 @@
+{
+ "add_asset": [
+  "value",
+  "asset_type?",
+  "description?",
+  "**kwargs?"
+ ],
+ "add_engagement_credential": [
+  "username",
+  "secret",
+  "source?",
+  "valid_on?",
+  "secret_type?",
+  "notes?"
+ ],
+ "amass_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "analyze_attack_surface": [],
+ "analyze_screenshot": [
+  "path",
+  "question?"
+ ],
+ "argus_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "arjun_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "assess_finding_risk": [
+  "finding_id?",
+  "assessment?",
+  "title?",
+  "verdict?",
+  "confirmed_severity?",
+  "why_this_severity?",
+  "why_not_higher?",
+  "why_not_lower?",
+  "cvss_score?",
+  "cvss_vector?",
+  "demonstrated?",
+  "not_demonstrated?",
+  "control_failures?",
+  "business_risk?",
+  "remediation_sequence?",
+  "retest_criteria?",
+  "ticket_title?",
+  "ra_note?",
+  "sla?",
+  "cwes?",
+  "**kwargs?"
+ ],
+ "astf_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "atlas_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "auto_select_tools": [
+  "target?",
+  "**kwargs?"
+ ],
+ "browse_as_identity": [
+  "identity",
+  "url",
+  "actions"
+ ],
+ "build_threat_model": [
+  "source?",
+  "target?",
+  "repo_path?",
+  "languages?",
+  "frameworks?",
+  "owner_notes?",
+  "rebuild?",
+  "persist_note?",
+  "capability_map?"
+ ],
+ "bypass_403": [
+  "url",
+  "techniques?",
+  "additional_headers?",
+  "timeout?"
+ ],
+ "cancel_tool_execution": [
+  "execution_id"
+ ],
+ "check_cve_applicability": [
+  "cve_id?",
+  "url?",
+  "**kwargs?"
+ ],
+ "check_test_identity": [
+  "identity",
+  "url",
+  "field",
+  "expected"
+ ],
+ "cmseek_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "collect_js_intelligence": [
+  "url",
+  "identity?",
+  "max_files?"
+ ],
+ "commix_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "compact_context": [],
+ "compare_requests": [
+  "baseline",
+  "mutant",
+  "interest_fields?",
+  "use_auth_session?",
+  "timeout?",
+  "hypothesis_id?",
+  "coverage_cell_id?",
+  "identity?"
+ ],
+ "complete_scoped_assessment": [
+  "reason?"
+ ],
+ "create_finding": [
+  "title",
+  "description",
+  "severity",
+  "target",
+  "evidence?",
+  "cve_id?",
+  "remediation?",
+  "steps_to_reproduce?",
+  "proof_of_concept?",
+  "affected_component?",
+  "impact?",
+  "demonstrated_chain?",
+  "not_demonstrated?",
+  "context?",
+  "references?",
+  "risk_assessment?",
+  "**kwargs?"
+ ],
+ "create_scan": [
+  "scan_type",
+  "targets?",
+  "name?",
+  "config?",
+  "**kwargs?"
+ ],
+ "dalfox_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "describe_tools": [
+  "names?"
+ ],
+ "detect_bug_chains": [
+  "vuln_type",
+  "target?",
+  "notes?"
+ ],
+ "discover_parameters": [
+  "url?",
+  "**kwargs?"
+ ],
+ "dnsx_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_amass": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_argus": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_arjun": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_astf": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_atlas": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_browser": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_cmseek": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_commix": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_crt_name": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_crtsh": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_curl": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_dalfox": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_deep_crawl": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_dnsx": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_feroxbuster": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_ffuf": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_garak": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_gau": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_gitleaks": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_hermes": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_httpx": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_hydra": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_interactsh": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_interceptor": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_janus": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_jwt": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_katana": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_kiterunner": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_knockpy": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_llm_red_team": [
+  "target_url",
+  "categories?",
+  "endpoint_url?",
+  "message_field?",
+  "auto_discover?",
+  "max_payloads?",
+  "create_findings?",
+  "**kwargs?"
+ ],
+ "execute_masscan": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_naabu": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_nikto": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_nmap": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_nuclei": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_retirejs": [
+  "urls",
+  "max_urls?"
+ ],
+ "execute_schemathesis": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_semgrep": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_sqlmap": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_sslyze": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_subfaster": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_subfinder": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_testssl": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_themis": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_tldfinder": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_trivy": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_uncover": [
+  "query",
+  "engines?",
+  "limit?",
+  "timeout?",
+  "persist?"
+ ],
+ "execute_wafw00f": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_wappalyzer": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_waybackurls": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_whatweb": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_wpscan": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "execute_xsstrike": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "extract_js_endpoints": [
+  "urls?",
+  "**kwargs?"
+ ],
+ "feroxbuster_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "fetch_lazy_chunks": [
+  "bundle_url?",
+  "base_url?",
+  "dry_run?",
+  "**kwargs?"
+ ],
+ "ffuf_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "fingerprint_api": [
+  "**kwargs?"
+ ],
+ "fingerprint_passive_stack": [
+  "url?",
+  "**kwargs?"
+ ],
+ "fireteam_dispatch": [
+  "mission?",
+  "targets?",
+  "specialists?",
+  "max_parallel?",
+  "capability_map?",
+  "mode?",
+  "surface_signature?",
+  "hypothesis_signature?",
+  "pending_input_count?",
+  "pending_coverage_count?",
+  "completed_coverage_count?"
+ ],
+ "garak_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "gau_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "generate_authorization_matrix": [
+  "expectations",
+  "operation_ids?",
+  "identity_names?"
+ ],
+ "generate_injection_payloads": [
+  "vuln_type?",
+  "technique?",
+  "max_payloads?",
+  "collaborator_url?",
+  "**kwargs?"
+ ],
+ "get_api_operation_inventory": [
+  "offset?",
+  "limit?"
+ ],
+ "get_assessment_coverage": [],
+ "get_asset_details": [
+  "asset_id?",
+  "asset_identifier?",
+  "hostname?",
+  "asset?",
+  "id?",
+  "**kwargs?"
+ ],
+ "get_coverage": [],
+ "get_engagement_brain": [],
+ "get_finding_candidate": [
+  "candidate_id"
+ ],
+ "get_methodology_progress": [],
+ "get_notes": [
+  "session_id?",
+  "category?",
+  "**kwargs?"
+ ],
+ "get_parameter_inventory": [
+  "specialist?",
+  "offset?",
+  "limit?"
+ ],
+ "get_threat_model": [],
+ "get_tool_execution": [
+  "execution_id",
+  "include_partial_output?",
+  "partial_output_max_bytes?"
+ ],
+ "gitleaks_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "hermes_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "httpx_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "hydra_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "independent_verify": [
+  "candidate_id?",
+  "max_parallel?",
+  "candidate_revision?"
+ ],
+ "ingest_urls_into_map": [
+  "urls?",
+  "source?",
+  "target?",
+  "resync_brain?"
+ ],
+ "janus_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "jwt_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "katana_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "kiterunner_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "knockpy_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "list_authorization_leads": [
+  "operation_id?",
+  "limit?"
+ ],
+ "list_captured_requests": [
+  "limit?",
+  "identity?",
+  "**kwargs?"
+ ],
+ "list_proof_captures": [
+  "operation_id?"
+ ],
+ "list_recon_workers": [],
+ "list_scoped_browser_exchanges": [],
+ "list_test_identities": [],
+ "list_tool_executions": [],
+ "load_prior_hunt": [
+  "source_session_id"
+ ],
+ "log_engagement_approach": [
+  "technique",
+  "target?",
+  "result?",
+  "detail?"
+ ],
+ "lookup_component_vulns": [
+  "product",
+  "version?",
+  "limit?"
+ ],
+ "lookup_methodology_procedure": [
+  "methodology_id?",
+  "methodology_ids?"
+ ],
+ "map_application_traffic": [
+  "requests",
+  "identity?",
+  "source?"
+ ],
+ "masscan_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "mcp_call": [
+  "server",
+  "tool",
+  "arguments?"
+ ],
+ "mcp_connect": [
+  "url",
+  "name?"
+ ],
+ "mcp_disconnect": [
+  "name"
+ ],
+ "mcp_list": [],
+ "mutate_captured_request": [
+  "sample_index?",
+  "location?",
+  "field?",
+  "value?",
+  "compare?",
+  "use_auth_session?",
+  "timeout?",
+  "identity?",
+  "hypothesis_id?",
+  "sample_ref?",
+  "**kwargs?"
+ ],
+ "mutate_list": [
+  "kind?",
+  "observed?",
+  "count?",
+  "**kwargs?"
+ ],
+ "naabu_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "nikto_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "nmap_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "nuclei_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "plan_intruder_mutations": [
+  "max_mutations?",
+  "allow_state_change?",
+  "categories?",
+  "identity?",
+  "**kwargs?"
+ ],
+ "prepare_captured_authorization_proof": [
+  "hypothesis_id",
+  "capture_id",
+  "owner_identity",
+  "object_id",
+  "configuration"
+ ],
+ "probe_observed_input_batch": [
+  "max_checks?",
+  "max_seconds?",
+  "surface_signature?",
+  "pending_input_count?",
+  "pending_batch_signature?",
+  "target?"
+ ],
+ "probe_pilot_ports": [
+  "protocol",
+  "ports"
+ ],
+ "probe_registry_anonymous": [
+  "host?",
+  "url?",
+  "args?",
+  "**kwargs?"
+ ],
+ "query_assets": [
+  "asset_type?",
+  "search?",
+  "limit?"
+ ],
+ "query_graph": [
+  "kind?",
+  "value?",
+  "limit?",
+  "**kwargs?"
+ ],
+ "query_ports": [
+  "port?",
+  "service?",
+  "is_risky?",
+  "limit?"
+ ],
+ "query_prior_sessions": [
+  "max_chains?",
+  "max_findings?",
+  "max_failures?"
+ ],
+ "query_technologies": [
+  "category?",
+  "name?",
+  "limit?"
+ ],
+ "query_vulnerabilities": [
+  "severity?",
+  "status?",
+  "cve_id?",
+  "limit?"
+ ],
+ "queue_finding_followups": [
+  "vuln_type?",
+  "title?",
+  "target?",
+  "evidence?",
+  "cve_id?",
+  "cwe_ids?"
+ ],
+ "rank_attack_surface": [
+  "target?",
+  "limit?"
+ ],
+ "read_evidence": [
+  "evidence_id",
+  "offset?",
+  "limit?"
+ ],
+ "record_recon_inventory": [
+  "inventory?",
+  "attack_ideas?",
+  "target?"
+ ],
+ "record_surface_coverage": [
+  "path",
+  "status?",
+  "method?",
+  "reason?",
+  "hypothesis_id?",
+  "finding_title?",
+  "host?",
+  "identity?",
+  "test_type?",
+  "parameter?",
+  "evidence_id?",
+  "operation_id?",
+  "tenant?",
+  "coverage_cell_id?",
+  "coverage_lease_id?",
+  "capture_id?",
+  "candidate_id?",
+  "proof_run_id?",
+  "verifier_run_id?",
+  "finding_id?"
+ ],
+ "record_verify_verdict": [
+  "candidate_id",
+  "verdict",
+  "evidence?",
+  "summary?",
+  "nonce_observed?",
+  "evidence_ids?",
+  "proof?"
+ ],
+ "register_test_identity": [
+  "name",
+  "target",
+  "cookies?",
+  "headers?",
+  "storage_state?",
+  "role?",
+  "tenant?"
+ ],
+ "replay_http_request": [
+  "method?",
+  "url?",
+  "headers?",
+  "body?",
+  "cookies?",
+  "use_auth_session?",
+  "timeout?",
+  "identity?",
+  "hypothesis_id?",
+  "coverage_cell_id?"
+ ],
+ "run_assessment_workflow": [
+  "steps?",
+  "workflow_id?",
+  "max_steps?"
+ ],
+ "run_authorization_proof": [
+  "hypothesis_id",
+  "plan?"
+ ],
+ "run_custom_probe": [
+  "source",
+  "allowed_hosts?",
+  "timeout_sec?",
+  "**kwargs?"
+ ],
+ "run_intruder_batch": [
+  "max_mutations?",
+  "allow_state_change?",
+  "categories?",
+  "identity?",
+  "use_auth_session?",
+  "timeout?",
+  "hypothesis_id?",
+  "**kwargs?"
+ ],
+ "run_oob_callback_workflow": [
+  "url",
+  "method?",
+  "location?",
+  "field?",
+  "headers?",
+  "body?",
+  "identity?",
+  "use_auth_session?",
+  "hypothesis_id?",
+  "poll_attempts?",
+  "poll_interval_seconds?",
+  "server?",
+  "token?",
+  "keep_session?",
+  "summary_only?",
+  "sql_family?",
+  "cmdi_shell?"
+ ],
+ "run_poc_python": [
+  "source",
+  "allowed_hosts?",
+  "timeout_sec?",
+  "**kwargs?"
+ ],
+ "sandbox_shell": [
+  "command",
+  "allowed_hosts?",
+  "timeout_sec?",
+  "**kwargs?"
+ ],
+ "sanitize_evidence": [
+  "evidence",
+  "preserve_last?"
+ ],
+ "save_note": [
+  "category",
+  "content",
+  "target?",
+  "**kwargs?"
+ ],
+ "scan_assigned_js": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scan_assigned_js_dependency": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scan_js_sinks": [
+  "urls?",
+  "**kwargs?"
+ ],
+ "scan_js_urls_for_secrets": [
+  "urls",
+  "max_urls?"
+ ],
+ "schemathesis_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "scoped_assessment_candidate": [
+  "body",
+  "verification_recipe?",
+  "verification_identity?",
+  "verification_page_url?",
+  "verification_parameter?"
+ ],
+ "scoped_assessment_memory": [
+  "target?"
+ ],
+ "scoped_assessment_observe": [
+  "operation",
+  "body?"
+ ],
+ "scoped_assessment_plan": [
+  "operation",
+  "body?"
+ ],
+ "scoped_assessment_probe": [
+  "operation",
+  "body?"
+ ],
+ "scoped_assessment_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "technique?"
+ ],
+ "scoped_assessment_publish": [
+  "candidate_id"
+ ],
+ "scoped_assessment_status": [
+  "operation?"
+ ],
+ "scoped_assessment_summary": [],
+ "scoped_body_probe": [
+  "artifact_id",
+  "parameter",
+  "identity?"
+ ],
+ "scoped_browser_assessment": [
+  "operation",
+  "url",
+  "identity?",
+  "max_pages?",
+  "max_actions?",
+  "form_action?",
+  "form_field?",
+  "form_payload_template?",
+  "xhr_path?",
+  "xhr_parameter?",
+  "xhr_payload_template?",
+  "xhr_query_keys?",
+  "xhr_actions?",
+  "xhr_capture_id?",
+  "readback_url?",
+  "cleanup_url_template?",
+  "client_test_type?"
+ ],
+ "scoped_client_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scoped_cors_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scoped_csrf_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "field",
+  "readback_url",
+  "cleanup_url_template"
+ ],
+ "scoped_dom_xss_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "technique?",
+  "variant?"
+ ],
+ "scoped_http_compare": [
+  "url",
+  "first_identity",
+  "second_identity"
+ ],
+ "scoped_http_get": [
+  "url",
+  "identity?"
+ ],
+ "scoped_ingest_caido_exchange": [
+  "method",
+  "url",
+  "response_status",
+  "response_content_type?",
+  "request_content_type?",
+  "request_body_base64?",
+  "response_body_base64?",
+  "request_headers?",
+  "resource_type?",
+  "page_url?",
+  "identity?"
+ ],
+ "scoped_injection_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scoped_input_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "technique?",
+  "variant?"
+ ],
+ "scoped_input_sweep_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scoped_jwt_key_url_probe": [
+  "target_url",
+  "identity",
+  "header?"
+ ],
+ "scoped_jwt_probe": [
+  "target_url",
+  "identity",
+  "jwks_url?"
+ ],
+ "scoped_numeric_sqli": [
+  "artifact_id?",
+  "parameter?",
+  "identity?",
+  "url?"
+ ],
+ "scoped_owner_only": [
+  "artifact_id",
+  "owner_identity"
+ ],
+ "scoped_query_probe": [
+  "artifact_id",
+  "parameter",
+  "identity?"
+ ],
+ "scoped_race_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "field",
+  "readback_url",
+  "cleanup_url_template",
+  "concurrency?"
+ ],
+ "scoped_response_probe_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id"
+ ],
+ "scoped_stored_xss_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "readback_url",
+  "cleanup_url_template"
+ ],
+ "scoped_string_sqli": [
+  "url",
+  "parameter",
+  "identity?",
+  "artifact_id?"
+ ],
+ "scoped_xml_entity_assigned": [
+  "coverage_cell_id",
+  "coverage_lease_id",
+  "technique?"
+ ],
+ "search_cve": [
+  "cve_id"
+ ],
+ "search_evidence": [
+  "query",
+  "kind?",
+  "limit?"
+ ],
+ "search_knowledge_base": [
+  "query",
+  "limit?"
+ ],
+ "search_memory": [
+  "query",
+  "room?",
+  "limit?",
+  "target?"
+ ],
+ "search_vulnx": [
+  "cve_id"
+ ],
+ "semgrep_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "spawn_recon_workers": [
+  "target?",
+  "pack?",
+  "kinds?"
+ ],
+ "sqlmap_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "sslyze_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "store_memory": [
+  "content",
+  "room?",
+  "title?",
+  "target?"
+ ],
+ "subfaster_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "subfinder_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "submit_finding_candidate": [
+  "title",
+  "description?",
+  "severity?",
+  "target?",
+  "evidence?",
+  "hypothesis_id?",
+  "threat_id?",
+  "claimed_request?",
+  "specialist?",
+  "coverage_cell_id?",
+  "capture_id?",
+  "evidence_ids?",
+  "proof_run_id?",
+  "proof_escalation_id?",
+  "vulnerability_class?",
+  "challenge?"
+ ],
+ "suggest_capability_chains": [
+  "target?"
+ ],
+ "sync_engagement_brain": [
+  "capability_map?",
+  "reset?"
+ ],
+ "test_authorization_boundary": [
+  "url",
+  "owner_identity",
+  "other_identity",
+  "object_field",
+  "hypothesis_id?",
+  "coverage_cell_id?"
+ ],
+ "test_cache_poisoning": [
+  "url",
+  "probe_headers?",
+  "timeout?"
+ ],
+ "test_credential_spray": [
+  "login_url",
+  "usernames",
+  "passwords",
+  "username_field?",
+  "password_field?",
+  "max_attempts?",
+  "delay_seconds?",
+  "success_indicators?",
+  "failure_indicators?",
+  "authorized?"
+ ],
+ "test_race_condition": [
+  "url",
+  "method?",
+  "concurrency?",
+  "body?",
+  "auth_headers?",
+  "expected_unique_field?",
+  "timeout?"
+ ],
+ "test_request_smuggling": [
+  "url",
+  "technique?",
+  "timeout?"
+ ],
+ "test_saml_sso": [
+  "url",
+  "categories?",
+  "saml_response_b64?",
+  "timeout?"
+ ],
+ "testssl_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "themis_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "tldfinder_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "trivy_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "update_hypothesis": [
+  "hypothesis_id",
+  "status",
+  "evidence?",
+  "evidence_ids?"
+ ],
+ "update_threat_model": [
+  "threat_id",
+  "status?",
+  "likelihood?",
+  "controls?",
+  "evidence?",
+  "deprioritize_reason?"
+ ],
+ "validate_finding": [
+  "title",
+  "description",
+  "severity?",
+  "target?",
+  "evidence?",
+  "cve_id?",
+  "remediation?"
+ ],
+ "validate_js_secret_candidate": [
+  "candidate_id"
+ ],
+ "vulnx_query": [
+  "query",
+  "limit?",
+  "sort_by?"
+ ],
+ "wafw00f_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "wait_recon_workers": [
+  "timeout_sec?",
+  "worker_ids?"
+ ],
+ "wait_tool_execution": [
+  "execution_id",
+  "timeout_seconds?",
+  "include_partial_output?",
+  "partial_output_max_bytes?"
+ ],
+ "waybackurls_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "whatweb_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "wpscan_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ],
+ "xsstrike_help": [
+  "tool_name?",
+  "args?",
+  "**kwargs?"
+ ]
+}
