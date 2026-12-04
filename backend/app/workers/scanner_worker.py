@@ -18,6 +18,7 @@ from typing import Optional
 
 import boto3
 from botocore.exceptions import ClientError
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, or_
 from sqlalchemy.orm import sessionmaker
 
@@ -110,6 +111,8 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
+if DATABASE_URL:
+    DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 SQS_QUEUE_URL = os.getenv("SQS_QUEUE_URL")
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "20"))

@@ -5,6 +5,8 @@ from pydantic import field_validator
 from functools import lru_cache
 from typing import Optional
 
+from app.db.url import sqlalchemy_database_url
+
 
 def _strip_api_key(v: Optional[str]) -> Optional[str]:
     """Strip whitespace and optional surrounding quotes from API keys (avoids 401s)."""
@@ -122,6 +124,11 @@ class Settings(BaseSettings):
     # Local Ollama fallback is opt-in (needs a GPU/RAM box). Default off so
     # small app hosts use cloud APIs only.
     OLLAMA_FALLBACK_ENABLED: bool = False
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def pin_database_driver(cls, v: str) -> str:
+        return sqlalchemy_database_url(v)
 
     @field_validator(
         "ANTHROPIC_API_KEY",
