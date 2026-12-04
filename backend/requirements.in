@@ -6,14 +6,14 @@ uvicorn[standard]>=0.24.0
 python-multipart>=0.0.6
 
 # Database
-sqlalchemy==2.0.23
-psycopg2-binary==2.9.9
-alembic==1.12.1
+sqlalchemy==2.1.9
+psycopg2-binary==2.9.13
+alembic==1.20.1
 
 # Authentication
 # PyJWT replaces python-jose (unfixed JWE DoS and HMAC key-confusion advisories).
 PyJWT==2.15.1
-passlib[bcrypt]==1.7.4
+passlib[bcrypt]==1.9.5
 bcrypt==4.1.1
 
 # Validation and settings
@@ -25,7 +25,7 @@ email-validator==2.4.0
 python-dotenv==1.2.4
 
 # HTTP client for scanning
-httpx==0.25.2
+httpx==0.29.0
 # openai>=1.x vendors httpx_aiohttp and needs aiohttp.SocketTimeoutError (aiohttp>=3.10).
 # Avoid 3.14.0/3.14.1 (keepalive pool poisoning); 3.14.2+ is fine.
 aiohttp==3.14.5
@@ -45,12 +45,12 @@ beautifulsoup4==4.15.0
 lxml==6.2.1
 
 # Async task processing
-celery[redis]==5.3.4
+celery[redis]==5.4.0
 redis==4.6.0
 croniter>=2.0.0
 
 # Rate limiting
-slowapi==0.1.9
+slowapi==0.1.10
 
 # Testing
 pytest==9.2.0
@@ -63,7 +63,7 @@ Pillow==13.0.0
 playwright>=1.48.0
 
 # AWS SDK (for SQS in production)
-boto3==1.34.0
+boto3==1.44.15
 
 # IP address handling (for CIDR calculations)
 # Note: ipaddress is part of stdlib in Python 3.3+, no extra install needed
@@ -84,7 +84,7 @@ neo4j==5.15.0
 websockets>=14,<16
 
 # GitHub API for secret scanning
-PyGithub==2.1.1
+PyGithub==2.10.0
 
 # MITRE ATT&CK data
 mitreattack-python==3.0.0
