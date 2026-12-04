@@ -345,6 +345,8 @@ class AgentState(TypedDict, total=False):
     pilot_policy: Optional[Dict[str, Any]]
     # Planner flags resolved at run start (server defaults + org override).
     planner_flags: Optional[Dict[str, Any]]
+    # Loop-breaker memory: trips this run, loops already counted, hand-offs.
+    loop_breaker: Optional[Dict[str, Any]]
     
     # Initial input (playbook)
     initial_todos: Optional[List[Dict[str, Any]]]

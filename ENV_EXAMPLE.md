@@ -292,10 +292,18 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_WRAP_UP_ITERATIONS=3
 # AGENT_WRAP_UP_SPEND_FRACTION=0.1
 # AGENT_WRAP_UP_SECONDS=120
+# Loop breakers: the same status tool polled 4 times with the same answer, or
+# the same tool sent 6 different inputs that all got the same response, is
+# refused for the next step and the agent is told to change approach. On the
+# Nth distinct loop the operator is asked how to proceed (an unattended run
+# stops with the reason). Not in pilot mode.
+# AGENT_LOOP_BREAKERS=false
+# AGENT_LOOP_HANDOFF_TRIPS=3
 # An organization can override these for itself (agent settings key
 # "planner_flags", org admins only), e.g. {"native_decision": true,
 # "fold_output_analysis": true, "tool_docs_mode": "index",
-# "cache_situation": true, "parallel_tools": true, "wrap_up": true}. A run keeps the
+# "cache_situation": true, "parallel_tools": true, "wrap_up": true,
+# "loop_breakers": true}. A run keeps the
 # flags it started with.
 
 # In-process agent graph state: newest checkpoints kept per session, and hours

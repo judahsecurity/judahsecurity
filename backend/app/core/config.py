@@ -263,6 +263,10 @@ class Settings(BaseSettings):
     AGENT_WRAP_UP_ITERATIONS: int = 3
     AGENT_WRAP_UP_SPEND_FRACTION: float = 0.1
     AGENT_WRAP_UP_SECONDS: int = 120
+    # Loop breakers: stop repeated identical polling and sweeps whose different
+    # inputs all get the same response; hand off on the Nth distinct trip.
+    AGENT_LOOP_BREAKERS: bool = False
+    AGENT_LOOP_HANDOFF_TRIPS: int = 3
     # In-process graph checkpoints: newest kept per session, and hours an idle
     # session's graph state is kept (0 = forever). An evicted session resumes
     # like after a restart, from its durable run snapshot.

@@ -13,7 +13,8 @@ from app.services.agent.orchestrator import AgentOrchestrator
 from test_agent_native_decision_and_fold import USE_TOOL, FakePlanner
 
 FLAGS = {"native_decision": False, "fold_output_analysis": False, "tool_docs_mode": "full",
-         "cache_situation": False, "parallel_tools": False, "wrap_up": True}
+         "cache_situation": False, "parallel_tools": False, "wrap_up": True,
+         "loop_breakers": False}
 
 
 @pytest.fixture(autouse=True)

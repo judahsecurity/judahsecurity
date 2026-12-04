@@ -32,6 +32,7 @@ _FLAGS: dict[str, tuple[str, tuple | None]] = {
     "cache_situation": ("AGENT_CACHE_SITUATION", None),
     "parallel_tools": ("AGENT_PARALLEL_TOOLS", None),
     "wrap_up": ("AGENT_WRAP_UP", None),
+    "loop_breakers": ("AGENT_LOOP_BREAKERS", None),
 }
 
 

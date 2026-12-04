@@ -1440,6 +1440,35 @@ class AgentOrchestrator:
             if wrap_reason:
                 logger.info("[%s] wrap-up round: %s", session_id, wrap_reason)
 
+        loop_trip = None
+        loop_memory = state.get("loop_breaker")
+        if planner_flags.from_state(state)["loop_breakers"] and state.get("mode") != "pilot":
+            from app.services.agent import loop_breakers
+            from app.services.agent.confirmation_service import autonomous_mode_enabled
+
+            loop_trip = loop_breakers.detect(state.get("execution_trace") or [])
+            if loop_trip:
+                loop_memory, hand_off = loop_breakers.record_trip(loop_memory, loop_trip)
+                logger.warning("[%s] loop breaker: %s", session_id, loop_trip.describe())
+                if hand_off and autonomous_mode_enabled():
+                    reason = f"Stopped by loop breaker: {loop_trip.describe()}"
+                    return {
+                        "loop_breaker": loop_memory,
+                        "task_complete": True,
+                        "completion_reason": reason,
+                        "messages": [AIMessage(content=reason + ". Needs operator direction.")],
+                    }
+                if hand_off:
+                    question = loop_breakers.handoff_question(loop_trip)
+                    return {
+                        "loop_breaker": loop_memory,
+                        "pending_question": UserQuestionRequest(
+                            question=question, phase=phase,
+                        ).model_dump(),
+                        "awaiting_user_question": True,
+                        "messages": [AIMessage(content=question)],
+                    }
+
         await self._emit_status({
             "type": "thinking",
             "iteration": iteration,
@@ -2122,6 +2151,10 @@ class AgentOrchestrator:
                 from app.services.agent.wrap_up import prompt_block
 
                 steer_prompt = prompt_block(wrap_reason) + "\n\n" + steer_prompt
+            if loop_trip:
+                from app.services.agent.loop_breakers import prompt_block as loop_block
+
+                steer_prompt = loop_block(loop_trip) + "\n\n" + steer_prompt
             if operator_steers:
                 steer_prompt = (
                     "OPERATOR STEER (highest priority this turn):\n"
@@ -2298,6 +2331,22 @@ class AgentOrchestrator:
         elif inbox_brain_update is not None:
             updates["engagement_brain"] = inbox_brain_update
 
+
+        if loop_memory is not None:
+            updates["loop_breaker"] = loop_memory
+        if (loop_trip and decision.action == "use_tool"
+                and decision.tool_name == loop_trip.tool):
+            from app.services.agent.loop_breakers import blocked_note
+
+            note = blocked_note(loop_trip)
+            step.thought = (step.thought or "") + " | " + note
+            step.tool_name = None
+            blocked = decision.model_dump(exclude={"last_output_analysis"})
+            blocked["tool_name"] = None
+            updates["_decision"] = blocked
+            updates["_current_step"] = step.model_dump()
+            updates["messages"] = [AIMessage(content=note)]
+            return updates
 
         if (wrap_reason and decision.action == "use_tool" and decision.tool_name):
             from app.services.agent.wrap_up import WRAP_UP_TOOLS, blocked_tool_note
