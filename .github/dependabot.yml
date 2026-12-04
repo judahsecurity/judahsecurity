@@ -48,6 +48,20 @@ updates:
       - "/aegis-oracle"
     schedule: { interval: weekly, day: monday }
 
+  # --- docker-compose image tags --------------------------------------------
+  # Major versions of the stateful services need a data migration, so only
+  # minor and patch bumps are proposed for them.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "neo4j"
+        update-types: ["version-update:semver-major"]
+
   # --- GitHub Actions ------------------------------------------------------
   - package-ecosystem: github-actions
     directory: "/"
