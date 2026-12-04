@@ -38,7 +38,7 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from app.models.asset import Asset
-from app.models.sitemap_entry import KIND_EXTERNAL, SitemapEntry, SitemapEvidence
+from app.models.sitemap_entry import SitemapEntry, SitemapEvidence
 from app.services.login_page_analysis import analyze_page_html, login_summary
 from app.services.secret_safety import redact_secret, secret_fingerprint
 
@@ -483,7 +483,6 @@ def store_capture(
         raise ValueError("capture contains no requests")
     page_url = page_url or requests[0]["requested_url"]
     page_host = _host(page_url)
-    page_apex = _apex(page_host)
 
     secrets = scan_secrets(requests, page_url)
     _redact_values(requests, secrets)
