@@ -73,9 +73,11 @@ Rules:
 - Keep two or three fundamentally different attack routes alive (for example an
   injection route and an authorization route); do not pile every task on one input.
   Concentrate only once a route has produced evidence toward impact.
-- Dependent chains: when step 2 needs step 1's actual output, write the whole chain in
-  "todo" and send only the step whose prerequisites exist as facts. Mark steps done
-  once a fact satisfies them. Independent inputs may run in parallel.
+- Dependent chains: when step 2 needs step 1's actual output (a token, an id, a file,
+  a session), send both now and set step 2's "after" to step 1's task id. Step 2 waits,
+  runs as soon as step 1 records a positive fact (which it then receives), and is
+  dropped if step 1 ends with nothing. New tasks get ids in order starting at
+  {next_id}, so a chain can be sent in one round. Independent inputs run in parallel.
 - At most {max_intents} new tasks. Zero tasks is valid when every direction is covered or
   the next step waits on a running task. Set "done": true only when the remaining facts
   are exhausted.
@@ -86,7 +88,8 @@ Rules:
 Return ONLY JSON:
 {{"done": false, "cancel": [], "todo": [{{"step": str, "done": false}}],
   "intents": [{{"title": str, "specialist": str, "target": "in-scope URL", "parameter": str,
-  "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": ""}}]}}
+  "objective": "what to establish and how", "parent_ids": ["F1"], "differs_by": "",
+  "after": ""}}]}}
 
 Assessment objective: {objective}
 
@@ -146,7 +149,7 @@ class Intent:
     parameter: str
     objective: str
     round: int
-    status: str = "queued"          # queued | running | done | cancelled | failed
+    status: str = "queued"          # waiting | queued | running | done | cancelled | failed | skipped
     verdict: str = ""
     summary: str = ""
     key_findings: List[str] = field(default_factory=list)
@@ -157,6 +160,7 @@ class Intent:
     differs_by: str = ""
     retry_of: str = ""
     fact_seq: int = 0          # facts that existed when the task was accepted
+    after: str = ""            # a task that must yield a positive fact first (chains)
 
     def key(self) -> tuple:
         return (self.specialist, self.target.split("#")[0], self.parameter.strip().lower())
@@ -170,6 +174,8 @@ class Intent:
             row["yields"] = list(self.yields)
         if self.retry_of:
             row["retry_of"] = self.retry_of
+        if self.after:
+            row["after"] = self.after
         if self.verdict:
             row["verdict"] = self.verdict
         if self.summary:
@@ -486,12 +492,18 @@ def worker_mission(intent: "Intent", facts: List["Fact"]) -> str:
     ]
     if intent.differs_by:
         lines.append(f"This is a retry of {intent.retry_of}; what is new: {intent.differs_by}")
+    if intent.after:
+        lines.append(f"This is the next step of a chain: task {intent.after} finished first. "
+                     "Use what it established (the facts below, their detail and evidence) "
+                     "rather than redoing it.")
     if basis:
         lines.append("Facts this task builds on:")
         for fact in basis:
             ev = f" evidence={','.join(fact.evidence_ids[:3])}" if fact.evidence_ids else ""
             lines.append(f"- {fact.id} [{fact.confidence}{', negative' if fact.negative else ''}] "
                          f"{fact.summary[:240]}{ev}")
+            if intent.after and fact.from_intent == intent.after and fact.detail:
+                lines.append(f"  detail: {fact.detail[:600]}")
     lines.append("Do not widen scope.")
     lines.append(WORKER_RULES)
     return "\n".join(lines)
@@ -781,6 +793,7 @@ class HuntEngine:
             max_intents=MAX_INTENTS_PER_ROUND, scope=self.scope_label,
             specialists=", ".join(self.specialists), objective=self.objective[:1500],
             facts=self._facts_view(), todo=self._todo_view(),
+            next_id=f"T{len(self.intents) + 1}",
             overview=self._overview(self.prior_routes[-10:] + self.intents),
         )
 
@@ -809,6 +822,14 @@ class HuntEngine:
             reason = "input already has a confirmed finding of this class"
         elif len(self.intents) >= self.max_intents:
             reason = "task limit reached"
+        after = str(row.get("after") or "").strip()
+        prerequisite = next((i for i in self.intents if i.id == after), None) if after else None
+        if not reason and after:
+            if prerequisite is None:
+                reason = f"after names unknown task {after!r}"
+            elif prerequisite.status in ("cancelled", "failed", "skipped") or (
+                    prerequisite.status == "done" and not self._positive_yields(prerequisite)):
+                reason = f"prerequisite {after} produced no positive fact"
         if reason:
             self.rejected.append({"title": title, "reason": reason})
             return None
@@ -817,7 +838,7 @@ class HuntEngine:
                         round=self.rounds, parents=parents, differs_by=differs_by,
                         fact_seq=len(self.facts))
         same = [i for i in self.prior_routes + self.intents if i.key() == intent.key()]
-        if any(i.status in ("queued", "running") for i in same):
+        if any(i.status in ("waiting", "queued", "running") for i in same):
             self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
             return None
         finished = [i for i in same if i.status in ("done", "failed")]
@@ -827,7 +848,41 @@ class HuntEngine:
                 self.rejected.append({"title": title, "reason": reason})
                 return None
             intent.retry_of = finished[-1].id
+        if prerequisite is not None:
+            intent.after = prerequisite.id
+            if prerequisite.status == "done":
+                self._inherit(intent, prerequisite)
+            else:
+                intent.status = "waiting"
         return intent
+
+    # -- chains ---------------------------------------------------------------
+    def _positive_yields(self, intent: Intent) -> List[str]:
+        known = {f.id: f for f in self.facts}
+        return [fid for fid in intent.yields if fid in known and not known[fid].negative]
+
+    def _inherit(self, intent: Intent, prerequisite: Intent) -> None:
+        for fid in self._positive_yields(prerequisite):
+            if fid not in intent.parents:
+                intent.parents.append(fid)
+        intent.fact_seq = len(self.facts)
+
+    def _release_waiting(self, finished: Intent) -> None:
+        """Start (or drop) the tasks that wait on ``finished``. Code, not a
+        planning round: AntiFox sends the next step of a chain only once the
+        fact it depends on exists."""
+        for intent in self.intents:
+            if intent.status != "waiting" or intent.after != finished.id:
+                continue
+            if finished.status == "done" and self._positive_yields(finished):
+                self._inherit(intent, finished)
+                intent.status = "queued"
+                self._queue.put_nowait(intent)
+            else:
+                intent.status = "skipped"
+                intent.summary = f"prerequisite {finished.id} produced no positive fact"
+                intent.finished_at = time.time()
+                self._release_waiting(intent)
 
     def _already_confirmed(self, specialist: str, target: str, parameter: str) -> bool:
         if self._confirmed is None:
@@ -927,7 +982,8 @@ class HuntEngine:
             if intent is None:
                 continue
             self.intents.append(intent)
-            self._queue.put_nowait(intent)
+            if intent.status != "waiting":
+                self._queue.put_nowait(intent)
             added += 1
         if "todo" in plan:
             self.todo = plan["todo"]
@@ -1012,6 +1068,7 @@ class HuntEngine:
             intent.summary = f"worker error: {type(exc).__name__}"
         finally:
             intent.finished_at = time.time()
+            self._release_waiting(intent)
 
     async def _worker_loop(self) -> None:
         while not self._finished.is_set():
@@ -1044,7 +1101,7 @@ class HuntEngine:
             for task in list(self._running.values()):
                 task.cancel()
             for intent in self.intents:
-                if intent.status == "queued":
+                if intent.status in ("queued", "waiting"):
                     intent.status = "cancelled"
             for worker in workers:
                 worker.cancel()
