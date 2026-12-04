@@ -264,6 +264,8 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # prompt prefix is cached on Anthropic either way. Benchmark before switching.
 # Tools the agent reads with describe_tools keep their full docs in the prompt
 # for the rest of the run.
+# Index mode also gives full docs, up front, for the tools of the specialist
+# lanes behind the agent's top open hypotheses (at most 20 tools).
 # AGENT_TOOL_DOCS_MODE=full
 
 # Planner decisions through native tool calling (a forced submit_decision call

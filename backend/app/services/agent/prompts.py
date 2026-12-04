@@ -1298,14 +1298,8 @@ def _described_names(tool_args: object) -> list:
     return []
 
 
-def loaded_tool_docs(trace: list) -> str:
-    """Full docs for every tool the planner has read with describe_tools.
-
-    In index mode the planner sees one line per tool. Docs it loads stay in the
-    tools block for the rest of the run, so they are not lost once the step
-    that returned them scrolls out of the trace. The block changes only when a
-    new tool is described, which keeps the cached prompt prefix stable.
-    """
+def loaded_tool_names(trace: list) -> list:
+    """Sorted names of the (at most LOADED_TOOL_DOCS_MAX) latest tools described."""
     wanted: list = []
     for step in trace or []:
         if not isinstance(step, dict) or step.get("tool_name") != "describe_tools":
@@ -1316,12 +1310,22 @@ def loaded_tool_docs(trace: list) -> str:
             if name in wanted:
                 wanted.remove(name)
             wanted.append(name)
+    return sorted(wanted[-LOADED_TOOL_DOCS_MAX:])
+
+
+def loaded_tool_docs(trace: list) -> str:
+    """Full docs for every tool the planner has read with describe_tools.
+
+    In index mode the planner sees one line per tool. Docs it loads stay in the
+    tools block for the rest of the run, so they are not lost once the step
+    that returned them scrolls out of the trace. The block changes only when a
+    new tool is described, which keeps the cached prompt prefix stable.
+    """
+    wanted = loaded_tool_names(trace)
     if not wanted:
         return ""
     docs = all_tool_docs()
-    lines = list(dict.fromkeys(
-        docs[name] for name in sorted(wanted[-LOADED_TOOL_DOCS_MAX:]) if name in docs
-    ))
+    lines = list(dict.fromkeys(docs[name] for name in wanted if name in docs))
     if not lines:
         return ""
     return "\n\n" + LOADED_TOOL_DOCS_HEADING + "\n" + "\n".join(lines)

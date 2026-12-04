@@ -1890,9 +1890,19 @@ class AgentOrchestrator:
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
             available_tools = get_phase_tools(phase)
             if run_flags["tool_docs_mode"] == "index":
-                from app.services.agent.prompts import loaded_tool_docs, tool_index
+                from app.services.agent.prompts import (
+                    loaded_tool_docs, loaded_tool_names, tool_index,
+                )
+                from app.services.agent.tool_unlocks import focus_tool_docs
 
-                available_tools = tool_index(available_tools) + loaded_tool_docs(merged_trace)
+                phase_docs = available_tools
+                available_tools = tool_index(phase_docs) + loaded_tool_docs(merged_trace)
+                try:
+                    available_tools += focus_tool_docs(
+                        recon_brain_update or state.get("engagement_brain"),
+                        phase_docs, loaded_tool_names(merged_trace))
+                except Exception:
+                    logger.debug("focus tool docs skipped", exc_info=True)
             available_tools += self._unavailable_tools_note()
             try:
                 from app.services.agent.assessment_depth import assessment_depth
