@@ -29,8 +29,8 @@ PROOFS_BY_CLASS = {
     "cookie_httponly": frozenset({"hygiene_recheck"}),
     "password_autocomplete": frozenset({"hygiene_recheck"}),
     "request_url_override": frozenset({"hygiene_recheck"}),
-    "sql_injection": frozenset({"numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
-    "xss": frozenset({"browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
+    "sql_injection": frozenset({"receipt_differential", "numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
+    "xss": frozenset({"receipt_differential", "browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),
     "ssrf": frozenset({"oob_callback"}),
     "xxe": frozenset({"oob_callback"}),
@@ -41,12 +41,12 @@ PROOFS_BY_CLASS = {
     "dom_open_redirect": frozenset({"scoped_browser_client"}),
     "client_template_injection": frozenset({"scoped_browser_client"}),
     "client_prototype_pollution": frozenset({"scoped_browser_client"}),
-    "ssti": frozenset({"scoped_ssti_eval"}),
+    "ssti": frozenset({"scoped_ssti_eval", "receipt_differential"}),
     "nosql": frozenset({"scoped_nosql_operator"}),
     # Blind command injection: a correlated DNS lookup from a server-owned
     # nslookup payload (cmdi_shell on run_oob_callback_workflow).
     "command_injection": frozenset({"scoped_cmdi_eval", "oob_callback"}),
-    "path_traversal": frozenset({"scoped_traversal_read"}),
+    "path_traversal": frozenset({"scoped_traversal_read", "receipt_differential"}),
     "csrf": frozenset({"scoped_csrf_state_change"}),
     # scoped_jwt_key_url_fetch: the server fetched a jku/x5u URL Prowl supplied.
     "jwt": frozenset({"scoped_jwt_forgery", "scoped_jwt_key_url_fetch"}),
@@ -256,6 +256,12 @@ def validate_proof(
         if not hit or hit["library"] != str(proof.get("library") or ""):
             return False, "The banner does not show a version with a known advisory"
         return True, ""
+    if kind == "receipt_differential":
+        # The hunter's receipt replayed with a fresh value, checked again here
+        # from the stored exchanges (receipt_verify.py).
+        from app.services.agent.receipt_verify import differential_valid
+
+        return differential_valid(store, candidate, proof, evidence_ids)
     if kind == "hygiene_recheck":
         from app.services.agent.hygiene_checks import evaluate
 

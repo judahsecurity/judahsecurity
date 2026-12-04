@@ -893,6 +893,13 @@ async def run_independent_verifiers(
                 replayed = await _verify_scoped_jwt_candidate(tools_manager, cand, run)
                 if replayed is not None:
                     return replayed
+                # Any source (sandbox, curl, replay): verify from the receipt
+                # in code before spending a verifier model run.
+                from app.services.agent.receipt_verify import verify_from_receipt
+
+                replayed = await verify_from_receipt(tools_manager, cand, run)
+                if replayed is not None:
+                    return replayed
                 report = await _run_specialist(
                     profile, mission, [cand.target], llm, tools_manager,
                 )
@@ -1321,6 +1328,12 @@ async def _verify_scoped_injection_candidate(
                    and store.records[eid].get("identity") == identity
                    and store.records[eid].get("payload", {}).get("test_type") == claim
                    and store.records[eid].get("payload", {}).get("proof_confirmed") is True), None)
+    if not (cell and hunter):
+        # Not from the scoped injection probe (a hunt worker's sandbox or curl
+        # finding): leave it to the receipt check and the verifier model. This
+        # used to mark every such SSTI, command injection, traversal or NoSQL
+        # candidate inconclusive before anything else could look at it.
+        return None
     failure = "An observed-input server-side injection receipt is required"
     if cell and hunter:
         hunter_id, receipt = hunter
