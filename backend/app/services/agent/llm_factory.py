@@ -48,6 +48,7 @@ DEFAULT_MODEL_BY_PROVIDER = {
     ExternalService.OLLAMA: "qwen2.5:14b",
     ExternalService.GEMINI: "gemini-2.5-pro",
     ExternalService.OPENROUTER: "openai/gpt-4o",
+    ExternalService.BEDROCK: "us.amazon.ergo-1.0",
 }
 
 
@@ -184,6 +185,30 @@ def _construct(
             kwargs["api_key"] = "ollama"
         kwargs["base_url"] = base_url
         return ChatOpenAI(model=model, **kwargs)
+
+    if provider == ExternalService.BEDROCK:
+        try:
+            from langchain_aws import ChatBedrockConverse
+        except ImportError as exc:
+            raise UnsupportedProviderError(
+                "Bedrock support requires the 'langchain-aws' package"
+            ) from exc
+        from botocore.config import Config as BotoConfig
+        from app.core.config import settings
+        # IAM credential chain only: api_key is intentionally ignored here.
+        kwargs: dict = {
+            "model": model,
+            "region_name": getattr(settings, "BEDROCK_REGION", None) or "us-east-1",
+            "config": BotoConfig(
+                read_timeout=timeout or 120,
+                retries={"max_attempts": max_retries + 1, "mode": "adaptive"},
+            ),
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        return ChatBedrockConverse(**kwargs)
 
     if provider == ExternalService.GEMINI:
         try:

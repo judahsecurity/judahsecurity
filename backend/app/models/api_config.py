@@ -164,6 +164,7 @@ class ExternalService:
     OLLAMA = "ollama"              # Local Ollama (OpenAI-compatible, no cloud key)
     GEMINI = "gemini"              # Google Gemini (future)
     OPENROUTER = "openrouter"      # OpenRouter aggregator (future)
+    BEDROCK = "bedrock"            # Amazon Bedrock (IAM auth, no API key)
 
     # Free services (no API key required)
     WAYBACK = "wayback"
@@ -234,11 +235,15 @@ LLM_PROVIDERS: frozenset[str] = frozenset({
     ExternalService.OLLAMA,
     ExternalService.GEMINI,
     ExternalService.OPENROUTER,
+    ExternalService.BEDROCK,
 })
 
 # Providers that can run without a real cloud API key.
 KEYLESS_LLM_PROVIDERS: frozenset[str] = frozenset({
     ExternalService.OLLAMA,
+    # Bedrock authenticates with the AWS credential chain (ECS task role,
+    # instance profile, or AWS_PROFILE), never a stored API key.
+    ExternalService.BEDROCK,
 })
 
 

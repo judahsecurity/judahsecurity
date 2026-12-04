@@ -222,6 +222,14 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # OLLAMA_MODEL=qwen2.5:14b
 # OLLAMA_FALLBACK_ENABLED=true
 
+# Amazon Bedrock (e.g. Amazon Ergo 1.0). No API key: auth uses the AWS
+# credential chain (ECS task role in Terraform, or AWS_PROFILE locally).
+# Use an inference-profile ID (us./global. prefix), not the bare model ID.
+# Per-task instead of global: "task_models": {"report": "bedrock:us.amazon.ergo-1.0"}
+# AI_PROVIDER=bedrock
+# BEDROCK_REGION=us-east-1
+# BEDROCK_MODEL=us.amazon.ergo-1.0
+
 # Per-task model routing (bring-your-own-key):
 #   These env vars are the GLOBAL default keys/models. Each organization can
 #   override provider + model per task (reasoning / offensive / report) and

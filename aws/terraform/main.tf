@@ -57,6 +57,18 @@ variable "aws_region" {
   default     = "us-east-1"
 }
 
+variable "bedrock_inference_profile_ids" {
+  description = "Bedrock inference profiles the agent may invoke (e.g. us.amazon.ergo-1.0). Empty list = no Bedrock access."
+  type        = list(string)
+  default     = ["us.amazon.ergo-1.0"]
+}
+
+variable "bedrock_foundation_model_ids" {
+  description = "Foundation models behind those inference profiles."
+  type        = list(string)
+  default     = ["amazon.ergo-1.0"]
+}
+
 variable "environment" {
   description = "Environment name (dev, staging, prod)"
   type        = string
@@ -519,7 +531,7 @@ resource "aws_iam_role_policy" "ecs_task" {
   
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect = "Allow"
         Action = [
@@ -557,7 +569,25 @@ resource "aws_iam_role_policy" "ecs_task" {
           }
         }
       }
-    ]
+    ], [for stmt in [
+      {
+        # Amazon Bedrock models for the agent (provider "bedrock"). A cross-region
+        # inference profile (us./global.) routes to the model in several regions,
+        # so the foundation-model ARN uses a region wildcard.
+        Sid    = "BedrockAgentModels"
+        Effect = "Allow"
+        Action = [
+          "bedrock:InvokeModel",
+          "bedrock:InvokeModelWithResponseStream"
+        ]
+        Resource = concat(
+          [for id in var.bedrock_inference_profile_ids :
+            "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/${id}"],
+          [for id in var.bedrock_foundation_model_ids :
+            "arn:aws:bedrock:*::foundation-model/${id}"]
+        )
+      }
+    ] : stmt if length(var.bedrock_inference_profile_ids) + length(var.bedrock_foundation_model_ids) > 0])
   })
 }
 
@@ -768,6 +798,10 @@ resource "aws_ecs_task_definition" "api" {
         },
         {
           name  = "AWS_REGION"
+          value = var.aws_region
+        },
+        {
+          name  = "BEDROCK_REGION"
           value = var.aws_region
         },
         {
@@ -1045,6 +1079,10 @@ resource "aws_ecs_task_definition" "scanner" {
         },
         {
           name  = "AWS_REGION"
+          value = var.aws_region
+        },
+        {
+          name  = "BEDROCK_REGION"
           value = var.aws_region
         },
         {

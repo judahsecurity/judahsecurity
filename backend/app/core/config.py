@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     PDCP_API_KEY: str = ""
     
     # AI Agent Configuration (default: Claude)
-    # Supported: openai | anthropic | deepseek | kimi | groq | ollama
+    # Supported: openai | anthropic | deepseek | kimi | groq | ollama | bedrock
     AI_PROVIDER: str = "anthropic"
     
     # OpenAI Configuration
@@ -122,6 +122,12 @@ class Settings(BaseSettings):
     # Local Ollama fallback is opt-in (needs a GPU/RAM box). Default off so
     # small app hosts use cloud APIs only.
     OLLAMA_FALLBACK_ENABLED: bool = False
+
+    # Amazon Bedrock. Auth comes from the AWS credential chain (ECS task role,
+    # instance profile, AWS_PROFILE) -- there is no API key. Model IDs must be
+    # inference-profile IDs (e.g. "us.amazon.ergo-1.0"), not bare model IDs.
+    BEDROCK_REGION: str = "us-east-1"
+    BEDROCK_MODEL: str = "us.amazon.ergo-1.0"
 
     @field_validator(
         "ANTHROPIC_API_KEY",
