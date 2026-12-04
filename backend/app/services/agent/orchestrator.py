@@ -249,6 +249,12 @@ DECISION_TOOL_NAME = "submit_decision"
 _PENDING_OUTPUT_LOOKBACK = 3
 
 
+def _parallel_tools(state: Any) -> bool:
+    """Planner may add read-only lookups to a tool call (not in pilot mode)."""
+    return (bool(planner_flags.from_state(state)["parallel_tools"])
+            and (state or {}).get("mode") != "pilot")
+
+
 def _render_prompt_without_situation(**context: Any) -> tuple:
     """The planner prompt with no separate situation block (flag off)."""
     static, tools, dynamic = render_system_prompt_parts(**context)
@@ -2081,6 +2087,10 @@ class AgentOrchestrator:
                 )
             else:
                 steer_prompt = "Based on the current state, what is your next action? Output EXACTLY ONE valid JSON object."
+            if _parallel_tools(state):
+                from app.services.agent.parallel_reads import PROMPT_HINT
+
+                steer_prompt = steer_prompt + "\n" + PROMPT_HINT
             if pending_output is not None:
                 steer_prompt = _latest_output_block(pending_output[1]) + "\n\n" + steer_prompt
             if operator_steers:
@@ -2219,10 +2229,15 @@ class AgentOrchestrator:
         # Update todo list
         todo_list = [item.model_dump() for item in decision.updated_todo_list] if decision.updated_todo_list else state.get("todo_list", [])
         
+        current_step = step.model_dump()
+        if (decision.action == "use_tool" and decision.parallel_tool_calls
+                and _parallel_tools(state)):
+            current_step["parallel_tool_calls"] = [
+                call.model_dump() for call in decision.parallel_tool_calls]
         updates = {
             "current_iteration": iteration,
             "todo_list": todo_list,
-            "_current_step": step.model_dump(),
+            "_current_step": current_step,
             "_decision": decision.model_dump(exclude={"last_output_analysis"}),
             "recon_worker_briefs": drained_briefs[-12:],
             "token_usage": state.get("token_usage"),
@@ -2955,6 +2970,18 @@ class AgentOrchestrator:
             if remaining is not None
             else float(tool_cap)
         )
+        # Read-only lookups the planner asked for run alongside the main tool.
+        parallel_task = None
+        parallel_refused: list = []
+        if step_data.get("parallel_tool_calls") and _parallel_tools(state):
+            from app.services.agent.parallel_reads import run_calls, split_calls
+
+            parallel_calls, parallel_refused = split_calls(
+                step_data["parallel_tool_calls"], tool_name)
+            if parallel_calls:
+                parallel_task = asyncio.create_task(run_calls(
+                    self.tool_manager, parallel_calls,
+                    timeout=min(tool_timeout, 60.0)))
         try:
             from app.services.agent import tool_executions
 
@@ -3016,6 +3043,15 @@ class AgentOrchestrator:
             }
 
         raw_output = result.get("output") or result.get("error") or ""
+        if parallel_task is not None or parallel_refused:
+            from app.services.agent.parallel_reads import format_results
+
+            parallel_results = await parallel_task if parallel_task is not None else []
+            if not isinstance(raw_output, str):
+                raw_output = json_dumps_safe(raw_output)
+            raw_output += format_results(parallel_results, parallel_refused)
+            step_data["parallel_results"] = [
+                {"tool_name": r["tool_name"], "success": r["success"]} for r in parallel_results]
         try:
             from app.services.agent import tool_executions
             from app.services.agent.action_ledger import active_run_id

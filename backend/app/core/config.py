@@ -255,6 +255,8 @@ class Settings(BaseSettings):
     # Slow-changing planner state (objective, memory, capability map, notes,
     # Q&A) in its own cached prompt block ahead of the per-step state.
     AGENT_CACHE_SITUATION: bool = False
+    # Planner may run up to 3 read-only lookups alongside its main tool call.
+    AGENT_PARALLEL_TOOLS: bool = False
     # In-process graph checkpoints: newest kept per session, and hours an idle
     # session's graph state is kept (0 = forever). An evicted session resumes
     # like after a restart, from its durable run snapshot.

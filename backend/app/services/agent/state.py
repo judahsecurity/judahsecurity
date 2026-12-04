@@ -171,6 +171,12 @@ class OutputAnalysis(BaseModel):
         return str(v)
 
 
+class ParallelToolCall(BaseModel):
+    """A read-only lookup to run alongside the main tool."""
+    tool_name: str
+    tool_args: Dict[str, Any] = Field(default_factory=dict)
+
+
 class LLMDecision(BaseModel):
     """Structured decision from the LLM."""
     thought: str
@@ -185,6 +191,22 @@ class LLMDecision(BaseModel):
     # Filled when the planner reads the previous tool's output itself
     # (AGENT_FOLD_OUTPUT_ANALYSIS) instead of a separate analysis call.
     last_output_analysis: Optional[OutputAnalysis] = None
+    # Read-only lookups to run alongside the main tool (planner flag parallel_tools).
+    parallel_tool_calls: List[ParallelToolCall] = Field(default_factory=list)
+
+    @field_validator("parallel_tool_calls", mode="before")
+    @classmethod
+    def drop_malformed_parallel_calls(cls, v: Any) -> Any:
+        """Keep only well-formed {tool_name, tool_args} entries."""
+        if not isinstance(v, list):
+            return []
+        calls = []
+        for item in v:
+            if isinstance(item, dict) and isinstance(item.get("tool_name"), str):
+                args = item.get("tool_args")
+                calls.append({"tool_name": item["tool_name"],
+                              "tool_args": args if isinstance(args, dict) else {}})
+        return calls
 
     @field_validator("last_output_analysis", mode="before")
     @classmethod

@@ -104,6 +104,6 @@ def test_efficient_preset_changes_only_the_planner_efficiency_flags():
     efficient, baseline = ab_matrix.PRESETS["efficient"], ab_matrix.PRESETS["model_led"]
     changed = {key for key in efficient if efficient[key] != baseline.get(key)}
     assert changed == {"AGENT_NATIVE_DECISION", "AGENT_FOLD_OUTPUT_ANALYSIS", "AGENT_TOOL_DOCS_MODE",
-                       "AGENT_CACHE_SITUATION"}
+                       "AGENT_CACHE_SITUATION", "AGENT_PARALLEL_TOOLS"}
     assert efficient["AGENT_TOOL_DOCS_MODE"] == "index"
     assert "model_calls" in ab_matrix.COMPARE_FIELDS

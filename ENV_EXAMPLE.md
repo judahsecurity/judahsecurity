@@ -278,10 +278,14 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # session notes, Q&A) as its own cached prompt block ahead of the per-step
 # state, so Anthropic bills it as cache reads while it is unchanged.
 # AGENT_CACHE_SITUATION=false
-# An organization can override these four for itself (agent settings key
+# Planner may add up to 3 read-only lookups (platform database, memory,
+# captured evidence, tool docs) to a tool call; they run alongside it and
+# their results are appended to its output. Not in pilot mode.
+# AGENT_PARALLEL_TOOLS=false
+# An organization can override these for itself (agent settings key
 # "planner_flags", org admins only), e.g. {"native_decision": true,
 # "fold_output_analysis": true, "tool_docs_mode": "index",
-# "cache_situation": true}. A run keeps the
+# "cache_situation": true, "parallel_tools": true}. A run keeps the
 # flags it started with.
 
 # In-process agent graph state: newest checkpoints kept per session, and hours
