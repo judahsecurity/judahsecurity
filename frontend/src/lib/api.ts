@@ -2706,6 +2706,21 @@ class ApiClient {
     return response.data;
   }
 
+  async getSitemapEntryDetail(assetId: number, entryId: number) {
+    const response = await this.client.get(`/app-structure/by-asset/${assetId}/entries/${entryId}`);
+    return response.data;
+  }
+
+  async getSitemapEvidence(evidenceId: number) {
+    const response = await this.client.get(`/app-structure/evidence/${evidenceId}`);
+    return response.data;
+  }
+
+  async importSitemapEvidence(body: { capture: unknown; asset_id?: number; page_url?: string }) {
+    const response = await this.client.post('/app-structure/evidence/import', body);
+    return response.data;
+  }
+
   // ==================== GRAPH (Neo4j) ====================
 
   async getGraphStatus() {

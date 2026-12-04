@@ -378,6 +378,10 @@ def _upsert_rows(
             ent.source = rec["source"]
         if rec.get("url"):
             ent.url = rec["url"]
+        if rec.get("extra"):
+            merged = dict(ent.extra or {})
+            merged.update(rec["extra"])
+            ent.extra = merged
     return created
 
 

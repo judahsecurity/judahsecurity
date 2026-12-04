@@ -69,6 +69,10 @@ class SitemapNode(BaseModel):
     parameters: List[str] = Field(default_factory=list)
     param_count: int = 0
     access: Optional[str] = None
+    id: Optional[int] = None
+    login_page: Optional[Dict[str, Any]] = None
+    secret_rules: List[str] = Field(default_factory=list)
+    evidence_count: int = 0
 
 
 class AppStructureResponse(BaseModel):
@@ -787,4 +791,103 @@ async def get_app_structure_scans(
             "item_counts": item_counts
         })
     
+    return result
+
+
+# ── Sitemap row detail & evidence files ──────────────────────────────────
+
+
+def _asset_for_user(db: Session, asset_id: int, current_user: User):
+    from app.models.asset import Asset
+
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if current_user.role.value != "admin" and asset.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return asset
+
+
+@router.get("/by-asset/{asset_id}/entries/{entry_id}")
+async def get_sitemap_entry_detail(
+    asset_id: int,
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+) -> Dict[str, Any]:
+    """One sitemap / REST / external row with login, secret and evidence detail."""
+    from app.models.sitemap_entry import SitemapEntry
+    from app.services.sitemap_evidence_service import entry_detail
+
+    asset = _asset_for_user(db, asset_id, current_user)
+    entry = (
+        db.query(SitemapEntry)
+        .filter(SitemapEntry.id == entry_id, SitemapEntry.asset_id == asset.id)
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=404, detail="Sitemap entry not found")
+    return entry_detail(db, asset, entry)
+
+
+@router.get("/evidence/{evidence_id}")
+async def get_sitemap_evidence(
+    evidence_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+) -> Dict[str, Any]:
+    """Full capture (``{"requests": [...]}``) plus its summary and analysis."""
+    from app.models.sitemap_entry import SitemapEvidence
+
+    ev = db.query(SitemapEvidence).filter(SitemapEvidence.id == evidence_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    _asset_for_user(db, ev.asset_id, current_user)
+    return {
+        **ev.to_summary(),
+        "analysis": ev.analysis or {},
+        "requests": (ev.payload or {}).get("requests") or [],
+    }
+
+
+class EvidenceImportRequest(BaseModel):
+    capture: Any
+    asset_id: Optional[int] = None
+    page_url: Optional[str] = None
+    organization_id: Optional[int] = None
+
+
+@router.post("/evidence/import")
+async def import_sitemap_evidence(
+    body: EvidenceImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+) -> Dict[str, Any]:
+    """
+    Import a captured page load (``{"requests": [...]}``) as an evidence file.
+
+    The asset is taken from ``asset_id`` or matched from the page host. Every
+    request URL is folded into the sitemap, the page HTML is analysed for
+    login / sign-up / SSO forms, and web-secret rules run over first-party
+    bodies.
+    """
+    from app.services.sitemap_evidence_service import import_capture
+
+    org_id = current_user.organization_id
+    if body.asset_id is not None:
+        org_id = _asset_for_user(db, body.asset_id, current_user).organization_id
+    elif body.organization_id and current_user.role.value == "admin":
+        org_id = body.organization_id
+    try:
+        result = import_capture(
+            db, org_id, body.capture, asset_id=body.asset_id,
+            page_url=body.page_url, source="import",
+        )
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
+    db.commit()
     return result

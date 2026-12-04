@@ -2024,6 +2024,9 @@ export default function AssetDetailPage() {
                   restSummary={appStructure?.rest_summary}
                   apiSpecs={appStructure?.api_specs}
                   assetId={asset.id}
+                  onChanged={() => {
+                    api.getAppStructureByAsset(asset.id).then(setAppStructure).catch(() => {});
+                  }}
                   filters={{
                     secrets: appStructure?.summary?.secrets_count || 0,
                     login: appStructure?.summary?.login_count || 0,
