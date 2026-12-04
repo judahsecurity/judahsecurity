@@ -208,3 +208,16 @@ class TrafficIndex:
             {"evidence_id": r[0], "method": r[1], "url": (r[2] or "")[:300], "status": r[3],
              "length": r[4], "identity": r[5], "source": r[6] or None}
             for r in rows]}
+
+    def exchange_ids(self, *, host: str, path: str, method: str = "", limit: int = 400) -> List[str]:
+        """Ids of exchanges to one endpoint, newest first (coverage_from_traffic)."""
+        args: List[Any] = [host.lower(), path]
+        clause = "host = ? AND path = ?"
+        if method:
+            clause += " AND method = ?"
+            args.append(method.upper())
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id FROM exchanges WHERE {clause} ORDER BY created_at DESC LIMIT ?",
+                [*args, max(1, int(limit))]).fetchall()
+        return [r[0] for r in rows]
