@@ -19,7 +19,7 @@ from typing import Optional, List, Dict, Any, Callable, Awaitable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
+from app.services.agent.checkpointing import PruningMemorySaver
 
 from contextvars import ContextVar
 
@@ -100,13 +100,14 @@ _status_callback_var: ContextVar[StatusCallback] = ContextVar('_status_callback_
 # remaining budget. None means "no deadline" (falls back to iteration cap only).
 _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var', default=None)
 
-# Global checkpointer for session persistence.
-# NOTE: MemorySaver stores all checkpoints in-memory. For production deployments
-# with many sessions, replace with a persistent checkpointer (e.g. PostgresSaver
-# from langgraph-checkpoint-postgres, or RedisSaver) to avoid unbounded memory
-# growth and to survive backend restarts.
-# See: https://langchain-ai.github.io/langgraph/concepts/persistence/
-checkpointer = MemorySaver()
+# Global checkpointer for session persistence. It is in-process: only each
+# session's newest checkpoints are kept and idle sessions are evicted (plain
+# MemorySaver kept every checkpoint forever and grew with the square of a run's
+# length). Durable state across restarts comes from run_snapshot.py.
+checkpointer = PruningMemorySaver(
+    keep=int(getattr(settings, "AGENT_CHECKPOINT_KEEP", 2) or 2),
+    idle_ttl_seconds=float(getattr(settings, "AGENT_CHECKPOINT_IDLE_TTL_HOURS", 48) or 0) * 3600,
+)
 
 
 class DateTimeEncoder(json.JSONEncoder):

@@ -252,6 +252,11 @@ class Settings(BaseSettings):
     # Read each tool's output in the planner's next decision instead of a
     # separate analysis model call, so a tool step costs one call, not two.
     AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
+    # In-process graph checkpoints: newest kept per session, and hours an idle
+    # session's graph state is kept (0 = forever). An evicted session resumes
+    # like after a restart, from its durable run snapshot.
+    AGENT_CHECKPOINT_KEEP: int = 2
+    AGENT_CHECKPOINT_IDLE_TTL_HOURS: float = 48
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are

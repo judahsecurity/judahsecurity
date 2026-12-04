@@ -274,6 +274,16 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # analysis model call: one model call per tool step instead of two. Pilot mode
 # keeps its separate analysis.
 # AGENT_FOLD_OUTPUT_ANALYSIS=false
+# An organization can override these three for itself (agent settings key
+# "planner_flags", org admins only), e.g. {"native_decision": true,
+# "fold_output_analysis": true, "tool_docs_mode": "index"}. A run keeps the
+# flags it started with.
+
+# In-process agent graph state: newest checkpoints kept per session, and hours
+# an idle session's graph state stays in memory (0 = forever). An evicted
+# session resumes like after a restart, from its durable run snapshot.
+# AGENT_CHECKPOINT_KEEP=2
+# AGENT_CHECKPOINT_IDLE_TTL_HOURS=48
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of
 # scope. The default rule blocks government/military domains (.gov, .mil,
