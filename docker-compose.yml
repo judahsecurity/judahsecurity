@@ -767,7 +767,7 @@ services:
   # unauthenticated proxy listener stay on loopback and are reached by SSH
   # tunnel or by the Brave process running on this host.
   caido-data-init:
-    image: caido/caido:0.58.3@sha256:1e5058bebeb9acb6de8f04b4956fa16c68f6fcb3b61d89ab8715860d753e3205
+    image: caido/caido:0.60.0@sha256:4240d5ffb5a7af5585a0532cf9119a56a93559a177c29edfd9602107c7394ac0
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
     command: ["chown -R 996:996 /home/caido/.local/share/caido"]
@@ -778,7 +778,7 @@ services:
       - caido
 
   caido:
-    image: caido/caido:0.58.3@sha256:1e5058bebeb9acb6de8f04b4956fa16c68f6fcb3b61d89ab8715860d753e3205
+    image: caido/caido:0.60.0@sha256:4240d5ffb5a7af5585a0532cf9119a56a93559a177c29edfd9602107c7394ac0
     container_name: asm_caido
     restart: unless-stopped
     depends_on:
@@ -819,7 +819,7 @@ services:
       - caido-assessment
 
   caido-assessment-data-init:
-    image: caido/caido:0.58.3@sha256:1e5058bebeb9acb6de8f04b4956fa16c68f6fcb3b61d89ab8715860d753e3205
+    image: caido/caido:0.60.0@sha256:4240d5ffb5a7af5585a0532cf9119a56a93559a177c29edfd9602107c7394ac0
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
     command: ["chown -R 996:996 /home/caido/.local/share/caido"]
@@ -830,7 +830,7 @@ services:
       - caido-assessment
 
   caido-assessment:
-    image: caido/caido:0.58.3@sha256:1e5058bebeb9acb6de8f04b4956fa16c68f6fcb3b61d89ab8715860d753e3205
+    image: caido/caido:0.60.0@sha256:4240d5ffb5a7af5585a0532cf9119a56a93559a177c29edfd9602107c7394ac0
     container_name: asm_caido_assessment
     restart: unless-stopped
     depends_on:
