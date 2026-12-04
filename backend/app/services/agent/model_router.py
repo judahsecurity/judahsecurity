@@ -23,6 +23,7 @@ Keys are resolved separately per provider and passed only to the SDK client.
 
 from __future__ import annotations
 
+import re
 import hashlib
 import logging
 import threading
@@ -424,6 +425,18 @@ def adapt_messages(llm, messages):
 DECISION_TOOL_KWARG = "decision_tool"
 
 
+# Anthropic models that return a 400 for a forced tool_choice ("any" or a
+# named tool). They get the decision tool with tool_choice "auto"; a reply
+# without the tool call is still parsed as text.
+_NO_FORCED_TOOL_CHOICE = re.compile(
+    r"claude-(?:opus-5-5|sonnet-5-5|fable-5-[12]|mythos-5-[12])(?:$|[^0-9])")
+
+
+def forced_tool_choice_rejected(llm) -> bool:
+    model = str(getattr(llm, "model", "") or getattr(llm, "model_name", "") or "")
+    return bool(_NO_FORCED_TOOL_CHOICE.search(model))
+
+
 def per_model_kwargs(llm, kwargs: dict) -> dict:
     """Expand a ``decision_tool`` request into this model's tool-call kwargs.
 
@@ -437,7 +450,8 @@ def per_model_kwargs(llm, kwargs: dict) -> dict:
     if not tool:
         return out
     try:
-        bound = llm.bind_tools([tool], tool_choice=tool["function"]["name"])
+        choice = "auto" if forced_tool_choice_rejected(llm) else tool["function"]["name"]
+        bound = llm.bind_tools([tool], tool_choice=choice)
     except Exception:
         logger.debug("model %s cannot bind the decision tool", type(llm).__name__)
         return out

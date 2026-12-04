@@ -40,3 +40,16 @@ def test_other_providers_get_plain_messages():
     flat = adapt_messages(openai, conversation_breakpoints(_anthropic(), HISTORY))
     assert all(isinstance(m.content, str) for m in flat)
     assert flat[-1].content == '{"result": 1}'
+
+
+def test_decision_tool_is_not_forced_on_models_that_reject_it():
+    from app.services.agent.model_router import DECISION_TOOL_KWARG, per_model_kwargs
+
+    tool = {"type": "function", "function": {"name": "submit_decision", "description": "d",
+                                             "parameters": {"type": "object", "properties": {}}}}
+    new = per_model_kwargs(ChatAnthropic(model="claude-opus-5-5", api_key="k"),
+                           {DECISION_TOOL_KWARG: tool})
+    old = per_model_kwargs(ChatAnthropic(model="claude-sonnet-4-6", api_key="k"),
+                           {DECISION_TOOL_KWARG: tool})
+    assert new["tool_choice"] == {"type": "auto"}
+    assert old["tool_choice"] == {"type": "tool", "name": "submit_decision"}

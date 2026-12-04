@@ -352,8 +352,9 @@ class Settings(BaseSettings):
     AGENT_TOOL_WAIT_SECONDS: int = 120
     # Tool docs in the planner prompt: "full" (every tool's full description,
     # ~15k tokens) or "index" (one line per tool, ~3.6k tokens; the agent calls
-    # describe_tools for full docs). Benchmark "index" before making it default.
-    AGENT_TOOL_DOCS_MODE: str = "full"
+    # describe_tools for full docs). Default "index": the planner reads a tool's
+    # full docs only when it picks it. Set "full" to restore the old prompt.
+    AGENT_TOOL_DOCS_MODE: str = "index"
     # Planner decisions through the provider's native tool calling (a forced
     # submit_decision call validated against the decision schema) instead of
     # pulling a JSON object out of free text. Providers that do not support
