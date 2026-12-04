@@ -47,6 +47,14 @@ updates:
       - "/aegis-vanguard"
       - "/aegis-oracle"
     schedule: { interval: weekly, day: monday }
+    ignore:
+      # backend/requirements.txt is compiled for Python 3.11; moving the
+      # images to a newer Python is a planned change, not a weekly bump.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Stay on Ubuntu LTS releases (xx.04 in even years); skip interim ones.
+      - dependency-name: "ubuntu"
+        versions: ["25.04", "25.10", "26.10", "27.04", "27.10", "28.10"]
 
   # --- docker-compose image tags --------------------------------------------
   # Major versions of the stateful services need a data migration, so only

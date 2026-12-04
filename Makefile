@@ -121,7 +121,7 @@ status:
 # lock matches the backend image. Add UPGRADE=1 to refresh every pin.
 backend-lock:
 	docker run --rm -v "$(CURDIR)/backend:/src" -w /src python:3.11-slim sh -c \
-		"pip install -q pip-tools && pip-compile -q --strip-extras --annotation-style=line \
+		"pip install -q pip-tools && pip-compile -q --strip-extras \
 		--output-file=requirements.txt $(if $(UPGRADE),--upgrade) requirements.in"
 
 # Same checks as .github/workflows/dependency-audit.yml.

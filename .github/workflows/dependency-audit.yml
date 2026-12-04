@@ -60,7 +60,7 @@ jobs:
       - name: Backend lock is in sync with requirements.in
         working-directory: backend
         run: |
-          pip-compile -q --strip-extras --annotation-style=line \
+          pip-compile -q --strip-extras \
             --output-file=requirements.txt requirements.in
           git diff --exit-code -- requirements.txt \
             || { echo "::error::backend/requirements.txt is stale. Run 'make backend-lock' and commit it."; exit 1; }
