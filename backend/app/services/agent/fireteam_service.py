@@ -29,6 +29,8 @@ from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from app.services.agent.prompt_cache import conversation_breakpoints
+
 if TYPE_CHECKING:
     from app.services.agent.operation_directive import OperationDirective
 
@@ -1659,7 +1661,7 @@ async def _wrap_up_specialist(
     for _turn in range(_WRAPUP_TURNS):
         try:
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_wrapup",
+                llm, conversation_breakpoints(llm, messages), kind="agent_specialist_wrapup",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -1995,7 +1997,7 @@ async def _run_specialist(
             from app.services.agent.orchestrator import _ledger_llm_call
 
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_model",
+                llm, conversation_breakpoints(llm, messages), kind="agent_specialist_model",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
