@@ -31,10 +31,15 @@ def is_anthropic(llm: Any) -> bool:
     return isinstance(llm, ChatAnthropic)
 
 
-def build_system_message(static: str, tools: str, dynamic: str) -> SystemMessage:
-    """Ordered text blocks; the first two are marked as cache breakpoints."""
+def build_system_message(static: str, tools: str, dynamic: str,
+                         situation: str = "") -> SystemMessage:
+    """Ordered text blocks; all but the per-step one are cache breakpoints.
+
+    ``situation`` is optional slow-changing state placed after the tools and
+    cached as a third breakpoint (Anthropic allows four).
+    """
     blocks = []
-    for text, cache in ((static, True), (tools, True), (dynamic, False)):
+    for text, cache in ((static, True), (tools, True), (situation, True), (dynamic, False)):
         if not text:
             continue
         block = {"type": "text", "text": text}
@@ -64,11 +69,12 @@ def adapt_messages(llm: Any, messages: Sequence[BaseMessage]) -> List[BaseMessag
     return adapted
 
 
-def system_message_for(llm: Any, static: str, tools: str, dynamic: str) -> SystemMessage:
+def system_message_for(llm: Any, static: str, tools: str, dynamic: str,
+                       situation: str = "") -> SystemMessage:
     """Blocks for Anthropic or a fallback wrapper (which adapts per model), else a string."""
     from app.services.agent.model_router import ResilientFallbackChatModel
 
-    message = build_system_message(static, tools, dynamic)
+    message = build_system_message(static, tools, dynamic, situation)
     if is_anthropic(llm) or isinstance(llm, ResilientFallbackChatModel):
         return message
     return adapt_messages(llm, [message])[0]

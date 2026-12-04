@@ -1349,6 +1349,41 @@ def _split_react_template() -> tuple:
 
 _REACT_STATIC, _REACT_DYNAMIC = _split_react_template()
 
+# Sections of the per-step state that change only every few steps. With
+# situation caching on they form their own cached block ahead of the sections
+# that change every step (iteration, trace, todos, brain, recommendations).
+SITUATION_SECTIONS = (
+    "## Palace wake-up",
+    "## Previous Objective Completions",
+    "## Application Capability Map",
+    "## Session Notes",
+    "## Q&A History",
+)
+_OBJECTIVE_LINE = "- **Objective**: {objective}\n"
+
+
+def _split_situation(dynamic: str) -> tuple:
+    """Split the per-step template into (slow-changing situation, per-step state)."""
+    import re
+
+    if _OBJECTIVE_LINE not in dynamic:
+        raise RuntimeError("REACT_SYSTEM_PROMPT layout changed; update _split_situation")
+    situation = ["## Engagement Objective\n" + _OBJECTIVE_LINE + "\n"]
+    step = []
+    for section in re.split(r"(?m)^(?=## )", dynamic):
+        if not section:
+            continue
+        if section.startswith(SITUATION_SECTIONS):
+            situation.append(section)
+        else:
+            step.append(section.replace(_OBJECTIVE_LINE, ""))
+    if len(situation) != len(SITUATION_SECTIONS) + 1:
+        raise RuntimeError("REACT_SYSTEM_PROMPT sections changed; update SITUATION_SECTIONS")
+    return "".join(situation), "".join(step)
+
+
+_REACT_SITUATION, _REACT_STEP = _split_situation(_REACT_DYNAMIC)
+
 
 def render_system_prompt_parts(*, mode: str, **context: object) -> tuple:
     """Return (static, tools, dynamic) prompt text, most stable first.
@@ -1370,6 +1405,18 @@ def render_system_prompt_parts(*, mode: str, **context: object) -> tuple:
     tools = "## Available Tools\n" + str(context.get("available_tools") or "")
     dynamic = _REACT_DYNAMIC.format(**context)
     return static, tools, dynamic
+
+
+def render_system_prompt_sections(*, mode: str, **context: object) -> tuple:
+    """Return (static, tools, situation, step) prompt text, most stable first.
+
+    Like ``render_system_prompt_parts``, with the slow-changing state split
+    out of the per-step block so it can be cached too.
+    """
+    static, tools, dynamic = render_system_prompt_parts(mode=mode, **context)
+    if mode == "pilot":
+        return static, tools, "", dynamic
+    return static, tools, _REACT_SITUATION.format(**context), _REACT_STEP.format(**context)
 
 
 def render_system_prompt(*, mode: str, **context: object) -> str:

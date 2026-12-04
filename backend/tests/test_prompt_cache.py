@@ -132,3 +132,49 @@ async def test_describe_tools():
     assert "Unknown tools: nope_tool" in out
     assert "query_assets" in await manager.describe_tools("query_assets, query_ports")
     assert set(all_tool_docs()) <= set(manager.tools) | {"web_search", "vulnx_query", "search_vulnx"}
+
+
+def test_situation_split_keeps_content_and_moves_only_slow_sections():
+    from app.services.agent.prompts import render_system_prompt_sections
+
+    ctx = _ctx()
+    static, tools, dynamic = render_system_prompt_parts(mode="agent", **ctx)
+    s_static, s_tools, situation, step = render_system_prompt_sections(mode="agent", **ctx)
+    assert (s_static, s_tools) == (static, tools)
+    # Same words, apart from the objective's new heading.
+    words = collections.Counter((situation + "\n" + step).split())
+    words.subtract(collections.Counter("## Engagement Objective".split()))
+    assert +words == collections.Counter(dynamic.split())
+    for key in ("objective", "knowledge_context", "objective_history_summary",
+                "capability_map", "session_notes", "qa_history"):
+        assert f"<{key}>" in situation and f"<{key}>" not in step
+    for key in ("iteration", "current_phase", "execution_trace", "todo_list",
+                "target_info", "engagement_brain", "tool_recommendations"):
+        assert f"<{key}>" in step and f"<{key}>" not in situation
+
+
+def test_situation_is_byte_stable_while_only_step_state_changes():
+    from app.services.agent.prompts import render_system_prompt_sections
+
+    a = render_system_prompt_sections(mode="agent", **_ctx(iteration=1, execution_trace="x",
+                                                           engagement_brain="b1"))
+    b = render_system_prompt_sections(mode="agent", **_ctx(iteration=9, execution_trace="y",
+                                                           engagement_brain="b2"))
+    assert a[:3] == b[:3] and a[3] != b[3]
+
+
+def test_pilot_has_no_situation_block():
+    from app.services.agent.prompts import PILOT_SYSTEM_PROMPT, render_system_prompt_sections
+
+    keys = [f for _, f, _, _ in string.Formatter().parse(PILOT_SYSTEM_PROMPT) if f]
+    static, tools, situation, step = render_system_prompt_sections(
+        mode="pilot", **{k: "v" for k in keys})
+    assert static == tools == situation == "" and step
+
+
+def test_situation_block_is_a_third_cache_breakpoint():
+    message = build_system_message("S", "T", "D", situation="C")
+    assert [b["text"] for b in message.content] == ["S", "T", "C", "D"]
+    assert [b.get("cache_control") for b in message.content] == [
+        {"type": "ephemeral"}, {"type": "ephemeral"}, {"type": "ephemeral"}, None]
+    assert len(build_system_message("S", "T", "D").content) == 3

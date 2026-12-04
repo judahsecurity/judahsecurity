@@ -51,6 +51,7 @@ from app.services.agent.state import (
 from app.services.agent.prompts import (
     render_system_prompt,
     render_system_prompt_parts,
+    render_system_prompt_sections,
     OUTPUT_ANALYSIS_PROMPT,
     PHASE_TRANSITION_MESSAGE,
     USER_QUESTION_MESSAGE,
@@ -246,6 +247,12 @@ _NO_ANALYSIS_TOOLS = {
 
 DECISION_TOOL_NAME = "submit_decision"
 _PENDING_OUTPUT_LOOKBACK = 3
+
+
+def _render_prompt_without_situation(**context: Any) -> tuple:
+    """The planner prompt with no separate situation block (flag off)."""
+    static, tools, dynamic = render_system_prompt_parts(**context)
+    return static, tools, "", dynamic
 
 
 def _fold_output_analysis(state: Any) -> bool:
@@ -2043,7 +2050,9 @@ class AgentOrchestrator:
                     int(pipeline_suggestion.get("_free_turns_left") or 0),
                 ) + "\n\n" + (tool_recommendations or "")
 
-            prompt_static, prompt_tools, prompt_dynamic = render_system_prompt_parts(
+            render_prompt = (render_system_prompt_sections if run_flags["cache_situation"]
+                             else _render_prompt_without_situation)
+            prompt_static, prompt_tools, prompt_situation, prompt_dynamic = render_prompt(
                 mode=state.get("mode") or "assist",
                 current_phase=phase,
                 available_tools=available_tools,
@@ -2085,7 +2094,8 @@ class AgentOrchestrator:
             from app.services.agent.prompt_cache import system_message_for
 
             messages = [
-                system_message_for(llm, prompt_static, prompt_tools, prompt_dynamic),
+                system_message_for(llm, prompt_static, prompt_tools, prompt_dynamic,
+                                   situation=prompt_situation),
                 HumanMessage(content=steer_prompt),
             ]
             try:

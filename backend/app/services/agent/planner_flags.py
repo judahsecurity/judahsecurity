@@ -29,6 +29,7 @@ _FLAGS: dict[str, tuple[str, tuple | None]] = {
     "native_decision": ("AGENT_NATIVE_DECISION", None),
     "fold_output_analysis": ("AGENT_FOLD_OUTPUT_ANALYSIS", None),
     "tool_docs_mode": ("AGENT_TOOL_DOCS_MODE", ("full", "index")),
+    "cache_situation": ("AGENT_CACHE_SITUATION", None),
 }
 
 

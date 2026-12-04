@@ -114,7 +114,8 @@ python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \
 The `efficient` preset is `model_led` plus the planner efficiency flags:
 native decisions (`AGENT_NATIVE_DECISION`), tool output read in the next
 decision instead of a separate analysis call (`AGENT_FOLD_OUTPUT_ANALYSIS`),
-and index tool docs (`AGENT_TOOL_DOCS_MODE=index`). Compare it with
+index tool docs (`AGENT_TOOL_DOCS_MODE=index`), and slow-changing state in its
+own cached prompt block (`AGENT_CACHE_SITUATION`). Compare it with
 `--configs model_led,efficient`. Each report carries `model_calls` (with a
 per-task split in each case) and `input_tokens` beside cost. Turn the flags on
 by default only when `efficient` matches `model_led` on verified recall and

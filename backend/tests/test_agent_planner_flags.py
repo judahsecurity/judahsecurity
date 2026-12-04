@@ -11,11 +11,13 @@ def server_off(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_NATIVE_DECISION", False)
     monkeypatch.setattr(settings, "AGENT_FOLD_OUTPUT_ANALYSIS", False)
     monkeypatch.setattr(settings, "AGENT_TOOL_DOCS_MODE", "full")
+    monkeypatch.setattr(settings, "AGENT_CACHE_SITUATION", False)
 
 
 def test_server_defaults_follow_settings(server_off, monkeypatch):
     assert planner_flags.server_defaults() == {
-        "native_decision": False, "fold_output_analysis": False, "tool_docs_mode": "full"}
+        "native_decision": False, "fold_output_analysis": False, "tool_docs_mode": "full",
+        "cache_situation": False}
     monkeypatch.setattr(settings, "AGENT_TOOL_DOCS_MODE", "Index")
     assert planner_flags.server_defaults()["tool_docs_mode"] == "index"
     monkeypatch.setattr(settings, "AGENT_TOOL_DOCS_MODE", "bogus")
@@ -24,7 +26,8 @@ def test_server_defaults_follow_settings(server_off, monkeypatch):
 
 def test_org_override_beats_server_default(server_off):
     flags = planner_flags.resolve({"native_decision": True, "tool_docs_mode": "index"})
-    assert flags == {"native_decision": True, "fold_output_analysis": False, "tool_docs_mode": "index"}
+    assert flags == {"native_decision": True, "fold_output_analysis": False,
+                     "tool_docs_mode": "index", "cache_situation": False}
 
 
 def test_override_can_turn_a_server_flag_off(monkeypatch):

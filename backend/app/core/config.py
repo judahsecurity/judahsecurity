@@ -252,6 +252,9 @@ class Settings(BaseSettings):
     # Read each tool's output in the planner's next decision instead of a
     # separate analysis model call, so a tool step costs one call, not two.
     AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
+    # Slow-changing planner state (objective, memory, capability map, notes,
+    # Q&A) in its own cached prompt block ahead of the per-step state.
+    AGENT_CACHE_SITUATION: bool = False
     # In-process graph checkpoints: newest kept per session, and hours an idle
     # session's graph state is kept (0 = forever). An evicted session resumes
     # like after a restart, from its durable run snapshot.

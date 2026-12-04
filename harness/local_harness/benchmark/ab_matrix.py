@@ -43,6 +43,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_SANDBOX_SHELL": "false",
         "AGENT_NATIVE_DECISION": "false",
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_CACHE_SITUATION": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
     # The compose defaults on this branch, without the sandbox containers.
@@ -56,6 +57,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_SANDBOX_SHELL": "false",
         "AGENT_NATIVE_DECISION": "false",
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_CACHE_SITUATION": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
     # model_led plus sandbox_shell; needs probe-egress/probe-runner reachable
@@ -70,6 +72,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_SANDBOX_SHELL": "true",
         "AGENT_NATIVE_DECISION": "false",
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+        "AGENT_CACHE_SITUATION": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
 }
@@ -86,6 +89,7 @@ PRESETS["efficient"] = {
     **PRESETS["model_led"],
     "AGENT_NATIVE_DECISION": "true",
     "AGENT_FOLD_OUTPUT_ANALYSIS": "true",
+    "AGENT_CACHE_SITUATION": "true",
     "AGENT_TOOL_DOCS_MODE": "index",
 }
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}

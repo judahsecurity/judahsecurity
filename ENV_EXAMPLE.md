@@ -274,9 +274,14 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # analysis model call: one model call per tool step instead of two. Pilot mode
 # keeps its separate analysis.
 # AGENT_FOLD_OUTPUT_ANALYSIS=false
-# An organization can override these three for itself (agent settings key
+# Slow-changing planner state (objective, memory wake-up, capability map,
+# session notes, Q&A) as its own cached prompt block ahead of the per-step
+# state, so Anthropic bills it as cache reads while it is unchanged.
+# AGENT_CACHE_SITUATION=false
+# An organization can override these four for itself (agent settings key
 # "planner_flags", org admins only), e.g. {"native_decision": true,
-# "fold_output_analysis": true, "tool_docs_mode": "index"}. A run keeps the
+# "fold_output_analysis": true, "tool_docs_mode": "index",
+# "cache_situation": true}. A run keeps the
 # flags it started with.
 
 # In-process agent graph state: newest checkpoints kept per session, and hours
