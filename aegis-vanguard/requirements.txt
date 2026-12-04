@@ -3,6 +3,7 @@ pyyaml>=6.0
 playwright>=1.40.0
 anthropic>=0.40.0
 litellm>=1.0.0
+boto3>=1.35.0  # LiteLLM bedrock/ models (e.g. Amazon Ergo)
 subcat
 # AutoSwagger dependencies (intruder-io/autoswagger — install separately from GitHub)
 # pip install presidio-analyzer presidio-anonymizer  # for PII detection

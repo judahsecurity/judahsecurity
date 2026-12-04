@@ -132,6 +132,11 @@ _CREDIT_QUOTA_MARKERS = (
     "incorrect api key",
     "invalid_api_key",
     "unauthorized",
+    # Amazon Bedrock: role lacks model access, or no / stale AWS credentials
+    "accessdeniedexception",
+    "unrecognizedclientexception",
+    "expiredtokenexception",
+    "unable to locate credentials",
 )
 
 
@@ -171,6 +176,9 @@ def _global_default_spec() -> str:
     if provider == ExternalService.OLLAMA:
         model = getattr(settings, "OLLAMA_MODEL", "") or DEFAULT_MODEL_BY_PROVIDER[ExternalService.OLLAMA]
         return f"{ExternalService.OLLAMA}:{model}"
+    if provider == ExternalService.BEDROCK:
+        model = getattr(settings, "BEDROCK_MODEL", "") or DEFAULT_MODEL_BY_PROVIDER[ExternalService.BEDROCK]
+        return f"{ExternalService.BEDROCK}:{model}"
     # Default/anthropic.
     model = getattr(settings, "ANTHROPIC_MODEL", "") or DEFAULT_MODEL_BY_PROVIDER[ExternalService.ANTHROPIC]
     return f"{ExternalService.ANTHROPIC}:{model}"
@@ -186,6 +194,9 @@ def global_runtime_model_spec() -> Optional[tuple[str, str]]:
     if provider == ExternalService.OLLAMA:
         if ollama_fallback_available():
             return provider, model
+    elif provider == ExternalService.BEDROCK:
+        # IAM-authenticated: no key to check; failures surface at call time.
+        return provider, model
     elif _settings_key_for_provider(provider):
         return provider, model
 
@@ -312,6 +323,8 @@ def _default_model_for_provider(provider: str) -> str:
         return getattr(settings, "GROQ_MODEL", None) or DEFAULT_MODEL_BY_PROVIDER[provider]
     if provider == ExternalService.OLLAMA:
         return _ollama_fallback_model_name()
+    if provider == ExternalService.BEDROCK:
+        return getattr(settings, "BEDROCK_MODEL", None) or DEFAULT_MODEL_BY_PROVIDER[provider]
     return DEFAULT_MODEL_BY_PROVIDER.get(provider, "")
 
 

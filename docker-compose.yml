@@ -107,6 +107,9 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
       - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
+      # Amazon Bedrock (AI_PROVIDER=bedrock or task_models "bedrock:..."); IAM auth, no key
+      - BEDROCK_REGION=${BEDROCK_REGION:-us-east-1}
+      - BEDROCK_MODEL=${BEDROCK_MODEL:-us.amazon.ergo-1.0}
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
       - AGENT_MAX_OUTPUT_TOKENS=${AGENT_MAX_OUTPUT_TOKENS:-4096}
       - AGENT_TOOL_OUTPUT_MAX_CHARS=${AGENT_TOOL_OUTPUT_MAX_CHARS:-20000}
@@ -516,6 +519,9 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
       - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
+      # Amazon Bedrock (AI_PROVIDER=bedrock or task_models "bedrock:..."); IAM auth, no key
+      - BEDROCK_REGION=${BEDROCK_REGION:-us-east-1}
+      - BEDROCK_MODEL=${BEDROCK_MODEL:-us.amazon.ergo-1.0}
       # ProjectDiscovery Cloud Platform key — enables vulnx CVE enrichment
       # (higher rate limits; get free key at cloud.projectdiscovery.io)
       - PDCP_API_KEY=${PDCP_API_KEY:-}
@@ -593,6 +599,9 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
       - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
+      # Amazon Bedrock (AI_PROVIDER=bedrock or task_models "bedrock:..."); IAM auth, no key
+      - BEDROCK_REGION=${BEDROCK_REGION:-us-east-1}
+      - BEDROCK_MODEL=${BEDROCK_MODEL:-us.amazon.ergo-1.0}
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
       - AGENT_MAX_OUTPUT_TOKENS=${AGENT_MAX_OUTPUT_TOKENS:-4096}
       - AGENT_TOOL_OUTPUT_MAX_CHARS=${AGENT_TOOL_OUTPUT_MAX_CHARS:-20000}
