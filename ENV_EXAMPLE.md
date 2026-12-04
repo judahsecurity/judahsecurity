@@ -284,10 +284,18 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # captured evidence, tool docs) to a tool call; they run alongside it and
 # their results are appended to its output. Not in pilot mode.
 # AGENT_PARALLEL_TOOLS=false
+# Wrap-up round: the last iterations, the last share of the spend cap, or the
+# last seconds of the turn only record results (findings, candidates,
+# coverage, notes); new tests are refused and the agent may finish even if
+# coverage gates want more. Not in pilot mode or runs of 9 iterations or fewer.
+# AGENT_WRAP_UP=false
+# AGENT_WRAP_UP_ITERATIONS=3
+# AGENT_WRAP_UP_SPEND_FRACTION=0.1
+# AGENT_WRAP_UP_SECONDS=120
 # An organization can override these for itself (agent settings key
 # "planner_flags", org admins only), e.g. {"native_decision": true,
 # "fold_output_analysis": true, "tool_docs_mode": "index",
-# "cache_situation": true, "parallel_tools": true}. A run keeps the
+# "cache_situation": true, "parallel_tools": true, "wrap_up": true}. A run keeps the
 # flags it started with.
 
 # In-process agent graph state: newest checkpoints kept per session, and hours

@@ -45,6 +45,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
         "AGENT_CACHE_SITUATION": "false",
         "AGENT_PARALLEL_TOOLS": "false",
+        "AGENT_WRAP_UP": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
     # The compose defaults on this branch, without the sandbox containers.
@@ -60,6 +61,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
         "AGENT_CACHE_SITUATION": "false",
         "AGENT_PARALLEL_TOOLS": "false",
+        "AGENT_WRAP_UP": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
     # model_led plus sandbox_shell; needs probe-egress/probe-runner reachable
@@ -76,6 +78,7 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
         "AGENT_CACHE_SITUATION": "false",
         "AGENT_PARALLEL_TOOLS": "false",
+        "AGENT_WRAP_UP": "false",
         "AGENT_TOOL_DOCS_MODE": "full",
     },
 }

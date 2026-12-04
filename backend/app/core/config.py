@@ -257,6 +257,12 @@ class Settings(BaseSettings):
     AGENT_CACHE_SITUATION: bool = False
     # Planner may run up to 3 read-only lookups alongside its main tool call.
     AGENT_PARALLEL_TOOLS: bool = False
+    # Wrap-up round: the last iterations / spend / seconds of a run only record
+    # results (findings, coverage, notes); no new tests.
+    AGENT_WRAP_UP: bool = False
+    AGENT_WRAP_UP_ITERATIONS: int = 3
+    AGENT_WRAP_UP_SPEND_FRACTION: float = 0.1
+    AGENT_WRAP_UP_SECONDS: int = 120
     # In-process graph checkpoints: newest kept per session, and hours an idle
     # session's graph state is kept (0 = forever). An evicted session resumes
     # like after a restart, from its durable run snapshot.

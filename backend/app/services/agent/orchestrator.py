@@ -1426,6 +1426,20 @@ class AgentOrchestrator:
                 "messages": [AIMessage(content=msg)],
             }
 
+        wrap_reason = None
+        if planner_flags.from_state(state)["wrap_up"] and state.get("mode") != "pilot":
+            from app.services.agent.wrap_up import wrap_up_reason
+
+            wrap_reason = wrap_up_reason(
+                iteration=iteration,
+                max_iterations=int(state.get("max_iterations") or settings.AGENT_MAX_ITERATIONS),
+                spent_usd=float((state.get("token_usage") or {}).get("cost_usd") or 0),
+                limit_usd=float(limit_usd or 0),
+                seconds_left=self._turn_time_remaining(),
+            )
+            if wrap_reason:
+                logger.info("[%s] wrap-up round: %s", session_id, wrap_reason)
+
         await self._emit_status({
             "type": "thinking",
             "iteration": iteration,
@@ -1774,7 +1788,8 @@ class AgentOrchestrator:
         # A fresh steer gets one planning turn so the model can apply it. Saved
         # operator constraints remain in the prompt, but must not disable the
         # deterministic input queue for the rest of the assessment.
-        if not steer_notes and (iteration > 1 or not operator_steers):
+        # The wrap-up round belongs to the model: no forced test steps.
+        if not wrap_reason and not steer_notes and (iteration > 1 or not operator_steers):
             try:
                 from app.services.agent.tester_loop import forced_next_step
                 _, no_directories = _operator_recon_limits(operator_steers)
@@ -2103,6 +2118,10 @@ class AgentOrchestrator:
                 steer_prompt = steer_prompt + "\n" + PROMPT_HINT
             if pending_output is not None:
                 steer_prompt = _latest_output_block(pending_output[1]) + "\n\n" + steer_prompt
+            if wrap_reason:
+                from app.services.agent.wrap_up import prompt_block
+
+                steer_prompt = prompt_block(wrap_reason) + "\n\n" + steer_prompt
             if operator_steers:
                 steer_prompt = (
                     "OPERATOR STEER (highest priority this turn):\n"
@@ -2279,7 +2298,21 @@ class AgentOrchestrator:
         elif inbox_brain_update is not None:
             updates["engagement_brain"] = inbox_brain_update
 
-        
+
+        if (wrap_reason and decision.action == "use_tool" and decision.tool_name):
+            from app.services.agent.wrap_up import WRAP_UP_TOOLS, blocked_tool_note
+
+            if decision.tool_name not in WRAP_UP_TOOLS:
+                note = blocked_tool_note(decision.tool_name, wrap_reason)
+                step.thought = (step.thought or "") + " | " + note
+                step.tool_name = None
+                blocked = decision.model_dump(exclude={"last_output_analysis"})
+                blocked["tool_name"] = None
+                updates["_decision"] = blocked
+                updates["_current_step"] = step.model_dump()
+                updates["messages"] = [AIMessage(content=note)]
+                return updates
+
         # Handle actions
         if decision.action == "complete":
             # A run cannot finish while a background scan it started is still
@@ -2308,7 +2341,7 @@ class AgentOrchestrator:
             )
             # Model-written completion text cannot skip coverage gates; only an
             # operator instruction or the system CVE-applicability path can.
-            force_complete = completion_override_allowed(
+            force_complete = bool(wrap_reason) or completion_override_allowed(
                 state, decision.completion_reason or ""
             )
             tester_block = None if force_complete else complete_blocked_reason(
