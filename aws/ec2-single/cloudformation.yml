@@ -218,6 +218,20 @@ Resources:
                   - sqs:GetQueueUrl
                   - sqs:ChangeMessageVisibility
                 Resource: !GetAtt ScanJobQueue.Arn
+        # Agent LLM via Amazon Bedrock (AI_PROVIDER=bedrock or task_models
+        # "bedrock:us.amazon.ergo-1.0"). The us. inference profile routes across
+        # US regions, hence the region wildcard on the foundation model.
+        - PolicyName: BedrockAgentModels
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0'
+                  - 'arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0'
       Tags:
         - Key: Name
           Value: !Sub '${AWS::StackName}-role'
@@ -238,6 +252,12 @@ Resources:
       ImageId: !FindInMap [RegionAMI, !Ref 'AWS::Region', AMI]
       KeyName: !Ref KeyName
       IamInstanceProfile: !Ref EC2InstanceProfile
+      # IMDSv2 only; hop limit 2 so Docker containers can reach the role's
+      # credentials (Bedrock, SQS) while token-less GETs are refused.
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
       NetworkInterfaces:
         - AssociatePublicIpAddress: true
           DeviceIndex: '0'
