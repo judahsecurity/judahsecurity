@@ -13,7 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 # LLM-backed judge (optional — the default heuristic judge needs nothing).
-anthropic = ["anthropic>=0.39"]
+anthropic = ["anthropic>=2.15.0"]
 openai = ["openai>=1.40"]
 dev = [
     "pytest>=9.0.3",
