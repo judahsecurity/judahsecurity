@@ -125,7 +125,7 @@ def test_planner_can_cancel_a_running_worker():
 
     async def plan(prompt):
         # First round starts T1; once it is running, cancel it and finish.
-        if "T1" not in prompt:
+        if "T1:" not in prompt:  # the overview lists tasks as "T1:running"
             return json.dumps({"intents": [
                 {"title": "slow", "specialist": "sqli", "target": f"{SCOPE}/a",
                  "parameter": "p", "objective": "o"}]})
