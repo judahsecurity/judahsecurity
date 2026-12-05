@@ -200,7 +200,8 @@ def _netblock_for(cidr: str, organization_id: int) -> Netblock:
         start_ip=str(first),
         end_ip=str(last),
         cidr_notation=str(net),
-        ip_count=net.num_addresses,
+        # ip_count is a BIGINT; IPv6 ranges (a /48 is 2**80) must be capped.
+        ip_count=min(net.num_addresses, 2**63 - 1),
         ip_version=f"ipv{net.version}",
         is_owned=True,
         in_scope=True,

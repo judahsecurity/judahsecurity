@@ -103,6 +103,15 @@ def test_onboard_creates_org_scope_schedule_and_discovery(env):
     assert sorted(body["scans_queued"]) == sorted(env.queued) == sorted(sc.id for sc in scans)
 
 
+def test_ipv6_range_ip_count_fits_bigint(env):
+    res = env.client.post("/organizations/onboard",
+                          json={"name": "Six", "ip_ranges": ["2001:db8::/48"]})
+    assert res.status_code == 201, res.text
+    nb = env.session().query(Netblock).one()
+    assert nb.ip_version == "ipv6"
+    assert nb.ip_count == 2**63 - 1
+
+
 def test_onboard_minimal_without_schedule_or_discovery(env):
     res = env.client.post("/organizations/onboard",
                           json={"name": "Solo", "domains": ["solo.dev"], "run_initial_discovery": False})
