@@ -2,7 +2,9 @@
 
 import logging
 from typing import Dict, List, Optional, Literal, Any
-from datetime import datetime
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 from fastapi.responses import Response, JSONResponse
 from sqlalchemy.orm import Session, joinedload, selectinload, noload
@@ -611,6 +613,70 @@ def list_assets(
         limit=limit,
         has_more=(skip + len(assets)) < total_count
     )
+
+
+class EmailDnsHealthRequest(BaseModel):
+    organization_id: int = Field(gt=0)
+    asset_ids: list[int] = Field(min_length=1, max_length=10)
+
+
+@router.post("/email-dns-health")
+async def refresh_email_dns_health(
+    request: EmailDnsHealthRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Refresh mail DNS posture for a small batch of existing inventory domains."""
+    from app.services.email_dns_health import inspect_email_dns
+
+    if not check_org_access(current_user, request.organization_id):
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+    ids = set(request.asset_ids)
+    assets = db.query(Asset).filter(
+        Asset.organization_id == request.organization_id,
+        Asset.id.in_(ids),
+        Asset.asset_type.in_((AssetType.DOMAIN, AssetType.SUBDOMAIN)),
+    ).all()
+    if len(assets) != len(ids):
+        raise HTTPException(status_code=404, detail="One or more domains are not in this inventory")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+    results = {}
+    pending = []
+    for asset in assets:
+        cached = (asset.metadata_ or {}).get("email_dns_health") or {}
+        try:
+            if datetime.fromisoformat(cached.get("checked_at", "")) > cutoff:
+                results[asset.id] = cached
+                continue
+        except (TypeError, ValueError):
+            pass
+        pending.append((asset.id, asset.value))
+    if not pending:
+        return {"snapshots": results}
+
+    # Release the read transaction while awaiting external DNS answers.
+    db.rollback()
+    limit = asyncio.Semaphore(4)
+
+    async def inspect(name):
+        async with limit:
+            return await inspect_email_dns(name)
+
+    snapshots = await asyncio.gather(*(inspect(name) for _, name in pending))
+    current = {asset.id: asset for asset in db.query(Asset).filter(
+        Asset.organization_id == request.organization_id,
+        Asset.id.in_([asset_id for asset_id, _ in pending]),
+        Asset.asset_type.in_((AssetType.DOMAIN, AssetType.SUBDOMAIN)),
+    ).order_by(Asset.id).with_for_update().all()}
+    if any(asset_id not in current or current[asset_id].value != name for asset_id, name in pending):
+        raise HTTPException(status_code=409, detail="The domain inventory changed; try again")
+    for (asset_id, _), snapshot in zip(pending, snapshots):
+        asset = current[asset_id]
+        asset.metadata_ = {**(asset.metadata_ or {}), "email_dns_health": snapshot}
+        results[asset_id] = snapshot
+    db.commit()
+    return {"snapshots": results}
 
 
 @router.post("/", response_model=AssetResponse, status_code=status.HTTP_201_CREATED)
