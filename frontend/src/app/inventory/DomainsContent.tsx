@@ -74,6 +74,7 @@ import {
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useAuth } from '@/store/auth';
 import { domainInventoryContext, prepareDomainInventoryCsv } from './domain-inventory';
+import EmailDnsHealth, { type EmailDnsSnapshot } from './EmailDnsHealth';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 
@@ -89,6 +90,7 @@ interface Domain {
   created_at: string;
   ip_address?: string;
   metadata_: {
+    email_dns_health?: EmailDnsSnapshot;
     suspicion_score?: number;
     suspicion_reasons?: string[];
     is_parked?: boolean;
@@ -737,6 +739,7 @@ function OrganizationDomains({ organizationId, canWrite }: { organizationId: num
   return (
     <>
       <div className="p-6 space-y-6">
+        <EmailDnsHealth domains={domains} organizationId={organizationId} canCheck={canWrite} />
         {/* Stats Cards */}
         <div className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-4">
           <Card>
