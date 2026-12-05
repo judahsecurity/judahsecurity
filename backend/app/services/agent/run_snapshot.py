@@ -21,7 +21,10 @@ logger = logging.getLogger(__name__)
 
 _DIR = Path(os.environ.get("AEGIS_RUN_SNAPSHOT_DIR") or Path.home() / ".aegis" / "sessions")
 _SAFE = re.compile(r"[^a-zA-Z0-9._-]+")
-_MAX_SNAPSHOT_BYTES = 2_000_000
+# A full coverage-cell set (MAX_COVERAGE_CELLS = 10,000 at ~630 bytes each)
+# is about 6.3 MB on its own; the old 2 MB cap silently stopped snapshots
+# once a run passed roughly 3,000 cells.
+_MAX_SNAPSHOT_BYTES = int(os.environ.get("AEGIS_RUN_SNAPSHOT_MAX_BYTES") or 16_000_000)
 _SCHEMA_VERSION = 3
 
 
@@ -151,10 +154,13 @@ def save_run_snapshot(
         return
     from app.services.agent.observability import redact_value
 
-    brain = deepcopy(state.get("engagement_brain"))
+    # redact_value below rebuilds every dict and list, so only the top-level
+    # keys edited here need a copy; the live brain is never mutated.
+    brain = state.get("engagement_brain")
     reauthentication_required = False
     if isinstance(brain, dict) and brain.get("credentials"):
         reauthentication_required = True
+        brain = dict(brain)
         brain["credentials"] = []
         notes = list(brain.get("notes") or [])
         note = "Credentials were omitted from the restart snapshot; register identities again."
@@ -178,7 +184,11 @@ def save_run_snapshot(
         return
     encoded = json.dumps(payload, default=str, separators=(",", ":")).encode()
     if len(encoded) > _MAX_SNAPSHOT_BYTES:
-        logger.warning("run snapshot exceeds %d bytes; prior snapshot retained", _MAX_SNAPSHOT_BYTES)
+        logger.error(
+            "run snapshot for session %s is %d bytes, over the %d-byte cap; prior snapshot "
+            "retained and restart recovery will resume from it",
+            session_id, len(encoded), _MAX_SNAPSHOT_BYTES,
+        )
         return
     payload = json.loads(encoded)
     if str(session_id).startswith("sched-"):
