@@ -1180,7 +1180,10 @@ class ApiClient {
     if (options.organization_id) form.append('organization_id', String(options.organization_id));
     form.append('mode', options.mode);
     form.append('dry_run', String(options.dry_run));
-    const response = await this.client.post('/asset-inventory/import', form);
+    const response = await this.client.post('/asset-inventory/import', form, {
+      // Override the client's JSON default; the browser supplies the multipart boundary.
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
     return response.data;
   }
 
