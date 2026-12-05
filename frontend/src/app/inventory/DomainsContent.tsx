@@ -71,7 +71,9 @@ import {
   Link2,
   Hash,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, getApiErrorMessage } from '@/lib/api';
+import { useAuth } from '@/store/auth';
+import { domainInventoryContext, prepareDomainInventoryCsv } from './domain-inventory';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 
@@ -153,6 +155,66 @@ interface Stats {
 }
 
 export default function DomainsContent() {
+  const user = useAuth((state) => state.user);
+  const authLoading = useAuth((state) => state.isLoading);
+  const [selectedOrgId, setSelectedOrgId] = useState<number>();
+  const [organizations, setOrganizations] = useState<Array<{ id: number; name: string }>>([]);
+  const [organizationError, setOrganizationError] = useState(false);
+  const { organizationId, canWrite } = domainInventoryContext(user, selectedOrgId);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.is_superuser) return;
+    setOrganizationError(false);
+    async function loadOrganizations() {
+      const all: Array<{ id: number; name: string }> = [];
+      for (let skip = 0; ; skip += 100) {
+        const page = await api.getOrganizations({ skip, limit: 100 });
+        if (cancelled) return;
+        all.push(...page);
+        if (page.length < 100) break;
+      }
+      setOrganizations(all);
+    }
+    void loadOrganizations().catch(() => {
+      if (!cancelled) setOrganizationError(true);
+    });
+    return () => { cancelled = true; };
+  }, [user?.id, user?.is_superuser]);
+
+  if (authLoading && !user) return <p role="status">Loading domain inventory…</p>;
+  return (
+    <>
+      {user?.is_superuser && (
+        <div className="max-w-xs space-y-2">
+          <Label htmlFor="domain-inventory-organization">Organization</Label>
+          <Select value={organizationId ? String(organizationId) : undefined}
+                  onValueChange={(value) => setSelectedOrgId(Number(value))}>
+            <SelectTrigger id="domain-inventory-organization">
+              <SelectValue placeholder="Select an organization" />
+            </SelectTrigger>
+            <SelectContent>
+              {organizations.map((org) => (
+                <SelectItem key={org.id} value={String(org.id)}>{org.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {organizationError && <p role="alert">Could not load organizations.</p>}
+        </div>
+      )}
+      {organizationId && user ? (
+        <OrganizationDomains key={`${user.id}:${organizationId}`}
+                             organizationId={organizationId} canWrite={canWrite} />
+      ) : (
+        <p>{user?.is_superuser ? 'Select an organization to manage its domains.' : 'No organization is assigned to your account.'}</p>
+      )}
+    </>
+  );
+}
+
+function OrganizationDomains({ organizationId, canWrite }: { organizationId: number; canWrite: boolean }) {
+  // Leave existing enrichment/probe actions limited to their previous organization.
+  const canUseLegacyActions = canWrite && organizationId === 1;
   const [domains, setDomains] = useState<Domain[]>([]);
   const [loading, setLoading] = useState(true);
   const [validating, setValidating] = useState(false);
@@ -217,7 +279,7 @@ export default function DomainsContent() {
       setLoading(true);
       // Build params - use server-side search for efficiency
       const baseParams = {
-        organization_id: 1,
+        organization_id: organizationId,
         limit: 50000,
         active_only: true,
         ...(search ? { search } : {}),
@@ -297,7 +359,7 @@ export default function DomainsContent() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [organizationId, toast]);
 
   // Refetch when debounced search changes (server-side search)
   useEffect(() => {
@@ -305,6 +367,7 @@ export default function DomainsContent() {
   }, [debouncedSearch, fetchDomains]);
 
   const handleValidateAll = async () => {
+    if (!canUseLegacyActions) return;
     try {
       setValidating(true);
       const response = await api.post('/external-discovery/validate-domains', {
@@ -340,6 +403,7 @@ export default function DomainsContent() {
   };
 
   const handleEnrichDns = async () => {
+    if (!canUseLegacyActions) return;
     try {
       setEnrichingDns(true);
       const response = await api.enrichDomainsDns({
@@ -373,6 +437,7 @@ export default function DomainsContent() {
   };
 
   const handleEnrichWhois = async () => {
+    if (!canUseLegacyActions) return;
     try {
       setEnrichingWhois(true);
       const response = await api.enrichDomainsWhois({
@@ -406,6 +471,7 @@ export default function DomainsContent() {
   };
 
   const handleProbeLive = async () => {
+    if (!canUseLegacyActions) return;
     try {
       setProbingLive(true);
       // Probe assets to check if they're live (HTTP/HTTPS responding)
@@ -432,55 +498,32 @@ export default function DomainsContent() {
   };
 
   const handleAddDomains = async () => {
-    if (!newDomainsInput.trim()) {
+    if (!canWrite) return;
+    const { csv, invalid } = prepareDomainInventoryCsv(newDomainsInput);
+    if (invalid.length || !csv) {
       toast({
-        title: 'Error',
-        description: 'Please enter at least one domain',
+        title: 'Check domain names',
+        description: invalid.length ? `Invalid hostname: ${invalid[0]}` : 'Enter at least one domain.',
         variant: 'destructive',
       });
       return;
     }
-
     try {
       setAddingDomains(true);
-      
-      // Parse domains - split by newlines, commas, or spaces
-      const domainsToAdd = newDomainsInput
-        .split(/[\n,\s]+/)
-        .map((d: string) => d.trim().toLowerCase())
-        .filter((d: string) => d.length > 0 && d.includes('.'));
-      
-      if (domainsToAdd.length === 0) {
-        toast({
-          title: 'Error',
-          description: 'No valid domains found. Domains should contain a period (e.g., example.com)',
-          variant: 'destructive',
-        });
+      const file = new File([csv], 'domains.csv', { type: 'text/csv' });
+      const result = await api.importAssetInventory(file, {
+        organization_id: organizationId, mode: 'skip', dry_run: false,
+      });
+      toast({
+        title: result.invalid ? 'Review import results' : 'Domain inventory updated',
+        description: `${result.created} added, ${result.skipped} already present, ${result.invalid} invalid.`,
+        variant: result.invalid ? 'destructive' : 'default',
+      });
+      if (result.invalid) {
+        void fetchDomains(debouncedSearch || undefined);
         return;
       }
-      
-      // Create assets for each domain
-      const assets = domainsToAdd.map((domain: string) => ({
-        organization_id: 1,
-        name: domain,
-        value: domain,
-        asset_type: domain.split('.').length > 2 ? 'SUBDOMAIN' : 'DOMAIN',
-        in_scope: true,
-        discovery_source: 'manual',
-        association_reason: 'Manually added',
-      }));
-      
-      if (assets.length === 1) {
-        await api.createAsset(assets[0]);
-      } else {
-        await api.createAssetsBulk(assets);
-      }
-      
-      toast({
-        title: 'Success',
-        description: `Added ${assets.length} domain(s) to inventory`,
-      });
-      
+
       setAddDomainDialogOpen(false);
       setNewDomainsInput('');
       fetchDomains(debouncedSearch || undefined);
@@ -488,7 +531,7 @@ export default function DomainsContent() {
       console.error('Error adding domains:', error);
       toast({
         title: 'Error',
-        description: error?.response?.data?.detail || 'Failed to add domains',
+        description: getApiErrorMessage(error, 'Failed to add domains'),
         variant: 'destructive',
       });
     } finally {
@@ -497,6 +540,7 @@ export default function DomainsContent() {
   };
 
   const handleToggleScope = async (domain: Domain) => {
+    if (!canWrite) return;
     try {
       // Use cascade endpoint - when a domain is removed from scope, 
       // its subdomains should also be removed from scope
@@ -524,7 +568,7 @@ export default function DomainsContent() {
   };
 
   const handleBulkScope = async (inScope: boolean) => {
-    if (selectedDomains.size === 0) return;
+    if (!canWrite || selectedDomains.size === 0) return;
     
     try {
       const domainIds: number[] = Array.from(selectedDomains);
@@ -825,7 +869,7 @@ export default function DomainsContent() {
                 
                 {/* Actions */}
                 <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={() => setAddDomainDialogOpen(true)}>
+                  <Button size="sm" onClick={() => setAddDomainDialogOpen(true)} disabled={!canWrite}>
                     <Plus className="h-4 w-4 mr-1" />
                     Add Domain
                   </Button>
@@ -843,24 +887,24 @@ export default function DomainsContent() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-48">
-                      <DropdownMenuItem onClick={handleProbeLive} disabled={probingLive}>
+                      <DropdownMenuItem onClick={handleProbeLive} disabled={!canUseLegacyActions || probingLive}>
                         <Radar className="h-4 w-4 mr-2" />
                         {probingLive ? 'Probing...' : 'Probe Live Status'}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={handleEnrichDns} disabled={enrichingDns}>
+                      <DropdownMenuItem onClick={handleEnrichDns} disabled={!canUseLegacyActions || enrichingDns}>
                         <Database className="h-4 w-4 mr-2" />
                         {enrichingDns ? 'Enriching...' : 'Enrich DNS Records'}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={handleEnrichWhois} disabled={enrichingWhois}>
+                      <DropdownMenuItem onClick={handleEnrichWhois} disabled={!canUseLegacyActions || enrichingWhois}>
                         <FileText className="h-4 w-4 mr-2" />
                         {enrichingWhois ? 'Enriching...' : 'Enrich WHOIS'}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={handleValidateAll} disabled={validating}>
+                      <DropdownMenuItem onClick={handleValidateAll} disabled={!canUseLegacyActions || validating}>
                         <Shield className="h-4 w-4 mr-2" />
                         {validating ? 'Validating...' : 'Validate Ownership'}
                       </DropdownMenuItem>
-                      {stats.out_of_scope > 0 && (
+                      {canWrite && stats.out_of_scope > 0 && (
                         <>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem 
@@ -955,7 +999,7 @@ export default function DomainsContent() {
           </CardHeader>
           
           {/* Bulk Actions */}
-          {selectedDomains.size > 0 && (
+          {canWrite && selectedDomains.size > 0 && (
             <div className="px-6 pb-4 flex items-center gap-4 bg-muted/50 mx-6 rounded-lg py-3">
               <span className="text-sm font-medium">{selectedDomains.size} selected</span>
               <Button size="sm" variant="outline" onClick={() => handleBulkScope(true)}>
@@ -1215,6 +1259,7 @@ export default function DomainsContent() {
                               size="sm"
                               variant={domain.in_scope ? "destructive" : "default"}
                               onClick={() => handleToggleScope(domain)}
+                              disabled={!canWrite}
                             >
                               {domain.in_scope ? (
                                 <>
@@ -1350,7 +1395,7 @@ export default function DomainsContent() {
           <DialogHeader>
             <DialogTitle>Add Domains</DialogTitle>
             <DialogDescription>
-              Add domains or subdomains to your inventory. Enter one per line or separate with commas.
+              Enter one hostname per line or separate them with commas. New entries are saved out of scope without starting discovery.
             </DialogDescription>
           </DialogHeader>
           
@@ -1376,7 +1421,7 @@ export default function DomainsContent() {
             <Button variant="outline" onClick={() => setAddDomainDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleAddDomains} disabled={addingDomains}>
+            <Button onClick={handleAddDomains} disabled={!canWrite || addingDomains}>
               {addingDomains ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />

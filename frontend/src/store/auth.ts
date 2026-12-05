@@ -7,6 +7,8 @@ interface User {
   full_name: string;
   role: string;
   is_active: boolean;
+  organization_id?: number | null;
+  is_superuser?: boolean;
   must_change_password?: boolean;
 }
 
