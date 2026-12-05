@@ -5,7 +5,8 @@ from typing import List, Optional
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from pydantic import BaseModel, Field
 
 from app.db.database import get_db
 
@@ -38,6 +39,17 @@ from app.services.whoisxml_netblock_service import get_whoisxml_netblock_service
 router = APIRouter(prefix="/netblocks", tags=["Netblocks"])
 
 
+def _require_netblock_org(user: User, organization_id: int) -> None:
+    if not user.is_superuser and user.organization_id != organization_id:
+        raise HTTPException(status_code=403, detail="Access denied to this organization")
+
+
+class InventoryNetblockCreate(BaseModel):
+    organization_id: int = Field(gt=0)
+    cidr: str = Field(min_length=3, max_length=60)
+
+
+
 @router.get("/", response_model=List[NetblockResponse])
 def list_netblocks(
     organization_id: Optional[int] = None,
@@ -53,13 +65,13 @@ def list_netblocks(
     query = db.query(Netblock)
     
     # Organization filter
-    if organization_id:
+    if organization_id is not None:
+        _require_netblock_org(current_user, organization_id)
         query = query.filter(Netblock.organization_id == organization_id)
     elif not current_user.is_superuser:
-        if current_user.organization_id:
-            query = query.filter(Netblock.organization_id == current_user.organization_id)
-        else:
+        if current_user.organization_id is None:
             return []
+        query = query.filter(Netblock.organization_id == current_user.organization_id)
     
     # Apply filters
     if is_owned is not None:
@@ -82,11 +94,13 @@ def get_netblock_summary(
     """Get summary statistics for netblocks."""
     query = db.query(Netblock)
     
-    if organization_id:
+    if organization_id is not None:
+        _require_netblock_org(current_user, organization_id)
         query = query.filter(Netblock.organization_id == organization_id)
     elif not current_user.is_superuser:
-        if current_user.organization_id:
-            query = query.filter(Netblock.organization_id == current_user.organization_id)
+        if current_user.organization_id is None:
+            return NetblockSummary()
+        query = query.filter(Netblock.organization_id == current_user.organization_id)
     
     netblocks = query.all()
     
@@ -244,6 +258,7 @@ def create_netblock(
     current_user: User = Depends(require_analyst)
 ):
     """Create a new netblock manually."""
+    _require_netblock_org(current_user, netblock_data.organization_id)
     # Verify organization
     org = db.query(Organization).filter(Organization.id == netblock_data.organization_id).first()
     if not org:
@@ -264,6 +279,47 @@ def create_netblock(
     db.refresh(netblock)
     
     return netblock
+
+
+@router.post("/inventory", response_model=NetblockResponse, status_code=status.HTTP_201_CREATED)
+def add_inventory_cidr(
+    payload: InventoryNetblockCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Record a known CIDR without enabling scope or starting discovery."""
+    _require_netblock_org(current_user, payload.organization_id)
+    cidr = payload.cidr.strip()
+    if "/" not in cidr or not cidr.rsplit("/", 1)[-1].isdigit():
+        raise HTTPException(status_code=422, detail="Enter a CIDR with a prefix length")
+    try:
+        network = ipaddress.ip_network(cidr, strict=True)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter a valid CIDR network address and prefix") from None
+
+    first, last = str(network.network_address), str(network.broadcast_address)
+    if db.query(Netblock).filter(
+        Netblock.organization_id == payload.organization_id,
+        or_(Netblock.cidr_notation == str(network),
+            (Netblock.start_ip == first) & (Netblock.end_ip == last)),
+    ).first():
+        raise HTTPException(status_code=409, detail="This CIDR already exists in inventory")
+
+    return create_netblock(
+        NetblockCreate(
+            organization_id=payload.organization_id,
+            inetnum=f"{first} - {last}",
+            start_ip=first,
+            end_ip=last,
+            cidr_notation=str(network),
+            ip_count=min(network.num_addresses, 2**63 - 1),
+            ip_version=f"ipv{network.version}",
+            in_scope=False,
+            is_owned=False,
+        ),
+        db=db,
+        current_user=current_user,
+    )
 
 
 @router.get("/{netblock_id}", response_model=NetblockResponse)
@@ -297,6 +353,7 @@ def update_netblock(
     
     if not netblock:
         raise HTTPException(status_code=404, detail="Netblock not found")
+    _require_netblock_org(current_user, netblock.organization_id)
     
     # Update fields
     update_data = netblock_data.model_dump(exclude_unset=True)
@@ -320,6 +377,7 @@ def toggle_netblock_scope(
     
     if not netblock:
         raise HTTPException(status_code=404, detail="Netblock not found")
+    _require_netblock_org(current_user, netblock.organization_id)
     
     netblock.in_scope = not netblock.in_scope
     db.commit()
@@ -339,6 +397,7 @@ def toggle_netblock_ownership(
     
     if not netblock:
         raise HTTPException(status_code=404, detail="Netblock not found")
+    _require_netblock_org(current_user, netblock.organization_id)
     
     netblock.is_owned = not netblock.is_owned
     db.commit()
@@ -358,6 +417,7 @@ def delete_netblock(
     
     if not netblock:
         raise HTTPException(status_code=404, detail="Netblock not found")
+    _require_netblock_org(current_user, netblock.organization_id)
     
     db.delete(netblock)
     db.commit()
