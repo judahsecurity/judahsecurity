@@ -1094,12 +1094,34 @@ class ApiClient {
     return response.data;
   }
 
-  async createOrganization(data: { name: string; description?: string; domains: string[] }) {
+  async createOrganization(data: { name: string; description?: string; domain?: string; industry?: string }) {
     const response = await this.client.post('/organizations/', data);
     return response.data;
   }
 
-  async updateOrganization(id: number, data: { name?: string; description?: string; domains?: string[] }) {
+  // Setup wizard: creates the organization with its domains, IPs / CIDR
+  // ranges, discovery search terms and a port discovery schedule in one call.
+  async onboardOrganization(data: {
+    name: string;
+    description?: string;
+    industry?: string;
+    domains: string[];
+    ip_ranges: string[];
+    search_terms: string[];
+    run_initial_discovery: boolean;
+    port_schedule?: {
+      scan_type: 'critical_ports' | 'port_scan' | 'masscan';
+      frequency: string;
+      run_at_hour: number;
+      run_on_day?: number;
+      timezone: string;
+    } | null;
+  }) {
+    const response = await this.client.post('/organizations/onboard', data);
+    return response.data;
+  }
+
+  async updateOrganization(id: number, data: { name?: string; description?: string; domain?: string; industry?: string }) {
     const response = await this.client.put(`/organizations/${id}`, data);
     return response.data;
   }
