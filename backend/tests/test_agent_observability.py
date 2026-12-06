@@ -55,3 +55,31 @@ def test_usage_from_langchain_style_message():
 def test_sonnet_cost_matches_vanguard_table():
     # 1M in + 1M out at $3 / $15
     assert estimate_cost_usd("claude-sonnet-4-6", 1_000_000, 1_000_000) == 18.0
+
+
+def test_model_id_reads_through_resilient_fallback_wrapper():
+    from types import SimpleNamespace
+
+    from app.services.agent.model_router import ResilientFallbackChatModel
+    from app.services.agent.observability import model_id
+
+    wrapped = ResilientFallbackChatModel(
+        primary=SimpleNamespace(model="claude-haiku-4-5"),
+        primary_label="anthropic:claude-haiku-4-5",
+    )
+    assert model_id(wrapped) == "claude-haiku-4-5"
+
+    # Primary exposes no model attribute: fall back to the label, unprefixed.
+    label_only = ResilientFallbackChatModel(
+        primary=SimpleNamespace(),
+        primary_label="openai:gpt-4o-mini",
+    )
+    assert model_id(label_only) == "gpt-4o-mini"
+
+
+def test_cost_prices_provider_prefixed_label_by_bare_model():
+    assert estimate_cost_usd("anthropic:claude-haiku-4-5", 1_000_000, 1_000_000) == 6.0
+    assert estimate_cost_usd("openai:gpt-4o-mini", 1_000_000, 1_000_000) == 0.75
+    # Ollama tags keep their colon.
+    assert estimate_cost_usd("ollama:qwen2.5:14b", 1_000_000, 1_000_000) == 0.0
+    assert estimate_cost_usd("qwen2.5:14b", 1_000_000, 1_000_000) == 0.0

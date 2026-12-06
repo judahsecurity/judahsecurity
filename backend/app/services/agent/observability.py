@@ -97,12 +97,40 @@ def usage_from_llm_response(response: Any) -> Dict[str, int]:
     return {"input_tokens": 0, "output_tokens": 0}
 
 
-def model_id(llm: Any) -> str:
+def model_id(llm: Any, _depth: int = 0) -> str:
+    """Model name for pricing/telemetry.
+
+    ``ResilientFallbackChatModel`` (what ``get_llm_for_task`` returns) has no
+    ``model`` attribute, only ``primary`` and ``primary_label``
+    (``"provider:model"``), so look through it to the primary chat model.
+    """
     for attr in ("model", "model_name", "model_id"):
         v = getattr(llm, attr, None)
-        if v:
-            return str(v)
+        if v and isinstance(v, str):
+            return v
+    primary = getattr(llm, "primary", None)
+    if primary is not None and primary is not llm and _depth < 3:
+        inner = model_id(primary, _depth + 1)
+        if inner:
+            return inner
+    label = getattr(llm, "primary_label", None)
+    if label and isinstance(label, str):
+        return _bare_model_name(label)
     return ""
+
+
+_PROVIDER_PREFIXES = (
+    "anthropic", "openai", "deepseek", "kimi", "groq", "openrouter", "gemini", "ollama",
+)
+
+
+def _bare_model_name(model: str) -> str:
+    """Drop a router ``provider:`` prefix so pricing matches the model itself."""
+    model = model or ""
+    prefix, sep, rest = model.partition(":")
+    if sep and prefix.strip().lower() in _PROVIDER_PREFIXES and rest:
+        return rest
+    return model
 
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
@@ -110,6 +138,7 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
     """Cost estimate. Cache tokens are part of ``input_tokens``; cache reads bill
     at 10% of input on Anthropic (50% assumed elsewhere) and Anthropic cache
     writes at 125%."""
+    model = _bare_model_name(model)
     pricing = MODEL_PRICING.get(model)
     if pricing is None:
         for key, rates in MODEL_PRICING.items():
