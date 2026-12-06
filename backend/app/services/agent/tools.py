@@ -521,6 +521,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
+    # Fireteam specialist model calls awaiting the orchestrator's token_usage.
+    _pending_llm_usage = SessionValue(list)
     _captured_proof_plans = SessionValue(dict)
     _request_capture_store = SessionValue(lambda: None)
     _pilot_request_cookie_headers = SessionValue(dict)
@@ -12457,6 +12459,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.model_router import LLMTask as _LLMTask
 
         def _llm_for_profile(profile):
+            # Called once per specialist run, so with AGENT_PROVIDER_ROTATION
+            # successive specialists in this session alternate providers.
             task = getattr(profile, "llm_task", None) or _LLMTask.OFFENSIVE
             try:
                 _, org_id = get_tenant_context()
@@ -12466,6 +12470,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     return get_llm_for_task(
                         db, org_id, task,
                         temperature=0, timeout=120, max_retries=2,
+                        rotation_scope=current_session_id.get() or "",
                     )
                 finally:
                     db.close()
@@ -13102,6 +13107,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ],
                     "duration_seconds": r.duration_seconds,
                     "error": r.error,
+                    "model": r.model,
+                    "token_usage": {
+                        k: v for k, v in (r.token_usage or {}).items() if k != "calls"
+                    },
                 }
                 for r in result.reports
             ],

@@ -1217,6 +1217,10 @@ class SpecialistReport:
     progress: str = ""
     # Out-of-lane endpoints a specialist saw but did not test (raw, unvalidated).
     leads: list[dict] = field(default_factory=list)
+    # provider:model the router assigned this run (fixed for its whole context).
+    model: str = ""
+    # This run's model calls, in the shape of the session token_usage record.
+    token_usage: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -1269,6 +1273,31 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
 
 
 _MAX_LEADS = 5
+
+
+def _record_specialist_usage(
+    report: SpecialistReport, response: Any, *, llm: Any, task: str, tools_manager: Any,
+) -> float:
+    """Account one specialist model call; returns its estimated cost.
+
+    The call lands on the report and on the manager's per-session queue, which
+    the orchestrator folds into the session's ``token_usage``.
+    """
+    from app.services.agent.model_router import resolved_model_label
+    from app.services.agent.observability import record_llm_usage
+
+    if not report.model:
+        report.model = resolved_model_label(llm)
+    bucket = {"token_usage": report.token_usage or None}
+    usage = record_llm_usage(bucket, response, task=task, model=report.model)
+    report.token_usage = bucket["token_usage"]
+    try:
+        pending = getattr(tools_manager, "_pending_llm_usage", None)
+        if isinstance(pending, list):
+            pending.append({**report.token_usage["calls"][-1], "agent": report.specialist})
+    except Exception:
+        logger.debug("specialist usage queue skipped", exc_info=True)
+    return float(usage.get("cost_usd") or 0.0)
 
 
 def _scaled_turns(turns: int) -> int:
@@ -1628,15 +1657,11 @@ async def _wrap_up_specialist(
         except Exception as exc:
             logger.warning("fireteam %s: wrap-up LLM failure: %s", profile.name, exc)
             break
+        cost = _record_specialist_usage(
+            report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
+        )
         if directive is not None and directive.max_spend_usd:
-            from app.services.agent.observability import estimate_cost_usd, usage_from_llm_response
-
-            usage = usage_from_llm_response(response)
-            model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
-            report.reported_spend_usd += estimate_cost_usd(
-                model, usage["input_tokens"], usage["output_tokens"],
-                usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
-            )
+            report.reported_spend_usd += cost
         text = getattr(response, "content", "") or ""
         messages.append(AIMessage(content=text))
         payload = _extract_json(text)
@@ -1694,11 +1719,14 @@ async def _run_specialist(
 ) -> SpecialistReport:
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
+    from app.services.agent.model_router import resolved_model_label
+
     report = SpecialistReport(
         specialist=profile.name,
         role=f"{profile.epithet}: {profile.role}",
         mission=mission,
         summary="",
+        model=resolved_model_label(llm),
     )
 
     from app.services.agent.operation_directive import (
@@ -1916,14 +1944,11 @@ async def _run_specialist(
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
+            cost = _record_specialist_usage(
+                report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
+            )
             if budget and directive.max_spend_usd:
-                from app.services.agent.observability import estimate_cost_usd, usage_from_llm_response
-                usage = usage_from_llm_response(response)
-                model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
-                report.reported_spend_usd += estimate_cost_usd(
-                    model, usage["input_tokens"], usage["output_tokens"],
-                usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
-                )
+                report.reported_spend_usd += cost
                 if report.reported_spend_usd >= directive.max_spend_usd:
                     report.verdict = "inconclusive"
                     report.rewrite_hint = "specialist reported spend budget exhausted"
