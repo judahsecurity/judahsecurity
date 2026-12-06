@@ -578,12 +578,12 @@ typing-extensions==4.16.0
     #   limits
     #   openai
     #   opentelemetry-api
+    #   psycopg
+    #   psycopg-pool
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
     #   pygithub
-    #   psycopg
-    #   psycopg-pool
     #   pyopenssl
     #   pytest-asyncio
     #   python-docx
