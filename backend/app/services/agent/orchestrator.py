@@ -211,6 +211,17 @@ def redact_tool_args(tool_args):
     return out
 
 
+def _analyze_task() -> str:
+    """Model task for tool-output analysis (settings.AGENT_ANALYZE_TASK).
+
+    Summarizing output is extraction, not exploitation, so it defaults to the
+    cheaper recon model. Unknown values fall back to the flagship.
+    """
+    task = str(getattr(settings, "AGENT_ANALYZE_TASK", "") or "").strip().lower()
+    known = {LLMTask.REASONING, LLMTask.OFFENSIVE, LLMTask.REPORT, LLMTask.RECON}
+    return task if task in known else LLMTask.OFFENSIVE
+
+
 async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                            phase: str = "", timeout: float | None = None):
     """Show model planning, analysis, and reporting even before a tool runs."""
@@ -558,6 +569,22 @@ class AgentOrchestrator:
         """True once the turn wall-clock budget has been spent."""
         remaining = self._turn_time_remaining()
         return remaining is not None and remaining <= 0
+
+    @staticmethod
+    def _spend_budget_reason(state: AgentState) -> Optional[str]:
+        """Completion reason once the run's token or cost ceiling is spent.
+
+        Both ceilings default to 0 (off). They are checked between steps, so a
+        run can overshoot by at most the step in flight.
+        """
+        usage = state.get("token_usage") or {}
+        token_cap = int(settings.AGENT_RUN_TOKEN_BUDGET or 0)
+        if token_cap > 0 and int(usage.get("total_tokens") or 0) >= token_cap:
+            return f"Token budget reached ({token_cap:,} tokens); reporting partial coverage"
+        cost_cap = float(settings.AGENT_RUN_COST_BUDGET_USD or 0)
+        if cost_cap > 0 and float(usage.get("cost_usd") or 0) >= cost_cap:
+            return f"Cost budget reached (${cost_cap:.2f}); reporting partial coverage"
+        return None
 
     def _unavailable_tools_note(self) -> str:
         """Prompt block listing execute_* tools whose binary isn't installed here.
@@ -3081,7 +3108,8 @@ class AgentOrchestrator:
             step_data["analysis_skipped"] = "structured_capability_map"
         else:
             try:
-                llm = self._resolve_llm(state, LLMTask.OFFENSIVE)
+                analyze_task = _analyze_task()
+                llm = self._resolve_llm(state, analyze_task)
                 response = await _ledger_llm_call(
                     llm, [HumanMessage(content=analysis_prompt)], kind="agent_analyze",
                     target=(state.get("target_info") or {}).get("primary_target") or "",
@@ -3101,7 +3129,7 @@ class AgentOrchestrator:
                 )
             else:
                 from app.services.agent.observability import model_id, record_llm_usage
-                record_llm_usage(state, response, task=LLMTask.OFFENSIVE, model=model_id(llm))
+                record_llm_usage(state, response, task=analyze_task, model=model_id(llm))
                 analysis = self._parse_analysis_response(llm_text(response.content))
         
         # Update step with analysis
@@ -3566,6 +3594,8 @@ class AgentOrchestrator:
                 "Reached the time budget for this turn — summarizing the findings "
                 "gathered so far. Ask a follow-up to continue where this left off."
             )
+        if not completion_reason:
+            completion_reason = self._spend_budget_reason(state)
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
         completion_reason = completion_reason or "Session ended"
@@ -3699,6 +3729,8 @@ class AgentOrchestrator:
             return "generate_response"
         if self._turn_budget_exceeded():
             return "generate_response"
+        if self._spend_budget_reason(state):
+            return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"
         if state.get("task_complete"):
@@ -3731,6 +3763,8 @@ class AgentOrchestrator:
         if state.get("task_complete"):
             return "generate_response"
         if self._turn_budget_exceeded():
+            return "generate_response"
+        if self._spend_budget_reason(state):
             return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"
