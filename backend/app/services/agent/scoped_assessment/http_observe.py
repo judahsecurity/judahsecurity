@@ -10,7 +10,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from app.services.agent.assessment_proxy import assessment_urllib_handlers
+from app.services.agent.assessment_proxy import (
+    assessment_governed_opener,
+    assessment_urllib_handlers,
+)
 
 from .browser import assert_in_scope
 
@@ -134,8 +137,14 @@ def _cookie_header(storage_state: dict | None, url: str) -> str:
 
 def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None = None,
                 *, replay_headers: dict[str, str] | None = None,
-                reflection_marker: str = "", capture_body: bool = False) -> dict:
-    """GET one in-scope URL without redirects; return bounded response metadata."""
+                reflection_marker: str = "", capture_body: bool = False,
+                cache: bool = False) -> dict:
+    """GET one in-scope URL without redirects; return bounded response metadata.
+
+    ``cache=True`` lets the egress governor answer from its short-TTL GET cache
+    (only when the active profile enables one). Leave it off for anything a
+    proof compares or times: those need a fresh response.
+    """
     assert_in_scope(url, allowed_origins)
     # Callers may supply only the sanitized, non-credential headers from an
     # observed browser exchange. Credentials still come from the named identity.
@@ -147,7 +156,9 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
     if cookies:
         headers["Cookie"] = cookies
     request = Request(url, headers=headers, method="GET")
-    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
+    request.egress_cache = bool(cache)
+    opener = assessment_governed_opener(
+        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
     # Wall-clock from first byte sent to full (bounded) body read. Used only as
     # a coarse timing signal for differential time-based SQLi proofs; never a
     # precise benchmark. perf_counter is monotonic and unaffected by clock steps.
@@ -158,7 +169,9 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
         response = error
     with response:
         data = response.read(MAX_BODY + 1)
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        # Time queued in the egress governor is not server time.
+        governor_wait = float(getattr(response, "egress_wait_s", 0.0) or 0.0)
+        elapsed_ms = max(0, int((time.perf_counter() - started - governor_wait) * 1000))
         truncated = len(data) > MAX_BODY
         data = data[:MAX_BODY]
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()[:100]
@@ -198,6 +211,8 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
             "reflection_detected": bool(reflection_marker and
                                         reflection_marker.encode() in data),
         }
+        if getattr(response, "egress_cache_hit", False):
+            result["served_from_cache"] = True
         if capture_body:
             result["_private_body"] = data
             result["_private_location"] = location
