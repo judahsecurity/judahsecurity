@@ -1,13 +1,7 @@
-"""Run-level token/cost ceilings and the analysis model task."""
-
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
-import pytest
+"""Run-level token and cost ceilings."""
 
 from app.services.agent import orchestrator as orchestrator_module
-from app.services.agent.model_router import LLMTask
-from app.services.agent.orchestrator import AgentOrchestrator, _analyze_task
+from app.services.agent.orchestrator import AgentOrchestrator
 
 
 def _state(**usage):
@@ -20,11 +14,10 @@ def _state(**usage):
     }
 
 
-def _settings(monkeypatch, *, tokens=0, cost=0.0, task="recon"):
+def _settings(monkeypatch, *, tokens=0, cost=0.0):
     s = orchestrator_module.settings
     monkeypatch.setattr(s, "AGENT_RUN_TOKEN_BUDGET", tokens, raising=False)
     monkeypatch.setattr(s, "AGENT_RUN_COST_BUDGET_USD", cost, raising=False)
-    monkeypatch.setattr(s, "AGENT_ANALYZE_TASK", task, raising=False)
 
 
 def test_budgets_off_by_default(monkeypatch):
@@ -50,44 +43,3 @@ def test_cost_budget_stops_the_loop(monkeypatch):
     over = _state(cost_usd=2.5)
     assert "Cost budget" in AgentOrchestrator._spend_budget_reason(over)
     assert orch._route_after_analyze(over) == "generate_response"
-
-
-@pytest.mark.parametrize("value,expected", [
-    ("recon", LLMTask.RECON),
-    ("OFFENSIVE", LLMTask.OFFENSIVE),
-    ("", LLMTask.OFFENSIVE),
-    ("not-a-task", LLMTask.OFFENSIVE),
-])
-def test_analyze_task_setting(monkeypatch, value, expected):
-    _settings(monkeypatch, task=value)
-    assert _analyze_task() == expected
-
-
-@pytest.mark.asyncio
-async def test_analysis_uses_configured_task(monkeypatch):
-    _settings(monkeypatch, task="recon")
-    orch = AgentOrchestrator()
-    seen = []
-
-    def fake_resolve(state, task):
-        seen.append(task)
-        return SimpleNamespace(model="claude-haiku-4-5")
-
-    monkeypatch.setattr(orch, "_resolve_llm", fake_resolve)
-    monkeypatch.setattr(
-        orchestrator_module, "_ledger_llm_call",
-        AsyncMock(return_value=SimpleNamespace(content='{"interpretation": "ok"}',
-                                               usage_metadata=None,
-                                               response_metadata={})),
-    )
-    state = {
-        "session_id": "analyze-task", "current_phase": "informational",
-        "target_info": {"primary_target": "https://example.test"},
-        "_current_step": {"tool_name": "execute_httpx", "tool_args": {},
-                          "tool_output": "200 OK", "success": True, "iteration": 1},
-        "execution_trace": [],
-    }
-    await orch._analyze_output_node(state)
-    assert seen == [LLMTask.RECON]
-    calls = state["token_usage"]["calls"]
-    assert calls and calls[-1]["task"] == LLMTask.RECON

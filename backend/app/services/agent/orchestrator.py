@@ -211,17 +211,6 @@ def redact_tool_args(tool_args):
     return out
 
 
-def _analyze_task() -> str:
-    """Model task for tool-output analysis (settings.AGENT_ANALYZE_TASK).
-
-    Summarizing output is extraction, not exploitation, so it defaults to the
-    cheaper recon model. Unknown values fall back to the flagship.
-    """
-    task = str(getattr(settings, "AGENT_ANALYZE_TASK", "") or "").strip().lower()
-    known = {LLMTask.REASONING, LLMTask.OFFENSIVE, LLMTask.REPORT, LLMTask.RECON}
-    return task if task in known else LLMTask.OFFENSIVE
-
-
 async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                            phase: str = "", timeout: float | None = None):
     """Show model planning, analysis, and reporting even before a tool runs."""
@@ -3108,8 +3097,7 @@ class AgentOrchestrator:
             step_data["analysis_skipped"] = "structured_capability_map"
         else:
             try:
-                analyze_task = _analyze_task()
-                llm = self._resolve_llm(state, analyze_task)
+                llm = self._resolve_llm(state, LLMTask.OFFENSIVE)
                 response = await _ledger_llm_call(
                     llm, [HumanMessage(content=analysis_prompt)], kind="agent_analyze",
                     target=(state.get("target_info") or {}).get("primary_target") or "",
@@ -3129,7 +3117,7 @@ class AgentOrchestrator:
                 )
             else:
                 from app.services.agent.observability import model_id, record_llm_usage
-                record_llm_usage(state, response, task=analyze_task, model=model_id(llm))
+                record_llm_usage(state, response, task=LLMTask.OFFENSIVE, model=model_id(llm))
                 analysis = self._parse_analysis_response(llm_text(response.content))
         
         # Update step with analysis

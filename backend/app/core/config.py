@@ -184,17 +184,14 @@ class Settings(BaseSettings):
     AGENT_MAX_OUTPUT_TOKENS: int = 4096  # Max tokens for LLM response (Claude/OpenAI); increase for long answers (e.g. 8192, 16384, 64000)
     AGENT_TOOL_OUTPUT_MAX_CHARS: int = 20000  # RedAmon-style default; truncation for LLM context
     AGENT_ANALYZE_TIMEOUT_SECONDS: int = 90  # Optional tool-output analysis must not stall an assessment.
-    # Model task for summarizing tool output. "recon" routes to the org's cheaper
-    # model (Haiku by default on Anthropic); set "offensive" to use the flagship.
-    AGENT_ANALYZE_TASK: str = "recon"
-    # Per-run spend ceilings (0 disables). When reached the loop stops choosing
-    # new tools and writes a partial report, like the iteration cap.
-    AGENT_RUN_TOKEN_BUDGET: int = 0
-    AGENT_RUN_COST_BUDGET_USD: float = 0.0
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 7200  # Hard timeout for a single agent REST/WS turn (2h).
+    # Per-run spend ceilings (0 disables). When reached the loop stops choosing
+    # new tools and writes a partial report, like the iteration cap.
+    AGENT_RUN_TOKEN_BUDGET: int = 0
+    AGENT_RUN_COST_BUDGET_USD: float = 0.0
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
     # loop stops picking new tools and wraps up with a partial report. Keep below
     # AGENT_REQUEST_TIMEOUT_SECONDS so the graceful path wins over the hard cutoff.

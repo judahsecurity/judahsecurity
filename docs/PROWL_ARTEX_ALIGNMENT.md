@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: proposal. Phase 1 has shipped; phases 2–4 are not started.
+Status: in progress. Tracking issue: judahsecurity/judahsecurity#226.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -38,14 +38,17 @@ graph changes. This doc maps that shape onto what Prowl already has.
 5. **No provider rotation.** Failover moves to another provider only after an
    error. ARTEX assigns successive intents to providers A, B, A, B so parallel
    workers don't share one rate limit.
-6. **Commander analysis ran on the flagship model.** Fixed in Phase 1.
+6. **Commander analysis ran on the flagship model.** Addressed by
+   judahsecurity/judahsecurity#219 (`AGENT_ANALYZE_TASK`, and
+   `AGENT_FOLD_OUTPUT_ANALYSIS` to drop the separate analysis call).
 
 ## Phases
 
-### Phase 1: shipped
+### Phase 1: per-step cost and run ceilings
 
-- Tool-output analysis uses `AGENT_ANALYZE_TASK` (default `recon`, which
-  resolves to Haiku on Anthropic). Set `offensive` to restore the old behavior.
+- Per-step cost: judahsecurity/judahsecurity#219 moves tool-output analysis to
+  the cheaper `recon` model (`AGENT_ANALYZE_TASK`), trims the tool docs in each
+  planning prompt, and can fold analysis into the next planning call.
 - Run-level ceilings `AGENT_RUN_TOKEN_BUDGET` and `AGENT_RUN_COST_BUDGET_USD`
   (0 = off) end the loop with a partial report, like the iteration cap.
 
