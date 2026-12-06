@@ -50,6 +50,14 @@ TITLES = {
     "password_autocomplete": "Password field with autocomplete enabled",
     "request_url_override": "Request URL override honoured",
 }
+# What a check shows, so a report does not claim more (an override that
+# changes routing is not, by itself, an access-control bypass).
+LIMITS = {
+    "request_url_override": (
+        " This shows the application routes on the header value. It does not by itself "
+        "show an access-control bypass: that needs a path a front end restricts (for "
+        "example /admin) served through the header to a user who cannot reach it directly."),
+}
 SEVERITY = {"missing_hsts": "low", "cookie_httponly": "low", "password_autocomplete": "low",
             "request_url_override": "medium"}
 
@@ -266,7 +274,8 @@ async def run_hygiene_checks(manager: Any, target: str, capability_map: Any = No
             response = await submit_execution_owned(
             manager, 
                 title=f"{TITLES[check]} on {urlsplit(origin).netloc}",
-                description=f"{TITLES[check]}: {row['issue']}.", severity=SEVERITY[check],
+                description=f"{TITLES[check]}: {row['issue']}." + LIMITS.get(check, ""),
+                severity=SEVERITY[check],
                 target=origin + "/", evidence=row["issue"], specialist="hygiene_check",
                 evidence_ids=row["evidence_ids"], vulnerability_class=check)
             error = submission_error(response)

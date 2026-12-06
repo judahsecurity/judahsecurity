@@ -144,8 +144,16 @@ async def check_libraries(manager: Any, target: str, capability_map: Any = None)
         if not (200 <= int((result.get("response") or {}).get("status") or 0) < 300):
             continue
         hit = library_finding(str(result.get("_body_text") or ""))
-        if hit and result.get("evidence_id"):
-            found.append({**hit, "url": url, "evidence_id": str(result["evidence_id"])})
+        if not hit or not result.get("evidence_id"):
+            continue
+        # One finding per library and version: the same AngularJS 1.7.7 served
+        # from five script paths used to publish five rows.
+        same = next((row for row in found if (row["name"], row["version"])
+                     == (hit["name"], hit["version"])), None)
+        if same is not None:
+            same["also_at"].append(url)
+            continue
+        found.append({**hit, "url": url, "evidence_id": str(result["evidence_id"]), "also_at": []})
     return found
 
 
@@ -157,7 +165,10 @@ async def _submit_library(manager: Any, hit: Dict[str, Any]) -> str:
             title=f"Vulnerable JavaScript dependency: {hit['name']} {hit['version']} ({ids})",
             description=(f"{urlsplit(hit['url']).path} declares {hit['banner']!r}. Known advisories "
                          "for this version: " + "; ".join(f"{a['id']}: {a['summary']}"
-                                                         for a in hit["advisories"]) + "."),
+                                                         for a in hit["advisories"]) + "."
+                         + (" The same version is also served at: "
+                            + ", ".join(urlsplit(u).path for u in hit.get("also_at", [])[:10]) + "."
+                            if hit.get("also_at") else "")),
             severity="medium", target=hit["url"],
             evidence=f"Anonymous GET {hit['url']} -> 200; banner {hit['banner']!r}",
             specialist="client_first_pass", evidence_ids=[hit["evidence_id"]],

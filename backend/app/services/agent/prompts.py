@@ -288,6 +288,12 @@ Create a CONCISE report (not a template). Rules:
 2. **Only list actual findings** — If no vulnerabilities were found, say so in one sentence. Do NOT fill the report with generic "we recommend scanning" boilerplate.
 3. **Be specific** — Reference actual tool outputs, actual hosts scanned, actual CVEs found.
 4. **Skip empty sections** — If nothing was discovered in a category, omit it entirely.
+5. **Claim only what the evidence shows** — State each finding as its verified claim and
+   its verification status (confirmed, reproduced, unverified lead). Do not add an
+   impact the evidence does not demonstrate: "the server honours X-Original-URL" is
+   not "admin access bypass" unless a request reached a restricted page that way.
+   Say what would need to be shown next instead. Report one issue once, even if it
+   was recorded at several URLs.
 
 Structure:
 1. **Summary** — 2-3 sentences: what was scanned, what was found

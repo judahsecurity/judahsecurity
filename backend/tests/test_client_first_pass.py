@@ -155,3 +155,13 @@ def test_libraries_are_checked_once_per_origin():
     asyncio.run(manager.client_first_pass(T + "/"))
     asyncio.run(manager.client_first_pass(T + "/"))
     assert calls == [T + "/resources/js/angular_1-7-7.js"]
+
+
+def test_one_finding_per_library_version_however_many_scripts_serve_it():
+    manager, calls = _manager()
+    manager._capability_map["js_files"] = [f"{T}/resources/js/{name}.js"
+                                           for name in ("angular_1-7-7", "app", "vendor", "a", "b")]
+    result = asyncio.run(cfp.run_client_first_pass(manager, T + "/", manager._capability_map))
+    assert len(calls) == 5 and len(result["libraries"]) == 1
+    (cand,) = engagement_brain_from_dict(manager._engagement_brain).candidates
+    assert "also served at: /resources/js/app.js" in cand["description"]
