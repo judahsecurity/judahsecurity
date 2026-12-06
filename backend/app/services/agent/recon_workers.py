@@ -739,6 +739,18 @@ async def drain_completed(
     return out
 
 
+def has_pending(session_id: str) -> bool:
+    """True while any recon stream for the session is queued or running.
+
+    Synchronous read for schedulers that cannot await. The registry is only
+    mutated on the event loop, so a read between awaits is consistent.
+    """
+    sid = (session_id or "").strip() or "default"
+    return any(
+        r.status in ("queued", "running") for r in (_registry.get(sid) or {}).values()
+    )
+
+
 async def list_workers(session_id: str) -> List[Dict[str, Any]]:
     sid = (session_id or "").strip() or "default"
     async with _reg_lock:
@@ -764,8 +776,14 @@ async def wait_workers(
     *,
     timeout_sec: float = 45.0,
     worker_ids: Optional[Sequence[str]] = None,
+    drain: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Block until listed (or all) workers finish, then drain them."""
+    """Block until listed (or all) workers finish, then drain them.
+
+    With ``drain=False`` the finished workers stay undrained and their status
+    rows are returned instead, so the orchestrator's next think step ingests
+    their observations into the task graph as usual.
+    """
     sid = (session_id or "").strip() or "default"
     want = {w for w in (worker_ids or []) if w}
     deadline = time.time() + max(1.0, timeout_sec)
@@ -783,6 +801,8 @@ async def wait_workers(
             break
         await asyncio.sleep(0.5)
 
+    if not drain:
+        return await list_workers(sid)
     return await drain_completed(sid, wait_sec=0.0)
 
 

@@ -177,6 +177,11 @@ class Settings(BaseSettings):
     # Scales every specialist's turn limit (bounded 0.5-4). Use for equal-budget
     # benchmark runs of bigger budgets without editing specialist profiles.
     AGENT_SPECIALIST_TURN_MULTIPLIER: float = 1.0
+    # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
+    # endpoints, fingerprinted products) while the queued Interceptor browser
+    # walk is still running, instead of waiting for the walk to finish. Later
+    # waves still use the full map. Agent mode only; off by default.
+    AGENT_EARLY_ATTACK_WAVE: bool = False
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.

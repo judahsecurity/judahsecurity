@@ -12140,12 +12140,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         self,
         timeout_sec: float = 45.0,
         worker_ids: Optional[List[str]] = None,
+        collect: bool = True,
     ) -> str:
-        """Wait for parallel recon streams to finish and return their briefs."""
+        """Wait for parallel recon streams to finish and return their briefs.
+
+        ``collect=False`` waits without taking the results, so the next think
+        step ingests them into the engagement brain and task graph.
+        """
         import json as _json
         from app.services.agent import recon_workers
 
         session_id = current_session_id.get() or ""
+        if not collect:
+            workers = await recon_workers.wait_workers(
+                session_id,
+                timeout_sec=float(timeout_sec or 45.0),
+                worker_ids=worker_ids,
+                drain=False,
+            )
+            return _json.dumps({
+                "success": True,
+                "collected": False,
+                "workers": workers,
+                "note": "Finished streams are ingested on the next step.",
+            }, indent=2)[:_tool_output_max_chars()]
         briefs = await recon_workers.wait_workers(
             session_id,
             timeout_sec=float(timeout_sec or 45.0),
