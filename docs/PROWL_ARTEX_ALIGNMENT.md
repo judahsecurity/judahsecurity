@@ -26,9 +26,14 @@ graph changes. This doc maps that shape onto what Prowl already has.
    every specialist in the wave, then plans the next wave. One slow specialist
    holds the others' free slots idle. ARTEX workers claim the next intent as
    soon as they finish.
-2. **Recon and the browser walk run one tool at a time** in the commander's
-   ReAct loop (`orchestrator.py`: think → execute_tool → analyze_output), before
-   any parallel work starts.
+2. **Attack waves wait for the browser walk.** Recon itself is already
+   parallel: at kickoff the orchestrator runs the early recon streams
+   (`recon_workers.py`: httpx, WAF, whatweb, archive parameters; subdomains and
+   CNAMEs for scheduled runs), queues the Interceptor crawl and runs the
+   kickoff checks concurrently (`orchestrator.py`), and spawns directory and
+   URL enrichment in the background. What is serial is the hand-off:
+   `tool_selector.py` recommends `fireteam_dispatch` only once the browser walk
+   is done, because most hunt cards are seeded from its capability map.
 3. **Interactive runs are not durable.** The LangGraph checkpointer is
    `MemorySaver`. Only scheduled autonomy runs persist to Postgres.
 4. **No shared per-host egress limit.** Request-rate limits exist per specialist
@@ -54,6 +59,12 @@ graph changes. This doc maps that shape onto what Prowl already has.
 
 ### Phase 2: continuous worker pool (gaps 1, 2)
 
+Shipped behind `AGENT_WORKER_POOL` (default off): the claim queue
+(`claim_next`, judahsecurity/judahsecurity#227), the pool that refills a
+freed slot from it (judahsecurity/judahsecurity#232), and applying each
+specialist's result as it finishes so its spawned cards are claimable in the
+same wave (judahsecurity/judahsecurity#233).
+
 - Add a `WorkerPool` next to `run_fireteam`: N asyncio workers (N =
   `max_parallel_specialists`) that loop `claim ready PTG node → run specialist
   → write summary back → claim next`. Use the existing `SpecialistProfile`,
@@ -63,9 +74,11 @@ graph changes. This doc maps that shape onto what Prowl already has.
   wake-ups, so a burst of results triggers one planning call. Skip the planning
   call when a fingerprint of the open nodes and leads has not changed, the way
   the autonomy worker does today.
-- Run recon as PTG nodes too (subdomains, live hosts, crawl, JS endpoints), so
-  recon specialists start in parallel instead of running inside the commander
-  loop.
+- Start attack work earlier: let the first wave run on hypotheses seeded from
+  recon observations (archive parameters, JS endpoints, fingerprinted
+  products) while the browser walk is still running, and let later waves pick
+  up the map. This trades some first-wave precision for earlier coverage, so it
+  needs its own setting and a comparison on staging.
 - `fireteam_dispatch` stays as a compatibility wrapper. It enqueues nodes and
   returns `wave_changes` when they finish, so existing playbooks keep working.
 - Keep every existing gate: scope, Lictor/Censor checks, identity and action
