@@ -13,3 +13,14 @@ def sqlalchemy_database_url(url: str) -> str:
     if url.startswith(prefix):
         return "postgresql+psycopg2://" + url[len(prefix):]
     return url
+
+
+def libpq_database_url(url: str) -> str:
+    """Return a ``postgresql://`` URL libpq (psycopg 3) accepts.
+
+    Drops a SQLAlchemy driver suffix such as ``+psycopg2`` from the scheme.
+    """
+    scheme, sep, rest = url.partition("://")
+    if sep and scheme.split("+", 1)[0] in ("postgresql", "postgres"):
+        return "postgresql://" + rest
+    return url

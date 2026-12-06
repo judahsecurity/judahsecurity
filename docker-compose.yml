@@ -114,6 +114,9 @@ services:
       - AGENT_WS_MAX_ITERATIONS=${AGENT_WS_MAX_ITERATIONS:-160}
       - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
       - AGENT_REST_MAX_ITERATIONS=${AGENT_REST_MAX_ITERATIONS:-15}
+      # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
+      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md).
+      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-memory}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}

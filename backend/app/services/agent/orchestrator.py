@@ -18,7 +18,6 @@ from typing import Optional, List, Dict, Any, Callable, Awaitable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
 
 from contextvars import ContextVar
 
@@ -98,14 +97,6 @@ _status_callback_var: ContextVar[StatusCallback] = ContextVar('_status_callback_
 # tools once the budget is spent, and so a single tool call can be bounded by the
 # remaining budget. None means "no deadline" (falls back to iteration cap only).
 _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var', default=None)
-
-# Global checkpointer for session persistence.
-# NOTE: MemorySaver stores all checkpoints in-memory. For production deployments
-# with many sessions, replace with a persistent checkpointer (e.g. PostgresSaver
-# from langgraph-checkpoint-postgres, or RedisSaver) to avoid unbounded memory
-# growth and to survive backend restarts.
-# See: https://langchain-ai.github.io/langgraph/concepts/persistence/
-checkpointer = MemorySaver()
 
 
 class DateTimeEncoder(json.JSONEncoder):
@@ -363,6 +354,8 @@ class AgentOrchestrator:
         except Exception:
             logger.debug("Could not attach resilient LLM fallback to default LLM", exc_info=True)
         self._setup_tools()
+        from app.services.agent.checkpointer import init_checkpointer
+        await init_checkpointer()
         self._build_graph()
         self._initialized = True
         
@@ -510,7 +503,8 @@ class AgentOrchestrator:
         # Final response ends
         builder.add_edge("generate_response", END)
         
-        self.graph = builder.compile(checkpointer=checkpointer)
+        from app.services.agent.checkpointer import get_checkpointer
+        self.graph = builder.compile(checkpointer=get_checkpointer())
         logger.info("ReAct LangGraph compiled")
     
     # =========================================================================
