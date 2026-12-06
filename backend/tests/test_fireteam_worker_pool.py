@@ -249,3 +249,51 @@ async def test_dispatch_without_pool_passes_no_refill(manager, monkeypatch):
     ))
     assert got["refill"] is None
     assert set(result["specialists_run"]) == {"xss"}
+
+
+@pytest.mark.asyncio
+async def test_finished_specialist_is_applied_live_and_its_spawn_is_claimable(
+    manager, monkeypatch,
+):
+    _prepare(manager, monkeypatch, pool_on=True)
+    events = []
+
+    async def fake_fireteam(*, mission, specialists, directives, refill=None,
+                            report_callback=None, **_kw):
+        names = [getattr(s, "name", s) for s in specialists]
+        reports = [_report(n, directives[n], mission) for n in names]
+        if refill is None:
+            return FireteamResult(mission=mission, specialists_run=names, reports=reports)
+        # xss finishes first and reports a GraphQL endpoint worth a hunt card.
+        first = reports[0]
+        first.spawn = ["graphql"]
+        await report_callback(first)
+        node = manager._engagement_brain["task_graph"]["nodes"]["h-xss"]
+        events.append(("xss_lease_after_finish", node["lease_id"]))
+        while (nxt := await refill()) is not None:
+            profile, directive = nxt
+            events.append(("refill", profile.name))
+            names.append(profile.name)
+            reports.append(_report(profile.name, directive, mission))
+        return FireteamResult(mission=mission, specialists_run=names, reports=reports)
+
+    monkeypatch.setattr("app.services.agent.fireteam_service.run_fireteam", fake_fireteam)
+    apply_calls = []
+    from app.services.agent import penetration_task_graph as ptg
+    original_apply = ptg.apply_executor_summary
+
+    def counting_apply(graph, brain, summary):
+        apply_calls.append(summary.lease_id)
+        return original_apply(graph, brain, summary)
+
+    monkeypatch.setattr(ptg, "apply_executor_summary", counting_apply)
+    await manager.fireteam_dispatch(
+        mission="Test inputs", targets=["https://app.test"], specialists=["xss"],
+    )
+
+    # The finished specialist's lease was closed before the wave ended ...
+    assert events[0] == ("xss_lease_after_finish", "")
+    # ... and the card it spawned was claimed in the same wave.
+    assert ("refill", "graphql_api") in events
+    # Each lease's summary is applied once, live or after the wave, never twice.
+    assert len(apply_calls) == len(set(apply_calls))
