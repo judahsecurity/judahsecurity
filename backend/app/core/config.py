@@ -177,6 +177,11 @@ class Settings(BaseSettings):
     # Scales every specialist's turn limit (bounded 0.5-4). Use for equal-budget
     # benchmark runs of bigger budgets without editing specialist profiles.
     AGENT_SPECIALIST_TURN_MULTIPLIER: float = 1.0
+    # Continuous worker pool for attack waves: when a specialist finishes, its
+    # slot claims the next ready task-graph node at once instead of idling
+    # until the slowest specialist ends. Scheduled autonomy runs keep fixed
+    # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
+    AGENT_WORKER_POOL: bool = False
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
