@@ -28,7 +28,6 @@ from app.services.agent.state import (
     InvokeResponse,
     ExecutionStep,
     TargetInfo,
-    PhaseTransitionRequest,
     PhaseHistoryEntry,
     LLMDecision,
     OutputAnalysis,
@@ -1022,7 +1021,7 @@ class AgentOrchestrator:
             "awaiting_user_approval": False,
             "phase_transition_pending": None,
             "qa_history": [],
-            "mode": mode,
+            "mode": "agent",
             "token_usage": {
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -3960,7 +3959,7 @@ class AgentOrchestrator:
                 organization_id=organization_id,
                 user_id=user_id,
                 objective=question,
-                mode=mode,
+                mode="agent",
             )
 
             config = {"configurable": {"thread_id": session_id}}

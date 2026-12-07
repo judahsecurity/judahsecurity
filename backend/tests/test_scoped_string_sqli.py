@@ -388,7 +388,7 @@ async def test_string_tool_tries_and_after_stable_unproven_or(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_string_tool_preserves_or_receipt_when_and_budget_is_exhausted(monkeypatch):
+async def test_string_tool_preserves_or_receipt_when_and_budget_is_exhausted(monkeypatch, bounded_depth):
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")
@@ -667,7 +667,7 @@ async def test_string_tool_uses_late_fetch_capture_with_original_query_context(m
 
 
 @pytest.mark.asyncio
-async def test_string_tool_uses_private_browser_link_and_reserves_verifier_budget(monkeypatch):
+async def test_string_tool_uses_private_browser_link_and_reserves_verifier_budget(monkeypatch, bounded_depth):
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")

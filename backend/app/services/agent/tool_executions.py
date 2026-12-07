@@ -126,14 +126,13 @@ def mark_running() -> None:
 
 def background_enabled(tool_name: str) -> bool:
     from app.services.agent.evidence_store import verification_run
-    from app.services.agent.pilot_policy import current_pilot
 
     if tool_name not in BACKGROUND_TOOLS:
         return False
     if float(agent_limits.TOOL_WAIT_SECONDS or 0) <= 0:
         return False
-    # Bounded pilots and independent verification need the result in-turn.
-    return current_pilot() is None and verification_run.get() is None
+    # Independent verification needs the result in-turn.
+    return verification_run.get() is None
 
 
 def wait_seconds() -> float:

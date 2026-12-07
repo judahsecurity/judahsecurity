@@ -319,7 +319,7 @@ def default_agent_config():
         "tool_confirmation_readonly_auto_allow": True,
         # Who reviews "confirm" requests: "human" (default) or "ai". The AI
         # reviewer (approval_reviewer.py) may only approve routine tools or
-        # pass them to a human; it never denies, and RoE/pilot/risky-tool
+        # pass them to a human; it never denies, and RoE/risky-tool
         # approvals always go to a human.
         "tool_confirmation_reviewer": "human",
         # Tools the AI reviewer may approve; empty uses its default list.

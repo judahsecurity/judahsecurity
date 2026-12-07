@@ -389,17 +389,14 @@ async def gate(
     existing_token = tool_args.get("_confirm_token") if isinstance(tool_args, dict) else None
 
     policy_cfg = _load_policy(organization_id)
-    from app.services.agent.pilot_policy import PILOT_NETWORK_TOOLS, current_pilot
-    pilot = current_pilot()
-    pilot_network_action = pilot is not None and tool_name in PILOT_NETWORK_TOOLS
     login_crawl = _is_login_crawl(tool_name, tool_args)
-    if not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action and not login_crawl:
+    if not policy_cfg.get("tool_confirmation_enabled", True) and not login_crawl:
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
-    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action:
+    if readonly_auto and tool_name in READONLY_TOOLS:
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -428,14 +425,8 @@ async def gate(
         decision = "confirm"
         roe_escalated = True
 
-    # Every network-capable action in a bounded pilot goes to the analyst,
-    # including tools normally covered by an organization auto policy. The
-    # request-level budget still applies after approval.
+    # A login crawl always goes to the analyst.
     if login_crawl and decision != "deny":
-        decision = "confirm"
-        roe_escalated = True
-
-    if pilot_network_action and decision != "deny":
         decision = "confirm"
         roe_escalated = True
 
@@ -490,12 +481,6 @@ async def gate(
 
     sanitized = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
     timeout_seconds = int(policy_cfg.get("tool_confirmation_timeout_seconds", 300))
-    if pilot_network_action:
-        # Slow model turns can outlast the normal five-minute review window.
-        # A Pilot still requires explicit approval, and its own deadline is
-        # the latest time an outstanding request may remain actionable.
-        remaining_seconds = max(1, int(pilot.expires_at_ms / 1000 - time.time()))
-        timeout_seconds = min(max(timeout_seconds, 900), remaining_seconds)
     pc = store.create(
         tool_name=tool_name,
         tool_args=sanitized,
@@ -515,8 +500,8 @@ async def gate(
         "tool_name": tool_name,
         "tool_args": sanitized,
         "expires_at": pc.created_at + pc.timeout_seconds,
-        # RoE-mandated, login-crawl and pilot approvals always go to a human.
-        "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
+        # RoE-mandated and login-crawl approvals always go to a human.
+        "ai_review": (not roe_escalated and not login_crawl
                       and ai_eligible(tool_name, policy_cfg)),
     }
 

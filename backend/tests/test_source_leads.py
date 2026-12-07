@@ -191,7 +191,6 @@ def test_tester_loop_scans_source_once():
     assert step["tool_name"] == "scan_source_leads"
     assert _source_scan_step(state, [{"tool_name": "scan_source_leads"}]) is None
     assert _source_scan_step({"mode": "agent"}, []) is None
-    assert _source_scan_step({"mode": "pilot", "source_dir": "/x"}, []) is None
 
 
 def test_scan_tool_writes_hypotheses_into_brain(checkout, fake_semgrep):

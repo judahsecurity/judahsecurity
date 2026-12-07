@@ -254,7 +254,6 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
                       "execute_interceptor", "execute_deep_crawl", "execute_browser",
                       "browser_traffic_capture",
                       "execute_katana", "execute_feroxbuster", "fingerprint_api",
-                      "probe_pilot_ports",
                       "fetch_lazy_chunks", "extract_js_endpoints", "discover_parameters",
                       "parameter_discovery", "link_discovery", "parameter_reflection_check",
                       "execute_arjun", "ingest_urls_into_map"):

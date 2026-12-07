@@ -95,7 +95,7 @@ def test_default_args_dns_family():
     )
 
 
-def test_browser_action_objects_remain_json_for_pilot_gate():
+def test_browser_action_objects_remain_json():
     actions = [{"action": "navigate", "url": "https://ginandjuice.shop/"},
                {"action": "get_source"}]
     for supplied in ({"args": {"actions": actions}}, {"actions": actions}):

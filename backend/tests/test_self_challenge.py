@@ -131,7 +131,7 @@ def test_candidate_summary_exposes_review_fields():
 
 
 def test_self_challenge_prompt_is_always_on():
-    assert SELF_CHALLENGE_GUIDANCE in render_system_prompt(mode="agent", **CONTEXT)
+    assert SELF_CHALLENGE_GUIDANCE in render_system_prompt(**CONTEXT)
     from app.services.agent.prompts import render_system_prompt_parts
 
-    assert SELF_CHALLENGE_GUIDANCE in render_system_prompt_parts(mode="agent", **CONTEXT)[0]
+    assert SELF_CHALLENGE_GUIDANCE in render_system_prompt_parts(**CONTEXT)[0]

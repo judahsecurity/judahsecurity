@@ -111,8 +111,7 @@ async def test_executions_are_scoped_to_their_run_or_session():
     await cancel_run("r-a")
 
 
-def test_background_only_for_long_scanners_outside_pilot_and_verification(monkeypatch):
-
+def test_background_only_for_long_scanners_outside_verification(monkeypatch):
     monkeypatch.setattr(agent_limits, "TOOL_WAIT_SECONDS", 120)
     assert background_enabled("execute_nuclei")
     assert not background_enabled("execute_browser")

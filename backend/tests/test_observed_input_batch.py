@@ -175,7 +175,7 @@ def test_xss_batch_touches_distinct_inputs_before_sweeping_variants():
                if cell["test_type"] == "xss")
 
 
-def test_exhausted_get_budget_blocks_sqli_without_preventing_xss():
+def test_exhausted_get_budget_blocks_sqli_without_preventing_xss(bounded_depth):
     class Manager:
         def __init__(self):
             self._engagement_brain = _brain().to_dict()

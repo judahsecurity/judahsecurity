@@ -1828,20 +1828,6 @@ async def _run_specialist(
     if (custom_probe_mode() == "isolated"
             and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
         allowed_tools.append("sandbox_shell")
-    from app.services.agent.pilot_policy import current_pilot
-
-    pilot = current_pilot()
-    if pilot is not None:
-        # A verifier spawned by a pilot must inherit the same tool boundary.
-        # The manager also enforces this at execution time, but filtering here
-        # keeps the fresh verifier from wasting turns on denied tools.
-        allowed_tools = [name for name in allowed_tools if name in pilot.allowed_tools]
-        suffix += (
-            "\n\nBounded pilot: only anonymous GET/HEAD on the exact HTTPS origin "
-            "and port. Every network request needs analyst approval and uses "
-            "the shared request budget. Use only the listed tools."
-        )
-
     memory_block = "None."
     org_id = None
     session_id = None
@@ -1872,8 +1858,7 @@ async def _run_specialist(
     except Exception:
         logger.debug("specialist hunt-brief skipped", exc_info=True)
 
-    # Bounded pilots keep their exact tool list; everyone else may read peers.
-    peer_board = _peer_board(tools_manager) if pilot is None else None
+    peer_board = _peer_board(tools_manager)
     run_key = uuid.uuid4().hex
     peer_searches_left = _PEER_SEARCH_MAX
 

@@ -1157,10 +1157,6 @@ def complete_blocked_reason(
     completion_reason: str = "",
 ) -> Optional[str]:
     """Return a block message, or None if complete is allowed."""
-    if (state or {}).get("mode") == "pilot":
-        # The full tester loop requires crawlers, directory brute force and
-        # fireteam tools that the bounded pilot deliberately cannot run.
-        return None
     if completion_override_allowed(state, completion_reason):
         return None
     progress = tester_loop_progress(state)
@@ -1357,51 +1353,6 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
     and a changed input inventory can trigger another wave.
     """
     state = state or {}
-    if state.get("mode") == "pilot":
-        target = primary_web_target(state)
-        ran = normalized_tools_run(_steps(state.get("execution_trace")))
-        if target and "execute_browser" not in ran:
-            return {
-                "tool_name": "execute_browser",
-                "tool_args": {"args": json.dumps({"actions": [
-                    {"action": "navigate", "url": target},
-                    {"action": "get_source"},
-                ]})},
-                "thought": "Bounded pilot: inspect the exact target origin before testing inputs.",
-            }
-        if (state.get("pilot_policy") or {}).get("web_only"):
-            # Web-only pilots hand observed GET inputs to the bounded planner;
-            # the legacy host-wide Pilot port sequence is outside this scope.
-            return None
-        port_steps = [step for step in _steps(state.get("execution_trace"))
-                      if step.get("tool_name") == "probe_pilot_ports"]
-        probed_protocols = {
-            str((step.get("tool_args") or {}).get("protocol") or "").lower()
-            for step in port_steps
-        }
-        if target and "tcp" not in probed_protocols:
-            from app.models.scan_schedule import CRITICAL_PORTS
-
-            priority = [
-                *CRITICAL_PORTS["web"],
-                *CRITICAL_PORTS["remote_access"],
-                *CRITICAL_PORTS["databases"],
-            ]
-            ports = list(dict.fromkeys(priority))[:20]
-            return {
-                "tool_name": "probe_pilot_ports",
-                "tool_args": {"protocol": "tcp", "ports": ports},
-                "thought": "Check the platform's priority TCP service ports under the shared pilot budget.",
-            }
-        if target and "udp" not in probed_protocols:
-            return {
-                "tool_name": "probe_pilot_ports",
-                "tool_args": {"protocol": "udp", "ports": [53, 69, 123, 161, 162, 500, 1434, 1900, 4500, 5353]},
-                "thought": "Check priority UDP ports; no response will remain inconclusive.",
-            }
-        # The remaining choices must come from the pilot allowlist in the
-        # dedicated planner prompt; never force the normal scanner pipeline.
-        return None
     try:
         from app.services.agent.registry_surface import (
             is_registry_primary,

@@ -10,9 +10,6 @@ import httpx
 import pytest
 
 from app.services.agent.assessment_sessions import cookie_jar, identity_registry
-from app.services.agent.pilot_policy import (
-    PilotDenied, PilotPolicy, pilot_tool_guidance, reset_pilot, set_pilot,
-)
 from app.services.agent.evidence_store import (
     VerificationRun,
     evidence_store,
@@ -39,42 +36,6 @@ from app.services.agent.tools import (
 from tests.test_self_challenge import CHALLENGE
 
 
-def test_pilot_exposes_safe_verification_chain_with_live_tool_contracts(manager):
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="1.1.1.1",
-        organization_id=98765, session_id="pilot-verifier",
-        expires_at_ms=int(time.time() * 1000) + 60_000, web_only=True,
-    )
-    for name in ("submit_finding_candidate", "independent_verify",
-                 "create_finding", "assess_finding_risk", "read_evidence"):
-        policy.check_tool(name)
-    with pytest.raises(PilotDenied):
-        policy.check_tool("execute_sqlmap")
-    guidance = pilot_tool_guidance(manager, policy.allowed_tools)
-    assert "submit_finding_candidate(title, description?, severity?, target?" in guidance
-    assert "independent_verify(candidate_id?" in guidance
-    assert "record_surface_coverage.status must be one of" in guidance
-    assert "record_verify_verdict(" not in guidance
-
-
-@pytest.mark.asyncio
-async def test_pilot_cannot_publish_low_severity_without_verifier(manager):
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="1.1.1.1",
-        organization_id=98765, session_id="pilot-publication",
-        expires_at_ms=int(time.time() * 1000) + 60_000, web_only=True,
-    )
-    token = set_pilot(policy)
-    try:
-        result = await manager.create_finding(
-            title="Unverified reflection", description="Marker was reflected",
-            severity="low", target="https://app.test/catalog",
-        )
-        assert "INDEPENDENT VERIFY GATE" in result
-    finally:
-        reset_pilot(token)
-
-
 @pytest.mark.asyncio
 async def test_json_error_result_is_a_failed_tool_action(manager, monkeypatch):
     from app.services.agent import confirmation_service
@@ -88,41 +49,6 @@ async def test_json_error_result_is_a_failed_tool_action(manager, monkeypatch):
     })
     assert result["success"] is False
     assert "Unknown coverage status: covered" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_pilot_suppresses_identical_local_contract_error(manager, monkeypatch):
-    from app.services.agent import action_ledger
-
-    active_run_id = action_ledger.active_run_id
-    monkeypatch.setattr(action_ledger, "append_action", lambda *_args, **_kwargs: None)
-
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="1.1.1.1",
-        organization_id=98765, session_id="pilot-contract",
-        expires_at_ms=int(time.time() * 1000) + 60_000, web_only=True,
-    )
-    calls = []
-
-    async def failed_once(name, args):
-        calls.append((name, args))
-        return {"success": False, "error": "Unknown coverage status: covered",
-                "output": '{"error":"Unknown coverage status: covered"}'}
-
-    monkeypatch.setattr(manager, "_execute_recorded", failed_once)
-    run_token = active_run_id.set("pilot-contract-test")
-    pilot_token = set_pilot(policy)
-    try:
-        args = {"path": "/catalog", "status": "covered"}
-        first = await manager.execute("record_surface_coverage", args)
-        second = await manager.execute("record_surface_coverage", args)
-        assert first["success"] is False
-        assert second["error"] == "repeated_tool_contract_error"
-        assert second["suppressed_repeat"] is True
-        assert len(calls) == 1
-    finally:
-        reset_pilot(pilot_token)
-        active_run_id.reset(run_token)
 
 
 @pytest.mark.asyncio
@@ -169,10 +95,11 @@ async def test_browser_xss_dialog_links_probe_and_candidate_to_observed_input(ma
         }]}
 
     monkeypatch.setattr(confirmation_service, "gate", allow_local)
-    monkeypatch.setattr(
-        "app.services.browser_automation_service.execute_browser_actions",
-        browser_result,
-    )
+    class FakeMcp:
+        async def call_tool(self, _name, tool_args):
+            return await browser_result(tool_args.get("args"))
+
+    monkeypatch.setattr(manager, "_get_mcp_server", lambda: FakeMcp())
     cell_id = coverage_cell_id(
         method="GET", path="/catalog", host="app.test", identity="anonymous",
         parameter="query:searchTerm", test_type="xss",
@@ -183,18 +110,9 @@ async def test_browser_xss_dialog_links_probe_and_candidate_to_observed_input(ma
         "host": "app.test", "path": "/catalog", "identity": "anonymous",
         "parameter": "query:searchTerm", "test_type": "xss", "status": "untested",
     }]).to_dict()
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="1.1.1.1",
-        organization_id=98765, session_id="pilot-xss-link",
-        expires_at_ms=int(time.time() * 1000) + 60_000, web_only=True,
-    )
-    token = set_pilot(policy)
-    try:
-        result = await manager._execute_impl("execute_browser", {
-            "actions": [{"action": "check_xss", "url": url}],
-        })
-    finally:
-        reset_pilot(token)
+    result = await manager._execute_impl("execute_browser", {
+        "args": json.dumps({"actions": [{"action": "check_xss", "url": url}]}),
+    })
     assert result["success"] is True
     browser_ids = [item for item in result["evidence_ids"]
                    if evidence_store(manager).records[item]["kind"] == "browser_xss"]
@@ -332,239 +250,6 @@ async def test_scoped_deep_crawl_receives_method_route_guard(manager, monkeypatc
     assert spec["allowed_origin"] == "https://app.test"
     assert spec["allowed_methods"] == ["GET", "HEAD"]
     assert spec["approved_post_paths"] == []
-
-
-@pytest.mark.asyncio
-async def test_bounded_pilot_blocks_unmetered_and_out_of_scope_http(manager, transport, monkeypatch):
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="assessment-reliability-test",
-        expires_at_ms=int(time.time() * 1000) + 60_000,
-    )
-    requests = []
-    sent = []
-
-    async def acquire(self, url, method):
-        self.check_request(url, method)
-        requests.append((method, url))
-        return len(requests)
-
-    monkeypatch.setattr(PilotPolicy, "acquire", acquire)
-    transport(lambda req: (sent.append(req), httpx.Response(200, text="ok"))[1])
-    token = set_pilot(policy)
-    try:
-        await manager._http_exchange("GET", "https://app.test/", use_auth_session=False)
-        assert requests == [("GET", "https://app.test/")]
-        assert len(sent) == 1
-        with pytest.raises(PilotDenied):
-            await manager._http_exchange("POST", "https://app.test/", use_auth_session=False)
-        await manager._http_exchange("GET", "https://app.test:8443/", use_auth_session=False)
-        assert requests[-1] == ("GET", "https://app.test:8443/")
-        with pytest.raises(ValueError):
-            await manager._http_exchange("GET", "https://other.test/", use_auth_session=False)
-        assert len(sent) == 2
-        denied = await manager._execute_impl("execute_curl", {"args": "https://app.test/"})
-        assert denied["error"] == "pilot_policy_denied"
-    finally:
-        reset_pilot(token)
-
-
-@pytest.mark.asyncio
-async def test_bounded_pilot_rejects_browser_write_action_before_tool_call(manager):
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="pilot-browser-actions",
-        expires_at_ms=int(time.time() * 1000) + 60_000,
-    )
-    token = set_pilot(policy)
-    try:
-        result = await manager._execute_impl("execute_browser", {
-            "args": json.dumps({"actions": [
-                {"action": "set_cookie", "name": "session", "value": "x"},
-            ]}),
-        })
-        assert result["error"] == "pilot_policy_denied"
-    finally:
-        reset_pilot(token)
-
-
-@pytest.mark.asyncio
-async def test_pilot_suppresses_third_identical_successful_comparison(manager, monkeypatch):
-    from app.services.agent import action_ledger
-
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="assessment-reliability-test",
-        expires_at_ms=int(time.time() * 1000) + 60_000, web_only=True,
-    )
-    calls = []
-    args = {"baseline": "https://app.test/catalog?searchTerm=gin",
-            "mutant": "https://app.test/catalog?searchTerm=ginzz"}
-
-    async def run_once(tool_name, tool_args):
-        calls.append(tool_args)
-        manager.record_invocation(tool_name, tool_args, {"success": True, "artifact_id": "evidence-1"})
-        return {"success": True, "artifact_id": "evidence-1"}
-
-    monkeypatch.setattr(manager, "_execute_recorded", run_once)
-    monkeypatch.setattr(action_ledger, "append_action", lambda *_a, **_kw: None)
-    run_token = action_ledger.active_run_id.set("pilot-comparison-test")
-    pilot_token = set_pilot(policy)
-    try:
-        assert (await manager.execute("compare_requests", args))["success"]
-        assert (await manager.execute("compare_requests", args))["success"]
-        third = await manager.execute("compare_requests", args)
-        assert third["error"] == "repeated_compare_suppressed"
-        assert len(calls) == 2
-    finally:
-        reset_pilot(pilot_token)
-        action_ledger.active_run_id.reset(run_token)
-
-
-@pytest.mark.asyncio
-async def test_web_only_pilot_accepts_valid_browser_reads_with_implicit_port(manager, monkeypatch):
-    import app.services.agent.confirmation_service as confirmation
-
-    async def allow(*_args, **_kwargs):
-        return {"decision": "allow"}
-
-    seen = []
-
-    async def browser_result(args, *, capture_callback=None, capture_non_2xx=False):
-        seen.append(args)
-        return {"success": True, "output": "Read page"}
-
-    monkeypatch.setattr(confirmation, "gate", allow)
-    monkeypatch.setattr(
-        "app.services.browser_automation_service.execute_browser_actions",
-        browser_result,
-    )
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="pilot-browser-read",
-        expires_at_ms=int(time.time() * 1000) + 60_000,
-        web_only=True,
-    )
-    token = set_pilot(policy)
-    try:
-        for url in ("https://app.test:443/", "https://app.test/"):
-            result = await manager._execute_impl("execute_browser", {
-                "args": json.dumps({"url": url, "actions": [
-                    {"action": "navigate", "url": url},
-                    {"action": "get_source"},
-                ]}),
-            })
-            assert result["success"] is True, result
-        result = await manager._execute_impl("execute_browser", {
-            "args": json.dumps({"url": "https://app.test/catalog",
-                                "actions": ["navigate", "get_source"]}),
-        })
-        assert result["success"] is True, result
-        assert json.loads(seen[-1])["actions"] == [
-            {"action": "navigate", "url": "https://app.test/catalog"},
-            {"action": "get_source"},
-        ]
-        assert len(seen) == 3
-        assert all(json.loads(args)["allowed_origin"].startswith("https://app.test")
-                   for args in seen)
-    finally:
-        reset_pilot(token)
-
-
-@pytest.mark.asyncio
-async def test_bounded_pilot_browser_route_checks_each_request(monkeypatch):
-    from app.services.agent.assessment_sessions import configure_browser_origin
-
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="browser-pilot",
-        expires_at_ms=int(time.time() * 1000) + 60_000,
-    )
-    seen = []
-
-    async def acquire(self, url, method):
-        self.check_request(url, method)
-        seen.append((method, url))
-        return len(seen)
-
-    monkeypatch.setattr(PilotPolicy, "acquire", acquire)
-
-    class Context:
-        async def route(self, _pattern, callback):
-            self.callback = callback
-
-        async def route_web_socket(self, _pattern, callback):
-            self.socket_callback = callback
-
-    class Route:
-        def __init__(self, method, url):
-            self.request = SimpleNamespace(method=method, url=url)
-            self.result = None
-
-        async def continue_(self):
-            self.result = "continued"
-
-        async def abort(self):
-            self.result = "aborted"
-
-    context = Context()
-    token = set_pilot(policy)
-    try:
-        await configure_browser_origin(context, policy.target)
-        for method, url, expected in (
-            ("GET", "https://app.test/shop", "continued"),
-            ("POST", "https://app.test/cart", "aborted"),
-            ("GET", "https://api.app.test/", "aborted"),
-        ):
-            route = Route(method, url)
-            await context.callback(route)
-            assert route.result == expected
-        assert seen == [("GET", "https://app.test/shop")]
-        socket = SimpleNamespace(url="wss://app.test/socket", close=lambda: seen.append("closed"))
-        context.socket_callback(socket)
-        assert seen[-1] == "closed"
-    finally:
-        reset_pilot(token)
-
-
-def test_web_only_pilot_enforces_exact_origin_methods_and_no_ports():
-    policy = PilotPolicy(
-        target="https://app.test:443", source_ip="203.0.113.25",
-        organization_id=98765, session_id="web-only-pilot",
-        expires_at_ms=int(time.time() * 1000) + 60_000,
-        web_only=True,
-    )
-    policy.check_request("https://app.test/path", "GET")
-    policy.check_request("https://app.test:443/path", "HEAD")
-    for url, method in (
-        ("https://app.test/path", "POST"),
-        ("https://app.test/path", "OPTIONS"),
-        ("https://app.test:8443/path", "GET"),
-        ("http://app.test/path", "GET"),
-        ("https://other.test/path", "GET"),
-    ):
-        with pytest.raises(PilotDenied):
-            policy.check_request(url, method)
-    with pytest.raises(PilotDenied):
-        policy.check_port_probe(443, "tcp")
-    with pytest.raises(PilotDenied):
-        policy.check_tool("probe_pilot_ports")
-    policy.check_tool("compare_requests")
-    assert policy.as_config()["web_only"] is True
-
-
-def test_new_pilot_defaults_to_web_only_with_shorter_window(monkeypatch):
-    import app.services.agent.pilot_policy as pilot_policy
-    from app.api.routes.agent import _pilot_launch_config, _pilot_question
-
-    monkeypatch.setattr(pilot_policy, "configured_egress_ip", lambda: "1.1.1.1")
-    before = int(time.time() * 1000)
-    config = _pilot_launch_config({"target": "https://app.test"}, 98765, "web-default")
-    assert config["web_only"] is True
-    assert 5_399_000 <= config["expires_at_ms"] - before <= 5_401_000
-    question = _pilot_question("Test observed inputs", config, None, None)
-    assert "GET or HEAD only" in question
-    assert "No port probes" in question
 
 
 @pytest.mark.asyncio
@@ -1046,7 +731,8 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
     async def fake_fireteam(*, mission, directives, **kwargs):
 
         assert 0 < kwargs["member_timeout_sec"] < kwargs["wave_timeout_sec"]
-        assert kwargs["wave_timeout_sec"] < agent_limits.TOOL_HARD_TIMEOUT_SECONDS
+        from app.services.agent.assessment_depth import fireteam_dispatch_cap
+        assert kwargs["wave_timeout_sec"] < fireteam_dispatch_cap(agent_limits.TOOL_HARD_TIMEOUT_SECONDS)
         directive = directives["api_authz"]
         assert len(directive.hypothesis_ids) == 1
         hypothesis_id = directive.hypothesis_ids[0]
