@@ -578,6 +578,139 @@ def _log_skill_failure(part: str) -> None:
     logging.getLogger(__name__).exception("Skill pack assembly failed: %s", part)
 
 
+# Packs that stay inline for a specialist: its own lane's methodology. Every
+# other pack it is mapped to (cross-lane SKILL.md packs, engagement-derived
+# scenario rules) is listed by name in a skill index and loaded on demand
+# with load_skill. Judges, verifiers and the risk assessor keep everything
+# inline because they must apply every rule to whatever claim arrives.
+_PRIMARY_SKILL_MD = {
+    "xss": ("xss",),
+    "sqli": ("sqli",),
+    "ssrf": ("ssrf",),
+    "server_injection": ("ssti", "command_injection", "path_traversal", "nosql"),
+    "api_authz": ("idor",),
+    "auth_logic": ("csrf",),
+    "js_secrets": ("js_analysis",),
+    "spa_client": ("lazy_chunk_downloader", "js_analysis"),
+    "content_api": ("js_analysis", "api_fingerprint"),
+    "app_mapper": ("interceptor", "api_fingerprint"),
+    "risk_assessor": ("risk_assessment",),
+}
+_INLINE_EVERYTHING = {"independent_verifier", "risk_assessor", "finding_judge"}
+
+# Scenario rules distilled from specific past engagements. Loadable by name.
+SCENARIO_SKILLS = {
+    "unauth_settings_write": (
+        "app.services.agent.unauth_settings_write",
+        "Unauthenticated settings write: sibling write 401 vs settings save 200, one canary key.",
+    ),
+    "unauth_account_lookup": (
+        "app.services.agent.unauth_account_lookup",
+        "Unauthenticated account lookup: lookup 200/404/500 vs profile 401, one canary email.",
+    ),
+    "email_change_ato": (
+        "app.services.agent.email_change_ato",
+        "Email-change account takeover: set_password 401 vs reset_email 204, one canary.",
+    ),
+    "auth_header_bypass": (
+        "app.services.agent.auth_header_bypass",
+        "Auth-header skip: no header 200/400 vs invalid Bearer 401.",
+    ),
+    "socketio_idor": (
+        "app.services.agent.socketio_idor",
+        "Socket.IO stream IDOR: anonymous url_key for a fabricated site id.",
+    ),
+    "ml_pipeline_rbac": (
+        "app.services.agent.ml_pipeline_rbac",
+        "ML train/delete endpoints missing RBAC for self-registered users.",
+    ),
+    "interactsh_oob": (
+        "app.services.agent.interactsh_proof",
+        "Blind SSRF/XXE/OOB proof with an interactsh callback.",
+    ),
+}
+_SCENARIOS_FOR = {
+    "api_authz": (
+        "unauth_settings_write", "unauth_account_lookup", "auth_header_bypass",
+        "socketio_idor", "ml_pipeline_rbac",
+    ),
+    "auth_logic": ("unauth_settings_write", "unauth_account_lookup", "email_change_ato"),
+    "ssrf": ("interactsh_oob",),
+    "injection": ("interactsh_oob",),
+    "server_injection": ("interactsh_oob",),
+    "sqli": ("interactsh_oob",),
+    "js_secrets": ("interactsh_oob",),
+}
+_SKILL_MD_FOR = {
+    "js_secrets": ("lazy_chunk_downloader", "js_analysis", "jshero"),
+    "spa_client": ("lazy_chunk_downloader", "js_analysis", "interceptor", "jshero"),
+    "content_api": ("js_analysis", "interceptor", "api_fingerprint", "jshero"),
+    "app_mapper": ("interceptor", "api_fingerprint"),
+    "injection": ("wordpress",),
+    "server_injection": ("ssti", "command_injection", "path_traversal", "nosql"),
+    "auth_logic": ("csrf", "jwt", "capability_chains"),
+    "api_authz": ("idor", "jwt", "capability_chains"),
+    "xss": ("xss",),
+    "sqli": ("sqli", "wordpress"),
+    "ssrf": ("ssrf",),
+    "risk_assessor": ("risk_assessment",),
+}
+
+
+def load_skill_text(name: str) -> str:
+    """Full text of a SKILL.md pack or scenario rule set, or ''."""
+    name = str(name or "").strip()
+    if name in SCENARIO_SKILLS:
+        import importlib
+
+        module = importlib.import_module(SCENARIO_SKILLS[name][0])
+        return str(getattr(module, "HUNTER_RULES", "") or "").strip()
+    from app.services.agent.skill_md import skill_body
+
+    return (skill_body(name) or "").strip()
+
+
+def _skill_description(name: str) -> str:
+    if name in SCENARIO_SKILLS:
+        return SCENARIO_SKILLS[name][1]
+    from app.services.agent.skill_md import load_skill_md
+
+    pack = load_skill_md(name) or {}
+    return " ".join(str(pack.get("description") or name).split())[:160]
+
+
+def skill_pack_layers(specialist: str) -> tuple:
+    """(inline pack text, names-only skill index) for a hunter's prompt.
+
+    The inline part is the specialist's own lane; the index lists the other
+    mapped packs with a one-line description, to load with load_skill when
+    the target shows that pattern.
+    """
+    if specialist in _INLINE_EVERYTHING:
+        return skill_pack_for(specialist), ""
+    primary = set(_PRIMARY_SKILL_MD.get(specialist, ()))
+    parts = [(SPECIALIST_SKILL_PACKS.get(specialist) or "").strip()]
+    indexed: list = []
+    for name in _SKILL_MD_FOR.get(specialist, ()):
+        if name in primary:
+            body = load_skill_text(name)
+            if body:
+                parts.append(body)
+        else:
+            indexed.append(name)
+    indexed.extend(_SCENARIOS_FOR.get(specialist, ()))
+    index = ""
+    if indexed:
+        lines = [
+            "SKILL INDEX — before testing a pattern listed here, call "
+            "load_skill(name) and follow it; where the skill and your own plan "
+            "disagree, the skill wins.",
+        ]
+        lines += [f"- {name}: {_skill_description(name)}" for name in indexed]
+        index = "\n".join(lines)
+    return "\n\n".join(p for p in parts if p), index
+
+
 def skill_pack_for(specialist: str) -> str:
     """Return the skill-pack body for a specialist, or empty string.
 
@@ -655,20 +788,7 @@ def skill_pack_for(specialist: str) -> str:
     except Exception:
         # A failing import silently removed hunter/verifier rules before.
         _log_skill_failure("scenario rules")
-    extra = {
-        "js_secrets": ("lazy_chunk_downloader", "js_analysis", "jshero"),
-        "spa_client": ("lazy_chunk_downloader", "js_analysis", "interceptor", "jshero"),
-        "content_api": ("js_analysis", "interceptor", "api_fingerprint", "jshero"),
-        "app_mapper": ("interceptor", "api_fingerprint"),
-        "injection": ("wordpress",),
-        "server_injection": ("ssti", "command_injection", "path_traversal", "nosql"),
-        "auth_logic": ("csrf", "jwt", "capability_chains"),
-        "api_authz": ("idor", "jwt", "capability_chains"),
-        "xss": ("xss",),
-        "sqli": ("sqli", "wordpress"),
-        "ssrf": ("ssrf",),
-        "risk_assessor": ("risk_assessment",),
-    }.get(specialist) or ()
+    extra = _SKILL_MD_FOR.get(specialist) or ()
     if extra:
         try:
             from app.services.agent.skill_md import skill_body

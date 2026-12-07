@@ -217,6 +217,9 @@ class Settings(BaseSettings):
     # short summaries with evidence_ids (0 disables compaction).
     AGENT_SPECIALIST_CACHE_TTL: str = "5m"
     AGENT_SPECIALIST_HISTORY_CHARS: int = 40000
+    # Specialists get a names-only skill index and load_skill(name) for
+    # optional skill packs instead of every pack inlined each turn.
+    AGENT_SKILL_INDEX: bool = True
     # Assign each fireteam specialist the next provider from the org's keyed
     # cloud providers (A, B, A, B) instead of sending every parallel specialist
     # to one provider's rate limit. Off = one model per task, as before.

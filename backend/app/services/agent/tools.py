@@ -608,6 +608,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "create_scan": self.create_scan,
             # Session notes and findings
             "save_note": self.save_note,
+            "load_skill": self.load_skill,
             "get_notes": self.get_notes,
             "create_finding": self.create_finding,
             "assess_finding_risk": self.assess_finding_risk,
@@ -6405,6 +6406,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if len(report) > max_chars:
             report = report[:max_chars] + "\n\n... (truncated)"
         return report
+
+    async def load_skill(self, name: str) -> str:
+        """Load a skill pack listed in your SKILL INDEX by name.
+
+        Returns the pack's methodology text (steps, proof rules, boundaries).
+        Read-only; sends no traffic.
+        """
+        from app.services.agent.skill_md import list_skill_packs
+        from app.services.agent.skill_usage import record_skill_load
+        from app.services.agent.specialist_skills import SCENARIO_SKILLS, load_skill_text
+
+        name = str(name or "").strip()
+        known = set(list_skill_packs()) | set(SCENARIO_SKILLS)
+        if name not in known:
+            record_skill_load(name, found=False)
+            return json.dumps({"error": "unknown_skill", "available": sorted(known)})
+        text = load_skill_text(name)
+        record_skill_load(name, found=bool(text))
+        return text or json.dumps({"error": "empty_skill", "name": name})
 
     async def save_note(
         self,

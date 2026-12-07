@@ -1808,12 +1808,21 @@ async def _run_specialist(
         OperationDirective,
         merge_directive_into_mission,
     )
-    from app.services.agent.specialist_skills import skill_pack_for
+    from app.services.agent.specialist_skills import skill_pack_for, skill_pack_layers
+    from app.core.config import settings as _skill_settings
 
-    skill_pack = skill_pack_for(profile.name)
+    skill_index = ""
+    if getattr(_skill_settings, "AGENT_SKILL_INDEX", True):
+        # Own-lane methodology inline; cross-lane and engagement-derived packs
+        # by name, loaded with load_skill when the target shows the pattern.
+        skill_pack, skill_index = skill_pack_layers(profile.name)
+    else:
+        skill_pack = skill_pack_for(profile.name)
     suffix_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
     if skill_pack:
         suffix_parts.append(skill_pack)
+    if skill_index:
+        suffix_parts.append(skill_index)
     from app.services.agent.proof_policy import PROOF_GUIDANCE
     suffix_parts.append(PROOF_GUIDANCE)
     from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
@@ -1895,6 +1904,8 @@ async def _run_specialist(
         allowed_tools.extend(t for t in ("check_test_identity", "test_authorization_boundary", "run_assessment_workflow") if t not in allowed_tools)
     if "search_memory" not in allowed_tools:
         allowed_tools.append("search_memory")
+    if skill_index and "load_skill" not in allowed_tools:
+        allowed_tools.append("load_skill")
     from app.services.agent.custom_probe import custom_probe_mode
 
     if custom_probe_mode() == "off":
