@@ -2054,9 +2054,12 @@ class AgentOrchestrator:
 
             docs_mode = str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")).lower()
             available_tools = render_tool_docs(get_phase_tools(phase), docs_mode)
+            # Tool text that grows during a run gets its own cache block so a
+            # change there does not re-write the larger phase-docs prefix.
+            available_tools_extra = ""
             if docs_mode != "full":
                 # Docs the planner loaded with describe_tools stay in the prompt.
-                available_tools += loaded_tool_docs(
+                available_tools_extra += loaded_tool_docs(
                     merged_trace, CORE_TOOL_NAMES if docs_mode == "core" else frozenset())
             available_tools += self._unavailable_tools_note()
             try:
@@ -2106,12 +2109,12 @@ class AgentOrchestrator:
                 )
                 brain_now = recon_brain_update or state.get("engagement_brain") or {}
                 if has_recon_inventory(brain_now):
-                    available_tools += (
+                    available_tools_extra += (
                         "\n\nRecon inventory recorded. Call record_recon_inventory again "
                         "when recon reveals new components, inputs, or features."
                     )
                 else:
-                    available_tools += "\n\n" + RECON_REASONING_GUIDANCE
+                    available_tools_extra += "\n\n" + RECON_REASONING_GUIDANCE
             except Exception:
                 logger.debug("recon guidance skipped", exc_info=True)
 
@@ -2229,6 +2232,10 @@ class AgentOrchestrator:
                     int(pipeline_suggestion.get("_free_turns_left") or 0),
                 ) + "\n\n" + (tool_recommendations or "")
 
+            if state.get("mode") == "pilot":
+                # Pilot prompts are one uncached block; keep its text unchanged.
+                available_tools += available_tools_extra
+                available_tools_extra = ""
             prompt_static, prompt_tools, prompt_dynamic = render_system_prompt_parts(
                 mode=state.get("mode") or "assist",
                 current_phase=phase,
@@ -2270,12 +2277,13 @@ class AgentOrchestrator:
                     + steer_prompt
                 )
             llm = self._resolve_llm(state, LLMTask.REASONING)
-            from app.services.agent.prompt_cache import system_message_for
+            from app.services.agent.prompt_cache import planner_messages
 
-            messages = [
-                system_message_for(llm, prompt_static, prompt_tools, prompt_dynamic),
-                HumanMessage(content=steer_prompt),
-            ]
+            messages = planner_messages(
+                llm, static=prompt_static, tools=prompt_tools,
+                tools_extra=available_tools_extra.strip(),
+                dynamic=prompt_dynamic, user_text=steer_prompt,
+            )
             try:
                 response, llm = await _bounded_planning_call(
                     llm, messages,

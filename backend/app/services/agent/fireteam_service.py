@@ -1477,6 +1477,81 @@ INSTRUCTIONS:
 """
 
 
+_COMPACTED_KEY = "_compacted"
+_KEEP_RECENT_TOOL_TURNS = 2
+_COMPACT_SUMMARY_CHARS = 400
+
+
+def _history_limit() -> int:
+    from app.core.config import settings
+
+    try:
+        return int(getattr(settings, "AGENT_SPECIALIST_HISTORY_CHARS", 40000) or 0)
+    except (TypeError, ValueError):
+        return 40000
+
+
+def compact_tool_history(messages: list) -> bool:
+    """Shrink old tool-result turns once the specialist's history gets long.
+
+    Every turn appends up to a few 6000-char tool results, so a long
+    specialist re-sends a growing transcript. When the tool-result turns
+    exceed AGENT_SPECIALIST_HISTORY_CHARS, every one except the newest two is
+    rewritten to short summaries that keep the evidence_ids (read_evidence
+    returns the full output). Compaction happens in one step, so the cached
+    prefix is rebuilt once rather than changing every turn.
+    """
+    limit = _history_limit()
+    if limit <= 0:
+        return False
+    turns = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, HumanMessage) or not isinstance(message.content, str):
+            continue
+        if not message.content.startswith('{"tool_results"'):
+            continue
+        turns.append(index)
+    if sum(len(messages[i].content) for i in turns) <= limit:
+        return False
+    changed = False
+    for index in turns[:-_KEEP_RECENT_TOOL_TURNS]:
+        try:
+            feedback = json.loads(messages[index].content)
+        except (TypeError, ValueError):
+            continue
+        if feedback.get(_COMPACTED_KEY):
+            continue
+        for result in feedback.get("tool_results") or []:
+            summary = str(result.get("summary") or "")
+            if len(summary) > _COMPACT_SUMMARY_CHARS:
+                pointer = (" read_evidence(evidence_id) for the full output."
+                           if result.get("evidence_ids") else "")
+                result["summary"] = (summary[:_COMPACT_SUMMARY_CHARS]
+                                     + f" [... compacted;{pointer}]")
+        feedback[_COMPACTED_KEY] = True
+        messages[index] = HumanMessage(content=json.dumps(feedback))
+        changed = True
+    return changed
+
+
+def specialist_call_messages(llm: Any, messages: list) -> list:
+    """Cache the specialist's system prompt and conversation prefix.
+
+    The system prompt is the same on every turn of a specialist, and each
+    turn only appends to the conversation, so the system block and the newest
+    user turn are marked as cache breakpoints (Anthropic). Other providers
+    get the plain messages.
+    """
+    from app.core.config import settings
+    from app.services.agent.prompt_cache import build_system_message, with_rolling_cache
+
+    ttl = str(getattr(settings, "AGENT_SPECIALIST_CACHE_TTL", "") or "") or None
+    call = list(messages)
+    if call and isinstance(call[0], SystemMessage) and isinstance(call[0].content, str):
+        call[0] = build_system_message(call[0].content, "", "", ttl=ttl)
+    return with_rolling_cache(llm, call, ttl=ttl)
+
+
 def _tool_contract(tools_manager: Any, tool_name: str) -> str:
     """Show specialists the actual registered argument names for a tool."""
     registry = getattr(tools_manager, "tools", None)
@@ -1650,7 +1725,7 @@ async def _wrap_up_specialist(
     for _turn in range(_WRAPUP_TURNS):
         try:
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_wrapup",
+                llm, specialist_call_messages(llm, messages), kind="agent_specialist_wrapup",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -1940,7 +2015,7 @@ async def _run_specialist(
             from app.services.agent.orchestrator import _ledger_llm_call
 
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_model",
+                llm, specialist_call_messages(llm, messages), kind="agent_specialist_model",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -2051,6 +2126,7 @@ async def _run_specialist(
         if peer_results:
             feedback["peer_results"] = peer_results
         messages.append(HumanMessage(content=json.dumps(feedback)))
+        compact_tool_history(messages)
     else:
         # The loop condition ended the run: the turn budget ran out.
         exhausted_by = "iterations"

@@ -206,9 +206,17 @@ class Settings(BaseSettings):
     # cheaper model; set "offensive" for the flagship) and how much output it reads.
     AGENT_ANALYZE_TASK: str = "recon"
     AGENT_ANALYZE_MAX_CHARS: int = 8000
-    # Anthropic prompt-cache lifetime for the planner prefix: "5m" (default) or
-    # "1h" when tool steps often outlast five minutes between plan calls.
-    AGENT_PROMPT_CACHE_TTL: str = "5m"
+    # Anthropic prompt-cache lifetime for the planner prefix: "1h" (default),
+    # because fireteam waves (up to 20 min) and background scans routinely
+    # outlast five minutes between plan calls; "5m" makes cache writes cheaper
+    # (1.25x instead of 2x) when steps are short.
+    AGENT_PROMPT_CACHE_TTL: str = "1h"
+    # Fireteam specialists: cache lifetime for their system prompt and rolling
+    # conversation prefix (turns are seconds to a few minutes apart), and the
+    # tool-result history size after which older results are compacted to
+    # short summaries with evidence_ids (0 disables compaction).
+    AGENT_SPECIALIST_CACHE_TTL: str = "5m"
+    AGENT_SPECIALIST_HISTORY_CHARS: int = 40000
     # Assign each fireteam specialist the next provider from the org's keyed
     # cloud providers (A, B, A, B) instead of sending every parallel specialist
     # to one provider's rate limit. Off = one model per task, as before.

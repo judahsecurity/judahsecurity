@@ -51,9 +51,14 @@ def test_anthropic_gets_cache_breakpoints_others_get_plain_string():
     from langchain_anthropic import ChatAnthropic
     from langchain_openai import ChatOpenAI
 
+    from app.services.agent.prompt_cache import cache_marker
+
     message = build_system_message("S" * 10, "T" * 10, "D")
     assert [b.get("cache_control") for b in message.content] == [
-        {"type": "ephemeral"}, {"type": "ephemeral"}, None]
+        cache_marker(), cache_marker(), None]
+    # The planner default is the 1-hour lifetime (waves outlast five minutes).
+    assert cache_marker() == {"type": "ephemeral", "ttl": "1h"}
+    assert cache_marker("5m") == {"type": "ephemeral"}
 
     claude = ChatAnthropic(model="claude-sonnet-4-5", api_key="test-key")
     gpt = ChatOpenAI(model="gpt-4o", api_key="test-key")
@@ -175,3 +180,85 @@ def test_loaded_docs_skip_tools_already_documented_in_core_mode():
     assert "**execute_nuclei**" in block
     assert "**execute_browser**" not in block
     assert "**execute_browser**" in loaded_tool_docs(trace)
+
+
+# --- planner layering, specialist caching and compaction ----------------------
+
+def test_planner_messages_keep_step_state_out_of_the_system_prompt():
+    from langchain_anthropic import ChatAnthropic
+    from langchain_openai import ChatOpenAI
+
+    from app.services.agent.prompt_cache import planner_messages
+
+    claude = ChatAnthropic(model="claude-sonnet-4-5", api_key="test-key")
+    first = planner_messages(claude, static="S", tools="T", tools_extra="X",
+                             dynamic="STATE-1", user_text="next?")
+    second = planner_messages(claude, static="S", tools="T", tools_extra="X",
+                              dynamic="STATE-2", user_text="next?")
+    # Byte-stable system prompt with three cache breakpoints.
+    assert first[0].content == second[0].content
+    assert [b["text"] for b in first[0].content] == ["S", "T", "X"]
+    assert all(b.get("cache_control") for b in first[0].content)
+    assert first[1].content == "STATE-1\n\nnext?"
+
+    gpt = planner_messages(ChatOpenAI(model="gpt-4o", api_key="k"), static="S", tools="T",
+                           tools_extra="", dynamic="D", user_text="go")
+    assert gpt[0].content == "S\n\nT" and gpt[1].content == "D\n\ngo"
+
+
+def test_pilot_planner_messages_stay_one_system_block():
+    from langchain_anthropic import ChatAnthropic
+
+    from app.services.agent.prompt_cache import planner_messages
+
+    messages = planner_messages(ChatAnthropic(model="claude-sonnet-4-5", api_key="k"),
+                                static="", tools="", tools_extra="", dynamic="PILOT",
+                                user_text="go")
+    assert [b["text"] for b in messages[0].content] == ["PILOT"]
+    assert messages[1].content == "go"
+
+
+def test_specialist_messages_cache_system_and_newest_turn(monkeypatch):
+    from langchain_anthropic import ChatAnthropic
+    from langchain_core.messages import AIMessage
+    from langchain_openai import ChatOpenAI
+
+    from app.core.config import settings
+    from app.services.agent.fireteam_service import specialist_call_messages
+
+    monkeypatch.setattr(settings, "AGENT_SPECIALIST_CACHE_TTL", "1h", raising=False)
+    history = [SystemMessage(content="SYS"), HumanMessage(content="open"),
+               AIMessage(content="{}"), HumanMessage(content="results")]
+    call = specialist_call_messages(ChatAnthropic(model="claude-sonnet-4-5", api_key="k"), history)
+    assert call[0].content[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert call[1].content == "open"  # only the newest user turn is marked
+    assert call[3].content[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert history[3].content == "results"  # the stored history is untouched
+
+    plain = specialist_call_messages(ChatOpenAI(model="gpt-4o", api_key="k"), history)
+    assert plain[0].content == "SYS" and plain[3].content == "results"
+
+
+def test_old_specialist_tool_results_are_compacted_once(monkeypatch):
+    import json
+
+    from app.core.config import settings
+    from app.services.agent.fireteam_service import compact_tool_history
+
+    monkeypatch.setattr(settings, "AGENT_SPECIALIST_HISTORY_CHARS", 10000, raising=False)
+
+    def turn(i):
+        return HumanMessage(content=json.dumps({"tool_results": [
+            {"tool": "replay_http_request", "success": True, "summary": f"{i}" + "x" * 5000,
+             "evidence_ids": [f"ev{i}"], "error": None}]}))
+
+    history = [SystemMessage(content="SYS"), HumanMessage(content="open"), turn(1), turn(2)]
+    assert compact_tool_history(history) is False  # under the limit
+    history += [turn(3), turn(4)]
+    assert compact_tool_history(history) is True
+    old = json.loads(history[2].content)
+    assert old["_compacted"] and len(old["tool_results"][0]["summary"]) < 500
+    assert "read_evidence" in old["tool_results"][0]["summary"]
+    assert old["tool_results"][0]["evidence_ids"] == ["ev1"]
+    assert len(json.loads(history[5].content)["tool_results"][0]["summary"]) == 5001
+    assert compact_tool_history(history) is False  # already compacted
