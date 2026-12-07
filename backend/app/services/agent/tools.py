@@ -561,6 +561,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _require_independent_verify = SessionValue(lambda: True)
     _assessment_scope = SessionValue(set)
     _fallback_target = SessionValue(lambda: "")
+    # Source checkout for this run (resolved under AGENT_SOURCE_ROOT); empty
+    # when the run has no source. See source_leads.py.
+    _source_dir = SessionValue(lambda: "")
     _credential_testing_allowed = SessionValue(lambda: False)
     _oob_callbacks_allowed = SessionValue(lambda: False)
 
@@ -766,6 +769,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "submit_finding_candidate": self.submit_finding_candidate,
             "independent_verify": self.independent_verify,
             "record_verify_verdict": self.record_verify_verdict,
+            "scan_source_leads": self.scan_source_leads,
+            "read_source_file": self.read_source_file,
+            "grep_source": self.grep_source,
             "read_evidence": self.read_evidence,
             "search_evidence": self.search_evidence,
             "run_assessment_workflow": self.run_assessment_workflow,
@@ -11776,6 +11782,83 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             },
             indent=2,
         )[:_tool_output_max_chars()]
+
+    def _run_source_dir(self) -> str:
+        return str(getattr(self, "_source_dir", "") or "")
+
+    async def scan_source_leads(self, paths: Optional[List[str]] = None) -> str:
+        """Scan this run's source checkout and turn findings into live-test hypotheses.
+
+        Each static-analysis hit becomes an open hypothesis for the specialist
+        that can prove it on the running target, with the file, line and the
+        HTTP route that reaches it when the code declares one. Leads are not
+        findings: they still need a live proof and independent verification.
+        Optional paths limits the scan to files inside the checkout.
+        """
+        import asyncio as _asyncio
+
+        from app.services.agent import source_leads
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+        source_dir = self._run_source_dir()
+        if not source_dir:
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        if isinstance(paths, str):
+            paths = [p.strip() for p in paths.split(",") if p.strip()]
+        try:
+            result = await _asyncio.to_thread(source_leads.scan_source, source_dir, paths or None)
+        except source_leads.SourceAccessError as exc:
+            return json.dumps({"error": str(exc)})
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        base_url = brain.target or (current_seed_target.get() or "")
+        added = source_leads.ingest_source_leads(brain, result["leads"], base_url=base_url)
+        if added:
+            from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+            try:
+                sync_graph_from_brain(brain)
+            except Exception:
+                logger.debug("task graph sync after source leads failed", exc_info=True)
+        self._engagement_brain = brain.to_dict()
+        leads = result["leads"]
+        return json.dumps({
+            "leads": len(leads),
+            "hypotheses_added": len(added),
+            "error": result.get("error") or None,
+            "top_leads": [
+                {k: lead.get(k) for k in ("path", "line", "rule_id", "severity",
+                                          "vulnerability_class", "specialist", "route")}
+                for lead in leads[:15]
+            ],
+            "next": ("fireteam_dispatch picks these up as open hypotheses; prove each "
+                     "on the live target before submit_finding_candidate."),
+        }, indent=2)[:_tool_output_max_chars()]
+
+    async def read_source_file(self, path: str, start_line: int = 1, lines: int = 80) -> str:
+        """Read lines from a file in this run's source checkout (path relative to it)."""
+        from app.services.agent import source_leads
+
+        source_dir = self._run_source_dir()
+        if not source_dir:
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        try:
+            out = source_leads.read_source_file(source_dir, path, int(start_line or 1), int(lines or 80))
+        except (source_leads.SourceAccessError, OSError, ValueError) as exc:
+            out = {"error": str(exc)}
+        return json.dumps(out, indent=2)[:_tool_output_max_chars()]
+
+    async def grep_source(self, pattern: str, max_results: int = 40) -> str:
+        """Regex search across this run's source checkout (handlers, guards, sinks)."""
+        import asyncio as _asyncio
+
+        from app.services.agent import source_leads
+
+        source_dir = self._run_source_dir()
+        if not source_dir:
+            return json.dumps({"error": "This run has no source checkout (source_ref)."})
+        out = await _asyncio.to_thread(
+            source_leads.grep_source, source_dir, pattern, max_results=int(max_results or 40))
+        return json.dumps(out, indent=2)[:_tool_output_max_chars()]
 
     async def independent_verify(
         self,

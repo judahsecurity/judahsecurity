@@ -1334,6 +1334,24 @@ def _early_attack_wave(
     return None
 
 
+def _source_scan_step(state: Dict[str, Any], trace: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Source-aware run: turn the checkout's static-analysis hits into leads once.
+
+    Runs while the queued browser crawl proceeds, so the first hunt wave can
+    already carry file:line and route-backed hypotheses.
+    """
+    if not state.get("source_dir") or state.get("mode") not in ("agent", None):
+        return None
+    if any(step.get("tool_name") == "scan_source_leads" for step in trace):
+        return None
+    return {
+        "tool_name": "scan_source_leads",
+        "tool_args": {},
+        "thought": ("Source-aware run: scan the checkout and turn static-analysis hits "
+                    "into hypotheses the live specialists can prove."),
+    }
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1463,6 +1481,10 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         if s.get("tool_name") == "wait_recon_workers"
         and (s.get("tool_args") or {}).get("collect") is not False
     )
+
+    source_step = _source_scan_step(state, trace)
+    if source_step:
+        return source_step
 
     if not crawled:
         early = _early_attack_wave(state, trace, target)

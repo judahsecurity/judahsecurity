@@ -1820,6 +1820,12 @@ async def _run_specialist(
         allowed_tools.extend(t for t in ("check_test_identity", "test_authorization_boundary", "run_assessment_workflow") if t not in allowed_tools)
     if "search_memory" not in allowed_tools:
         allowed_tools.append("search_memory")
+    if getattr(tools_manager, "_source_dir", ""):
+        # Source-aware run: every specialist can read the code behind the
+        # surface it is testing; code_sast also turns scans into live leads.
+        allowed_tools.extend(t for t in ("read_source_file", "grep_source") if t not in allowed_tools)
+        if profile.name == "code_sast" and "scan_source_leads" not in allowed_tools:
+            allowed_tools.append("scan_source_leads")
     from app.services.agent.custom_probe import custom_probe_mode
 
     if custom_probe_mode() == "off":
