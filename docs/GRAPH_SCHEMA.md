@@ -74,13 +74,16 @@ IP    ──[HOSTED_BY]──────> HostingProvider
   `MATCH (a:Asset {asset_id: $id})-[r:DISCOVERED_VIA]->(ds:DiscoverySource) RETURN ds.name, r.step, r.confidence`
 
 - **Shared hosting** – All assets on the same provider:
-  `MATCH (a:Asset)-[:HOSTED_BY]->(h:HostingProvider {name: 'cloudflare'}) WHERE a.organization_id = $org_id RETURN a`
+  `MATCH (a:Asset)-[:HOSTED_BY]->(h:HostingProvider {organization_id: $org_id, name: 'cloudflare'}) RETURN a`
 
 - **SAN expansion** – Subdomains sharing a TLS cert:
-  `MATCH (a:Asset)-[:SIGNED_BY]->(cert:Certificate)-[:ALSO_COVERS]->(san:Subdomain) WHERE a.value = $domain RETURN san.name`
+  `MATCH (a:Asset {organization_id: $org_id})-[:SIGNED_BY]->(cert:Certificate {organization_id: $org_id})-[:ALSO_COVERS]->(san:Subdomain) WHERE a.value = $domain RETURN san.name`
 
-- **ASN cluster** – All IPs in the same autonomous system:
-  `MATCH (ip:IP)-[:BELONGS_TO_ASN]->(asn:ASN {asn_number: $asn}) RETURN ip.address`
+- **ASN cluster** – All of this organization's IPs in the same autonomous system:
+  `MATCH (ip:IP)-[:BELONGS_TO_ASN]->(asn:ASN {organization_id: $org_id, asn_number: $asn}) RETURN ip.address`
+
+- **Ports behind an IP** – always start from the organization's own IP node:
+  `MATCH (ip:IP {organization_id: $org_id, address: $ip})-[:HAS_PORT]->(p:Port) RETURN p`
 
 ## Node types and properties
 
@@ -95,12 +98,13 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 - `organization_id` (number)
 
 ### IP
+Unique on `(organization_id, address)`: the same address seen by two organizations is two nodes.
 - `address` (string)
 - `type` (string) – ipv4, ipv6
 - `is_cdn` (boolean)
 - `is_internet_facing` (boolean) – true for publicly routable IPs
 - `is_live` (boolean) – responded to probes
-- `organization_id` (number)
+- `organization_id` (number) – part of the key, never overwritten
 
 ### Port
 - `number` (int)
@@ -109,9 +113,8 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 - `is_risky` (boolean)
 
 ### Service
+Global vocabulary node, unique on `name` (`http`, `ssh`, …) and shared by every organization. It holds no tenant data: version, banner, product and CPE live on the per-port `ServiceObservation` node (`organization_id`, unique on `port_id`). Never traverse `Port → Service → Port` without filtering the far `Port` by `organization_id`.
 - `name` (string)
-- `version` (string)
-- `banner` (string)
 
 ### Technology
 - `name` (string)
@@ -139,17 +142,21 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 - `organization_id` (number)
 
 ### ASN *(new)*
+Unique on `(organization_id, asn_number)`.
 - `asn_number` (string) – e.g. `AS15169`
 - `isp` (string) – ISP/org name
 - `country` (string)
 - `organization_id` (number)
 
 ### HostingProvider *(new)*
+Unique on `(organization_id, name)`.
 - `name` (string) – e.g. `cloudflare`, `aws`, `azure`
 - `hosting_type` (string) – cdn, cloud, owned, third_party
+- `organization_id` (number)
 
 ### Certificate *(new)*
-- `fingerprint` (string) – SHA-256 fingerprint (unique key)
+Unique on `(organization_id, fingerprint)`: a shared CDN certificate is one node per organization, and its `ALSO_COVERS` edges only reach that organization's subdomains.
+- `fingerprint` (string) – SHA-256 fingerprint
 - `common_name` (string) – certificate CN
 - `issuer` (string) – issuing CA
 - `expiry` (string) – not-after date
@@ -160,12 +167,60 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 
 All queries must filter by `organization_id` so indexes are used and data is tenant-isolated.
 
+### Tenant scoping of shared infrastructure
+
+The same IP is common across organizations (CDNs, cloud load balancers, shared hosting). Nodes that represent such infrastructure are therefore keyed **per organization**, never on the bare address, number, name or fingerprint:
+
+| Label           | Uniqueness constraint                 | Key                                   |
+|-----------------|---------------------------------------|---------------------------------------|
+| IP              | `ip_org_address`                      | `(organization_id, address)`          |
+| ASN             | `asn_org_number`                      | `(organization_id, asn_number)`       |
+| HostingProvider | `hosting_provider_org_name`           | `(organization_id, name)`             |
+| Certificate     | `cert_org_fingerprint`                | `(organization_id, fingerprint)`      |
+
+Rules for Cypher that touches these labels:
+
+- `MERGE`/`MATCH` them with both key properties, e.g. `MERGE (ip:IP {organization_id: $org_id, address: $ip})`. A pattern on the address alone matches every tenant's node. `tests/test_graph_tenant_scoping.py` fails on any such pattern in `graph_service.py`, `routes/graph.py` or the migration.
+- Never `SET n.organization_id` on them: it is part of the key.
+- `is_internet_facing`, `is_live` and `is_cdn` on `IP` describe one organization's view of the address.
+
+Previously these labels were unique on the bare key (`ip_address`, `asn_number`, `hosting_provider_name`, `cert_fingerprint`). One IP node was then shared by every tenant: `organization_id` and the IP flags were last-writer-wins, and `(ip)-[:HAS_PORT]->(p)` edges from different organizations hung off the same node, so a traversal from one tenant's IP could reach another's ports. `initialize_schema` now drops those constraints before creating the composite ones.
+
+`Service`, `Technology`, `CVE`, `CWE` and `DiscoverySource` remain global, name-keyed vocabulary nodes. They are shared on purpose and must only be crossed with an `organization_id` filter on the far side. (`DiscoverySource.organization_id` is still last-writer-wins and should not be relied on; filter on the `Asset` instead.)
+
+### Migrating an existing graph
+
+Deploying the new code is safe on its own: `initialize_schema` swaps the constraints at startup and new syncs write per-org nodes. Old shared nodes and their edges stay until you migrate. Either:
+
+1. **Split in place** (no data gap). Plain Cypher, no APOC, resumable:
+
+   ```bash
+   docker exec asm_backend python /app/scripts/migrate_graph_tenant_scoped_nodes.py --dry-run
+   docker exec asm_backend python /app/scripts/migrate_graph_tenant_scoped_nodes.py
+   ```
+
+   It drops the old constraints, relabels old nodes to `LegacyIP` / `LegacyASN` / `LegacyHostingProvider` / `LegacyCertificate`, creates one scoped node per organization that has an org-attributable edge to each (`RESOLVES_TO` from `Asset`/`Subdomain`, `HAS_PORT` to `Port`, `FORWARDS_TO`'s `organization_id`, `HOSTED_BY`/`SIGNED_BY` from `Asset`, `ALSO_COVERS` to `Subdomain`), re-points those edges, and deletes the legacy nodes. IP flags and provider/ASN/certificate attributes were last-writer-wins, so the copied values are a best guess.
+
+2. **Drop and resync** (simplest; data is missing until the resync finishes):
+
+   ```cypher
+   MATCH (n) WHERE n:IP OR n:ASN OR n:HostingProvider OR n:Certificate DETACH DELETE n
+   ```
+
+   then restart the backend.
+
+After either option, refresh every organization so per-org IP flags are recomputed from PostgreSQL:
+
+```bash
+docker exec asm_backend python /app/scripts/backfill_graph.py --organization-id <ID> --refresh-existing
+```
+
 ## Implementation notes
 
 - **DiscoverySource**: Created from `asset.discovery_chain` JSON during sync. Each step in the chain becomes a `DISCOVERED_VIA` edge with `step`, `confidence`, and `found_value` properties.
-- **ASN**: Created from `asset.asn` and linked to all resolved IPs via `BELONGS_TO_ASN`.
-- **HostingProvider**: Created from `asset.hosting_provider` and linked to both the asset and its IPs via `HOSTED_BY`.
-- **Certificate**: Created from `asset.ssl_info` JSON. SAN entries are expanded into `Subdomain` nodes via `ALSO_COVERS` — this surfaces shadow IT not yet in the asset inventory.
+- **ASN**: Created per organization from `asset.asn` and linked to that organization's resolved IPs via `BELONGS_TO_ASN`.
+- **HostingProvider**: Created per organization from `asset.hosting_provider` and linked to both the asset and its IPs via `HOSTED_BY`.
+- **Certificate**: Created per organization from `asset.ssl_info` JSON. SAN entries are expanded into `Subdomain` nodes via `ALSO_COVERS` — this surfaces shadow IT not yet in the asset inventory.
 - **is_internet_facing** on `IP` nodes: derived from `asset.is_public`. This is the boundary marker for internal-hop modeling (e.g. F5 VIP → pool member via `FORWARDS_TO`).
 
 ## Troubleshooting: graphs not working on /graph

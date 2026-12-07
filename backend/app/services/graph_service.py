@@ -30,6 +30,16 @@ from app.services.graph_identity import canonical_script_url, script_key
 
 logger = logging.getLogger(__name__)
 
+# Single-property uniqueness constraints from before IP/ASN/HostingProvider/
+# Certificate were keyed per organization. initialize_schema drops them; the
+# one-off data migration lives in scripts/migrate_graph_tenant_scoped_nodes.py.
+LEGACY_GLOBAL_CONSTRAINTS = (
+    "ip_address",
+    "asn_number",
+    "hosting_provider_name",
+    "cert_fingerprint",
+)
+
 
 class GraphService:
     """
@@ -109,6 +119,17 @@ class GraphService:
             return
         
         with self.session() as session:
+            # Retire the global single-property keys that made IP/ASN/
+            # HostingProvider/Certificate nodes shared across organizations.
+            # They must go before the composite keys below, or a second
+            # organization's MERGE on the same address/number/name/fingerprint
+            # would violate them. See docs/GRAPH_SCHEMA.md (Tenant scoping).
+            for name in LEGACY_GLOBAL_CONSTRAINTS:
+                try:
+                    session.run(f"DROP CONSTRAINT {name} IF EXISTS")
+                except Exception as e:
+                    logger.debug(f"Could not drop legacy constraint {name}: {e}")
+
             # Create uniqueness constraints for all node types
             constraints = [
                 # Canonical chain: Domain, Subdomain (composite for multi-tenant)
@@ -116,7 +137,9 @@ class GraphService:
                 "CREATE CONSTRAINT subdomain_org_name IF NOT EXISTS FOR (s:Subdomain) REQUIRE (s.organization_id, s.name) IS UNIQUE",
                 # Core asset nodes
                 "CREATE CONSTRAINT asset_id IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
-                "CREATE CONSTRAINT ip_address IF NOT EXISTS FOR (i:IP) REQUIRE i.address IS UNIQUE",
+                # IP is per organization: the same address (CDN, cloud, shared
+                # hosting) is a separate node in every tenant that observes it.
+                "CREATE CONSTRAINT ip_org_address IF NOT EXISTS FOR (i:IP) REQUIRE (i.organization_id, i.address) IS UNIQUE",
                 "CREATE CONSTRAINT port_id IF NOT EXISTS FOR (p:Port) REQUIRE p.port_id IS UNIQUE",
                 "CREATE CONSTRAINT service_name IF NOT EXISTS FOR (s:Service) REQUIRE s.name IS UNIQUE",
                 "CREATE CONSTRAINT service_observation_id IF NOT EXISTS FOR (s:ServiceObservation) REQUIRE s.port_id IS UNIQUE",
@@ -132,9 +155,11 @@ class GraphService:
                 "CREATE CONSTRAINT parameter_id IF NOT EXISTS FOR (p:Parameter) REQUIRE p.parameter_id IS UNIQUE",
                 # Discovery provenance layer
                 "CREATE CONSTRAINT discovery_source_name IF NOT EXISTS FOR (ds:DiscoverySource) REQUIRE ds.name IS UNIQUE",
-                "CREATE CONSTRAINT asn_number IF NOT EXISTS FOR (a:ASN) REQUIRE a.asn_number IS UNIQUE",
-                "CREATE CONSTRAINT hosting_provider_name IF NOT EXISTS FOR (h:HostingProvider) REQUIRE h.name IS UNIQUE",
-                "CREATE CONSTRAINT cert_fingerprint IF NOT EXISTS FOR (c:Certificate) REQUIRE c.fingerprint IS UNIQUE",
+                # Provenance nodes hang off per-org IPs/assets, so they are per
+                # organization too; a shared node would bridge tenants.
+                "CREATE CONSTRAINT asn_org_number IF NOT EXISTS FOR (a:ASN) REQUIRE (a.organization_id, a.asn_number) IS UNIQUE",
+                "CREATE CONSTRAINT hosting_provider_org_name IF NOT EXISTS FOR (h:HostingProvider) REQUIRE (h.organization_id, h.name) IS UNIQUE",
+                "CREATE CONSTRAINT cert_org_fingerprint IF NOT EXISTS FOR (c:Certificate) REQUIRE (c.organization_id, c.fingerprint) IS UNIQUE",
             ]
             
             for constraint in constraints:
@@ -159,6 +184,7 @@ class GraphService:
                 "CREATE INDEX asset_live IF NOT EXISTS FOR (a:Asset) ON (a.is_live)",
                 # IP indexes
                 "CREATE INDEX ip_org IF NOT EXISTS FOR (i:IP) ON (i.organization_id)",
+                "CREATE INDEX ip_address_idx IF NOT EXISTS FOR (i:IP) ON (i.address)",
                 # Port indexes
                 "CREATE INDEX port_number IF NOT EXISTS FOR (p:Port) ON (p.port)",
                 "CREATE INDEX port_risky IF NOT EXISTS FOR (p:Port) ON (p.is_risky)",
@@ -180,6 +206,7 @@ class GraphService:
                 "CREATE INDEX discovery_source_org IF NOT EXISTS FOR (ds:DiscoverySource) ON (ds.organization_id)",
                 "CREATE INDEX asn_org IF NOT EXISTS FOR (a:ASN) ON (a.organization_id)",
                 "CREATE INDEX hosting_provider_name_idx IF NOT EXISTS FOR (h:HostingProvider) ON (h.name)",
+                "CREATE INDEX hosting_provider_org IF NOT EXISTS FOR (h:HostingProvider) ON (h.organization_id)",
                 "CREATE INDEX cert_org IF NOT EXISTS FOR (c:Certificate) ON (c.organization_id)",
                 "CREATE INDEX ip_internet_facing IF NOT EXISTS FOR (i:IP) ON (i.is_internet_facing)",
                 "CREATE FULLTEXT INDEX graph_knowledge_text IF NOT EXISTS FOR (n:JSResource|Endpoint|SourceFile|Vulnerability) ON EACH [n.url, n.path, n.title]",
@@ -378,9 +405,8 @@ class GraphService:
                 is_cdn = bool(getattr(asset, 'hosting_type', None) in ("cdn", "cloud") or getattr(asset, 'hosting_provider', None))
                 session.run("""
                     MATCH (a:Asset {asset_id: $asset_id})
-                    MERGE (ip:IP {address: $ip_address})
-                    SET ip.organization_id = $org_id,
-                        ip.type = $ip_type,
+                    MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
+                    SET ip.type = $ip_type,
                         ip.is_cdn = $is_cdn
                     MERGE (a)-[:RESOLVES_TO]->(ip)
                 """, {
@@ -393,7 +419,7 @@ class GraphService:
                 if root_domain and subdomain_name:
                     session.run("""
                         MERGE (s:Subdomain {organization_id: $org_id, name: $subdomain_name})
-                        MERGE (ip:IP {address: $ip_address})
+                        MERGE (ip:IP {organization_id: $org_id, address: $ip_address})
                         MERGE (s)-[:RESOLVES_TO]->(ip)
                     """, {
                         "org_id": org_id,
@@ -433,10 +459,10 @@ class GraphService:
 
             if ip_for_port:
                 session.run("""
-                    MATCH (ip:IP {address: $ip_address})
-                    MATCH (p:Port {port_id: $port_id})
+                    MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
+                    MATCH (p:Port {port_id: $port_id, organization_id: $org_id})
                     MERGE (ip)-[:HAS_PORT]->(p)
-                """, {"ip_address": ip_for_port, "port_id": ps.id})
+                """, {"ip_address": ip_for_port, "port_id": ps.id, "org_id": org_id})
 
             session.run("""
                 MATCH (p:Port {port_id: $port_id})
@@ -703,11 +729,12 @@ class GraphService:
             try:
                 session.run("""
                     MATCH (a:Asset {asset_id: $asset_id})
-                    MERGE (h:HostingProvider {name: $name})
+                    MERGE (h:HostingProvider {organization_id: $org_id, name: $name})
                     SET h.hosting_type = $hosting_type
                     MERGE (a)-[:HOSTED_BY]->(h)
                 """, {
                     "asset_id": asset.id,
+                    "org_id": org_id,
                     "name": hosting_provider.lower(),
                     "hosting_type": getattr(asset, 'hosting_type', 'unknown'),
                 })
@@ -716,10 +743,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
-                                MATCH (h:HostingProvider {name: $name})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
+                                MATCH (h:HostingProvider {organization_id: $org_id, name: $name})
                                 MERGE (ip)-[:HOSTED_BY]->(h)
-                            """, {"ip": ip, "name": hosting_provider.lower()})
+                            """, {"ip": ip, "name": hosting_provider.lower(), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -731,9 +758,8 @@ class GraphService:
         if asn_value and ip_addresses:
             try:
                 session.run("""
-                    MERGE (asn:ASN {asn_number: $asn_number})
-                    SET asn.organization_id = $org_id,
-                        asn.isp = $isp,
+                    MERGE (asn:ASN {organization_id: $org_id, asn_number: $asn_number})
+                    SET asn.isp = $isp,
                         asn.country = $country
                 """, {
                     "asn_number": str(asn_value),
@@ -745,10 +771,10 @@ class GraphService:
                     if ip:
                         try:
                             session.run("""
-                                MATCH (ip:IP {address: $ip})
-                                MATCH (asn:ASN {asn_number: $asn_number})
+                                MATCH (ip:IP {organization_id: $org_id, address: $ip})
+                                MATCH (asn:ASN {organization_id: $org_id, asn_number: $asn_number})
                                 MERGE (ip)-[:BELONGS_TO_ASN]->(asn)
-                            """, {"ip": ip, "asn_number": str(asn_value)})
+                            """, {"ip": ip, "asn_number": str(asn_value), "org_id": org_id})
                         except Exception:
                             pass
             except Exception as e:
@@ -774,11 +800,10 @@ class GraphService:
                 try:
                     session.run("""
                         MATCH (a:Asset {asset_id: $asset_id})
-                        MERGE (cert:Certificate {fingerprint: $cert_id})
+                        MERGE (cert:Certificate {organization_id: $org_id, fingerprint: $cert_id})
                         SET cert.common_name = $common_name,
                             cert.issuer = $issuer,
                             cert.expiry = $expiry,
-                            cert.organization_id = $org_id,
                             cert.san_count = $san_count
                         MERGE (a)-[:SIGNED_BY]->(cert)
                     """, {
@@ -797,7 +822,7 @@ class GraphService:
                             continue
                         try:
                             session.run("""
-                                MATCH (cert:Certificate {fingerprint: $cert_id})
+                                MATCH (cert:Certificate {organization_id: $org_id, fingerprint: $cert_id})
                                 MERGE (s:Subdomain {organization_id: $org_id, name: $san_name})
                                 MERGE (cert)-[:ALSO_COVERS]->(s)
                             """, {
@@ -818,10 +843,9 @@ class GraphService:
             if ip:
                 try:
                     session.run("""
-                        MATCH (ip:IP {address: $ip})
+                        MATCH (ip:IP {organization_id: $org_id, address: $ip})
                         SET ip.is_internet_facing = $is_internet_facing,
-                            ip.is_live = $is_live,
-                            ip.organization_id = coalesce(ip.organization_id, $org_id)
+                            ip.is_live = $is_live
                     """, {
                         "ip": ip,
                         "is_internet_facing": is_public,
@@ -961,11 +985,9 @@ class GraphService:
                         if not member_ip or member_ip == vip_ip:
                             continue
                         session.run("""
-                            MERGE (vip:IP {address: $vip_ip})
-                            SET vip.organization_id = coalesce(vip.organization_id, $org_id)
-                            MERGE (member:IP {address: $member_ip})
-                            SET member.organization_id = coalesce(member.organization_id, $org_id),
-                                member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                            MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                            MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                            SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                             MERGE (vip)-[r:FORWARDS_TO]->(member)
                             SET r.source = 'f5',
                                 r.pool = $pool,
@@ -997,12 +1019,10 @@ class GraphService:
                     if not vip or vip == member_ip:
                         continue
                     session.run("""
-                        MERGE (vip:IP {address: $vip_ip})
-                        SET vip.organization_id = coalesce(vip.organization_id, $org_id),
-                            vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
-                        MERGE (member:IP {address: $member_ip})
-                        SET member.organization_id = coalesce(member.organization_id, $org_id),
-                            member.is_internet_facing = coalesce(member.is_internet_facing, false)
+                        MERGE (vip:IP {organization_id: $org_id, address: $vip_ip})
+                        SET vip.is_internet_facing = coalesce(vip.is_internet_facing, true)
+                        MERGE (member:IP {organization_id: $org_id, address: $member_ip})
+                        SET member.is_internet_facing = coalesce(member.is_internet_facing, false)
                         MERGE (vip)-[r:FORWARDS_TO]->(member)
                         SET r.source = 'f5',
                             r.pool = $pool,
@@ -1027,7 +1047,7 @@ class GraphService:
         """
         try:
             session.run("""
-                MATCH (s1:Subdomain {organization_id: $org_id})-[:RESOLVES_TO]->(ip:IP)
+                MATCH (s1:Subdomain {organization_id: $org_id})-[:RESOLVES_TO]->(ip:IP {organization_id: $org_id})
                 MATCH (s2:Subdomain {organization_id: $org_id})-[:RESOLVES_TO]->(ip)
                 WHERE s1.name < s2.name
                 MERGE (s1)-[:SAME_IP_AS]->(s2)
@@ -1322,10 +1342,10 @@ class GraphService:
             MATCH (a:Asset {asset_id: $asset_id})
             WHERE a.organization_id = $org_id
             OPTIONAL MATCH (a)-[r1:DISCOVERED_VIA]->(ds:DiscoverySource)
-            OPTIONAL MATCH (a)-[r2:HOSTED_BY]->(h:HostingProvider)
-            OPTIONAL MATCH (a)-[:RESOLVES_TO]->(ip:IP)-[r3:BELONGS_TO_ASN]->(asn:ASN)
-            OPTIONAL MATCH (a)-[r4:SIGNED_BY]->(cert:Certificate)-[r5:ALSO_COVERS]->(san:Subdomain)
-            OPTIONAL MATCH (a)-[:RESOLVES_TO]->(ip2:IP)-[r6:SAME_IP_AS]-(sibling:Subdomain)
+            OPTIONAL MATCH (a)-[r2:HOSTED_BY]->(h:HostingProvider {organization_id: $org_id})
+            OPTIONAL MATCH (a)-[:RESOLVES_TO]->(ip:IP {organization_id: $org_id})-[r3:BELONGS_TO_ASN]->(asn:ASN {organization_id: $org_id})
+            OPTIONAL MATCH (a)-[r4:SIGNED_BY]->(cert:Certificate {organization_id: $org_id})-[r5:ALSO_COVERS]->(san:Subdomain {organization_id: $org_id})
+            OPTIONAL MATCH (a)-[:RESOLVES_TO]->(ip2:IP {organization_id: $org_id})-[r6:SAME_IP_AS]-(sibling:Subdomain {organization_id: $org_id})
             RETURN a, ds, r1, h, r2, ip, asn, r3, cert, r4, san, r5, ip2, sibling, r6
             LIMIT 200
         """
@@ -1379,14 +1399,14 @@ class GraphService:
             return {"nodes": [], "edges": [], "summary": {}}
 
         cypher = """
-            MATCH (ip:IP {address: $ip_address})
+            MATCH (ip:IP {organization_id: $org_id, address: $ip_address})
             OPTIONAL MATCH (ip)<-[:RESOLVES_TO]-(direct:Asset {organization_id: $org_id})
-            OPTIONAL MATCH (ip)-[:BELONGS_TO_ASN]->(asn:ASN)
-            OPTIONAL MATCH (ip2:IP)-[:BELONGS_TO_ASN]->(asn)
+            OPTIONAL MATCH (ip)-[:BELONGS_TO_ASN]->(asn:ASN {organization_id: $org_id})
+            OPTIONAL MATCH (ip2:IP {organization_id: $org_id})-[:BELONGS_TO_ASN]->(asn)
             WHERE ip2 <> ip
             OPTIONAL MATCH (ip2)<-[:RESOLVES_TO]-(asn_sibling:Asset {organization_id: $org_id})
-            OPTIONAL MATCH (ip)-[:HOSTED_BY]->(hp:HostingProvider)
-            OPTIONAL MATCH (ip3:IP)-[:HOSTED_BY]->(hp)
+            OPTIONAL MATCH (ip)-[:HOSTED_BY]->(hp:HostingProvider {organization_id: $org_id})
+            OPTIONAL MATCH (ip3:IP {organization_id: $org_id})-[:HOSTED_BY]->(hp)
             WHERE ip3 <> ip
             OPTIONAL MATCH (ip3)<-[:RESOLVES_TO]-(hp_sibling:Asset {organization_id: $org_id})
             RETURN ip, direct, asn, ip2, asn_sibling, hp, ip3, hp_sibling
@@ -1435,7 +1455,8 @@ class GraphService:
         cypher = """
             MATCH (a:Asset {organization_id: $org_id})
             WHERE a.value = $domain OR a.name = $domain
-            MATCH (a)-[:SIGNED_BY]->(cert:Certificate)-[:ALSO_COVERS]->(san:Subdomain)
+            MATCH (a)-[:SIGNED_BY]->(cert:Certificate {organization_id: $org_id})
+                  -[:ALSO_COVERS]->(san:Subdomain {organization_id: $org_id})
             RETURN a, cert, san
             LIMIT 200
         """

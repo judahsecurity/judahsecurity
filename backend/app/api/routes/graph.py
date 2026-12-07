@@ -426,9 +426,10 @@ async def get_shared_infrastructure(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Return all assets that share the same IP, ASN, or hosting provider.
+    Return this organization's assets that share the same IP, ASN, or hosting provider.
 
-    Useful for answering: "What else is on this IP / network?" and
+    IP, ASN and HostingProvider nodes are per organization, so another tenant on
+    the same address is never returned. Useful for answering: "What else is on this IP / network?" and
     identifying shared-infrastructure blast radius.
     """
     org_id = _resolve_graph_org(current_user, organization_id)
