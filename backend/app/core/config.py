@@ -360,6 +360,9 @@ class Settings(BaseSettings):
     AGENT_AUGUR_ENABLED: bool = True
     # Verbose mode keeps the raw scanner output in addition to Augur's reading.
     AGENT_AUGUR_VERBOSE: bool = False
+    # Application graph per asset (services/app_graph.py): page/endpoint
+    # edges, test status and linked findings; shown on the asset and agent pages.
+    AGENT_APP_GRAPH: bool = True
 
     # Optional: Tavily API for agent web search (CVE/exploit research). Get key at tavily.com
     TAVILY_API_KEY: Optional[str] = None

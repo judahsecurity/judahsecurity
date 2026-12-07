@@ -75,6 +75,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import { ApplicationMap } from '@/components/assets/ApplicationMap';
 import { SitemapInventory } from '@/components/assets/SitemapInventory';
+import { AppGraphView } from '@/components/assets/AppGraphView';
 import { DiscoveryPath } from '@/components/assets/DiscoveryPath';
 import { AddFindingDialog } from '@/components/findings/AddFindingDialog';
 import { LaunchAssessmentDialog } from '@/components/agent/LaunchAssessmentDialog';
@@ -2035,6 +2036,8 @@ export default function AssetDetailPage() {
                     response: appStructure?.sitemap_filters?.with_response || 0,
                   }}
                 />
+
+                <AppGraphView assetId={asset.id} />
 
                 {/* Technologies (from asset) */}
                 {asset.technologies && asset.technologies.length > 0 && (

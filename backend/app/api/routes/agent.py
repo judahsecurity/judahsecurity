@@ -1241,6 +1241,47 @@ async def get_conversation(
     }
 
 
+@router.get("/conversations/{session_id}/asset")
+async def get_conversation_asset(
+    session_id: str,
+    host: Optional[str] = Query(None, max_length=300),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The asset a run is assessing, for the agent page's application graph.
+
+    Uses the target in the run's saved capability map, else ``host`` (the
+    target the operator typed). Only assets in the caller's organization.
+    """
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.user_id == current_user.id,
+    ).first()
+    org_id = conv.organization_id if conv else _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    from app.services.agent.run_snapshot import load_run_snapshot
+    from app.services.sitemap_service import find_asset_for_host
+
+    candidates = []
+    if conv:
+        cmap = load_run_snapshot(org_id, session_id).get("capability_map") or {}
+        if isinstance(cmap, dict):
+            candidates += [cmap.get("target"), cmap.get("scope")]
+    candidates.append(host)
+    for value in candidates:
+        raw = str(value or "").strip()
+        if not raw:
+            continue
+        name = (urlsplit(raw if "://" in raw else f"//{raw}").hostname or "").lower().rstrip(".")
+        if not name:
+            continue
+        asset = find_asset_for_host(db, int(org_id), name)
+        if asset is not None:
+            return {"asset_id": asset.id, "host": name, "value": asset.value}
+    raise HTTPException(status_code=404, detail="Asset not found")
+
+
 @router.get("/conversations/{session_id}/ledger")
 async def get_conversation_ledger(
     session_id: str,

@@ -743,6 +743,12 @@ def persist_capability_map(
                 fetch_and_store_spec(asset, url, source="openapi")
     except Exception as e:
         logger.debug("rest inventory from capability map skipped: %s", e)
+    try:
+        from app.services.app_graph import sync_asset_graph
+
+        sync_asset_graph(db, organization_id, asset, cmap)
+    except Exception as e:
+        logger.warning("app graph sync skipped: %s", e)
     return n
 
 

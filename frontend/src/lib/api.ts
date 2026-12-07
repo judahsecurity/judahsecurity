@@ -1283,6 +1283,11 @@ class ApiClient {
     return response.data as Blob;
   }
 
+  async getAssetAppGraph(assetId: number) {
+    const response = await this.client.get(`/assets/${assetId}/app-graph`);
+    return response.data;
+  }
+
   async getAssetApiSpec(assetId: number, index: number = 0) {
     const response = await this.client.get(`/assets/${assetId}/api-specs/${index}`);
     return response.data;
@@ -3008,6 +3013,13 @@ class ApiClient {
   async listAgentCandidates(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/candidates`);
     return response.data;
+  }
+
+  async getAgentRunAsset(sessionId: string, host?: string) {
+    const response = await this.client.get(`/agent/conversations/${sessionId}/asset`, {
+      params: host ? { host } : undefined,
+    });
+    return response.data as { asset_id: number; host: string; value: string };
   }
 
   async getAgentRunLedger(sessionId: string) {

@@ -47,6 +47,10 @@ class CapabilityMap:
     # Action-linked browser discovery and an inventory without query/body values.
     action_checkpoints: List[Dict[str, Any]] = field(default_factory=list)
     surface_inventory: Dict[str, Any] = field(default_factory=dict)
+    # Application graph inputs (app_graph.py): page -> request edges and the
+    # first-party scripts that name each endpoint.
+    page_requests: List[Dict[str, str]] = field(default_factory=list)
+    js_endpoint_sources: List[Dict[str, Any]] = field(default_factory=list)
 
     # Derived capability flags (tester mental model)
     has_auth: bool = False
@@ -152,6 +156,17 @@ def build_capability_map_from_crawl(crawl: Any) -> CapabilityMap:
             reflection_observations=list(getattr(crawl, "reflection_observations", []) or [])[:20],
             action_checkpoints=list(getattr(crawl, "action_checkpoints", []) or [])[:200],
             surface_inventory=build_application_surface_inventory(crawl),
+            page_requests=[
+                {"page": row[0], "rel": row[1], "method": row[2], "path": row[3],
+                 **({"identity": row[4]} if len(row) > 4 and row[4] else {})}
+                for row in sorted(getattr(crawl, "page_requests", set()) or [])
+                if len(row) >= 4 and not (row[1] == "calls" and is_static_asset(row[3]))
+            ][:600],
+            js_endpoint_sources=[
+                {"endpoint": endpoint, "scripts": sorted(scripts)[:5]}
+                for endpoint, scripts in sorted(
+                    (getattr(crawl, "js_endpoint_sources", {}) or {}).items())
+            ][:400],
         )
     )
 
@@ -920,6 +935,8 @@ def merge_capability_maps(
         surface_inventory=merge_application_surface_inventories(
             old.surface_inventory, new.surface_inventory
         ),
+        page_requests=_uniq(list(old.page_requests) + list(new.page_requests))[:900],
+        js_endpoint_sources=_uniq(list(old.js_endpoint_sources) + list(new.js_endpoint_sources))[:500],
     )
     return finalize_capability_map(merged).to_dict()
 
