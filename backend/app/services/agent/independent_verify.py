@@ -67,6 +67,11 @@ class FindingCandidate:
     # "needs_analyst_review": inconclusive, but hunter evidence plus a completed
     # self-challenge make it worth a human look instead of a silent drop.
     review_status: str = ""
+    # Severity the independent verifier assessed from the impact it reproduced
+    # (AGENT_VERIFIER_SEVERITY). Publication uses the lower of this and the
+    # hunter's severity; see publication_severity.
+    verified_severity: str = ""
+    severity_rationale: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -394,6 +399,42 @@ def record_verify_receipt(
     return key
 
 
+SEVERITY_ORDER = ("info", "low", "medium", "high", "critical")
+
+
+def _severity_rank(severity: str) -> int:
+    value = (severity or "").strip().lower()
+    return SEVERITY_ORDER.index(value) if value in SEVERITY_ORDER else -1
+
+
+def verifier_severity_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_VERIFIER_SEVERITY", False))
+
+
+def verify_low_findings_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_VERIFY_LOW_FINDINGS", False))
+
+
+def publication_severity(candidate: FindingCandidate) -> str:
+    """Highest severity a confirmed candidate may be published at.
+
+    The hunter's severity is a claim. When the verifier assessed one, the
+    lower of the two wins, so a hunter cannot inflate a finding past the
+    impact an independent session reproduced.
+    """
+    hunter = (candidate.severity or "medium").strip().lower()
+    verifier = (candidate.verified_severity or "").strip().lower()
+    if _severity_rank(verifier) < 0:
+        return hunter
+    if _severity_rank(hunter) < 0:
+        return verifier
+    return verifier if _severity_rank(verifier) < _severity_rank(hunter) else hunter
+
+
 def finding_publish_allowed(
     tools_manager: Any,
     *,
@@ -404,7 +445,12 @@ def finding_publish_allowed(
 ) -> tuple[bool, str]:
     """Gate create_finding. Independent verify wins once fireteam/candidates are in play."""
     from app.services.agent.finding_gate import severity_requires_gate
-    if not severity_requires_gate(severity):
+    low_gated = (
+        (severity or "").strip().lower() == "low"
+        and verify_low_findings_enabled()
+        and not skip
+    )
+    if not severity_requires_gate(severity) and not low_gated:
         return True, "info_ok"
     # Tool arguments and benchmark flags must not bypass production publication.
     return check_verify_receipt(
@@ -422,12 +468,23 @@ def verified_publication_claim(
     wording. Publish the verified description instead of invalidating a sound
     verifier receipt or accepting an unverified change to the claim.
     """
-    if (candidate.title != title or candidate.target != target
-            or candidate.severity.lower() != severity.lower()):
+    allowed = publication_severity(candidate)
+    requested = (severity or "").strip().lower()
+    if verifier_severity_enabled():
+        # The verifier's assessment is a ceiling; filing lower is allowed.
+        severity_ok = 0 <= _severity_rank(requested) <= _severity_rank(allowed)
+    else:
+        severity_ok = candidate.severity.lower() == requested
+    if candidate.title != title or candidate.target != target or not severity_ok:
         return False, (
             "Verified title, target, or severity changed. Use the exact confirmed "
             f"candidate: title={candidate.title!r}, target={candidate.target!r}, "
-            f"severity={candidate.severity!r}"
+            f"severity={allowed!r}"
+            + (
+                f" (independent verifier assessed {candidate.verified_severity!r}"
+                f"; hunter claimed {candidate.severity!r})"
+                if candidate.verified_severity else ""
+            )
         ), ""
     return True, "", candidate.description
 
@@ -618,6 +675,19 @@ def _challenge_block(candidate: FindingCandidate) -> str:
     )
 
 
+def _severity_line(candidate: FindingCandidate) -> str:
+    if not verifier_severity_enabled():
+        return f"Severity: {candidate.severity}\n"
+    return (
+        "Severity: not shown. Assess it yourself from what YOUR exchanges "
+        "demonstrate: impact (what an attacker actually gains: data read, data "
+        "changed, code run, account taken) and likelihood (attacker position, "
+        "preconditions, interaction needed). Severity cannot exceed the impact "
+        "you reproduced. With confirmed, pass severity=info|low|medium|high|"
+        "critical and severity_rationale naming the impact and likelihood.\n"
+    )
+
+
 def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> str:
     from app.services.agent.proof_policy import PROOFS_BY_CLASS, inferred_vulnerability_class
     from app.services.agent.auth_header_bypass import (
@@ -687,7 +757,7 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         f"CANDIDATE id={candidate.id}\n"
         f"Title: {candidate.title}\n"
         f"Vulnerability class: {claim_class or 'unclassified'}; supported proof kinds: {proof_options}\n"
-        f"Severity: {candidate.severity}\n"
+        f"{_severity_line(candidate)}"
         f"Target: {candidate.target}\n"
         f"Hypothesis: {candidate.hypothesis_id or '—'}  threat={candidate.threat_id or '—'}\n"
         f"Coverage cell: {candidate.coverage_cell_id or '—'}  operation={candidate.operation_id or '—'} "
@@ -2185,6 +2255,8 @@ def apply_verdict(
     nonce_observed: bool = False,
     evidence_ids: Optional[List[str]] = None,
     proof: Optional[Dict[str, Any]] = None,
+    severity: str = "",
+    severity_rationale: str = "",
 ) -> Optional[FindingCandidate]:
     from app.services.agent.engagement_brain import engagement_brain_from_dict
 
@@ -2262,6 +2334,13 @@ def apply_verdict(
                 if verdict == "inconclusive" else {}
             )
             c.verifier_run_id = run.id
+            assessed = (severity or "").strip().lower()
+            if verdict == "confirmed" and _severity_rank(assessed) >= 0:
+                c.verified_severity = assessed
+                c.severity_rationale = " ".join(str(severity_rationale or "").split())[:600]
+            else:
+                c.verified_severity = ""
+                c.severity_rationale = ""
             c.review_status = (
                 "needs_analyst_review"
                 if verdict == "inconclusive" and c.challenge and c.evidence_ids
@@ -2453,6 +2532,7 @@ def submit_candidate(
                     c.verifier_evidence = c.verifier_summary = c.verified_at = ""
                     c.counterevidence = c.proof_gap = {}
                     c.verifier_run_id = ""
+                    c.verified_severity = c.severity_rationale = ""
                     brain.verification_receipts.pop(
                         verify_receipt_key(c.title, c.target), None
                     )
