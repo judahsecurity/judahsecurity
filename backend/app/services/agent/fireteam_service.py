@@ -1922,6 +1922,7 @@ async def _run_specialist(
         seconds = float(directive.max_seconds)
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
+    looped_turns = 0
     while iteration < max_iter:
         if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
             report.verdict = "inconclusive"
@@ -2021,6 +2022,50 @@ async def _run_specialist(
             ))
             continue
 
+        # Loop guard: a call that keeps failing (or answering) identically is
+        # not sent again. Refusals are fed back but not added to the history,
+        # so they cannot reset the run they belong to.
+        loop_refusals = []
+        try:
+            from app.services.agent.loop_guard import Attempt, check_before_call
+
+            history = [
+                Attempt(tool=t.tool, args=t.args or {}, success=t.success,
+                        error=t.error or "", output=t.summary or "")
+                for t in report.tool_calls
+            ]
+            sendable = []
+            for tc in tool_calls:
+                verdict = check_before_call(tc.get("tool", ""), tc.get("args") or {}, history)
+                if verdict is None:
+                    sendable.append(tc)
+                else:
+                    loop_refusals.append({
+                        "tool": verdict.tool, "success": False,
+                        "summary": verdict.message(), "evidence_ids": [],
+                        "error": f"loop_guard:{verdict.kind}",
+                    })
+            tool_calls = sendable
+        except Exception:
+            logger.debug("fireteam %s: loop guard failed", profile.name, exc_info=True)
+        if loop_refusals and not tool_calls:
+            looped_turns += 1
+            if looped_turns >= 2:
+                report.verdict = "blocked"
+                report.stop_reason = "blocked"
+                report.rewrite_hint = (
+                    f"loop guard: {loop_refusals[0]['tool']} kept failing identically; "
+                    "needs a different technique or an operator fix"
+                )
+                report.summary = report.summary or loop_refusals[0]["summary"]
+                break
+            messages.append(HumanMessage(content=json.dumps({
+                "tool_results": loop_refusals,
+                **({"peer_results": peer_results} if peer_results else {}),
+            })))
+            continue
+        looped_turns = 0
+
         if execution_progress is not None:
             # Cancellation while a tool is in flight may leave an unknown
             # effect. Completed batches are safe to resume from the ledger.
@@ -2054,6 +2099,8 @@ async def _run_specialist(
                 for tr in tool_results
             ],
         }
+        if loop_refusals:
+            feedback["tool_results"].extend(loop_refusals)
         if peer_results:
             feedback["peer_results"] = peer_results
         messages.append(HumanMessage(content=json.dumps(feedback)))

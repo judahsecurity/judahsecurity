@@ -5644,6 +5644,53 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     )
                 }
                 trace_metadata["candidate_id"] = verified.id
+            # Deterministic duplicate check (class + host + endpoint/param).
+            fingerprint = ""
+            regression_of = None
+            try:
+                from app.services.agent.finding_fingerprint import (
+                    decide as _dedup_decide,
+                    finding_dedup_enabled,
+                    finding_fingerprint,
+                )
+
+                if finding_dedup_enabled():
+                    fingerprint = finding_fingerprint(
+                        vulnerability_class=str(
+                            kwargs.get("vulnerability_class")
+                            or getattr(verified, "vulnerability_class", "") or ""
+                        ),
+                        title=title or "",
+                        description=description or "",
+                        cve_id=cve_id or "",
+                        target=target or "",
+                        parameter=str(
+                            kwargs.get("parameter")
+                            or (trace_metadata or {}).get("parameter") or ""
+                        ),
+                    )
+                    if fingerprint and asset.id:
+                        prior_rows = (
+                            db.query(Vulnerability)
+                            .filter(Vulnerability.asset_id == asset.id,
+                                    Vulnerability.detected_by == "agent")
+                            .order_by(Vulnerability.id.desc())
+                            .limit(500)
+                            .all()
+                        )
+                        decision = _dedup_decide(fingerprint, prior_rows)
+                        if decision.blocks:
+                            db.rollback()
+                            logger.info(
+                                "create_finding dedup: %s matches #%s (%s)",
+                                decision.action, decision.existing_id, decision.existing_status,
+                            )
+                            return decision.message(fingerprint)
+                        if decision.action == "regression":
+                            regression_of = {"finding_id": decision.existing_id,
+                                             "status": decision.existing_status}
+            except Exception:
+                logger.debug("create_finding fingerprint check failed", exc_info=True)
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -5667,7 +5714,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                             "reason": "source_verified findings are "
                                             "capped at medium without a runtime proof"}
                            if severity_capped else None,
-                           "trace": trace_metadata},
+                           "trace": trace_metadata,
+                           "fingerprint": fingerprint or None,
+                           "regression_of": regression_of},
             )
             db.add(vuln)
             db.commit()

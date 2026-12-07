@@ -219,6 +219,73 @@ passing `rotation_scope` to `get_llm_for_task` once per run.
   This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
   run budgets, whether rotation is on or off.
 
+### Phase 5: guards and memory borrowed from ARTEX's agent
+
+These follow ideas in ARTEX's `agent/` package and `docs/rsi-lessons.md`.
+ARTEX is AGPL-3.0, so only the ideas are borrowed: every module below is an
+independent Python implementation.
+
+| ARTEX idea | Prowl | Default |
+|---|---|---|
+| Adversarial gate before `report_finding` | `AGENT_SELF_CHALLENGE` (already built: reachability, preconditions, downstream controls, scope, benign explanation, strongest objection, disproof test) | **now on** |
+| Fail-loop and poll-loop guards (`failloop.go`, `antipoll.go`) | `loop_guard.py`, in Joshua's tool node and the specialist loop | on (`AGENT_LOOP_GUARD`, threshold 3) |
+| Nonce-framed untrusted-output boundary (`data_envelope.go`) | `content_shield.frame_untrusted`, applied to every non-JSON target-content tool output | on (`AGENT_UNTRUSTED_BOUNDARY`) |
+| Deterministic finding fingerprint (`finding_fingerprint.go`) | `finding_fingerprint.py`, checked in `create_finding` | on (`AGENT_FINDING_DEDUP`) |
+| Evidence-gated lessons from closed tasks (RSI shadow mode) | `finding_lessons.py`, read at run start | shadow (`AGENT_FINDING_LESSONS`) |
+
+**Loop guard.** A call with the same tool and (redacted) arguments that fails
+with the same error three times in a row is not sent a fourth time; the agent
+gets a message telling it to change approach or ask the operator. A call that
+returns the identical successful result three times is refused the same way,
+except polling tools (`get_tool_execution`, evidence reads). A success, or a
+different error, resets the count, and calls to other tools in between do not
+hide a loop. The guard reads the run's own history (Joshua's
+`execution_trace`, a specialist's tool calls), so it holds no extra state and
+survives resume. A specialist whose every requested call is refused for two
+turns stops with verdict `blocked` and a rewrite hint naming the tool.
+
+**Untrusted boundary.** Regex injection detection is easy to evade, so target
+text is now framed whether or not anything was detected:
+`[[UNTRUSTED_DATA_BEGIN nonce=…]]` … `[[UNTRUSTED_DATA_END nonce=…]]`, with a
+fresh random nonce per frame and any marker text inside the data rewritten so
+it can neither close the frame nor open a fake one. JSON objects are left
+unframed so downstream parsers keep working; an injection detected inside them
+is still flagged by the `_untrusted_content` key. The frame is advisory: it
+tells the model what is data, it cannot force it to comply.
+
+**Finding fingerprint.** `create_finding` reduces a finding to vulnerability
+class (explicit, CVE id, or an unambiguous claim), host, and endpoint path
+(numeric/UUID/hex segments collapsed) plus parameter, and stores the SHA-256
+in `metadata_.fingerprint`. Against the asset's earlier agent findings:
+
+- an `open` / `in_progress` match is not filed ("extend that finding");
+- a `false_positive` / `accepted` match is not filed ("do not re-report
+  without new mechanics");
+- a `resolved` / `mitigated` match is filed with `metadata_.regression_of`.
+
+If any axis is unclear the fingerprint is empty and the finding is filed as
+before, so there are no false collisions. A different entry point, parameter or
+class is a different fingerprint.
+
+**Finding lessons.** At run start, settled agent findings on the target host
+and its subdomains become lessons: verifier-confirmed open findings
+(positive), reviewer `false_positive` / `accepted` (negative), and `resolved` /
+`mitigated` (caution). Each lesson needs a cue, an action and at least one
+finding id as evidence. They are recomputed from the findings table every run,
+so a reversed disposition withdraws its lesson with no separate state.
+`shadow` logs what would be shown; `inject` adds them to Joshua's context as a
+framed data block. Move to `inject` after the shadow logs show the lessons are
+relevant.
+
+Not yet borrowed (larger pieces of work):
+
+- a retester workflow that re-runs a filed finding and records
+  reproducible / fixed / cannot confirm;
+- HTTP evidence bound to findings as hashed, role-labelled snapshots
+  (baseline / proof / verification) with an offline-verifiable export;
+- a coverage checklist before a route space may be called exhausted
+  (wordlist run, nested paths, parameters, method matrix, static/JS review).
+
 ### Later: Go, only where it measurably helps
 
 Prowl's heavy scanning already runs Go binaries (nuclei, katana, httpx, naabu,

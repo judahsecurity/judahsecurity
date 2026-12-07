@@ -256,6 +256,25 @@ class Settings(BaseSettings):
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
     AGENT_EGRESS_PROFILE: str = "passthrough"
+    # Loop guard (loop_guard.py): a tool call with the same arguments that
+    # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
+    # returns the identical result that often, is not sent again. Applies to
+    # Joshua and to fireteam specialists (a specialist that only loops stops
+    # as blocked).
+    AGENT_LOOP_GUARD: bool = True
+    AGENT_LOOP_GUARD_THRESHOLD: int = 3
+    # Frame every target-content tool output (non-JSON) between nonce-tagged
+    # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
+    # Marker text inside the data is neutralised so it cannot close the frame.
+    AGENT_UNTRUSTED_BOUNDARY: bool = True
+    # Deterministic duplicate check in create_finding (finding_fingerprint.py):
+    # class + host + endpoint/parameter. An open match or a reviewer's
+    # false_positive/accepted match is not filed again; a resolved match is
+    # filed as a regression linked to it.
+    AGENT_FINDING_DEDUP: bool = True
+    # Lessons from settled findings on the target (finding_lessons.py):
+    # off | shadow (log only) | inject (add a framed block to Joshua's context).
+    AGENT_FINDING_LESSONS: str = "shadow"
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model
@@ -272,7 +291,7 @@ class Settings(BaseSettings):
     # objection, disproof test) to submit_finding_candidate. The verifier gets
     # it as a checklist; inconclusive candidates with hunter evidence and a
     # challenge are flagged needs_analyst_review instead of disappearing.
-    AGENT_SELF_CHALLENGE: bool = False
+    AGENT_SELF_CHALLENGE: bool = True
     # A specialist "killed" verdict backed by one evidence receipt or one
     # testing tool goes back once for a different technique before closing.
     AGENT_RECHECK_WEAK_NEGATIVES: bool = False
