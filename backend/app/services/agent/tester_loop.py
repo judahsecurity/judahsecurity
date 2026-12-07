@@ -1288,6 +1288,52 @@ def _ready_hypothesis_wave(
     }
 
 
+def _early_attack_wave(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """One attack wave on recon-seeded hypotheses while the browser walk runs.
+
+    Only when ``AGENT_EARLY_ATTACK_WAVE`` is on, in agent mode, and the
+    Interceptor crawl was queued at kickoff, so the walk keeps running on the
+    Interceptor workers while the wave runs. At most one early dispatch per
+    run; if recon streams are still running and nothing is ready yet, wait for
+    them once without collecting, so the next think step seeds the graph.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_EARLY_ATTACK_WAVE", False):
+        return None
+    if state.get("mode") != "agent" or not state.get("interceptor_job_id"):
+        return None
+    if any(step.get("tool_name") == "execute_interceptor" for step in trace):
+        return None
+    if any(step.get("tool_name") == "fireteam_dispatch" for step in trace):
+        return None
+    wave = _ready_hypothesis_wave(state, trace, target)
+    if wave:
+        return {
+            **wave,
+            "thought": ("Early wave: test recon-seeded hypotheses while the "
+                        "browser walk runs; later waves use the full map."),
+        }
+    waited = any(
+        step.get("tool_name") == "wait_recon_workers"
+        and (step.get("tool_args") or {}).get("collect") is False
+        for step in trace
+    )
+    if not waited:
+        from app.services.agent import recon_workers
+
+        if recon_workers.has_pending(str(state.get("session_id") or "")):
+            return {
+                "tool_name": "wait_recon_workers",
+                "tool_args": {"timeout_sec": 30, "collect": False},
+                "thought": ("Let early recon streams finish so their leads seed "
+                            "the task graph before the first wave."),
+            }
+    return None
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1412,9 +1458,16 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
     input_dispatched = _dispatched_input_signature(trace, input_signature)
     cms_product = cms_followup_product(state)
     cms_dispatched = _cms_followup_dispatched(trace)
-    waits = sum(1 for s in trace if s.get("tool_name") == "wait_recon_workers")
+    waits = sum(
+        1 for s in trace
+        if s.get("tool_name") == "wait_recon_workers"
+        and (s.get("tool_args") or {}).get("collect") is not False
+    )
 
     if not crawled:
+        early = _early_attack_wave(state, trace, target)
+        if early:
+            return early
         auth_login = state.get("auth_login")
         interceptor_failed = any(
             step.get("tool_name") == "execute_interceptor"

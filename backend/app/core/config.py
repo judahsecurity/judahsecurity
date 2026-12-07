@@ -190,6 +190,11 @@ class Settings(BaseSettings):
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
     # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
     AGENT_WORKER_POOL: bool = False
+    # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
+    # endpoints, fingerprinted products) while the queued Interceptor browser
+    # walk is still running, instead of waiting for the walk to finish. Later
+    # waves still use the full map. Agent mode only; off by default.
+    AGENT_EARLY_ATTACK_WAVE: bool = False
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
