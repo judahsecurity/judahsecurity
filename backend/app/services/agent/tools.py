@@ -12786,6 +12786,65 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             150.0 if bounded_first_pass else attack_wave_cap,
             max(1.0, _remaining_dispatch_time() - reserve),
         )
+
+        # Continuous worker pool (AGENT_WORKER_POOL): a slot freed by a finished
+        # specialist claims the next ready node now instead of idling until the
+        # slowest specialist ends. Limited to graph-driven attack waves outside
+        # scheduled autonomy, and to specialists not yet run in this dispatch,
+        # so every per-specialist record below (coverage, follow-up and retry
+        # leases) still holds at most one entry per name.
+        pool_refill = None
+        if (bool(getattr(settings, "AGENT_WORKER_POOL", False))
+                and mode == "attack" and task_leases and not autonomy_limits):
+            from app.services.agent.penetration_task_graph import (
+                claim_next, release_unstarted_lease,
+            )
+
+            used_specialists = set(chosen)
+
+            def _checkpoint_refill_lease() -> None:
+                # Specialists write candidates and receipts into the live brain
+                # while the wave runs; update only its task graph so the new
+                # lease is on record if the process dies mid-wave.
+                persist_graph(brain, graph)
+                live = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+                live.task_graph = graph.to_dict()
+                self._engagement_brain = live.to_dict()
+                _checkpoint_task_graph()
+
+            async def _refill_slot():
+                while True:
+                    lease = claim_next(graph, busy_specialists=used_specialists)
+                    if lease is None:
+                        return None
+                    name = lease.specialist
+                    used_specialists.add(name)
+                    profile = get_specialist(name)
+                    allowed = permitted_specialists(
+                        [name], allow_credential_testing=bool(self._credential_testing_allowed),
+                    )
+                    if profile is None or name not in allowed:
+                        release_unstarted_lease(graph, lease.id)
+                        continue
+                    directive = directives_from_hypotheses(
+                        brain=brain,
+                        profiles_by_name={name: profile},
+                        specialists=[name],
+                        default_target=default_target or "",
+                        task_leases={name: lease},
+                        coverage_leases={},
+                    ).get(name)
+                    if directive is None:
+                        release_unstarted_lease(graph, lease.id)
+                        continue
+                    task_leases[name] = lease
+                    profiles[name] = profile
+                    directives[name] = directive
+                    _checkpoint_refill_lease()
+                    return profile, directive
+
+            pool_refill = _refill_slot
+
         result = await run_fireteam(
             mission=mission,
             targets=target_list,
@@ -12799,6 +12858,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             report_callback=_verify_completed_hunter,
             member_timeout_sec=max(1.0, first_wave_timeout - 10.0),
             wave_timeout_sec=first_wave_timeout,
+            refill=pool_refill,
         )
 
         from app.services.agent.auto_prompter import (

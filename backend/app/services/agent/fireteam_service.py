@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -2288,6 +2288,9 @@ async def run_fireteam(
     llm_for_specialist: Optional[Callable[[SpecialistProfile], Any]] = None,
     member_timeout_sec: float = 600.0,
     wave_timeout_sec: float = 1200.0,
+    refill: Optional[Callable[[], Awaitable[Optional[Tuple[SpecialistProfile, Any]]]]] = None,
+    refill_min_seconds: float = 120.0,
+    max_refills: int = 24,
 ) -> FireteamResult:
     """Run a bounded fireteam and return completed and interrupted receipts.
 
@@ -2295,6 +2298,14 @@ async def run_fireteam(
     or fully custom :class:`SpecialistProfile` instances (for ad-hoc missions).
     ``directives`` maps specialist name → OperationDirective (optional).
     ``report_callback`` receives each completed member before the whole wave ends.
+
+    ``refill`` turns the wave into a continuous worker pool. Whenever a member
+    finishes and fewer than ``max_parallel`` members remain, the pool awaits
+    ``refill()`` for the next ``(profile, directive)`` and starts it at once,
+    instead of leaving the slot idle until the slowest member ends. It stops
+    asking once ``refill`` returns ``None``, ``max_refills`` members were added,
+    or less than ``refill_min_seconds`` of the wave remains. Refilled members
+    share the wave deadline and return receipts exactly like initial members.
     """
     start = datetime.utcnow()
     directives = directives or {}
@@ -2436,10 +2447,39 @@ async def run_fireteam(
                           for _ in resolved]
     tasks = [asyncio.create_task(_run(p, progress))
              for p, progress in zip(resolved, execution_progress)]
+    loop = asyncio.get_running_loop()
+    wave_deadline = loop.time() + max(0.01, wave_timeout_sec)
+    refills_left = max(0, int(max_refills)) if refill is not None else 0
+    pending: set = set(tasks)
     try:
-        _, pending = await asyncio.wait(
-            tasks, timeout=max(0.01, wave_timeout_sec)
-        )
+        while pending:
+            remaining = wave_deadline - loop.time()
+            if remaining <= 0:
+                break
+            done, pending = await asyncio.wait(
+                pending, timeout=remaining,
+                return_when=(asyncio.FIRST_COMPLETED if refills_left
+                             else asyncio.ALL_COMPLETED),
+            )
+            if not done:
+                break
+            # Top up free slots from the queue while the wave has time left.
+            while (refills_left > 0
+                   and len(pending) < max(1, max_parallel)
+                   and wave_deadline - loop.time() >= refill_min_seconds):
+                nxt = await refill()
+                if not nxt:
+                    refills_left = 0
+                    break
+                profile, directive = nxt
+                directives[profile.name] = directive
+                progress = {"tool_inflight": False, "completed_calls": []}
+                resolved.append(profile)
+                execution_progress.append(progress)
+                task = asyncio.create_task(_run(profile, progress))
+                tasks.append(task)
+                pending.add(task)
+                refills_left -= 1
     except BaseException:
         for task in tasks:
             task.cancel()
