@@ -725,6 +725,30 @@ You can add these to `.env` on the instance if you use the features; the app run
 | `AGENT_CHECKPOINTER` | `memory` (default) or `postgres`. Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
 
+### Prowl rollout flags
+
+These Prowl settings are off by default. Turn them on in a staging `.env` first, restart the backend, and compare findings, false positives and run time with the same targets run with them off. Once they hold up, copy them to production.
+
+```bash
+# Speed (docs/PROWL_ARTEX_ALIGNMENT.md)
+AGENT_WORKER_POOL=true            # refill freed specialist slots from the claim queue
+AGENT_EARLY_ATTACK_WAVE=true      # first attack wave on recon leads while the crawl runs
+AGENT_CHECKPOINTER=postgres       # paused/interrupted runs survive restarts
+# Stricter publication
+AGENT_VERIFIER_SEVERITY=true      # verifier scores severity; publish the lower of hunter/verifier
+AGENT_VERIFY_LOW_FINDINGS=true    # low findings need independent verification too
+AGENT_PUBLISH_RECHECK=true        # second fresh verifier before high/critical publish
+# Source-aware runs (docs/SOURCE_AWARE_PROWL.md)
+AGENT_SOURCE_ROOT=/opt/asm/sources        # checkouts live here; runs pass source_ref
+AGENT_SOURCE_SEMGREP_CONFIG=p/default     # or a local rules file if semgrep.dev is blocked
+```
+
+What to watch on staging:
+
+- **Publication flags.** Count findings that end as inconclusive or "Awaiting final re-check" compared with a run with the flags off. Each high or critical finding adds one verifier session.
+- **`AGENT_VERIFY_LOW_FINDINGS`.** Low findings that have no candidate are blocked until they are verified, so expect fewer of them.
+- **`AGENT_SOURCE_ROOT`.** Mount the directory into the backend container, or clone under it. semgrep is installed in the backend image. Start a run with `"mode": "agent", "source_ref": "<dir under the root>"`.
+
 ### Agent checkpoints (`AGENT_CHECKPOINTER`)
 
 Prowl's interactive runs save a LangGraph checkpoint after every step. With the
