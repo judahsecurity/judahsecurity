@@ -2,10 +2,11 @@
 
 ## Layers
 
-The graph has two layers:
+The graph has three layers:
 
 1. **Technical topology** — what infrastructure exists and how it connects
 2. **Discovery provenance** — how each asset was found and what it shares with other assets
+3. **Reachability** — how traffic can actually flow from the internet to an asset (see below)
 
 ## Technical topology chain
 
@@ -58,6 +59,43 @@ IP    ──[HOSTED_BY]──────> HostingProvider
 **SAME_IP_AS** is created between Subdomains that resolve to the same IP (per organization). Use it to answer "what else is on this IP?" and to reason about shared infrastructure (RedAmon-style graph robustness).
 
 **FORWARDS_TO** links an internet-facing VIP IP to internal pool-member IPs discovered via the F5 BIG-IP integration. Edge properties: `source` (`f5`), `pool`, `virtual`, `port`, `organization_id`. Use it to answer "what internal IPs are reachable from the internet through this VIP?"
+
+## Reachability layer
+
+Topology and provenance edges say what is *related*. Reachability edges say
+what traffic can *reach*, and attack-path queries traverse only these
+(`CAN_REACH|FORWARDS_TO`). Built by `backend/app/services/graph_connectivity.py`
+on every organization sync.
+
+```
+(Internet)-[:CAN_REACH {hop:'exposure', port}]->(IP)      open port on a public IP
+(Internet)-[:CAN_REACH {hop:'exposure', port?}]->(Asset)  Wiz / Falcon reported exposure
+(IP)-[:FORWARDS_TO {hop:'load_balancer'}]->(IP)           F5 VIP → pool member
+(IP)-[:CAN_REACH {hop:'host'}]->(Asset)                   traffic to this IP lands on this asset
+(Asset)-[:CAN_REACH {hop:<edge_type>}]->(Asset)           provider exposure-path step
+```
+
+There is one `Internet` node per organization. Every reachability edge
+carries `organization_id`, `source`, `evidence`, `last_seen` and `sync_id`;
+a full sync prunes `CAN_REACH` edges it did not re-create.
+
+| Evidence | Meaning |
+|---|---|
+| `proven` | An exploit or validation reproduced it |
+| `observed` | Judah saw it directly (external scan, DNS) |
+| `reported` | A connected provider asserts it (Wiz, Falcon, F5 config) |
+| `inferred` | Ambiguous signal (e.g. `open|filtered` port) |
+
+A path is only as strong as its weakest hop. Private IPs never get an
+`Internet` edge, and a CrowdStrike host's `external_ip` is treated as egress
+NAT: it never produces an inbound edge.
+
+`GET /api/v1/graph/attack-paths` (organization-wide or `target_id`) and
+`GraphService.get_attack_paths` return each path with per-hop `hop`,
+`evidence`, `source_system` and `port`, plus the path's weakest `evidence`.
+
+Not yet modeled: CDN/WAF → origin (no origin data is stored), firewall and
+ACL hops (NetBrain path calculation), and cloud identity hops (Wiz).
 
 ## Logical connections (query patterns)
 

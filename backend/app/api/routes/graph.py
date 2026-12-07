@@ -261,19 +261,10 @@ async def get_attack_paths(
             params = {"source_id": source_id, "target_id": target_id,
                       "org_id": org_id, "max_paths": max_paths}
         else:
-            # Find paths to vulnerable assets
-            query = """
-            MATCH path = (entry:Asset {organization_id: $org_id})-[*1..4]->(vuln:Vulnerability)
-            WHERE vuln.severity IN ['critical', 'high']
-              AND all(n IN nodes(path) WHERE
-                  (n.organization_id IS NULL OR n.organization_id = $org_id)
-                  AND (NOT n:Asset OR coalesce(n.is_active, true)))
-            RETURN path
-            LIMIT $max_paths
-            """
-            params = {"org_id": org_id, "max_paths": max_paths}
-        
-        results = graph.query(query, params)
+            # Internet → … → vulnerable asset, following reachability edges only
+            return {"paths": graph.get_attack_paths(org_id, target_asset_id=target_id, limit=max_paths)}
+
+        results = graph.query_records(query, params)
         
         paths = []
         for record in results:

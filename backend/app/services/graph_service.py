@@ -27,6 +27,13 @@ from app.models.vulnerability import Vulnerability
 from app.models.port_service import PortService
 from app.models.technology import Technology
 from app.services.graph_identity import canonical_script_url, script_key
+from app.services.graph_connectivity import (
+    REACHABILITY_PATHS_QUERY,
+    load_exposure_path_steps,
+    load_wiz_endpoints,
+    serialize_reachability_path,
+    sync_connectivity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +251,16 @@ class GraphService:
                 # RedAmon-style: logical links between subdomains on same IP
                 if asset_values is None:
                     self._create_same_ip_links(session, organization_id)
+                # Reachability layer: Internet → IP → (F5) → Asset
+                try:
+                    sync_connectivity(
+                        session, organization_id, assets,
+                        wiz_endpoints=load_wiz_endpoints(db, organization_id),
+                        path_steps=load_exposure_path_steps(db, organization_id),
+                        full=asset_values is None,
+                    )
+                except Exception as exc:  # noqa: BLE001 — never fail the inventory sync
+                    logger.warning(f"Connectivity sync error for org {organization_id}: {exc}")
             
             logger.info(f"Synced {synced} assets for organization {organization_id}")
             return {"synced": synced, "error": None}
@@ -968,6 +985,9 @@ class GraphService:
                                 member.is_internet_facing = coalesce(member.is_internet_facing, false)
                             MERGE (vip)-[r:FORWARDS_TO]->(member)
                             SET r.source = 'f5',
+                                r.hop = 'load_balancer',
+                                r.evidence = 'reported',
+                                r.last_seen = toString(datetime()),
                                 r.pool = $pool,
                                 r.virtual = $virtual,
                                 r.port = $port,
@@ -1005,6 +1025,9 @@ class GraphService:
                             member.is_internet_facing = coalesce(member.is_internet_facing, false)
                         MERGE (vip)-[r:FORWARDS_TO]->(member)
                         SET r.source = 'f5',
+                            r.hop = 'load_balancer',
+                            r.evidence = 'reported',
+                            r.last_seen = toString(datetime()),
                             r.pool = $pool,
                             r.virtual = $virtual,
                             r.port = $port,
@@ -1056,6 +1079,19 @@ class GraphService:
         with self.session() as session:
             result = session.run(cypher, params or {})
             return [record.data() for record in result]
+
+    def query_records(self, cypher: str, params: Dict[str, Any] = None) -> List[Dict]:
+        """Like ``query`` but keeps driver objects (Node, Relationship, Path)
+        intact instead of flattening them with ``record.data()``."""
+        if not self._connected:
+            self.connect()
+
+        if not self._connected:
+            return []
+
+        with self.session() as session:
+            result = session.run(cypher, params or {})
+            return [dict(record.items()) for record in result]
 
     def lookup_for_agent(
         self, organization_id: int, kind: str, value: str, limit: int = 25
@@ -1187,59 +1223,38 @@ class GraphService:
         self,
         organization_id: int,
         target_asset_id: Optional[int] = None,
-        max_depth: int = 5
+        max_depth: int = 6,
+        limit: int = 20,
     ) -> List[Dict]:
         """
-        Find potential attack paths in the graph.
-        
-        An attack path is a chain of relationships that could be
-        exploited by an attacker to reach a critical asset.
-        
-        Args:
-            organization_id: Organization to query
-            target_asset_id: Optional specific target asset
-            max_depth: Maximum path depth
-        
-        Returns:
-            List of attack paths with nodes and relationships
+        Internet-to-vulnerability paths that follow reachability only.
+
+        Walks CAN_REACH / FORWARDS_TO edges from the organization's Internet
+        node to an asset with a vulnerability (critical/high unless a target
+        asset is given). DNS, certificate and other "related" edges are not
+        traversed, so every hop is a way traffic can actually flow. Each path
+        carries per-hop evidence and its weakest evidence level.
         """
         if not self._connected:
             self.connect()
-        
+
         if not self._connected:
             return []
-        
-        if target_asset_id:
-            # Find paths to a specific asset
-            cypher = """
-                MATCH path = (start:Asset)-[*1..""" + str(max_depth) + """]->(target:Asset {asset_id: $target_id})
-                WHERE start.organization_id = $org_id
-                  AND target.organization_id = $org_id
-                  AND (target)-[:HAS_VULNERABILITY]->(:Vulnerability)
-                RETURN path,
-                       [node IN nodes(path) | node.value] AS assets,
-                       [rel IN relationships(path) | type(rel)] AS relationships
-                LIMIT 20
-            """
-            params = {"org_id": organization_id, "target_id": target_asset_id}
-        else:
-            # Find paths to any vulnerable asset
-            cypher = """
-                MATCH path = (start:Asset)-[*1..""" + str(max_depth) + """]->(target:Asset)-[:HAS_VULNERABILITY]->(v:Vulnerability)
-                WHERE start.organization_id = $org_id
-                  AND target.organization_id = $org_id
-                  AND v.severity IN ['critical', 'high']
-                RETURN path,
-                       [node IN nodes(path) | node.value] AS assets,
-                       [rel IN relationships(path) | type(rel)] AS relationships,
-                       v.cve_id AS target_cve,
-                       v.severity AS severity
-                LIMIT 20
-            """
-            params = {"org_id": organization_id}
-        
-        return self.query(cypher, params)
-    
+
+        depth = max(1, min(int(max_depth or 6), 6))
+        cypher = REACHABILITY_PATHS_QUERY.replace("*1..6]", f"*1..{depth}]")
+        records = self.query_records(cypher, {
+            "org_id": organization_id,
+            "target_id": target_asset_id,
+            "limit": int(limit),
+        })
+        paths = []
+        for record in records:
+            serialized = serialize_reachability_path(record)
+            if serialized:
+                paths.append(serialized)
+        return paths
+
     def get_asset_relationships(
         self,
         asset_id: int,
@@ -1582,6 +1597,10 @@ def sync_asset_to_graph(asset_id: int, organization_id: int) -> bool:
             
             with graph.session() as session:
                 graph._sync_asset(session, asset, organization_id)
+                try:
+                    sync_connectivity(session, organization_id, [asset])
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"Connectivity sync error for asset {asset_id}: {exc}")
             
             logger.info(f"Synced asset {asset_id} to graph")
             return True
