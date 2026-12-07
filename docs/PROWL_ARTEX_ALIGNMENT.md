@@ -2,7 +2,7 @@
 
 Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
 default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
-which are on. 3b (task queue in Postgres) remains. Tracking issue:
+which are on. All five gaps are closed. Tracking issue:
 judahsecurity/judahsecurity#226.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
@@ -89,10 +89,13 @@ in `deep` mode and compare findings and run time with them off.
 
 - Shipped (judahsecurity/judahsecurity#230): `AGENT_CHECKPOINTER=postgres`
   replaces `MemorySaver` with LangGraph's `AsyncPostgresSaver`.
-- Remaining (3b): store the PTG queue (node status, claim lease, attempts) in Postgres,
-  reusing the autonomy work-item lease and reconciliation rules: requeue only
-  completed read-only work, and block actionful tools with unknown outcomes for
-  the operator.
+- Shipped (3b): with `AGENT_CHECKPOINTER=postgres`, interactive run snapshots
+  (engagement brain with the task graph and its leases) are stored in the
+  `agent_run_snapshots` table that scheduled runs already use, instead of only
+  on the backend container's disk. Leases claimed mid-wave, inside a tool call
+  the LangGraph checkpoint does not see, are therefore on record for any
+  container that resumes the run, and loading the snapshot quarantines them
+  (`recovery_required`) rather than replaying them.
 
 ### Phase 4: egress governor and provider rotation (gaps 4, 5)
 
