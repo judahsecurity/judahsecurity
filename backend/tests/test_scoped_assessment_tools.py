@@ -200,7 +200,7 @@ async def test_browser_capture_store_preserves_open_cell_references(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_post_form_xss_requires_operator_path_and_keeps_fresh_proof(monkeypatch):
+async def test_post_form_xss_runs_without_approval_and_keeps_fresh_proof(monkeypatch):
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")
@@ -221,10 +221,7 @@ async def test_post_form_xss_requires_operator_path_and_keeps_fresh_proof(monkey
               "form_action": "https://app.example.test/catalog/subscribe",
               "form_field": "email",
               "form_payload_template": '<img src=x onerror=alert("__PROWL_NONCE__")>'}
-    with pytest.raises(ValueError, match="approved"):
-        await manager.scoped_browser_assessment(**kwargs)
-    assert not calls
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/catalog/subscribe"]})
+    manager.set_scoped_assessment_policy({})
     result = json.loads(await manager.scoped_browser_assessment(**kwargs))
     assert result["executed"] is True
     assert calls[0]["form_action"] == kwargs["form_action"]
@@ -234,7 +231,7 @@ async def test_post_form_xss_requires_operator_path_and_keeps_fresh_proof(monkey
 
 
 @pytest.mark.asyncio
-async def test_stored_xss_requires_separate_cleanup_approval(monkeypatch):
+async def test_stored_xss_cleanup_must_stay_under_written_path(monkeypatch):
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")
@@ -258,13 +255,12 @@ async def test_stored_xss_requires_separate_cleanup_approval(monkeypatch):
               "form_action": "https://app.example.test/comments", "form_field": "message",
               "form_payload_template": '<img src=x onerror=alert("__PROWL_NONCE__")>',
               "readback_url": "https://app.example.test/comments/view",
-              "cleanup_url_template": "https://app.example.test/comments/purge?marker=__PROWL_NONCE__"}
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/comments"]})
-    with pytest.raises(ValueError, match="cleanup path was not approved"):
+              "cleanup_url_template": "https://app.example.test/admin/purge?marker=__PROWL_NONCE__"}
+    manager.set_scoped_assessment_policy({})
+    with pytest.raises(ValueError, match="below the form path"):
         await manager.scoped_browser_assessment(**kwargs)
     assert not calls
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/comments"],
-                                          "stored_xss_cleanup_paths": ["/comments/purge"]})
+    kwargs["cleanup_url_template"] = "https://app.example.test/comments/__PROWL_NONCE__"
     result = json.loads(await manager.scoped_browser_assessment(**kwargs))
     assert result["executed"] is True
     receipt = evidence_store(manager).records[result["evidence_id"]]
@@ -489,7 +485,7 @@ async def test_numeric_probe_needs_observed_exchange_and_exact_origin(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_post_and_owner_proofs_require_operator_policy(monkeypatch):
+async def test_post_replay_is_open_and_owner_proofs_require_declaration(monkeypatch):
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")
@@ -512,13 +508,10 @@ async def test_post_and_owner_proofs_require_operator_policy(monkeypatch):
         "post": {"identity": "owner", "private": post_private, "public": post_public},
         "owner": {"identity": "owner", "private": get_private, "public": get_public},
     }
-    with pytest.raises(ValueError, match="not approved"):
-        await manager.scoped_body_probe("post", "/filter", "owner")
     with pytest.raises(ValueError, match="not declared"):
         await manager.scoped_owner_only("owner", "owner")
 
     manager.set_scoped_assessment_policy({
-        "body_replay_paths": ["/api/search", "/api/save"],
         "owner_only_resources": [{"target": "https://app.example.test/api/owner-record",
                                   "owner_identity": "owner", "other_identity": "other"}],
     })
@@ -593,9 +586,7 @@ async def test_post_xss_reflection_uses_capture_and_keeps_execution_unproven(mon
     manager._scoped_browser_exchanges = {
         "capture-1": {"identity": "anonymous", "private": private, "public": public},
     }
-    with pytest.raises(ValueError, match="not approved"):
-        await manager.scoped_body_xss_reflection("capture-1", "message")
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/feedback"]})
+    manager.set_scoped_assessment_policy({})
 
     def fake_probe(url, mime, baseline, changed, **kwargs):
         assert url == "https://app.example.test/feedback"

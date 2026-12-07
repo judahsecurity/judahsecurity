@@ -533,15 +533,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _scoped_verify_get_count = SessionValue(lambda: 0)
     _scoped_post_count = SessionValue(lambda: 0)
     _scoped_verifier_post_count = SessionValue(lambda: 0)
-    _scoped_body_replay_paths = SessionValue(set)
     _scoped_policy_applied = SessionValue(lambda: False)
-    _scoped_stored_xss_cleanup_paths = SessionValue(set)
-    _scoped_race_action_paths = SessionValue(set)
-    _scoped_race_cleanup_paths = SessionValue(set)
-    _scoped_csrf_action_paths = SessionValue(set)
-    _scoped_csrf_cleanup_paths = SessionValue(set)
     _scoped_owner_expectations = SessionValue(dict)
     _scoped_auth_login_path = SessionValue(lambda: "")
+    # Paths this run wrote to (POST/PUT/PATCH). DELETE is allowed only below
+    # one of them, so a test can remove what it created (write_policy.py).
+    _written_paths = SessionValue(set)
     _scoped_assessment_started = SessionValue(lambda: False)
     _scoped_assessment_partial_reason = SessionValue(lambda: "")
     _proof_engine = SessionValue(lambda: None)
@@ -1437,10 +1434,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     or captured.get("resource_type") not in {"xhr", "fetch"}
                     or (urlsplit(url).path or "/") != cell.get("path")):
                 raise ValueError("captured_post_shape_mismatch")
-            if (urlsplit(url).path or "/") not in (
-                getattr(self, "_scoped_body_replay_paths", None) or set()
-            ):
-                raise ValueError("operator_approval_required")
             marker = "prowlxss" + secrets.token_hex(8) if cell["test_type"] == "xss" else ""
             suffix = marker or "'"
             _, mime, baseline_body, probe_body = body_probe.plan_observed_body(
@@ -1978,15 +1971,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return {"success": False, "error": "invalid_coverage_lease",
                     "reason": _lease_failure_reason(cell, coverage_lease_id)}
         action_path = str(cell.get("path") or "/")
-        if action_path not in (getattr(self, "_scoped_race_action_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "race action path is not in race_action_paths"}
         if "__PROWL_NONCE__" not in cleanup_url_template:
             return {"success": False, "error": "cleanup_template_missing_nonce"}
-        cleanup_path = urlsplit(cleanup_url_template.replace("__PROWL_NONCE__", "x")).path or "/"
-        if cleanup_path not in (getattr(self, "_scoped_race_cleanup_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "cleanup path is not in race_cleanup_paths"}
+        from app.services.agent.write_policy import cleanup_permitted
+
+        if not cleanup_permitted(cleanup_url_template, action_path):
+            return {"success": False, "error": "cleanup_outside_created_objects",
+                    "reason": "cleanup must DELETE below the race action path it created"}
         cmap = getattr(self, "_capability_map", None) or {}
         scoped_origin = _origin(str(cmap.get("target") or cmap.get("scope") or ""))
         parts = urlsplit(scoped_origin)
@@ -2044,7 +2035,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         Computed-output (SSTI/command injection), known-file (traversal), or
         operator-differential (NoSQL) proofs only. Observed GET query inputs and
-        operator-approved, browser-captured POST bodies (form or JSON) are
+        browser-captured POST bodies (form or JSON) are
         supported. The model chooses the leased cell; payloads, factors, and
         requests are fixed here.
         """
@@ -2082,10 +2073,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 or not allowed_discovery_path(str(cell.get("path") or "/"))):
             return {"success": False, "error": "invalid_coverage_lease",
                     "reason": _lease_failure_reason(cell, coverage_lease_id)}
-        if post_input and str(cell.get("path") or "/") not in (
-                getattr(self, "_scoped_body_replay_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "POST path is not in body_replay_paths"}
         cmap = getattr(self, "_capability_map", None) or {}
         scoped_origin = _origin(str(cmap.get("target") or cmap.get("scope") or ""))
         from urllib.parse import urlsplit
@@ -2207,8 +2194,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 or captured.get("resource_type") not in {"xhr", "fetch"}
                 or (urlsplit(url).path or "/") != cell.get("path")):
             raise ValueError("captured_post_shape_mismatch")
-        if cell.get("path") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("operator_approval_required")
         a, b = factors
         replace = test_type == "path_traversal"
 
@@ -2432,15 +2417,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return {"success": False, "error": "invalid_coverage_lease",
                     "reason": _lease_failure_reason(cell, coverage_lease_id)}
         action_path = str(cell.get("path") or "/")
-        if action_path not in (getattr(self, "_scoped_csrf_action_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "CSRF action path is not in csrf_action_paths"}
         if "__PROWL_NONCE__" not in str(cleanup_url_template or ""):
             return {"success": False, "error": "cleanup_template_missing_nonce"}
-        cleanup_path = urlsplit(cleanup_url_template.replace("__PROWL_NONCE__", "x")).path or "/"
-        if cleanup_path not in (getattr(self, "_scoped_csrf_cleanup_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "cleanup path is not in csrf_cleanup_paths"}
+        from app.services.agent.write_policy import cleanup_permitted
+
+        if not cleanup_permitted(str(cleanup_url_template), action_path):
+            return {"success": False, "error": "cleanup_outside_created_objects",
+                    "reason": "cleanup must DELETE below the CSRF action path it created"}
         cmap = getattr(self, "_capability_map", None) or {}
         scoped_origin = _origin(str(cmap.get("target") or cmap.get("scope") or ""))
         parts = urlsplit(scoped_origin)
@@ -2531,9 +2514,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 != scoped_origin):
             return {"success": False, "error": "scope_mismatch"}
         path = str(cell.get("path") or "")
-        if path not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            return {"success": False, "error": "operator_approval_required",
-                    "reason": "The exact XML POST path needs approved replay"}
         identity = str(cell.get("identity") or "anonymous")
         try:
             private = self._scoped_exchange(str(cell["capture_id"]), identity)
@@ -2656,7 +2636,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 readback_url=readback_url, cleanup_url_template=cleanup_url_template,
             ))
         except ValueError as exc:
-            return {"success": False, "error": "operator_approval_required",
+            return {"success": False, "error": "stored_xss_probe_rejected",
                     "reason": str(exc)[:200]}
         artifact_id = str(proof.get("evidence_id") or "")
         if not artifact_id:
@@ -2795,8 +2775,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     cell["capture_id"], parameter, identity,
                 ))
             except ValueError as exc:
-                return {"success": False, "error": "operator_approval_required",
-                        "reason": str(exc)[:200], "output": "POST replay needs an approved path and capture"}
+                return {"success": False, "error": "post_replay_rejected",
+                        "reason": str(exc)[:200], "output": "POST replay needs a matching browser capture"}
             artifact_id = str(proof.get("evidence_id") or "")
             if not artifact_id:
                 return {"success": False, "error": "missing_probe_evidence"}
@@ -3487,15 +3467,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     from app.services.agent.assessment_scope import assert_url_in_scope
                     assert_url_in_scope(self, target)
                     spec["allowed_origin"] = target
-                spec["allowed_methods"] = ["GET", "HEAD"]
-                spec["approved_post_paths"] = sorted(
-                    self._scoped_body_replay_paths | self._scoped_race_action_paths
-                    | self._scoped_csrf_action_paths
-                    | ({self._scoped_auth_login_path} if self._scoped_auth_login_path else set())
-                )
-                spec["approved_delete_paths"] = sorted(
-                    self._scoped_stored_xss_cleanup_paths | self._scoped_race_cleanup_paths
-                    | self._scoped_csrf_cleanup_paths
+                spec.pop("allowed_methods", None)
+                spec.pop("approved_post_paths", None)
+                spec.pop("approved_delete_paths", None)
+                # The crawler maps; it must not submit every form it finds.
+                # Deliberate writes go through the browser and probe tools.
+                spec["write_policy"] = (
+                    {"read_only": True} if tool_name == "execute_deep_crawl"
+                    else {"written_paths": sorted(self._written_paths)}
                 )
                 tool_args["args"] = json.dumps(spec)
             except (ValueError, TypeError) as exc:
@@ -7221,6 +7200,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
             index.append({"evidence_id": evidence_id, "method": request.get("method"),
                           "url": url, "status": status, "length": response.get("length")})
+            from app.services.agent.write_policy import WRITE_METHODS, request_path
+
+            if str(request.get("method") or "").upper() in WRITE_METHODS and url:
+                # A later DELETE may clean up what this probe created.
+                self._written_paths.add(request_path(url))
         return index
 
     async def run_custom_probe(
@@ -7273,8 +7257,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "Print JSON proof to stdout."
         )
         if self._scoped_policy_applied:
-            result["hint"] += (" Operator method policy: GET/HEAD only; POST/DELETE need an "
-                               "approved path; raw TCP is unavailable.")
+            result["hint"] += (" Methods: GET/HEAD/OPTIONS/POST/PUT/PATCH in scope; DELETE only "
+                               "on objects this run created; raw TCP is unavailable.")
         if result.get("exchanges"):
             result["hint"] += (
                 " Every request this probe sent is recorded under exchanges[].evidence_id "
@@ -7324,20 +7308,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
 
     def _probe_method_policy(self) -> Optional[Dict[str, List[str]]]:
-        """The operator method policy for probe-egress to enforce, if one applies."""
+        """The write policy for probe-egress to enforce (write_policy.py)."""
         if not self._scoped_policy_applied:
             return None
-        return {
-            "approved_post_paths": sorted(
-                self._scoped_body_replay_paths | self._scoped_race_action_paths
-                | self._scoped_csrf_action_paths
-                | ({self._scoped_auth_login_path} if self._scoped_auth_login_path else set())
-            ),
-            "approved_delete_paths": sorted(
-                self._scoped_stored_xss_cleanup_paths | self._scoped_race_cleanup_paths
-                | self._scoped_csrf_cleanup_paths
-            ),
-        }
+        return {"written_paths": sorted(self._written_paths)[-2000:]}
 
     def _probe_scope_hosts(self, allowed_hosts: Optional[str]) -> List[str]:
         hosts: List[str] = []

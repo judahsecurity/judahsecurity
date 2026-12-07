@@ -242,21 +242,20 @@ class OperationDirective:
                 )
             elif kind == "csrf":
                 block += (
-                    " This needs an authenticated identity, an operator-approved "
-                    "csrf_action_paths entry, an observed readback URL showing the "
-                    "written value, and a csrf_cleanup_paths template with __PROWL_NONCE__. "
+                    " This needs an authenticated identity, an observed readback URL "
+                    "showing the written value, and a cleanup DELETE template with "
+                    "__PROWL_NONCE__ below the action path. "
                     "Call scoped_csrf_assigned with this cell and lease, the form field, "
                     "the readback URL, and the cleanup template. It replays a token-less, "
                     "form-encoded, cross-site request; an anonymous control must not write, "
                     "the session cookie must be SameSite=None, and the canary must appear "
                     "in the readback before cleanup. Submit a positive candidate with "
-                    "vulnerability_class=csrf. Without approvals, leave the proof inconclusive."
+                    "vulnerability_class=csrf. Without a readback or cleanup, leave the proof inconclusive."
                 )
             elif kind == "race_condition":
                 block += (
-                    " This needs an operator-approved race_action_paths entry, an observed "
-                    "readback URL that lists written records, and a race_cleanup_paths "
-                    "cleanup template with __PROWL_NONCE__. Call scoped_race_assigned with "
+                    " This needs an observed readback URL that lists written records and "
+                    "a cleanup DELETE template with __PROWL_NONCE__ below the action path. Call scoped_race_assigned with "
                     "this cell and lease, the action field, the readback URL, and the "
                     "cleanup template. It enforces the limit in series with a control canary, "
                     "then fires a bounded concurrent burst with a fresh canary; one sequential "

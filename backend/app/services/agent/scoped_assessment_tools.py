@@ -121,13 +121,9 @@ class ScopedAssessmentTools:
     def set_scoped_assessment_policy(self, policy: dict | None) -> None:
         """Install operator supplied rules for this agent session, never model supplied rules."""
         policy = policy or {}
+        # Write methods follow write_policy.py; there are no per-path write
+        # approvals. Old clients may still send those keys; they are ignored.
         self._scoped_policy_applied = True
-        paths = policy.get("body_replay_paths") or []
-        cleanup_paths = policy.get("stored_xss_cleanup_paths") or []
-        race_action_paths = policy.get("race_action_paths") or []
-        race_cleanup_paths = policy.get("race_cleanup_paths") or []
-        csrf_action_paths = policy.get("csrf_action_paths") or []
-        csrf_cleanup_paths = policy.get("csrf_cleanup_paths") or []
         expectations = policy.get("owner_only_resources") or []
         auth_login_path = policy.get("auth_login_path") or ""
         if (auth_login_path and (not isinstance(auth_login_path, str)
@@ -136,19 +132,8 @@ class ScopedAssessmentTools:
                 or ".." in auth_login_path
                 or any(not (char.isascii() and (char.isalnum() or char in "/_.-")) for char in auth_login_path))):
             raise ValueError("Invalid authenticated login path")
-        if (not isinstance(paths, list) or len(paths) > 8
-                or not isinstance(cleanup_paths, list) or len(cleanup_paths) > 8
-                or not isinstance(race_action_paths, list) or len(race_action_paths) > 8
-                or not isinstance(race_cleanup_paths, list) or len(race_cleanup_paths) > 8
-                or not isinstance(csrf_action_paths, list) or len(csrf_action_paths) > 8
-                or not isinstance(csrf_cleanup_paths, list) or len(csrf_cleanup_paths) > 8
-                or not isinstance(expectations, list) or len(expectations) > 8):
+        if not isinstance(expectations, list) or len(expectations) > 8:
             raise ValueError("Invalid bounded assessment policy")
-        for path in [*paths, *cleanup_paths, *race_action_paths, *race_cleanup_paths,
-                     *csrf_action_paths, *csrf_cleanup_paths]:
-            if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
-                    or path == "/" or len(path) > 256 or any(char in path for char in "?#\\\r\n\t ")):
-                raise ValueError("Invalid approved write or cleanup path")
         approved = {}
         for row in expectations:
             if not isinstance(row, dict):
@@ -164,16 +149,10 @@ class ScopedAssessmentTools:
                     or target != browser.origin(target) + (parts.path or "/")):
                 raise ValueError("Owner-only resource needs an exact safe path")
             approved[target] = (owner, other)
-        self._scoped_body_replay_paths = set(paths)
-        self._scoped_stored_xss_cleanup_paths = set(cleanup_paths)
-        self._scoped_race_action_paths = set(race_action_paths)
-        self._scoped_race_cleanup_paths = set(race_cleanup_paths)
-        self._scoped_csrf_action_paths = set(csrf_action_paths)
-        self._scoped_csrf_cleanup_paths = set(csrf_cleanup_paths)
         self._scoped_owner_expectations = approved
         self._scoped_auth_login_path = auth_login_path
-        if (paths or cleanup_paths or race_action_paths or race_cleanup_paths
-                or csrf_action_paths or csrf_cleanup_paths or approved):
+        self._written_paths = set()
+        if approved:
             self._scoped_assessment_started = True
 
     def _scoped_origin(self, url: str) -> str:
@@ -443,8 +422,7 @@ class ScopedAssessmentTools:
         assessment origin, only safe non-credential headers are kept (replay
         credentials come solely from a named identity, so any captured Cookie or
         Authorization is dropped), and the full URL and bodies stay in the private
-        store. The returned capture feeds the same scoped SQLi/XSS replay — a POST
-        path still needs separate operator approval before body probes run.
+        store. The returned capture feeds the same scoped SQLi/XSS replay.
         """
         import base64
         import binascii
@@ -520,26 +498,23 @@ class ScopedAssessmentTools:
                 payload=xhr_payload_template,
             )
             if (captured_url != allowed + xhr_path or xhr_query_keys not in (None, [])
-                    or (urlsplit(captured_url).path or "/") not in
-                    (getattr(self, "_scoped_body_replay_paths", None) or set())
                     or browser.NONCE_MARKER.encode() not in changed):
-                raise ValueError("POST XHR must match an approved captured request")
+                raise ValueError("POST XHR must match a captured request")
             xhr_post = (baseline, changed, mime)
             self._scoped_claim_posts(1)
         if operation in {"check_form_xss", "check_stored_xss"}:
             if self._scoped_origin(form_action) != allowed:
                 raise ValueError("Form action is outside the assessment origin")
             action_path = urlsplit(form_action).path or "/"
-            if action_path not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-                raise ValueError("POST form path was not approved by the assessment operator")
             if operation == "check_stored_xss":
                 if (self._scoped_origin(readback_url) != allowed
                         or urlsplit(readback_url).query or urlsplit(readback_url).fragment):
                     raise ValueError("Stored XSS needs an exact same-origin readback page")
+                from app.services.agent.write_policy import cleanup_permitted
+
                 if (self._scoped_origin(cleanup_url_template) != allowed
-                        or (urlsplit(cleanup_url_template).path or "/") not in
-                        (getattr(self, "_scoped_stored_xss_cleanup_paths", None) or set())):
-                    raise ValueError("Stored XSS cleanup path was not approved by the assessment operator")
+                        or not cleanup_permitted(cleanup_url_template, action_path)):
+                    raise ValueError("Stored XSS cleanup must DELETE below the form path it wrote to")
             self._scoped_claim_posts(1)
         state = self._scoped_state(identity, url)
         sources: list[dict] = []
@@ -696,9 +671,7 @@ class ScopedAssessmentTools:
             self._scoped_browser_exchanges = private_store
             result["traffic"] = traffic
             result["traffic_store_dropped"] = dropped
-            result["surface_inventory"] = build_surface_inventory(
-                result, body_replay_paths=getattr(self, "_scoped_body_replay_paths", None),
-            )
+            result["surface_inventory"] = build_surface_inventory(result)
         observed = [
             {"method": row.get("method", "GET"), "url": allowed + row["path"]}
             for row in (result.get("requests") or [])[:300]
@@ -965,8 +938,6 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
                 or browser_post_replay.has_replayable_source(private, [allowed])):
@@ -1039,8 +1010,6 @@ class ScopedAssessmentTools:
         url, mime, variants, nonce = body_probe.plan_sql_boolean_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("POST path was not approved by the assessment operator")
         if (body_probe.captured_volatile_post_fields(variants["baseline_first"], mime)
                 or browser_post_replay.has_replayable_source(private, [allowed])):
             result = await self._scoped_fresh_post_sql(
@@ -1078,8 +1047,6 @@ class ScopedAssessmentTools:
         url, mime, baseline, quote_body, escaped_body = body_probe.plan_sql_error_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
                 or browser_post_replay.has_replayable_source(private, [allowed])):
@@ -1113,8 +1080,6 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed], payload=payload,
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         self._scoped_claim_posts(2)
         result = await asyncio.to_thread(

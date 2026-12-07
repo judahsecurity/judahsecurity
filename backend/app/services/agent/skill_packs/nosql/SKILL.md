@@ -19,7 +19,7 @@ object where it expected a string.
   confirms `scoped_nosql_operator` only when `$ne` returns a stable body that
   differs from the control while `$eq` matches the control. A server that
   ignores brackets returns the same body for both and is not confirmed.
-* JSON body fields on operator-approved `body_replay_paths`: the same tool sets
+* JSON body fields on any in-scope POST/PUT/PATCH: the same tool sets
   the field to `"prowl<nonce>"`, `{"$ne": ...}` and `{"$eq": ...}` and applies
   the same differential.
 * Form fields on approved paths: the field is renamed to `name[$ne]` /

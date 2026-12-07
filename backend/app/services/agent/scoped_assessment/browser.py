@@ -926,7 +926,7 @@ async def check_browser(
             form_submitted = False
             if operation in {"check_form_xss", "check_stored_xss"}:
                 # Use the observed page's native submit path, including its JS
-                # handler. Route policy permits POST only to the approved path.
+                # handler. Route policy permits POST only to this form action.
                 forms = await _forms(page, expected_origin)
                 matching = [row for row in forms if row.get("method") == "POST"
                             and row.get("action") == form_action

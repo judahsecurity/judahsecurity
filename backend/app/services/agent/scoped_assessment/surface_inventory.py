@@ -17,13 +17,12 @@ MAX_PARAMETERS = 400
 MAX_TEST_SUGGESTIONS = 20
 
 
-def build_surface_inventory(result: dict, *, body_replay_paths: set[str] | None = None) -> dict:
+def build_surface_inventory(result: dict) -> dict:
     origin = result.get("final_origin", "")
     identity = result.get("identity", "anonymous")
     endpoints: dict[str, dict] = {}
     parameters: dict[tuple[str, str, str, str], dict] = {}
     suggestions: dict[tuple[str, str, str, str], dict] = {}
-    allowed_bodies = body_replay_paths or set()
 
     def endpoint(path: str, method: str, source: str, action_ref: str | None = None,
                  artifact_id: str | None = None) -> None:
@@ -151,7 +150,7 @@ def build_surface_inventory(result: dict, *, body_replay_paths: set[str] | None 
                       field.get("value_type", "unknown"), action_ref, artifact_id)
             replayable_mime = ("application/json" if location == "json"
                                else "application/x-www-form-urlencoded")
-            if (method == "POST" and path in allowed_bodies and artifact_id
+            if (method == "POST" and artifact_id
                     and traffic.get("request_content_type") == replayable_mime
                     and isinstance(name, str) and not _CREDENTIAL_FIELD.search(name)):
                 key = (path, method, location, name)

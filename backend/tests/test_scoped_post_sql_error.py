@@ -201,9 +201,7 @@ async def test_approved_capture_reaches_fresh_post_verifier(
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     manager._assessment_scope.add("app.example.test")
-    manager.set_scoped_assessment_policy({
-        "body_replay_paths": ["/controllers/extraeDataContenido"],
-    })
+    manager.set_scoped_assessment_policy({})
     public, private = package_exchange(
         url=TARGET, expected_origin="https://app.example.test",
         action_ref="navigate", method="POST", resource_type="xhr", status=200,
@@ -280,9 +278,7 @@ async def test_token_bearing_post_uses_browser_controls_and_independent_verifier
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     manager._assessment_scope.add("app.example.test")
-    manager.set_scoped_assessment_policy({
-        "body_replay_paths": ["/controllers/extraeDataContenido"],
-    })
+    manager.set_scoped_assessment_policy({})
     public, private = package_exchange(
         url=TARGET, expected_origin="https://app.example.test",
         action_ref="navigate", method="POST", resource_type="xhr", status=200,
@@ -366,9 +362,7 @@ async def test_blind_post_boolean_controls_reach_independent_verifier(
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     manager._assessment_scope.add("app.example.test")
-    manager.set_scoped_assessment_policy({
-        "body_replay_paths": ["/controllers/extraeDataContenido"],
-    })
+    manager.set_scoped_assessment_policy({})
     public, private = package_exchange(
         url=TARGET, expected_origin="https://app.example.test",
         action_ref="navigate", method="POST", resource_type="xhr", status=200,
@@ -480,9 +474,7 @@ async def test_blind_post_first_pass_submits_a_candidate(monkeypatch):
     manager._assessment_scope.add("app.example.test")
     manager._capability_map = {"target": "https://app.example.test",
                                "scope": "https://app.example.test"}
-    manager.set_scoped_assessment_policy({
-        "body_replay_paths": ["/controllers/extraeDataContenido"],
-    })
+    manager.set_scoped_assessment_policy({})
     public, private = package_exchange(
         url=TARGET, expected_origin="https://app.example.test",
         action_ref="navigate", method="POST", resource_type="xhr", status=200,

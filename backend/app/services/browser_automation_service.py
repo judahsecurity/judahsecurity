@@ -237,9 +237,7 @@ async def execute_browser_actions(
                 from app.services.agent.assessment_sessions import configure_browser_origin
                 await configure_browser_origin(
                     context, allowed_origin,
-                    allowed_methods=spec.get("allowed_methods"),
-                    approved_post_paths=spec.get("approved_post_paths"),
-                    approved_delete_paths=spec.get("approved_delete_paths"),
+                    write_policy=spec.get("write_policy"),
                 )
             if isinstance(seed_cookies, list) and seed_cookies and not storage_state:
                 try:

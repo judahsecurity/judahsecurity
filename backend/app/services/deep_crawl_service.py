@@ -822,9 +822,7 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     from app.services.agent.assessment_sessions import configure_browser_origin
                     await configure_browser_origin(
                         context, opts["allowed_origin"],
-                        allowed_methods=opts.get("allowed_methods"),
-                        approved_post_paths=opts.get("approved_post_paths"),
-                        approved_delete_paths=opts.get("approved_delete_paths"),
+                        write_policy=opts.get("write_policy"),
                     )
 
                 # Seed authenticated cookies, if provided.

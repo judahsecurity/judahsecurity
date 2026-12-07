@@ -509,7 +509,6 @@ def test_observed_post_form_xss_is_sent_to_browser_execution():
                                                "action": "https://app.test/newsletter",
                                                "page": "https://app.test/catalog",
                                                "inputs": ["email"]}]}
-            self._scoped_body_replay_paths = {"/newsletter"}
             self.calls = []
 
         async def scoped_input_probe_assigned(self, **kwargs):
@@ -530,7 +529,7 @@ def test_observed_post_form_xss_is_sent_to_browser_execution():
 
 
 
-def test_unapproved_post_form_is_recorded_as_open_blocked_coverage():
+def test_post_form_is_tested_without_operator_approval():
     class Manager:
         def __init__(self):
             brain = EngagementBrain(target="https://app.test")
@@ -544,7 +543,6 @@ def test_unapproved_post_form_is_recorded_as_open_blocked_coverage():
                 "method": "POST", "action": "https://app.test/newsletter",
                 "inputs": ["email"], "page": "https://app.test/newsletter",
             }]}
-            self._scoped_body_replay_paths = set()
             self.calls = 0
 
         async def scoped_input_probe_assigned(self, **_kwargs):
@@ -555,18 +553,40 @@ def test_unapproved_post_form_is_recorded_as_open_blocked_coverage():
 
     manager = Manager()
     result = asyncio.run(run_observed_input_batch(manager, max_checks=2))
-    assert result["processed"] == 0
-    assert result["policy_blocked"] == 1
-    assert result["funnel"]["blocked"] == 1
-    assert result["funnel"]["attempted"] == 0
-    cell = next(row for row in manager._engagement_brain["coverage_cells"]
-                if row["test_type"] == "xss")
-    assert cell["status"] == "blocked"
-    assert cell["first_pass_outcome"] == "unattempted"
-    assert cell["first_pass_blocked_reason"] == "post_path_not_approved"
-    assert result["funnel"]["replay_block_reasons"]["post_path_not_approved"] == 1
-    assert manager.calls == 0
-    manager._scoped_body_replay_paths.add("/newsletter")
+    assert result["policy_blocked"] == 0
+    assert result["funnel"]["blocked"] == 0
+    assert result["processed"] >= 1 and manager.calls > 0
+    assert "post_path_not_approved" not in result["funnel"].get("replay_block_reasons", {})
+
+
+def test_legacy_post_approval_blocks_are_reopened():
+    class Manager:
+        def __init__(self):
+            brain = EngagementBrain(target="https://app.test")
+            seed_parameter_coverage_cells(brain, [{
+                "method": "POST", "host": "app.test", "path": "/newsletter",
+                "name": "email", "location": "body_form", "identity": "anonymous",
+                "source": "observed_form", "testable": True,
+            }])
+            data = brain.to_dict()
+            for cell in data["coverage_cells"]:
+                if cell["test_type"] == "xss":
+                    cell.update(status="blocked", first_pass_outcome="unattempted",
+                                first_pass_blocked_reason="post_path_not_approved")
+            self._engagement_brain = data
+            self._capability_map = {"target": "https://app.test", "forms": [{
+                "method": "POST", "action": "https://app.test/newsletter",
+                "inputs": ["email"], "page": "https://app.test/newsletter",
+            }]}
+            self.calls = 0
+
+        async def scoped_input_probe_assigned(self, **_kwargs):
+            self.calls += 1
+            return {"success": True, "operation": "scoped_browser_check_form_xss",
+                    "evidence_id": "post-receipt", "proof_confirmed": False,
+                    "probe_result": {"reflection_contexts": []}}
+
+    manager = Manager()
     resumed = asyncio.run(run_observed_input_batch(manager, max_checks=1))
     assert resumed["policy_reopened"] == 1
     assert resumed["processed"] == 1 and manager.calls > 0
@@ -861,7 +881,6 @@ def test_scoped_service_proof_does_not_enter_local_verifier_queue():
                     cell["status"] = "skipped"
             self._engagement_brain = brain.to_dict()
             self._capability_map = {"target": "https://app.test"}
-            self._scoped_body_replay_paths = {"/catalog"}
 
         async def scoped_assessment_probe_assigned(self, **_kwargs):
             return {"success": True, "service_artifact_ids": ["service-proof-1"],
@@ -901,7 +920,6 @@ def test_captured_post_xss_first_pass_stays_inconclusive_without_browser_executi
                     cell["status"] = "skipped"
             self._engagement_brain = brain.to_dict()
             self._capability_map = {"target": "https://app.test"}
-            self._scoped_body_replay_paths = {"/feedback"}
             self.techniques = []
 
         async def scoped_assessment_probe_assigned(self, **kwargs):
@@ -935,7 +953,6 @@ def test_captured_post_xss_sweeps_bounded_context_variants_after_rendered_respon
                     cell["status"] = "skipped"
             self._engagement_brain = brain.to_dict()
             self._capability_map = {"target": "https://app.test"}
-            self._scoped_body_replay_paths = {"/feedback"}
             self.techniques = []
 
         async def scoped_assessment_probe_assigned(self, **kwargs):
@@ -982,7 +999,6 @@ def test_captured_post_xss_resumes_saved_variants_without_repeating_probe():
                     ]
             self._engagement_brain = brain.to_dict()
             self._capability_map = {"target": "https://app.test"}
-            self._scoped_body_replay_paths = {"/feedback"}
             self.techniques = []
 
         async def scoped_assessment_probe_assigned(self, **kwargs):

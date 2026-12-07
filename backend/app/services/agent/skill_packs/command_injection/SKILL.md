@@ -30,7 +30,7 @@ not prove a shell; the computed echo does.
   is accepted for command injection only when the planted request carries that
   lookup. A URL-fetch callback is SSRF, not command injection.
 * POST form/JSON fields work the same way through `scoped_injection_probe_assigned`
-  when the path is in operator-approved `body_replay_paths`.
+  on any in-scope path.
 * `execute_commix` is for a high-signal lead the scoped probe could not close,
   and only in its non-destructive detection mode.
 

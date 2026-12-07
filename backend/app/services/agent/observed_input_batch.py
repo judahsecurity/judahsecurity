@@ -263,15 +263,15 @@ async def run_observed_input_batch(
             "funnel": parameter_test_funnel(brain),
         }
     results: list[dict[str, Any]] = []
-    approved_post_paths = set(getattr(manager, "_scoped_body_replay_paths", None) or ())
     # Authentication may be established after mapping. Reopen only cells that
     # this preflight blocked, and leave other policy decisions intact.
     identity_reopened = 0
     policy_reopened = 0
     for cell in brain.coverage_cells:
         if (cell.get("status") == "blocked"
+                # Cells blocked when POST replay needed operator approval
+                # (removed: writes are allowed in scope) are testable now.
                 and cell.get("first_pass_blocked_reason") == "post_path_not_approved"
-                and str(cell.get("path") or "") in approved_post_paths
                 and _origin(f"{urlsplit(active_origin).scheme}://{cell.get('host') or ''}") == active_origin):
             cell["status"] = "untested"
             policy_reopened += 1
@@ -295,23 +295,12 @@ async def run_observed_input_batch(
                 "first_pass_attempts",
             ):
                 cell.pop(key, None)
-    # A discovered POST input is still open coverage when this run has no
-    # operator-approved replay path. Record that fact before scheduling so a
-    # rejected write does not consume a probe slot or masquerade as a test.
+    # Record inputs whose identity has no session before scheduling, so a
+    # rejected request does not consume a probe slot or masquerade as a test.
     policy_blocked = 0
     identity_blocked = 0
     for cell in pending_first_pass_cells(brain, target=active_target):
-        if (str(cell.get("method") or "").upper() == "POST"
-                and str(cell.get("path") or "") not in approved_post_paths):
-            reason = "POST replay path requires operator approval for this run"
-            cell["status"] = "blocked"
-            cell["reason"] = reason
-            cell["first_pass_outcome"] = "unattempted"
-            cell["first_pass_reason"] = reason
-            cell["first_pass_blocked_reason"] = "post_path_not_approved"
-            cell["first_pass_at"] = time.time()
-            policy_blocked += 1
-        elif _identity_unavailable(manager, cell, active_origin):
+        if _identity_unavailable(manager, cell, active_origin):
             reason = "Captured identity has no usable session on this origin"
             cell["status"] = "blocked"
             cell["reason"] = reason
