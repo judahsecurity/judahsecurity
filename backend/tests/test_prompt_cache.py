@@ -132,3 +132,46 @@ async def test_describe_tools():
     assert "Unknown tools: nope_tool" in out
     assert "query_assets" in await manager.describe_tools("query_assets, query_ports")
     assert set(all_tool_docs()) <= set(manager.tools) | {"web_search", "vulnx_query", "search_vulnx"}
+
+
+def test_core_tool_docs_keep_core_tools_whole_and_index_the_rest():
+    from app.services.agent.prompts import CORE_TOOL_NAMES, render_tool_docs
+
+    docs = get_phase_tools("exploitation")
+    core = render_tool_docs(docs, "core")
+    entries = tool_doc_entries(docs)
+    assert len(core) < len(docs) / 2
+    assert render_tool_docs(docs, "full") == docs
+    assert render_tool_docs(docs, "index") == tool_index(docs)
+    for name, doc in entries.items():
+        assert f"**{name}**" in core
+        if name in CORE_TOOL_NAMES:
+            assert doc in core
+    assert "**CRITICAL" in core
+
+
+def test_tool_docs_keep_indented_detail_lines():
+    docs = all_tool_docs()
+    assert '"action": "submit_form"' in docs["execute_browser"]
+    assert docs["execute_browser"].count("\n") >= 5
+
+
+def test_cache_marker_ttl_setting(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_PROMPT_CACHE_TTL", "1h")
+    message = build_system_message("static", "tools", "dynamic")
+    assert message.content[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    monkeypatch.setattr(settings, "AGENT_PROMPT_CACHE_TTL", "5m")
+    message = build_system_message("static", "tools", "dynamic")
+    assert message.content[0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_loaded_docs_skip_tools_already_documented_in_core_mode():
+    from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs
+
+    trace = [{"tool_name": "describe_tools", "tool_args": {"names": ["execute_browser", "execute_nuclei"]}}]
+    block = loaded_tool_docs(trace, CORE_TOOL_NAMES)
+    assert "**execute_nuclei**" in block
+    assert "**execute_browser**" not in block
+    assert "**execute_browser**" in loaded_tool_docs(trace)

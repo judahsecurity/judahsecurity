@@ -35,6 +35,17 @@ _RECOVERY_READ_ONLY = {
 }
 
 
+# Seconds kept back from a turn's budget for the final report and snapshot,
+# and how far past the budget the hard cancel sits.
+SETTLE_RESERVE_SECONDS = 180.0
+SETTLE_HARD_GRACE_SECONDS = 60.0
+
+
+def settle_reserve_seconds(remaining_seconds: float) -> float:
+    """Reserve for wrap-up: up to SETTLE_RESERVE_SECONDS, at most a quarter of what is left."""
+    return min(SETTLE_RESERVE_SECONDS, max(0.0, remaining_seconds) / 4)
+
+
 def _recovery_read_only(tool: str) -> bool:
     return tool in _RECOVERY_READ_ONLY
 
@@ -310,6 +321,10 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
         gate_token = current_autonomy_recon_gate.set(AutonomyRequestGate(
             limits.max_recon_tool_starts, limits.specialist_interval_ms,
         ))
+        # Stop picking tools early enough for the final report and snapshot
+        # to finish inside the work item's budget; the hard timeout is only a
+        # backstop for a hung step.
+        soft_budget = max(1.0, remaining_seconds - settle_reserve_seconds(remaining_seconds))
         try:
             turn_started_at = time.time()
             response = await asyncio.wait_for(orchestrator.invoke(
@@ -321,7 +336,8 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
                 mode="agent",
                 max_iterations=30,
                 price_limit_usd=remaining_usd,
-            ), timeout=max(1.0, remaining_seconds))
+                turn_budget_seconds=soft_budget,
+            ), timeout=max(1.0, remaining_seconds + SETTLE_HARD_GRACE_SECONDS))
         finally:
             current_autonomy_recon_gate.reset(gate_token)
             current_autonomy_limits.reset(token)

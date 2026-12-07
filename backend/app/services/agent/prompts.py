@@ -1251,29 +1251,77 @@ def _summary(text: str) -> str:
     return first
 
 
-def tool_doc_entries(tool_docs: str) -> dict:
-    """Map each tool name to its full doc line from a get_phase_tools block."""
-    entries = {}
-    for line in tool_docs.splitlines():
-        match = _TOOL_LINE.match(line.strip())
-        if not match:
-            continue
-        for name in _TOOL_NAME.findall(match.group(1)):
-            entries.setdefault(name, line.strip())
-    return entries
+# Tools whose full docs stay in the prompt in "core" mode: the ones nearly every
+# run calls, or whose argument rules are easy to get wrong. Everything else is a
+# one-line index entry, expanded on demand with describe_tools.
+CORE_TOOL_NAMES = frozenset({
+    "query_assets", "get_asset_details", "record_recon_inventory",
+    "execute_httpx", "execute_curl", "execute_browser", "replay_http_request",
+    "compare_requests", "update_hypothesis", "record_surface_coverage",
+    "submit_finding_candidate", "create_finding", "read_evidence",
+    "fireteam_dispatch", "wait_tool_execution",
+})
 
 
-def tool_index(tool_docs: str) -> str:
-    """Shorten a tool-doc block to one summary line per tool, keeping headings."""
-    out = [TOOL_INDEX_NOTE]
+def _tool_blocks(tool_docs: str):
+    """Yield (names, first_line, detail_lines) per tool, or (None, line, []) for other lines.
+
+    A tool doc is a ``- **name**: ...`` line plus any indented lines under it
+    (e.g. execute_browser's per-action examples)."""
+    current = None
     for line in tool_docs.splitlines():
         stripped = line.strip()
         match = _TOOL_LINE.match(stripped)
         if match:
+            if current:
+                yield current
+            current = (_TOOL_NAME.findall(match.group(1)), stripped, [])
+        elif current and stripped and line[:1] in (" ", "\t"):
+            current[2].append(line.rstrip())
+        else:
+            if current:
+                yield current
+                current = None
+            yield (None, stripped, [])
+    if current:
+        yield current
+
+
+def tool_doc_entries(tool_docs: str) -> dict:
+    """Map each tool name to its full doc (first line plus indented detail lines)."""
+    entries = {}
+    for names, first, detail in _tool_blocks(tool_docs):
+        for name in names or ():
+            entries.setdefault(name, "\n".join([first, *detail]))
+    return entries
+
+
+def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
+    """Shorten a tool-doc block to one summary line per tool, keeping headings.
+
+    Tools named in ``keep_full`` keep their whole doc ("core" mode)."""
+    out = [TOOL_INDEX_NOTE]
+    for names, first, detail in _tool_blocks(tool_docs):
+        if names is None:
+            if first.startswith("#") or first.startswith("**CRITICAL"):
+                out.append(first)
+        elif keep_full.intersection(names):
+            out.append(first)
+            out.extend(detail)
+        else:
+            match = _TOOL_LINE.match(first)
             out.append(f"- {match.group(1).strip()}: {_summary(match.group(2))}")
-        elif stripped.startswith("#") or stripped.startswith("**CRITICAL"):
-            out.append(stripped)
     return "\n".join(out)
+
+
+def render_tool_docs(tool_docs: str, mode: str = "core") -> str:
+    """Render a phase's tool docs for the prompt in "full", "core" or "index" mode."""
+    mode = (mode or "core").strip().lower()
+    if mode == "full":
+        return tool_docs
+    if mode == "index":
+        return tool_index(tool_docs)
+    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES)
 
 
 def all_tool_docs() -> dict:
@@ -1283,6 +1331,51 @@ def all_tool_docs() -> dict:
         for name, line in tool_doc_entries(get_phase_tools(phase)).items():
             docs.setdefault(name, line)
     return docs
+
+
+LOADED_TOOL_DOCS_MAX = 15
+LOADED_TOOL_DOCS_HEADING = "### Full docs for tools you loaded with describe_tools"
+
+
+def _described_names(tool_args: object) -> list:
+    names = tool_args.get("names") if isinstance(tool_args, dict) else None
+    if isinstance(names, str):
+        return [n for n in re.split(r"[\s,]+", names) if n]
+    if isinstance(names, list):
+        return [str(n).strip() for n in names if str(n).strip()]
+    return []
+
+
+def loaded_tool_docs(trace: list, skip: frozenset = frozenset()) -> str:
+    """Full docs for every tool the planner has read with describe_tools.
+
+    In index mode the planner sees one line per tool. Docs it loads stay in the
+    tools block for the rest of the run, so they are not lost once the step
+    that returned them scrolls out of the trace. The block changes only when a
+    new tool is described, which keeps the cached prompt prefix stable.
+    Tools in ``skip`` already have full docs in the prompt and are left out.
+    """
+    wanted: list = []
+    for step in trace or []:
+        if not isinstance(step, dict) or step.get("tool_name") != "describe_tools":
+            continue
+        if step.get("success") is False:
+            continue
+        for name in _described_names(step.get("tool_args")):
+            if name in skip:
+                continue
+            if name in wanted:
+                wanted.remove(name)
+            wanted.append(name)
+    if not wanted:
+        return ""
+    docs = all_tool_docs()
+    lines = list(dict.fromkeys(
+        docs[name] for name in sorted(wanted[-LOADED_TOOL_DOCS_MAX:]) if name in docs
+    ))
+    if not lines:
+        return ""
+    return "\n\n" + LOADED_TOOL_DOCS_HEADING + "\n" + "\n".join(lines)
 
 
 def _split_react_template() -> tuple:
