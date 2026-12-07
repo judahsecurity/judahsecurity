@@ -89,7 +89,7 @@ in `deep` mode and compare findings and run time with them off.
 
 - Shipped (judahsecurity/judahsecurity#230): `AGENT_CHECKPOINTER=postgres`
   replaces `MemorySaver` with LangGraph's `AsyncPostgresSaver`.
-- Shipped (3b): with `AGENT_CHECKPOINTER=postgres`, interactive run snapshots
+- Shipped (3b, judahsecurity/judahsecurity#239): with `AGENT_CHECKPOINTER=postgres`, interactive run snapshots
   (engagement brain with the task graph and its leases) are stored in the
   `agent_run_snapshots` table that scheduled runs already use, instead of only
   on the backend container's disk. Leases claimed mid-wave, inside a tool call
