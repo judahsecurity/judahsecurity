@@ -2886,14 +2886,6 @@ class ApiClient {
     return response.data;
   }
 
-  async getAgentPilotStatus(): Promise<{
-    ready: boolean; egress_ready: boolean; redis_ready: boolean;
-    max_requests: number; requests_per_second: number; duration_seconds: number;
-  }> {
-    const response = await this.client.get('/agent/pilot/status');
-    return response.data;
-  }
-
   async getAgentPlaybooks(): Promise<{ id: string; name: string; description: string }[]> {
     const response = await this.client.get('/agent/playbooks');
     return response.data;
@@ -2905,9 +2897,6 @@ class ApiClient {
     options?: {
       playbookId?: string;
       target?: string;
-      mode?: 'assist' | 'agent' | 'pilot';
-      assessmentMode?: 'standard' | 'deep';
-      pilot?: { target: string };
       loadSessionId?: string;
       priceLimitUsd?: number;
       assessmentPolicy?: {
@@ -2923,9 +2912,6 @@ class ApiClient {
       session_id: sessionId ?? undefined,
       playbook_id: options?.playbookId ?? undefined,
       target: options?.target ?? undefined,
-      mode: options?.mode ?? 'assist',
-      assessment_mode: options?.assessmentMode ?? undefined,
-      pilot: options?.pilot,
       load_session_id: options?.loadSessionId ?? undefined,
       price_limit_usd: options?.priceLimitUsd ?? undefined,
       assessment_policy: options?.assessmentPolicy ?? undefined,

@@ -125,7 +125,7 @@ Unified inventory page with three tabs:
 - **Tester Process**: Capability map → engagement brain (hypotheses) → specialist fireteam → `compare_requests` differentials → chain follow-ups (e.g. Grafana default login → authenticated CVE / AKS SSRF)
 - **MCP Tool Integration**: Agent can run scans, discover assets, and analyze findings through natural language
 - **Playbook Library**: Pre-built playbooks including `tester-process`, `host-tenant-bypass`, and external assessment
-- **Dual Mode**: "Assist" mode (requires approval for actions) or "Agent" mode (autonomous)
+- **One mode**: every run is an autonomous, deep Prowl assessment
 - **WebSocket Streaming**: Real-time status updates during tool execution
 - **Knowledge Base**: Persistent agent notes and knowledge for context across sessions
 - See [docs/TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md](docs/TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md)

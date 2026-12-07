@@ -659,7 +659,6 @@ class AgentOrchestrator:
             objectives = [ConversationObjective(content=latest_message).model_dump()]
         
         todo_list = state.get("initial_todos") if state.get("initial_todos") else []
-        mode = state.get("mode") or "assist"
 
         # An assessment's target is bound to its conversation. A follow-up can
         # mention file names or reference hosts without authorizing a new scan.
@@ -722,7 +721,7 @@ class AgentOrchestrator:
         kickoff: Any = {}
         auto_enrich_target: Optional[str] = None
         org_id = state.get("organization_id")
-        if seed and mode != "pilot" and not resume_ready:
+        if seed and not resume_ready:
             session_id = state.get("session_id")
             uid_raw = state.get("user_id")
             try:
@@ -982,20 +981,7 @@ class AgentOrchestrator:
                 logger.warning("assessment kickoff skipped: %s", e)
                 kickoff_brief = ""
         
-        if mode == "pilot":
-            web_only = bool((state.get("pilot_policy") or {}).get("web_only"))
-            kickoff_brief = (
-                "Bounded web-only pilot: automatic kickoff and scanners are disabled. "
-                "Use only anonymous GET/HEAD on the exact HTTPS origin and port; "
-                "no port probes. Every request uses the shared budget."
-                if web_only else
-                "Bounded pilot: automatic kickoff, Interceptor, scanner streams, "
-                "and directory brute force are disabled. Use only the allowed "
-                "browser and captured-request tools. The first pass permits "
-                "GET, HEAD, and OPTIONS on the exact registered HTTPS origin; "
-                "every request uses the shared rate and total budget."
-            )
-        elif resume_ready:
+        if resume_ready:
             kickoff_brief = (
                 f"Resuming the mapped assessment of {seed}. Use saved observations "
                 "and focus on this turn's objective. Do not repeat kickoff, broad "
@@ -1023,7 +1009,6 @@ class AgentOrchestrator:
             "objective_history": [],
             "original_objective": latest_message,
             "target_info": target_info,
-            "pilot_policy": state.get("pilot_policy"),
             "capability_map": None,
             "auth_session": None,
             "engagement_brain": None,
@@ -1713,7 +1698,7 @@ class AgentOrchestrator:
 
         # Advisory steering: once the app is mapped, a pipeline step becomes a
         # suggestion until the model has had its free turns. Proof bookkeeping,
-        # mapping, CVE and pilot steps stay forced (see model_led.always_forced).
+        # mapping and CVE steps stay forced (see model_led.always_forced).
         pipeline_suggestion = None
         if forced:
             try:
@@ -1817,29 +1802,6 @@ class AgentOrchestrator:
                     )
             except Exception:
                 logger.debug("sandbox tool note skipped", exc_info=True)
-            if state.get("mode") == "pilot":
-                from app.services.agent.pilot_policy import (
-                    PILOT_ALLOWED_TOOLS, current_pilot, pilot_tool_guidance,
-                )
-                pilot = current_pilot()
-                allowed = pilot.allowed_tools if pilot is not None else PILOT_ALLOWED_TOOLS
-                contracts = pilot_tool_guidance(self.tool_manager, allowed)
-                if pilot is not None and pilot.web_only:
-                    available_tools = (
-                        "Web-only pilot tools (required arguments have no ?):\n" + contracts
-                        + "\nOnly anonymous GET/HEAD on the exact HTTPS origin and port."
-                    )
-                else:
-                    from app.models.scan_schedule import CRITICAL_PORTS
-                    available_tools = (
-                        "Bounded pilot tools (required arguments have no ?):\n" + contracts
-                        + ". Network calls outside these tools are denied. "
-                        "Use anonymous GET/HEAD/OPTIONS on the exact target host; "
-                        "probe_pilot_ports(protocol='tcp'|'udp', ports=[...]) may check "
-                        "up to 20 ports per approved action under the shared budget. "
-                        "Platform critical-port categories: " + json.dumps(CRITICAL_PORTS)
-                    )
-
             # Model-led recon: until the model has recorded an inventory and
             # ranked attack ideas, show it how; afterwards, a one-line reminder.
             try:
@@ -1865,7 +1827,7 @@ class AgentOrchestrator:
                 combined_knowledge = f"{knowledge_context}\n\n{prior_chain_context}"
             kickoff_brief = (state.get("kickoff_brief") or "").strip()
             if kickoff_brief and iteration <= 2:
-                heading = "Pilot constraints" if state.get("mode") == "pilot" else "Kickoff recon (already ran — use this)"
+                heading = "Kickoff recon (already ran — use this)"
                 combined_knowledge = (
                     f"{combined_knowledge}\n\n## {heading}\n{kickoff_brief}"
                 )
@@ -1920,7 +1882,7 @@ class AgentOrchestrator:
                     break
 
             tool_recommendations = ""
-            if primary_target and state.get("mode") != "pilot":
+            if primary_target:
                 tool_recommendations = get_tool_recommendations(
                     target=primary_target,
                     target_info=target_info_raw,
@@ -1931,22 +1893,21 @@ class AgentOrchestrator:
                 )
             # WordPress-specific hunt: once WP is fingerprinted, do not wait for
             # methodology cards — run wpscan + REST user enum + ajax SQLi probes.
-            if state.get("mode") != "pilot":
-                tool_recommendations += self._wordpress_hunt_note(state)
-                tool_recommendations += self._registry_hunt_note(state)
-                # Break unproductive loops: if the model has been hammering one tool
-                # without new findings, steer it to a different, higher-value action.
-                tool_recommendations += self._repetition_guard_note(state, phase)
-                try:
-                    from app.services.agent.tester_loop import (
-                        format_tester_loop_for_prompt,
-                        tester_loop_progress,
-                    )
-                    loop_txt = format_tester_loop_for_prompt(tester_loop_progress(state), state)
-                    if loop_txt:
-                        tool_recommendations = loop_txt + "\n\n" + tool_recommendations
-                except Exception:
-                    logger.debug("tester loop prompt injection skipped", exc_info=True)
+            tool_recommendations += self._wordpress_hunt_note(state)
+            tool_recommendations += self._registry_hunt_note(state)
+            # Break unproductive loops: if the model has been hammering one tool
+            # without new findings, steer it to a different, higher-value action.
+            tool_recommendations += self._repetition_guard_note(state, phase)
+            try:
+                from app.services.agent.tester_loop import (
+                    format_tester_loop_for_prompt,
+                    tester_loop_progress,
+                )
+                loop_txt = format_tester_loop_for_prompt(tester_loop_progress(state), state)
+                if loop_txt:
+                    tool_recommendations = loop_txt + "\n\n" + tool_recommendations
+            except Exception:
+                logger.debug("tester loop prompt injection skipped", exc_info=True)
             from app.services.agent.capability_map import format_capability_map_for_prompt
             from app.services.agent.engagement_brain import format_engagement_brain_for_prompt
             capability_map_formatted = format_capability_map_for_prompt(
@@ -1965,7 +1926,6 @@ class AgentOrchestrator:
                 ) + "\n\n" + (tool_recommendations or "")
 
             prompt_static, prompt_tools, prompt_dynamic = render_system_prompt_parts(
-                mode=state.get("mode") or "assist",
                 current_phase=phase,
                 available_tools=available_tools,
                 iteration=iteration,
@@ -1981,7 +1941,6 @@ class AgentOrchestrator:
                 knowledge_context=combined_knowledge,
                 qa_history=qa_history_formatted,
                 tool_recommendations=tool_recommendations,
-                pilot_web_only=bool((state.get("pilot_policy") or {}).get("web_only")),
             )
 
             # Get LLM decision
@@ -2318,8 +2277,8 @@ class AgentOrchestrator:
             if to_phase == phase:
                 # Already in this phase, continue
                 pass
-            elif state.get("mode") == "agent":
-                # Autonomous mode: apply phase transition immediately
+            else:
+                # Agent runs apply phase transitions immediately.
                 updates["current_phase"] = to_phase
                 phase_history = state.get("phase_history", []) + [
                     PhaseHistoryEntry(phase=to_phase).model_dump()
@@ -2327,17 +2286,7 @@ class AgentOrchestrator:
                 updates["phase_history"] = phase_history
                 updates["phase_transition_pending"] = None
                 updates["awaiting_user_approval"] = False
-                logger.info(f"[{user_id}] Agent mode: auto-approved transition to {to_phase}")
-            else:
-                # Assist mode: request approval for phase transition
-                updates["phase_transition_pending"] = PhaseTransitionRequest(
-                    from_phase=phase,
-                    to_phase=to_phase,
-                    reason=reason,
-                    planned_actions=decision.phase_transition.planned_actions if decision.phase_transition else [],
-                    risks=decision.phase_transition.risks if decision.phase_transition else [],
-                ).model_dump()
-                updates["awaiting_user_approval"] = True
+                logger.info(f"[{user_id}] Auto-approved transition to {to_phase}")
         
         elif decision.action == "ask_user":
             if decision.user_question:
@@ -2465,7 +2414,7 @@ class AgentOrchestrator:
 
             prior = prior_identical_browser_action(
                 state.get("execution_trace") or [], safe_args,
-                across_run=state.get("mode") == "pilot",
+                across_run=False,
             )
             if prior is not None:
                 step_data["tool_args"] = safe_args
@@ -2510,12 +2459,7 @@ class AgentOrchestrator:
         # "walk the app first" rule: only promote once the capability map is ready
         # (execute_deep_crawl has produced a usable map).
         auto_promoted_phase: Optional[str] = None
-        from app.services.agent.pilot_policy import PILOT_ALLOWED_TOOLS, current_pilot
-        pilot = current_pilot()
-        pilot_allowed = state.get("mode") == "pilot" and tool_name in (
-            pilot.allowed_tools if pilot is not None else PILOT_ALLOWED_TOOLS
-        )
-        if not pilot_allowed and not is_tool_allowed_in_phase(tool_name, phase):
+        if not is_tool_allowed_in_phase(tool_name, phase):
             allowed_phases = TOOL_PHASE_MAP.get(tool_name, [])
             target_phase = (
                 "exploitation" if "exploitation" in allowed_phases
@@ -2665,10 +2609,9 @@ class AgentOrchestrator:
                 pass
 
         # Auth session handoff: seed browser/deep_crawl/replay with prior login
-        # A pilot stays anonymous even when a page sets ordinary session cookies.
         # The browser's observed cookie jar must not be injected into later
         # browser calls as an authenticated identity.
-        auth_sess = state.get("auth_session") if state.get("mode") != "pilot" else None
+        auth_sess = state.get("auth_session")
         try:
             self.tool_manager._auth_session = auth_sess
         except Exception:
@@ -3098,26 +3041,6 @@ class AgentOrchestrator:
         tool_output = step_data.get("tool_output") or ""
         tool_name = step_data.get("tool_name") or "unknown"
 
-        # A denied pilot action is a stop decision, not a hint to rephrase and
-        # retry the same network operation. Preserve the failed step in the
-        # trace and finish with an explicit partial-coverage explanation.
-        pilot_stop_errors = {
-            "confirmation_denied", "confirmation_expired", "policy_denied",
-            "confirmation_policy_unavailable", "pilot_policy_denied",
-        }
-        error_code = str(step_data.get("error_message") or "")
-        if state.get("mode") == "pilot" and error_code in pilot_stop_errors:
-            reason = f"Pilot stopped after {tool_name}: {error_code}"
-            return _cap_persisted_tool_output({
-                "_current_step": step_data,
-                "execution_trace": (state.get("execution_trace") or []) + [step_data],
-                "task_complete": True,
-                "completion_reason": reason,
-                "messages": [AIMessage(content=(
-                    f"{reason}. {str(tool_output)[:300]} "
-                    "No further target actions were attempted; coverage is incomplete."
-                ))],
-            })
         
         # Fireteam specialists call their own models inside the tool; count
         # those calls (with the provider/model each used) in the session total.
@@ -3671,9 +3594,6 @@ class AgentOrchestrator:
         cmap: Optional[Dict[str, Any]] = None,
     ) -> Optional[list]:
         """After a thin/404 crawl, start ferox+katana without waiting for Joshua."""
-        from app.services.agent.pilot_policy import current_pilot
-        if current_pilot() is not None:
-            return None
         _, no_directories = _operator_recon_limits([
             str(state.get("original_objective") or ""),
             *(state.get("operator_steers") or []),
@@ -3926,14 +3846,11 @@ class AgentOrchestrator:
         organization_id: int,
         session_id: str,
         initial_todos: Optional[List[Dict[str, Any]]] = None,
-        mode: str = "assist",
         status_callback: StatusCallback = None,
         max_iterations: Optional[int] = None,
         load_session_id: Optional[str] = None,
         price_limit_usd: Optional[float] = None,
         assessment_policy: Optional[Dict[str, Any]] = None,
-        pilot_config: Optional[Dict[str, Any]] = None,
-        assessment_mode: Optional[str] = None,
         turn_budget_seconds: Optional[float] = None,
         source_dir: Optional[str] = None,
     ) -> InvokeResponse:
@@ -3949,8 +3866,6 @@ class AgentOrchestrator:
             load_session_id: Inject a compact brief from a prior conversation
                 (CAI /load analog).
             price_limit_usd: Per-run spend cap override (0 = unlimited).
-            assessment_mode: ``standard`` or ``deep`` (see assessment_depth.py);
-                None uses AGENT_ASSESSMENT_MODE.
             source_dir: Source checkout already resolved under AGENT_SOURCE_ROOT
                 (source_leads.resolve_source_dir). Specialists read it and
                 static-analysis leads become live-test hypotheses.
@@ -3971,33 +3886,13 @@ class AgentOrchestrator:
         from app.services.agent.tools import extract_seed_target
         run_id = start_run(
             session_id=session_id, organization_id=organization_id,
-            user_id=int(user_id), objective=extract_seed_target(question) or "", mode=mode,
+            user_id=int(user_id), objective=extract_seed_target(question) or "", mode="agent",
             budget_seconds=max(int(agent_limits.REQUEST_TIMEOUT_SECONDS), 3600),
         )
         run_token = active_run_id.set(run_id)
-        from app.services.agent.pilot_policy import (
-            PilotDenied, PilotPolicy, reset_pilot, set_pilot,
-        )
-        pilot_token = set_pilot(None)
-        from app.services.agent.assessment_depth import (
-            current_assessment_depth, resolve_org_default_mode, set_assessment_depth,
-        )
-        # An explicit request wins; otherwise an org may default to deep via
-        # project_settings.agent.assessment_mode, else the global env default.
-        effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
-        depth_token = set_assessment_depth(effective_mode)
+        from app.services.agent.assessment_depth import assessment_depth
         register_run(session_id, this_task)
         try:
-            pilot_policy = None
-            if mode == "pilot":
-                try:
-                    pilot_policy = PilotPolicy.from_config(
-                        pilot_config, organization_id, session_id,
-                    )
-                except PilotDenied as exc:
-                    finish_run(run_id, "error", str(exc))
-                    return InvokeResponse(error=str(exc))
-                set_pilot(pilot_policy)
             if not self._initialized:
                 await self.initialize()
             if not self._initialized:
@@ -4007,11 +3902,7 @@ class AgentOrchestrator:
             # Operator policy arrives through /agent, never through a model tool.
             # SessionValue then isolates it from other organizations and runs.
             set_tenant_context(int(user_id), organization_id, session_id)
-            if mode == "agent" or assessment_policy is not None:
-                self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
-            else:
-                # A prior turn's login opt-in must not authorize this turn.
-                self.tool_manager._scoped_auth_login_path = ""
+            self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
             from app.services.agent.run_permissions import (
                 credential_testing_allowed, oob_callbacks_allowed,
             )
@@ -4024,8 +3915,8 @@ class AgentOrchestrator:
 
             _max_iterations_var.set(max_iterations)
             self._start_turn_deadline(turn_budget_seconds)
-            set_autonomous_mode(mode in ("agent", "pilot"))
-            logger.info(f"[{user_id}/{session_id}] Invoking with: {question[:100]}... (mode={mode}, max_iter={max_iterations or 'default'}, depth={current_assessment_depth.get().name})")
+            set_autonomous_mode(True)
+            logger.info(f"[{user_id}/{session_id}] Invoking with: {question[:100]}... (max_iter={max_iterations or 'default'}, depth={assessment_depth().name})")
             if price_limit_usd is not None:
                 set_price_limit(session_id, float(price_limit_usd))
             if load_session_id:
@@ -4048,7 +3939,7 @@ class AgentOrchestrator:
 
             # Tell the operator when a run is deep, and whether the explorer
             # sandbox is actually wired up, so the mode is never silently off.
-            if mode in ("agent", "pilot") and current_assessment_depth.get().name == "deep":
+            if assessment_depth().name == "deep":
                 from app.services.agent.custom_probe import custom_probe_mode
 
                 # The sandbox shell runs in the isolated probe runner.
@@ -4078,10 +3969,8 @@ class AgentOrchestrator:
                 "user_id": user_id,
                 "organization_id": organization_id,
                 "session_id": session_id,
-                "mode": mode,
+                "mode": "agent",
             }
-            if pilot_policy is not None:
-                input_data["pilot_policy"] = pilot_policy.as_config()
             if initial_todos is not None:
                 input_data["initial_todos"] = initial_todos
             if source_dir:
@@ -4091,7 +3980,7 @@ class AgentOrchestrator:
             final_state = await self.graph.ainvoke(input_data, config)
             response = self._build_response(final_state)
             partial_closure = False
-            if mode == "agent" and response.task_complete and self.tool_manager._scoped_assessment_started:
+            if response.task_complete and self.tool_manager._scoped_assessment_started:
                 import json as _json
 
                 assessment = _json.loads(await self.tool_manager.scoped_assessment_summary())
@@ -4128,7 +4017,7 @@ class AgentOrchestrator:
             partial = partial_closure or any(phrase in completion_reason.lower() for phrase in (
                 "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
                 "planning model unavailable",
-            )) or completion_reason.startswith("Pilot stopped after ")
+            ))
             finish_run(run_id, "partial" if partial else ("completed" if response.task_complete else "paused"),
                        completion_reason)
             self._persist_palace_brain(organization_id, session_id, final_state)
@@ -4159,54 +4048,15 @@ class AgentOrchestrator:
             evograph.record_chain_end(session_id=session_id, status="error", outcome=str(e)[:300])
             return InvokeResponse(error=str(e))
         finally:
-            reset_pilot(pilot_token)
-            current_assessment_depth.reset(depth_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
             if status_callback:
                 self.clear_status_callback()
     
-    async def _arm_autonomous_from_state(self, config: dict, organization_id: int, session_id: str):
-        """Restore the mode and bounded policy from the checkpointed run."""
-        mode = None
-        values = {}
-        try:
-            snap = await self.graph.aget_state(config)
-            values = getattr(snap, "values", None) or {}
-            mode = values.get("mode")
-        except Exception:
-            logger.debug("Could not read checkpoint mode for autonomous arm", exc_info=True)
-        # A checkpoint read failure must never turn a pilot resume into an
-        # unrestricted assist run. The conversation mode is a second guard.
-        from app.db.database import SessionLocal
-        from app.models.agent_conversation import AgentConversation
-        db = SessionLocal()
-        try:
-            conversation = db.query(AgentConversation).filter(
-                AgentConversation.session_id == session_id,
-                AgentConversation.organization_id == organization_id,
-            ).first()
-            if (conversation and (conversation.mode == "pilot") != (mode == "pilot")) or (
-                mode == "pilot" and conversation is None
-            ):
-                from app.services.agent.pilot_policy import PilotDenied
-                raise PilotDenied("Pilot checkpoint and conversation disagree; resume denied")
-        finally:
-            db.close()
-        from app.services.agent.pilot_policy import PilotPolicy, set_pilot
-        policy = None
-        if mode == "pilot":
-            policy = PilotPolicy.from_config(
-                values.get("pilot_policy"), organization_id, session_id,
-            )
-        token = set_pilot(policy)
-        set_autonomous_mode(mode in ("agent", "pilot"))
-        # Keep the depth the run started with; a resume must not silently
-        # switch a deep assessment back to standard budgets or vice versa.
-        from app.services.agent.assessment_depth import set_assessment_depth
-        set_assessment_depth(values.get("assessment_mode") or "standard")
-        return token
+    async def _arm_autonomous_from_state(self):
+        """Resumed runs are autonomous agent runs, like the turn that paused."""
+        set_autonomous_mode(True)
 
     async def resume_after_approval(
         self,
@@ -4233,15 +4083,12 @@ class AgentOrchestrator:
         )
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
-        pilot_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
-            pilot_token = await self._arm_autonomous_from_state(
-                config, organization_id, session_id,
-            )
+            await self._arm_autonomous_from_state()
             
             update_data = {
                 "user_approval_response": decision,
@@ -4273,9 +4120,6 @@ class AgentOrchestrator:
             finish_run(run_id, "error", type(e).__name__)
             return InvokeResponse(error=str(e))
         finally:
-            if pilot_token is not None:
-                from app.services.agent.pilot_policy import reset_pilot
-                reset_pilot(pilot_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4306,15 +4150,12 @@ class AgentOrchestrator:
         )
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
-        pilot_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
-            pilot_token = await self._arm_autonomous_from_state(
-                config, organization_id, session_id,
-            )
+            await self._arm_autonomous_from_state()
             
             update_data = {
                 "user_question_answer": answer,
@@ -4345,9 +4186,6 @@ class AgentOrchestrator:
             finish_run(run_id, "error", type(e).__name__)
             return InvokeResponse(error=str(e))
         finally:
-            if pilot_token is not None:
-                from app.services.agent.pilot_policy import reset_pilot
-                reset_pilot(pilot_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)

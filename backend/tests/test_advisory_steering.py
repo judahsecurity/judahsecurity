@@ -32,7 +32,7 @@ def test_model_turns_reset_at_last_forced_step():
     assert model_turns_since_forced([]) == 0
 
 
-def test_advisory_never_defers_mapping_proof_or_pilot(monkeypatch):
+def test_advisory_never_defers_mapping_or_proof(monkeypatch):
     state = {"execution_trace": _trace("forced")}
     for name in ("execute_deep_crawl", "independent_verify", "submit_finding_candidate",
                  "create_finding", "check_cve_applicability"):
@@ -41,7 +41,6 @@ def test_advisory_never_defers_mapping_proof_or_pilot(monkeypatch):
     assert always_forced(crawl) and pipeline_step_due(state, crawl)
     xss = {"tool_name": "scoped_browser_assessment", "tool_args": {"operation": "check_xss"}}
     assert not always_forced(xss)
-    assert pipeline_step_due({**state, "mode": "pilot"}, FINGERPRINT)
 
 
 def test_suggestion_names_the_step_and_the_deadline():
@@ -53,10 +52,9 @@ def test_suggestion_names_the_step_and_the_deadline():
 def test_hunt_discipline_prompt_is_always_on():
     from app.services.agent.prompts import render_system_prompt_parts
 
-    assert HUNT_DISCIPLINE_GUIDANCE in render_system_prompt(mode="agent", **CONTEXT)
+    assert HUNT_DISCIPLINE_GUIDANCE in render_system_prompt(**CONTEXT)
     # The orchestrator renders with the parts API; guidance sits in the cached static block.
-    assert HUNT_DISCIPLINE_GUIDANCE in render_system_prompt_parts(mode="agent", **CONTEXT)[0]
-    assert HUNT_DISCIPLINE_GUIDANCE not in render_system_prompt(mode="pilot", **CONTEXT)
+    assert HUNT_DISCIPLINE_GUIDANCE in render_system_prompt_parts(**CONTEXT)[0]
 
 
 def test_specialist_finish_rule_is_hunt_rule():

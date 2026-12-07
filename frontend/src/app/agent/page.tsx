@@ -698,12 +698,6 @@ function AgentPageContent() {
   const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
-  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
-  // Assessment depth for Prowl mode: 'standard' keeps the deterministic
-  // pipeline; 'deep' lets the model choose steps after recon on larger
-  // budgets (scope and publication gates unchanged).
-  const [assessmentMode, setAssessmentMode] = useState<'standard' | 'deep'>('standard');
-  const [pilotStatus, setPilotStatus] = useState<{ ready: boolean; egress_ready: boolean; redis_ready: boolean } | null>(null);
   const [urlPrefilled, setUrlPrefilled] = useState(false);
   const [pendingAutostart, setPendingAutostart] = useState(false);
   const autostartFiredRef = useRef(false);
@@ -766,16 +760,11 @@ function AgentPageContent() {
     const t = searchParams.get('target');
     const p = searchParams.get('playbook');
     const q = searchParams.get('question');
-    const m = searchParams.get('mode');
     const auto = searchParams.get('autostart');
     const tab = searchParams.get('tab');
     if (t != null && t !== '') setTarget(decodeURIComponent(t));
     if (p != null && p !== '') setSelectedPlaybookId(decodeURIComponent(p));
     if (q != null && q !== '') { setQuestion(decodeURIComponent(q)); setUrlPrefilled(true); }
-    if (m === 'assist' || m === 'agent' || m === 'pilot') {
-      setMode(m);
-      if (m === 'pilot') setSelectedPlaybookId('custom');
-    }
     if (auto === '1' || auto === 'true') setPendingAutostart(true);
     // Handle tab param
     if (tab === 'cve' || tab === 'opes') setActiveTab(tab);
@@ -891,17 +880,6 @@ function AgentPageContent() {
         setAgentStatusHint(getApiErrorMessage(err as Error, 'Could not reach agent status.'));
       });
   }, []);
-
-  useEffect(() => {
-    if (mode !== 'pilot') { setPilotStatus(null); return; }
-    let active = true;
-    const refresh = () => api.getAgentPilotStatus()
-      .then((status) => { if (active) setPilotStatus(status); })
-      .catch(() => { if (active) setPilotStatus({ ready: false, egress_ready: false, redis_ready: false }); });
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => { active = false; clearInterval(timer); };
-  }, [mode]);
 
   useEffect(() => {
     if (agentAvailable) {
@@ -1248,18 +1226,8 @@ function AgentPageContent() {
 
   const handleSend = async () => {
     const q = question.trim();
-    const usePreset = mode !== 'pilot' && selectedPlaybookId !== 'custom';
+    const usePreset = selectedPlaybookId !== 'custom';
     if (!usePreset && !q) return;
-    if (!loading && mode === 'pilot' && pilotStatus?.ready !== true) {
-      toast({ variant: 'destructive', title: 'Pilot controls unavailable',
-        description: 'Wait for the worker egress and shared request gate to be ready.' });
-      return;
-    }
-    if (!loading && mode === 'pilot' && !target.trim()) {
-      toast({ variant: 'destructive', title: 'Pilot preflight incomplete',
-        description: 'Enter one FQDN or HTTPS URL with a public IP.' });
-      return;
-    }
 
     const sid = sessionId || crypto.randomUUID();
 
@@ -1283,9 +1251,9 @@ function AgentPageContent() {
       return;
     }
 
-    const bodyReplayPaths = mode === 'pilot' ? [] : bodyReplayPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
-    const storedXssCleanupPaths = mode === 'pilot' ? [] : storedXssCleanupPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
-    const ownerOnlyResources = (mode === 'pilot' ? [] : ownerOnlyText.split('\n').filter(Boolean)).map((line) => {
+    const bodyReplayPaths = bodyReplayPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
+    const storedXssCleanupPaths = storedXssCleanupPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
+    const ownerOnlyResources = ownerOnlyText.split('\n').filter(Boolean).map((line) => {
       const [resource, owner, other, ...extra] = line.split('|').map((value) => value.trim());
       return { target: resource, owner_identity: owner, other_identity: other, valid: !extra.length && Boolean(resource && owner && other) };
     });
@@ -1305,9 +1273,7 @@ function AgentPageContent() {
 
     if (!sessionId) setSessionId(sid);
 
-    const displayContent = mode === 'pilot'
-      ? `${q}\nTarget: ${target.trim()}`
-      : usePreset
+    const displayContent = usePreset
       ? `${playbooks.find((p) => p.id === selectedPlaybookId)?.name ?? selectedPlaybookId}${target.trim() ? ` — ${target.trim()}` : ''}${q ? `\nOperator note: ${q}` : ''}`
       : q;
 
@@ -1330,11 +1296,9 @@ function AgentPageContent() {
           loadConversations();
         }
       } else {
-        const wsMsg: Record<string, unknown> = { type: 'query', question: mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), mode };
-        if (mode === 'pilot') wsMsg.pilot = { target: target.trim() };
-        if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
-        if (mode !== 'pilot' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
-        if (mode !== 'pilot' && target.trim()) wsMsg.target = target.trim();
+        const wsMsg: Record<string, unknown> = { type: 'query', question: usePreset ? displayContent : q };
+        if (assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
+        if (target.trim()) wsMsg.target = target.trim();
         if (usePreset) wsMsg.playbook_id = selectedPlaybookId;
         if (pendingLoadSessionId) {
           wsMsg.load_session_id = pendingLoadSessionId;
@@ -1343,13 +1307,10 @@ function AgentPageContent() {
         await waitForAgentSocket(5000);
         const sent = sendViaWs(wsMsg);
         if (!sent) {
-          const data = await api.queryAgent(mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), sid, {
+          const data = await api.queryAgent(usePreset ? displayContent : q, sid, {
             ...(usePreset ? { playbookId: selectedPlaybookId } : {}),
-            ...(mode !== 'pilot' && target.trim() ? { target: target.trim() } : {}),
-            mode,
-            ...(mode === 'agent' && assessmentMode === 'deep' ? { assessmentMode: 'deep' as const } : {}),
-            ...(mode === 'pilot' ? { pilot: { target: target.trim() } } : {}),
-            ...(mode !== 'pilot' ? { assessmentPolicy } : {}),
+            ...(target.trim() ? { target: target.trim() } : {}),
+            assessmentPolicy,
             ...(pendingLoadSessionId ? { loadSessionId: pendingLoadSessionId } : {}),
           });
           setPendingLoadSessionId(null);
@@ -1476,7 +1437,6 @@ function AgentPageContent() {
   // ── Auto-start (deep link with ?autostart=1) ───────────────────
   useEffect(() => {
     if (!pendingAutostart || autostartFiredRef.current) return;
-    if (mode === 'pilot') { setPendingAutostart(false); return; }
     if (!agentAvailable || loading) return;
     const ready = selectedPlaybookId !== 'custom' || question.trim().length > 0;
     if (!ready) return;
@@ -1493,7 +1453,7 @@ function AgentPageContent() {
     const t = setTimeout(fire, 15000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAutostart, agentAvailable, loading, connectionMode, selectedPlaybookId, question, mode]);
+  }, [pendingAutostart, agentAvailable, loading, connectionMode, selectedPlaybookId, question]);
 
   const handleApprove = async (decision: 'approve' | 'modify' | 'abort', modification?: string) => {
     if (!sessionId || loading) return;
@@ -2119,41 +2079,7 @@ function AgentPageContent() {
 
                     {/* Compact controls toolbar */}
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Select value={mode} onValueChange={(v) => {
-                        if ((messages.length || pendingLoadSessionId) && (v === 'pilot' || mode === 'pilot')) {
-                          startNewConversation();
-                        }
-                        setMode(v as 'assist' | 'agent' | 'pilot');
-                        if (v === 'pilot') {
-                          setSelectedPlaybookId('custom');
-                        }
-                      }} disabled={loading}>
-                        <SelectTrigger className="h-7 text-xs w-auto min-w-[110px] border-dashed bg-transparent">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="assist">Assist mode</SelectItem>
-                          <SelectItem value="agent">Prowl mode</SelectItem>
-                          <SelectItem value="pilot">Bounded pilot</SelectItem>
-                        </SelectContent>
-                      </Select>
-
-                      {mode === 'agent' && (
-                        <Select value={assessmentMode} onValueChange={(v) => setAssessmentMode(v as 'standard' | 'deep')} disabled={loading}>
-                          <SelectTrigger
-                            className="h-7 text-xs w-auto min-w-[95px] border-dashed bg-transparent"
-                            title="Deep: the model chooses steps after recon on larger budgets. Same scope and publication gates."
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="standard">Standard depth</SelectItem>
-                            <SelectItem value="deep">Deep depth</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-
-                      <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
+                      <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId}>
                         <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
                           <SelectValue placeholder="Custom" />
                         </SelectTrigger>
@@ -2163,17 +2089,15 @@ function AgentPageContent() {
                         </SelectContent>
                       </Select>
 
-                      {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
-                        <Input
-          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
-                          value={target}
-                          onChange={(e) => setTarget(e.target.value)}
-                          disabled={loading || agentAvailable === false}
-                          className="h-7 text-xs w-40 border-dashed bg-transparent"
-                        />
-                      )}
+                      <Input
+                        placeholder="target (optional)"
+                        value={target}
+                        onChange={(e) => setTarget(e.target.value)}
+                        disabled={loading || agentAvailable === false}
+                        className="h-7 text-xs w-40 border-dashed bg-transparent"
+                      />
 
-                      {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
+                      <details className="text-xs text-muted-foreground">
                         <summary className="cursor-pointer">Assessment policy</summary>
                         <div className="mt-2 space-y-2 w-80">
                           <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>
@@ -2211,7 +2135,7 @@ function AgentPageContent() {
                             className="text-xs min-h-16"
                           />
                         </div>
-                      </details>}
+                      </details>
 
                       {sessionId && (
                         <span className="ml-auto text-[10px] text-muted-foreground/50 font-mono tabular-nums">
@@ -2238,15 +2162,6 @@ function AgentPageContent() {
                         Compact
                       </Button>
                     </div>
-
-                    {mode === 'pilot' && (
-                      <p className={`text-xs ${pilotStatus?.ready ? 'text-muted-foreground' : 'text-amber-400'}`}>
-        Anonymous first pass · exact host, prioritized TCP/UDP ports · HTTP GET/HEAD/OPTIONS only · 1 probe/second · 500 total · 2 hours.{' '}
-                        {pilotStatus === null ? 'Checking pilot controls…' : pilotStatus.ready
-                          ? 'Pilot controls ready.'
-                          : `Pilot unavailable: ${!pilotStatus.egress_ready ? 'worker egress IP' : 'Redis'} is not configured.`}
-                      </p>
-                    )}
 
                     {urlPrefilled && <p className="text-xs text-muted-foreground">Pre-filled from link — press Send to start.</p>}
                     {pendingLoadSessionId && (
@@ -2300,8 +2215,7 @@ function AgentPageContent() {
                         onClick={handleSend}
                         disabled={
                           agentAvailable === false
-                          || (mode === 'pilot' && pilotStatus?.ready !== true)
-                          || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
+                          || (loading ? !question.trim() : (selectedPlaybookId === 'custom' ? !question.trim() : false))
                         }
                         size="icon"
                         className="shrink-0 h-auto py-3"

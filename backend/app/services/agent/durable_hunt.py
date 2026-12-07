@@ -333,7 +333,6 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
                 organization_id=int(organization_id),
                 session_id=session_id,
                 initial_todos=todos if turns == 0 else None,
-                mode="agent",
                 max_iterations=30,
                 price_limit_usd=remaining_usd,
                 turn_budget_seconds=soft_budget,

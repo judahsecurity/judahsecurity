@@ -97,7 +97,6 @@ def _agent_command(args: argparse.Namespace, step: dict) -> List[str]:
             command += [flag, str(value)]
     if case["bug_class"] == "ssrf" and case["polarity"] == "positive":
         command.append("--require-oast")
-    command += ["--assessment-mode", "deep"]
     return command
 
 

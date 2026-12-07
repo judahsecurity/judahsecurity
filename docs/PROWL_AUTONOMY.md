@@ -118,7 +118,6 @@ newest 400 results, 1,500 characters each), so it sends no target traffic and
 cannot cross tenants. It excludes the caller's own run but not earlier runs of
 the same specialist, so a retry can read its predecessor's results. Each run
 gets at most four searches, and they do not count against the tool budget.
-Bounded pilots do not get the tool, so their tool list stays exact.
 
 ## Out-of-lane leads
 
@@ -142,7 +141,7 @@ internal hosts, stack traces, key names and error formats. Every term of three
 or more characters must match, and at most ten hits are returned, each with a
 400-character excerpt and the offset to pass to `read_evidence` for the full
 context. Artifacts are redacted when recorded, so credential values do not
-match. The tool sends no target traffic, is local-only for pilots, does not
+match. The tool sends no target traffic, does not
 record its own output as evidence, and its results go through the
 target-content shield like `read_evidence`. Specialists receive it by default.
 

@@ -61,8 +61,8 @@ Both are always on; they were settings during rollout and are now fixed.
   suggestion in Joshua's prompt. The model gets two of its own decisions after
   the last forced step before the suggested step is forced. The initial map
   (crawl, map, inspect_js), proof bookkeeping (candidate handoff,
-  independent_verify, create_finding), CVE-applicability steps and bounded
-  pilots are never deferred, and the completion gate still requires coverage.
+  independent_verify, create_finding) and CVE-applicability steps are never
+  deferred, and the completion gate still requires coverage.
   Each deferral is logged as `Advisory steering: deferring pipeline step`.
 - **Hunt discipline.** Joshua and every specialist get hunting rules: exhaust
   bypasses before recording a negative, depth over breadth, keep 2-3 routes

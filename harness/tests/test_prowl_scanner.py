@@ -22,7 +22,6 @@ def test_requires_assessment_tenant(monkeypatch):
 
 
 def test_loopback_target_and_scope_move_to_a_reachable_alias(tenant, monkeypatch):
-    monkeypatch.setenv("AEGIS_PROWL_MODE", "deep")
     monkeypatch.setenv("AEGIS_PROWL_MAX_ITERATIONS", "120")
     args = prowl_scanner.build_args([
         "--target", "http://localhost:52490/", "--scope", "localhost:52490",
@@ -31,7 +30,6 @@ def test_loopback_target_and_scope_move_to_a_reachable_alias(tenant, monkeypatch
     assert args.target == "http://172.17.0.1:52490/"
     assert args.scope == "172.17.0.1:52490"
     assert args.benchmark_proof is True
-    assert args.assessment_mode == "deep"
     assert args.max_iterations == 120
     assert (args.organization_id, args.user_id) == (7, 9)
 

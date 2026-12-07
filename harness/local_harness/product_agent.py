@@ -131,10 +131,8 @@ async def assess(args, orchestrator=None):
             user_id=str(args.user_id),
             organization_id=args.organization_id,
             session_id=session_id,
-            mode="agent",
             max_iterations=args.max_iterations,
             price_limit_usd=args.price_limit_usd,
-            assessment_mode=getattr(args, "assessment_mode", None) or "standard",
         )
         if real_runtime:
             try:
@@ -174,7 +172,8 @@ async def assess(args, orchestrator=None):
         "max_turns": args.max_turns,
         "max_iterations": args.max_iterations,
         "price_limit_usd": args.price_limit_usd,
-        "assessment_mode": getattr(args, "assessment_mode", None) or "standard",
+        # Prowl runs are always deep; kept so older summaries stay comparable.
+        "assessment_mode": "deep",
         "complete": assessment_complete,
         "final_run_status": final_run_status,
         "error": response.error if response else "No response",
@@ -213,13 +212,6 @@ def main(argv=None):
     parser.add_argument("--max-turns", type=int, default=4)
     parser.add_argument("--max-iterations", type=int, default=30)
     parser.add_argument("--price-limit-usd", type=float, default=5.0)
-    parser.add_argument(
-        "--assessment-mode",
-        choices=("standard", "deep"),
-        default="standard",
-        help="standard keeps the deterministic pipeline; deep gives the model larger "
-             "budgets and lets it choose steps after recon. Publication gates are unchanged.",
-    )
     parser.add_argument(
         "--benchmark-proof",
         action="store_true",

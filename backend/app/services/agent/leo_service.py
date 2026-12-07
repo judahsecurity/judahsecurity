@@ -51,7 +51,6 @@ async def run_leo_for_finding(
         user_id=str(user_id),
         organization_id=organization_id,
         session_id=f"leo-{finding_id}",
-        mode="agent",
         max_iterations=8,
     )
 
