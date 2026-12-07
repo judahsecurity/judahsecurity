@@ -5528,7 +5528,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             title=title or "",
             target=target or "",
             severity=severity or "info",
-            skip=False,
+            # A version-only CVE lead capped at low cannot be confirmed; it is
+            # filed with "not demonstrated" rather than blocked by the low gate.
+            skip=cve_capped,
         )
         if not ok:
             return gate_msg
@@ -11744,9 +11746,37 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         nonce_observed: bool = False,
         evidence_ids: Optional[List[str]] = None,
         proof: Optional[Dict[str, Any]] = None,
+        severity: str = "",
+        severity_rationale: str = "",
     ) -> str:
-        """Independent verifier issues confirmed|refuted|inconclusive for a candidate."""
-        from app.services.agent.independent_verify import apply_verdict
+        """Independent verifier issues confirmed|refuted|inconclusive for a candidate.
+
+        With confirmed, pass severity (info|low|medium|high|critical) assessed
+        from the impact your own exchanges demonstrated, and severity_rationale
+        naming that impact and its likelihood.
+        """
+        from app.services.agent.independent_verify import (
+            SEVERITY_ORDER,
+            apply_verdict,
+            verifier_severity_enabled,
+        )
+
+        if (
+            verifier_severity_enabled()
+            and (verdict or "").strip().lower() == "confirmed"
+            and (severity or "").strip().lower() not in SEVERITY_ORDER
+        ):
+            return json.dumps(
+                {
+                    "error": (
+                        "confirmed requires severity (info|low|medium|high|critical) "
+                        "assessed from the impact you reproduced, plus severity_rationale. "
+                        "Call record_verify_verdict again with both."
+                    ),
+                    "candidate_id": candidate_id,
+                },
+                indent=2,
+            )
 
         cand = apply_verdict(
             self,
@@ -11757,6 +11787,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             nonce_observed=bool(nonce_observed),
             evidence_ids=evidence_ids,
             proof=proof,
+            severity=severity or "",
+            severity_rationale=severity_rationale or "",
         )
         if not cand:
             return json.dumps(
