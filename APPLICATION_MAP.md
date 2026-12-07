@@ -192,9 +192,9 @@
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                               │
 │  ┌─────────────────────────────────┐  ┌──────────────────────────────────┐  │
-│  │         Mode Selector           │  │         Playbook Library         │  │
-│  │  ○ Assist (approval required)   │  │  • Full Recon                    │  │
-│  │  ○ Agent  (autonomous)          │  │  • Subdomain Discovery           │  │
+│  │         Run Mode                │  │         Playbook Library         │  │
+│  │  Prowl: autonomous, deep        │  │  • Full Recon                    │  │
+│  │  (no mode or depth choice)      │  │  • Subdomain Discovery           │  │
 │  └─────────────────────────────────┘  │  • Vulnerability Assessment      │  │
 │                                        │  • Port Scan Analysis             │  │
 │  ┌─────────────────────────────────┐  │  • Technology Fingerprinting     │  │
@@ -213,13 +213,6 @@
 │  │         [tool_complete] Found 47 subdomains                         │    │
 │  │         [tool_start] Running Nuclei vulnerability scan              │    │
 │  │         [tool_complete] Found 3 critical, 8 high findings           │    │
-│  │                                                                      │    │
-│  │  ┌──────────────────────────────┐  (Assist mode only)               │    │
-│  │  │  ⚠ Approval Required        │                                    │    │
-│  │  │  Agent wants to run Nuclei   │                                    │    │
-│  │  │  on 47 targets               │                                    │    │
-│  │  │  [Approve] [Deny]           │                                    │    │
-│  │  └──────────────────────────────┘                                    │    │
 │  │                                                                      │    │
 │  │  ┌────────────────────────────────────────────────────────┐         │    │
 │  │  │ Type your security question...              [Send ➤]  │         │    │

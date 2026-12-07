@@ -40,7 +40,7 @@ async def test_websocket_disconnect_keeps_run_and_persists_result(monkeypatch):
             if self.received == 1:
                 return {"type": "init", "token": "test-token"}
             if self.received == 2:
-                return {"type": "query", "question": "Assess example.test", "mode": "agent"}
+                return {"type": "query", "question": "Assess example.test"}
             await started.wait()
             raise WebSocketDisconnect()
 
@@ -71,7 +71,7 @@ async def test_websocket_disconnect_keeps_run_and_persists_result(monkeypatch):
         agent_routes, "_authenticate_ws_token",
         lambda _token: (SimpleNamespace(id=1), 1),
     )
-    monkeypatch.setattr(agent_routes, "_check_pilot_session", lambda *_args: None)
+    monkeypatch.setattr(agent_routes, "_check_retired_mode", lambda *_args: None)
     monkeypatch.setattr(agent_routes, "_save_conversation", lambda *args, **_kwargs: saved.append(args))
     monkeypatch.setattr(agent_routes, "get_agent_orchestrator", get_orchestrator)
 

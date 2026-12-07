@@ -134,7 +134,6 @@ async def _run(args: argparse.Namespace) -> int:
         organization_id=args.org,
         session_id=session_id,
         initial_todos=initial_todos,
-        mode=args.mode,
         status_callback=_make_status_callback(args.quiet),
         max_iterations=args.max_iterations,
     )
@@ -217,12 +216,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--playbook", help="Playbook id (see `playbooks`). Optional.")
     run.add_argument("--question", help="Free-form objective. Overridden by --playbook.")
-    run.add_argument(
-        "--mode",
-        choices=["assist", "agent"],
-        default="agent",
-        help="assist = step-by-step with approvals; agent = autonomous (default).",
-    )
     run.add_argument("--org", type=int, default=1, help="Organization id (default 1).")
     run.add_argument("--user", default="1", help="User id (default '1').")
     run.add_argument("--session", help="Session id (default: random cli-<hex>).")

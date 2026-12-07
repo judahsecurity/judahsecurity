@@ -103,7 +103,6 @@ ALWAYS_FORCED_TOOLS = frozenset({
     "create_finding",
     "validate_finding",
     "check_cve_applicability",
-    "probe_pilot_ports",
 })
 _ALWAYS_FORCED_BROWSER_OPERATIONS = frozenset({"map", "crawl", "inspect_js"})
 
@@ -148,7 +147,7 @@ def pipeline_step_due(
     if not step:
         return False
     state = state or {}
-    if state.get("mode") == "pilot" or always_forced(step):
+    if always_forced(step):
         return True
     free_turns = steering_free_turns() if free_turns is None else free_turns
     return model_turns_since_forced(state.get("execution_trace")) >= free_turns

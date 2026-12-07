@@ -740,7 +740,7 @@ async def test_observed_directory_becomes_assessment_coverage(monkeypatch):
     summary = json.loads(await manager.scoped_assessment_summary())
     assert any(row["path"] == "/static/" for row in summary["coverage"]["untested"])
 
-def test_observed_input_get_budget_survives_exploratory_exhaustion():
+def test_observed_input_get_budget_survives_exploratory_exhaustion(bounded_depth):
     from app.services.agent.scoped_assessment_tools import (
         HUNTER_GENERAL_GET_BUDGET,
         HUNTER_GET_BUDGET,

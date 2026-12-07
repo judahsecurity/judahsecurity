@@ -183,7 +183,6 @@ async def run_tester_process_targets(
                     organization_id=int(organization_id),
                     session_id=session_id,
                     initial_todos=todos if turn == 0 else None,
-                    mode="agent",
                     max_iterations=30 if autonomous_followup else None,
                     price_limit_usd=remaining_usd,
                 ), timeout=remaining_seconds)

@@ -15,7 +15,7 @@ class AgentRunLedger(Base):
     organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     objective = Column(Text, nullable=False, default="")
-    mode = Column(String(20), nullable=False, default="assist")
+    mode = Column(String(20), nullable=False, default="agent")
     status = Column(String(24), nullable=False, default="running")
     reason = Column(Text, nullable=False, default="")
     started_at = Column(DateTime, nullable=False, default=datetime.utcnow)

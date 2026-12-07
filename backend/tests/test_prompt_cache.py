@@ -25,8 +25,8 @@ def _ctx(**over):
 
 def test_parts_have_identical_content_and_static_prefix_has_no_step_state():
     ctx = _ctx()
-    full = render_system_prompt(mode="agent", **ctx)
-    static, tools, dynamic = render_system_prompt_parts(mode="agent", **ctx)
+    full = render_system_prompt(**ctx)
+    static, tools, dynamic = render_system_prompt_parts(**ctx)
     assert collections.Counter(full.split()) == collections.Counter(
         (static + "\n" + tools + "\n" + dynamic).split())
     for key in KEYS:
@@ -35,17 +35,9 @@ def test_parts_have_identical_content_and_static_prefix_has_no_step_state():
 
 
 def test_static_prefix_is_byte_stable_across_steps():
-    a = render_system_prompt_parts(mode="agent", **_ctx(iteration=1, execution_trace="x"))
-    b = render_system_prompt_parts(mode="agent", **_ctx(iteration=9, execution_trace="y"))
+    a = render_system_prompt_parts(**_ctx(iteration=1, execution_trace="x"))
+    b = render_system_prompt_parts(**_ctx(iteration=9, execution_trace="y"))
     assert a[0] == b[0] and a[1] == b[1] and a[2] != b[2]
-
-
-def test_pilot_stays_single_block():
-    from app.services.agent.prompts import PILOT_SYSTEM_PROMPT
-
-    keys = [f for _, f, _, _ in string.Formatter().parse(PILOT_SYSTEM_PROMPT) if f]
-    static, tools, dynamic = render_system_prompt_parts(mode="pilot", **{k: "v" for k in keys})
-    assert static == "" and tools == "" and dynamic
 
 
 def test_anthropic_gets_cache_breakpoints_others_get_plain_string():

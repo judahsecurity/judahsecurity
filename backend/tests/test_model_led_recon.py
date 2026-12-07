@@ -12,7 +12,6 @@ from app.services.agent.content_shield import (
 )
 from app.services.agent.engagement_brain import EngagementBrain
 from app.services.agent.model_led import stack_forced_step_due, WORDPRESS_DETECT, WORDPRESS_SURFACE
-from app.services.agent.pilot_policy import PILOT_ALLOWED_TOOLS, PILOT_NETWORK_TOOLS
 from app.services.agent.recon_inventory import has_recon_inventory, record_recon_inventory
 from app.services.agent.scoped_assessment.http_observe import model_body_excerpt
 
@@ -107,16 +106,7 @@ def test_recon_inventory_replaces_previous_snapshot():
     assert len(rows) == 1 and rows[0]["inventory"]["cms"] == ["WordPress"]
 
 
-# --- pilot allowlist + research guard ------------------------------------
-
-def test_pilot_allows_research_and_recon_tools():
-    for name in ("web_search", "lookup_component_vulns", "vulnx_query",
-                 "search_vulnx", "record_recon_inventory", "check_cve_applicability"):
-        assert name in PILOT_ALLOWED_TOOLS
-    # Target traffic stays in the budgeted network set.
-    assert "check_cve_applicability" in PILOT_NETWORK_TOOLS
-    assert "web_search" not in PILOT_NETWORK_TOOLS
-
+# --- research guard ------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_research_queries_never_name_the_target(monkeypatch):

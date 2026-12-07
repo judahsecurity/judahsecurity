@@ -9,8 +9,6 @@ from app.services.agent import limits as agent_limits
 import asyncio
 import json
 import logging
-import os
-import time
 import uuid
 from datetime import datetime
 from typing import Optional, Literal, List
@@ -152,14 +150,9 @@ class AgentQueryRequest(BaseModel):
     session_id: Optional[str] = None
     playbook_id: Optional[str] = None
     target: Optional[str] = None
-    mode: Optional[Literal["assist", "agent", "pilot"]] = "assist"
-    pilot: Optional[dict] = None
     load_session_id: Optional[str] = None
     price_limit_usd: Optional[float] = None
     assessment_policy: Optional[AgentAssessmentPolicy] = None
-    # "deep" lets the model choose steps after recon with larger budgets.
-    # Scope and publication gates are identical in both modes.
-    assessment_mode: Optional[Literal["standard", "deep"]] = None
     # Source checkout for a source-aware run, relative to AGENT_SOURCE_ROOT.
     source_ref: Optional[str] = None
 
@@ -189,56 +182,16 @@ class ScopedAssessmentStartRequest(BaseModel):
         return v
 
 
-def _pilot_launch_config(raw: Optional[dict], organization_id: int, session_id: str) -> dict:
-    """Server-owned two-hour window; reject missing/invalid preflight fields."""
-    from app.services.agent.pilot_policy import PilotDenied, PilotPolicy, configured_egress_ip
-
-    if not isinstance(raw, dict):
-        raise HTTPException(status_code=400, detail="Pilot target is required")
-    web_only = raw.get("web_only", True)
-    config = {
-        "target": (raw or {}).get("target"),
-        "source_ip": configured_egress_ip(),
-        "expires_at_ms": int(time.time() * 1000) + (5_400_000 if web_only is True else 7_200_000),
-        "web_only": web_only,
-    }
-    try:
-        return PilotPolicy.from_config(config, organization_id, session_id).as_config()
-    except PilotDenied as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _check_pilot_session(db: Session, session_id: str, user_id: int, mode: str) -> None:
-    """A bounded pilot starts in a fresh conversation and cannot be downgraded."""
+def _check_retired_mode(db: Session, session_id: str) -> None:
+    """Bounded-pilot conversations were scoped to one host; they cannot continue as agent runs."""
     existing = db.query(AgentConversation).filter(
         AgentConversation.session_id == session_id,
     ).first()
-    if existing and (mode == "pilot" or existing.mode == "pilot"):
+    if existing and existing.mode == "pilot":
         raise HTTPException(
             status_code=409,
-            detail="Start a new conversation for a bounded pilot or a different mode",
+            detail="Bounded pilot was retired. Start a new conversation.",
         )
-
-
-def _pilot_question(question: str, config: dict, playbook_id: Optional[str],
-                    load_session_id: Optional[str]) -> str:
-    """Keep a pilot's seed target and objective tied to its server-validated host."""
-    if playbook_id or load_session_id:
-        raise HTTPException(status_code=400, detail="A bounded pilot requires a fresh, direct objective")
-    if config.get("web_only"):
-        return (
-            f"Pilot seed: {config['target']}/. Only this exact HTTPS origin and port. "
-            "Use anonymous GET or HEAD only. No port probes, scanners, logins, or writes. "
-            "Every network tool call requires analyst approval.\n"
-            f"Assessment objective: {question}"
-        )
-    return (
-        f"Pilot seed: {config['target']}/. Only assess this exact hostname or public IP. "
-        "The seed is a starting web URL; other ports on this host may be probed within the shared budget. "
-        "Use anonymous GET, HEAD, or OPTIONS HTTP requests and the bounded pilot tools. "
-        "Every network tool call requires analyst approval.\n"
-        f"Assessment objective: {question}"
-    )
 
 
 def _preset_question_with_note(objective: str, incoming: str) -> str:
@@ -309,7 +262,7 @@ class ConversationSummary(BaseModel):
     """Summary of a conversation for the history list."""
     session_id: str
     title: Optional[str] = None
-    mode: str = "assist"
+    mode: str = "agent"
     current_phase: str = "informational"
     is_active: bool = True
     message_count: int = 0
@@ -391,7 +344,6 @@ def _save_conversation(
     role: str,
     content: str,
     result=None,
-    mode: str = "assist",
 ):
     """Upsert conversation record and append the message; return persistence status.
 
@@ -412,7 +364,7 @@ def _save_conversation(
                 user_id=user_id,
                 organization_id=org_id,
                 title=title,
-                mode=mode,
+                mode="agent",
                 messages=[],
             )
             session.add(conv)
@@ -582,32 +534,21 @@ async def query_agent(
         if objective:
             question = _preset_question_with_note(objective, question)
 
-    mode = request.mode or "assist"
-    _check_pilot_session(db, session_id, current_user.id, mode)
-    if mode == "pilot" and request.assessment_policy is not None:
-        raise HTTPException(status_code=400, detail="Bounded pilot does not accept an assessment policy")
-    pilot_config = _pilot_launch_config(request.pilot, org_id, session_id) if mode == "pilot" else None
-    if pilot_config is not None:
-        question = _pilot_question(question, pilot_config, request.playbook_id, request.load_session_id)
+    _check_retired_mode(db, session_id)
     assessment_policy = request.assessment_policy.model_dump() if request.assessment_policy else None
     source_dir = None
     if request.source_ref:
-        if mode != "agent":
-            raise HTTPException(status_code=400, detail="source_ref requires mode='agent'")
         from app.services.agent.source_leads import SourceAccessError, resolve_source_dir
 
         try:
             source_dir = resolve_source_dir(request.source_ref)
         except SourceAccessError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if mode == "agent":
-        try:
-            question = _agent_question_with_target(question, request.target)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    saved = _save_conversation(db, session_id, current_user.id, org_id, "user", question, mode=mode)
-    if pilot_config is not None and not saved:
-        raise HTTPException(status_code=503, detail="Pilot session could not be persisted")
+    try:
+        question = _agent_question_with_target(question, request.target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _save_conversation(db, session_id, current_user.id, org_id, "user", question)
 
     # Do not hold this HTTP request for the hunt. Playbooks against a live
     # target routinely exceed nginx/ALB idle timeouts; the UI then shows 504
@@ -616,7 +557,6 @@ async def query_agent(
     user_id = current_user.id
     load_session_id = request.load_session_id
     price_limit_usd = request.price_limit_usd
-    assessment_mode = request.assessment_mode
     todos = initial_todos
 
     async def _run_rest_query() -> None:
@@ -632,13 +572,10 @@ async def query_agent(
                     organization_id=org_id,
                     session_id=session_id,
                     initial_todos=todos,
-                    mode=mode,
                     max_iterations=agent_limits.WS_MAX_ITERATIONS,
                     load_session_id=load_session_id,
                     price_limit_usd=price_limit_usd,
                     assessment_policy=assessment_policy,
-                    pilot_config=pilot_config,
-                    assessment_mode=assessment_mode,
                     source_dir=source_dir,
                 )
             )
@@ -652,7 +589,7 @@ async def query_agent(
             )
             timeout_result = _timeout_result(session_id, org_id, user_id)
             _save_conversation(None, session_id, user_id, org_id, "agent",
-                               timeout_result.answer, timeout_result, mode=mode)
+                               timeout_result.answer, timeout_result)
             return
         except Exception:
             logger.exception("Background REST agent query failed session=%s", session_id)
@@ -664,16 +601,15 @@ async def query_agent(
                 "agent",
                 "Agent failed before it could return a report. Check the run ledger "
                 "for completed actions and backend logs for the failure.",
-                mode=mode,
             )
             return
         if result.error:
             _save_conversation(
-                None, session_id, user_id, org_id, "agent", result.error, result, mode=mode
+                None, session_id, user_id, org_id, "agent", result.error, result
             )
             return
         _save_conversation(
-            None, session_id, user_id, org_id, "agent", result.answer or "", result, mode=mode
+            None, session_id, user_id, org_id, "agent", result.answer or "", result
         )
 
     asyncio.create_task(_run_rest_query())
@@ -1133,39 +1069,6 @@ async def get_agent_status():
     }
 
 
-@router.get("/pilot/status")
-async def get_pilot_status(current_user: User = Depends(get_current_user)):
-    """Report bounded-pilot launch readiness without exposing the egress IP."""
-    import ipaddress
-
-    del current_user
-    from app.services.agent.pilot_policy import configured_egress_ip
-    raw_ip = configured_egress_ip()
-    try:
-        egress_ready = bool(ipaddress.ip_address(raw_ip).is_global)
-    except ValueError:
-        egress_ready = False
-    redis_ready = False
-    try:
-        import redis
-
-        client = redis.Redis.from_url(
-            os.environ.get("REDIS_URL", "redis://redis:6379/0"),
-            socket_connect_timeout=1, socket_timeout=2,
-        )
-        redis_ready = bool(await asyncio.to_thread(client.ping))
-    except Exception:
-        pass
-    return {
-        "ready": egress_ready and redis_ready,
-        "egress_ready": egress_ready,
-        "redis_ready": redis_ready,
-        "max_requests": 500,
-        "requests_per_second": 1,
-        "duration_seconds": 7200,
-    }
-
-
 # =============================================================================
 # CONVERSATION HISTORY ENDPOINTS
 # =============================================================================
@@ -1196,7 +1099,7 @@ async def list_conversations(
         ConversationSummary(
             session_id=c.session_id,
             title=c.title,
-            mode=c.mode or "assist",
+            mode=c.mode or "agent",
             current_phase=c.current_phase or "informational",
             is_active=c.is_active if c.is_active is not None else True,
             message_count=len(c.messages) if c.messages else 0,
@@ -1491,7 +1394,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
     
     Message format (client -> server):
     - {"type": "init", "token": "jwt_token"}
-    - {"type": "query", "question": "...", "playbook_id": "...", "target": "...", "mode": "...",
+    - {"type": "query", "question": "...", "playbook_id": "...", "target": "...",
        "load_session_id": "...", "price_limit_usd": 5.0}
     - {"type": "steer", "message": "..."}  # mid-run; does not cancel the hunt
     - {"type": "compact"}
@@ -1543,7 +1446,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 "message": "Stopped by operator. No further LLM or tool calls will run.",
             })
 
-        async def finish_result(result, *, save_user_question=None, mode=None):
+        async def finish_result(result, *, save_user_question=None):
             from app.services.agent.run_control import is_stop_requested
             if run_holder["cancelled_sent"] or is_stop_requested(session_id):
                 if not run_holder["cancelled_sent"]:
@@ -1553,7 +1456,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             try:
                 if save_user_question:
                     _save_conversation(
-                        db, session_id, user_id, org_id, "user", save_user_question, mode=mode,
+                        db, session_id, user_id, org_id, "user", save_user_question,
                     )
                 if not result.error:
                     _save_conversation(db, session_id, user_id, org_id, "agent", result.answer or "", result)
@@ -1664,33 +1567,17 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     continue
                 playbook_id = data.get("playbook_id")
                 target = data.get("target")
-                mode = data.get("mode", "assist")
-                if mode not in ("assist", "agent", "pilot"):
-                    await websocket.send_json({"type": "error", "message": "Invalid agent mode"})
-                    continue
                 db_check = SessionLocal()
                 try:
-                    _check_pilot_session(db_check, session_id, user_id, mode)
+                    _check_retired_mode(db_check, session_id)
                 except HTTPException as exc:
                     await websocket.send_json({"type": "error", "message": exc.detail})
                     continue
                 finally:
                     db_check.close()
-                try:
-                    pilot_config = _pilot_launch_config(
-                        data.get("pilot"), org_id, session_id,
-                    ) if mode == "pilot" else None
-                except HTTPException as exc:
-                    await websocket.send_json({"type": "error", "message": exc.detail})
-                    continue
                 load_session_id = data.get("load_session_id") or None
                 assessment_policy = None
                 if data.get("assessment_policy") is not None:
-                    if mode == "pilot":
-                        await websocket.send_json({
-                            "type": "error", "message": "Bounded pilot does not accept an assessment policy",
-                        })
-                        continue
                     try:
                         assessment_policy = AgentAssessmentPolicy.model_validate(
                             data["assessment_policy"]
@@ -1699,12 +1586,6 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({
                             "type": "error", "message": "Invalid bounded assessment policy",
                         })
-                        continue
-                if pilot_config is not None:
-                    try:
-                        question = _pilot_question(question, pilot_config, playbook_id, load_session_id)
-                    except HTTPException as exc:
-                        await websocket.send_json({"type": "error", "message": exc.detail})
                         continue
                 price_limit_usd = None
                 if data.get("price_limit_usd") is not None:
@@ -1717,44 +1598,28 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         })
                         continue
 
-                assessment_mode = data.get("assessment_mode") or None
-                if assessment_mode not in (None, "standard", "deep"):
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": "assessment_mode must be 'standard' or 'deep'",
-                    })
-                    continue
-
                 initial_todos = None
                 if playbook_id:
                     objective, initial_todos = build_initial_objective(playbook_id, target)
                     if objective:
                         question = _preset_question_with_note(objective, question)
 
-                if mode == "agent":
-                    try:
-                        question = _agent_question_with_target(question, target)
-                    except ValueError as exc:
-                        await websocket.send_json({"type": "error", "message": str(exc)})
-                        continue
+                try:
+                    question = _agent_question_with_target(question, target)
+                except ValueError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    continue
 
                 # Persist the session before invoking so the authenticated
                 # ledger endpoint can show live receipts during a WebSocket run.
-                saved = _save_conversation(None, session_id, user_id, org_id,
-                                           "user", question, mode=mode)
-                if pilot_config is not None and not saved:
-                    await websocket.send_json({"type": "error", "message": "Pilot session could not be persisted"})
-                    continue
+                _save_conversation(None, session_id, user_id, org_id, "user", question)
 
                 async def _run_query(
                     q=question,
                     todos=initial_todos,
-                    run_mode=mode,
                     load_id=load_session_id,
                     limit=price_limit_usd,
                     policy=assessment_policy,
-                    pilot=pilot_config,
-                    depth=assessment_mode,
                 ):
                     try:
                         orchestrator = await get_agent_orchestrator(initialize=False)
@@ -1765,24 +1630,20 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 organization_id=org_id,
                                 session_id=session_id,
                                 initial_todos=todos,
-                                mode=run_mode,
                                 status_callback=status_callback,
                                 max_iterations=agent_limits.WS_MAX_ITERATIONS,
                                 load_session_id=load_id,
                                 price_limit_usd=limit,
                                 assessment_policy=policy,
-                                pilot_config=pilot,
-                                assessment_mode=depth,
                             ),
                             timeout=_run_timeout_s(),
                         )
-                        await finish_result(result, mode=run_mode)
+                        await finish_result(result)
                     except asyncio.CancelledError:
                         await emit_cancelled()
                     except asyncio.TimeoutError:
                         logger.warning(f"WS agent query timed out after {_run_timeout_s()}s for session {session_id}")
-                        await finish_result(_timeout_result(session_id, org_id, user_id),
-                                            mode=run_mode)
+                        await finish_result(_timeout_result(session_id, org_id, user_id))
                     except Exception as e:
                         logger.error(f"WS agent query error for session {session_id}: {e}")
                         await ws_manager.send_message(session_id, {"type": "error", "message": f"Agent error: {e}"})

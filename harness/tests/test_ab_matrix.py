@@ -81,10 +81,3 @@ def test_compare_and_render():
     assert comparison["totals"]["agent_sandbox"]["classes_passed"] == 1
     text = ab_matrix.render(comparison)
     assert "idor" in text and "1/0/Y" in text and "0/0/n" in text
-
-
-def test_runs_use_deep_assessment(tmp_path):
-    _argv, args = _args(tmp_path)
-    step = ab_matrix.build_plan(args)[0]
-    command = ab_matrix._agent_command(args, step)
-    assert command[command.index("--assessment-mode") + 1] == "deep"

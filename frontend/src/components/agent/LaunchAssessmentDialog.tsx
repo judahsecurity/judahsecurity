@@ -41,7 +41,7 @@ const CUSTOM = 'custom';
 
 /**
  * Reusable launcher for an Aegis engagement. Collects a playbook (or a
- * free-form objective), a target, and a run mode, then deep-links to the
+ * free-form objective) and a target, then deep-links to the
  * agent chat with `autostart=1` so the run begins and streams immediately.
  */
 export function LaunchAssessmentDialog({
@@ -55,7 +55,6 @@ export function LaunchAssessmentDialog({
   const [playbookId, setPlaybookId] = React.useState(defaultPlaybookId);
   const [target, setTarget] = React.useState(defaultTarget);
   const [question, setQuestion] = React.useState('');
-  const [mode, setMode] = React.useState<'assist' | 'agent'>('agent');
 
   React.useEffect(() => {
     if (!open) return;
@@ -75,7 +74,6 @@ export function LaunchAssessmentDialog({
     if (target.trim()) params.set('target', target.trim());
     if (!isCustom) params.set('playbook', playbookId);
     if (isCustom && question.trim()) params.set('question', question.trim());
-    params.set('mode', mode);
     params.set('autostart', '1');
     setOpen(false);
     router.push(`/agent?${params.toString()}`);
@@ -143,19 +141,6 @@ export function LaunchAssessmentDialog({
               />
             </div>
           )}
-
-          <div className="space-y-2">
-            <Label htmlFor="launch-mode">Mode</Label>
-            <Select value={mode} onValueChange={(v) => setMode(v as 'assist' | 'agent')}>
-              <SelectTrigger id="launch-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="agent">Autonomous (agent)</SelectItem>
-                <SelectItem value="assist">Step-by-step (assist)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
         </div>
 
         <DialogFooter>

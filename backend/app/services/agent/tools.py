@@ -526,7 +526,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _pending_llm_usage = SessionValue(list)
     _captured_proof_plans = SessionValue(dict)
     _request_capture_store = SessionValue(lambda: None)
-    _pilot_request_cookie_headers = SessionValue(dict)
     _scoped_browser_exchanges = SessionValue(dict)
     _scoped_sweep_responses = SessionValue(dict)
     _scoped_link_baselines = SessionValue(dict)
@@ -599,7 +598,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "query_assets": self.query_assets,
             "query_vulnerabilities": self.query_vulnerabilities,
             "query_ports": self.query_ports,
-            "probe_pilot_ports": self.probe_pilot_ports,
             "query_technologies": self.query_technologies,
             "query_graph": self.query_graph,
             "analyze_attack_surface": self.analyze_attack_surface,
@@ -3058,61 +3056,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.action_fingerprint import action_fingerprint
         from app.services.agent.action_ledger import active_run_id, append_action
         from app.services.agent.evidence_store import verification_run
-        from app.services.agent.pilot_policy import current_pilot
         from app.services.agent.tool_singleflight import SHAREABLE_TOOLS
 
         run_id = active_run_id.get()
-        if (run_id and current_pilot() is not None and not verification_run.get()
-                and tool_name in {"submit_finding_candidate", "record_surface_coverage",
-                                  "record_verify_verdict"}):
-            argument_hash = hashlib.sha256(json.dumps(
-                tool_args, sort_keys=True, default=str,
-            ).encode()).hexdigest()
-            key = (run_id, "pilot_contract", tool_name, argument_hash)
-            cached = self._nonretryable_failures.get(key)
-            if cached:
-                append_action(run_id, os.urandom(16).hex(), "skipped", tool_name,
-                              detail="Suppressed identical pilot tool-contract error")
-                return {
-                    "success": False,
-                    "error": "repeated_tool_contract_error",
-                    "output": (
-                        "This exact call already failed its tool contract. Use the "
-                        "registered signature and valid status values; no call was retried."
-                    ),
-                    "suppressed_repeat": True,
-                }
-            result = await self._execute_recorded(tool_name, tool_args)
-            error = str(result.get("error") or "").lower()
-            if any(marker in error for marker in (
-                "unexpected keyword", "missing required", "unknown coverage status",
-                "invalid_arguments",
-            )):
-                self._nonretryable_failures[key] = (0, deepcopy(result))
-            return result
-        if (run_id and current_pilot() is not None and not verification_run.get()
-                and tool_name == "compare_requests" and isinstance(tool_args, dict)):
-            prior = [row for row in self._recent_invocations
-                     if row.get("tool") == tool_name and row.get("args") == tool_args
-                     and row.get("success")]
-            if len(prior) >= 2:
-                evidence = [str(prior[-1].get("artifact_id") or "")]
-                evidence = [item for item in evidence if item]
-                append_action(run_id, os.urandom(16).hex(), "skipped", tool_name,
-                              target=current_seed_target.get() or "",
-                              detail="Third identical Pilot comparison suppressed",
-                              evidence_ids=evidence)
-                return {
-                    "success": False,
-                    "error": "repeated_compare_suppressed",
-                    "output": (
-                        "This exact GET request pair already completed twice. "
-                        "Use its prior evidence, test a different observed input, or complete. "
-                        "No new request was sent."
-                    ),
-                    "evidence_ids": evidence,
-                    "suppressed_repeat": True,
-                }
         if (run_id and not verification_run.get() and tool_name in {
             "execute_browser", "execute_curl", "scoped_input_probe_assigned",
             "scoped_assessment_probe_assigned", "scoped_input_sweep_assigned",
@@ -3342,45 +3288,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "output": "Out-of-band callbacks require explicit operator authorization for this run.",
                 "error": "oob_callbacks_not_authorized",
             }
-        from app.services.agent.pilot_policy import PilotDenied, current_pilot
-        pilot = current_pilot()
-        if pilot is not None:
-            try:
-                pilot.check_tool(tool_name)
-                if tool_name == "execute_browser":
-                    tool_args = normalize_execute_tool_args(
-                        tool_name, tool_args, fallback_target=pilot.target,
-                    )
-                    if tool_args.get("identity") is not None:
-                        raise PilotDenied("Pilot first pass is anonymous only")
-                    spec = json.loads(str(tool_args.get("args") or "{}"))
-                    if not isinstance(spec, dict) or not isinstance(spec.get("actions"), list):
-                        raise PilotDenied("Pilot browser actions require a JSON object")
-                    if any(key in spec for key in (
-                        "login", "cookies", "storage_state", "headers", "basic_auth",
-                        "extra_headers", "identity",
-                    )):
-                        raise PilotDenied("Pilot first pass does not accept credentials")
-                    if len(spec["actions"]) > 10:
-                        raise PilotDenied("Pilot browser call exceeds ten actions")
-                    allowed_actions = {"navigate", "get_source", "screenshot", "wait", "check_response", "check_xss"}
-                    if any(not isinstance(action, dict) or action.get("action") not in allowed_actions
-                           for action in spec["actions"]):
-                        raise PilotDenied("Pilot browser action is outside the read-only allowlist")
-                    explicit_urls = [str(action.get("url")) for action in spec["actions"]
-                                     if action.get("url")]
-                    if explicit_urls:
-                        from app.services.agent.pilot_policy import request_origin
-                        if len({request_origin(url) for url in explicit_urls}) > 1:
-                            raise PilotDenied("One browser action may visit only one origin")
-                    allowed_origin = explicit_urls[0] if explicit_urls else pilot.target
-                    pilot.check_request(allowed_origin, "GET")
-                    spec["allowed_origin"] = allowed_origin
-                    tool_args["args"] = json.dumps(spec)
-            except (PilotDenied, ValueError, TypeError) as exc:
-                logger.warning("Pilot rejected %s before execution: %s", tool_name, exc)
-                return {"success": False, "output": str(exc), "error": "pilot_policy_denied"}
-
         browser_identity = None
         if tool_name in ("execute_browser", "execute_deep_crawl"):
             raw = tool_args.get("args")
@@ -3441,7 +3348,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     "error": "Missing required parameter: args",
                 }
 
-        if tool_name == "execute_browser" and pilot is None:
+        if tool_name == "execute_browser":
             from app.services.agent.confirmation_service import autonomous_mode_enabled
             if autonomous_mode_enabled():
                 try:
@@ -3600,50 +3507,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Route MCP tools: execute_* and *_help (dynamic CLI + help)
         if tool_name.startswith("execute_") or tool_name.endswith("_help"):
             try:
-                if pilot is not None and tool_name == "execute_browser":
-                    from app.services.browser_automation_service import execute_browser_actions
-
-                    captured_keys = set()
-                    capture_store = self._capture_requests()
-
-                    def capture_pilot_request(request):
-                        # The browser callback supplies observed HTTP
-                        # responses. Store full URLs privately, before any
-                        # redacted result crosses an MCP or model boundary.
-                        if (len(captured_keys) >= 200 or not isinstance(request, dict)
-                                or request.get("method", "").upper() not in {"GET", "HEAD"}):
-                            return
-                        from urllib.parse import urlsplit
-                        if (not urlsplit(str(request.get("url") or "")).query
-                                and request.get("resource_type") not in {"document", "xhr", "fetch"}):
-                            return
-                        try:
-                            pilot.check_request(request["url"], request["method"])
-                        except (KeyError, ValueError, TypeError):
-                            return
-                        key = (request["method"].upper(), request["url"])
-                        if key in captured_keys:
-                            return
-                        captured_keys.add(key)
-                        captured = capture_store.record(
-                            request, identity="anonymous", source="pilot_browser",
-                        )
-                        if captured:
-                            cookie_header = next((str(value) for name, value in
-                                                  (request.get("headers") or {}).items()
-                                                  if str(name).lower() == "cookie"), "")
-                            if cookie_header:
-                                cookies = dict(self._pilot_request_cookie_headers)
-                                cookies[captured["id"]] = cookie_header
-                                self._pilot_request_cookie_headers = cookies
-
-                    result = await execute_browser_actions(
-                        tool_args["args"], capture_callback=capture_pilot_request,
-                        capture_non_2xx=True,
-                    )
-                else:
-                    mcp = self._get_mcp_server()
-                    result = await mcp.call_tool(tool_name, tool_args)
+                mcp = self._get_mcp_server()
+                result = await mcp.call_tool(tool_name, tool_args)
                 from app.services.mcp.cli_results import normalize_cli_result
                 result = normalize_cli_result(tool_name, result)
 
@@ -3845,30 +3710,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             )
                     except Exception:
                         logger.exception("Could not record crawl parameter evidence")
-                if pilot is not None and tool_name == "execute_browser":
-                    from app.services.agent.pilot_policy import PILOT_METHODS
-                    observed = []
-                    for item in result.get("network_requests") or []:
-                        if not isinstance(item, dict):
-                            continue
-                        method = str(item.get("method") or "").upper()
-                        url = str(item.get("url") or "")
-                        try:
-                            if method in PILOT_METHODS:
-                                pilot.check_request(url, method)
-                                observed.append({"method": method, "url": url})
-                        except ValueError:
-                            continue
-                    observed.sort(key=lambda item: (
-                        not ("?" in item["url"] or "/api/" in item["url"]),
-                        item["url"],
-                    ))
-                    samples = list({(item["method"], item["url"]): item for item in observed}.values())[:40]
-                    capability_map = {
-                        "target": pilot.target,
-                        "api_samples": samples,
-                        "ready_for_attack": bool(samples),
-                    }
                 auth_session = result.get("auth_session")
                 if browser_identity is not None:
                     if capability_map:
@@ -4251,16 +4092,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         finally:
             db.close()
     
-    async def probe_pilot_ports(self, protocol: str, ports: List[int] | str) -> dict:
-        """Probe at most 20 ports on the pilot host, with one shared reservation per attempt."""
-        from app.services.agent.pilot_policy import PilotDenied, current_pilot
-        from app.services.agent.pilot_port_probe import probe_ports
-
-        pilot = current_pilot()
-        if pilot is None:
-            raise PilotDenied("This metered port probe is available only in a bounded pilot")
-        return await probe_ports(pilot, protocol, ports)
-
     async def query_ports(
         self,
         port: Optional[int] = None,
@@ -4791,12 +4622,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         """Return the target host if a third-party research query would disclose it."""
         from urllib.parse import urlsplit
 
-        from app.services.agent.pilot_policy import current_pilot
-
         hosts = set()
-        pilot = current_pilot()
-        for raw in (getattr(pilot, "target", "") if pilot else "",
-                    str(getattr(self, "_fallback_target", "") or "")):
+        for raw in (str(getattr(self, "_fallback_target", "") or ""),):
             host = (urlsplit(raw if "://" in raw else f"https://{raw}").hostname or "").lower()
             if host:
                 hosts.add(host)
@@ -4855,7 +4682,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         """
         from app.services.agent.engagement_brain import engagement_brain_from_dict
         from app.services.agent.parameter_inventory import _origin
-        from app.services.agent.pilot_policy import current_pilot
         from app.services.agent.recon_inventory import record_recon_inventory
         from urllib.parse import urlsplit
 
@@ -4863,8 +4689,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             inventory = json.loads(inventory or "{}")
         if isinstance(attack_ideas, str):
             attack_ideas = json.loads(attack_ideas or "[]")
-        pilot = current_pilot()
-        scope = (pilot.target if pilot else "") or str(getattr(self, "_fallback_target", "") or "")
+        scope = str(getattr(self, "_fallback_target", "") or "")
         target = _origin(target or scope) or str(target or scope)
         if scope and _origin(scope) and _origin(target) and (
             urlsplit(_origin(target)).hostname != urlsplit(_origin(scope)).hostname
@@ -5541,14 +5366,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
         if not ok:
             return gate_msg
-        from app.services.agent.pilot_policy import current_pilot
-
-        if current_pilot() is not None and not str(gate_msg).startswith("verify_ok:"):
-            return (
-                "INDEPENDENT VERIFY GATE: bounded pilots publish only findings "
-                "with an independently confirmed candidate receipt."
-            )
-
         verified = None
         if str(gate_msg).startswith("verify_ok"):
             from app.services.agent.independent_verify import (
@@ -7350,31 +7167,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
     async def list_captured_requests(self, limit: int = 40, identity: Optional[str] = None, **kwargs: Any) -> str:
         """Index captured XHR/API samples from the capability map for mutate_captured_request."""
-        from app.services.agent.request_mutate import sample_reference, samples_from_map, summarize_samples
-        from app.services.agent.pilot_policy import current_pilot
-        from urllib.parse import urlsplit, urlunsplit
+        from app.services.agent.request_mutate import samples_from_map, summarize_samples
 
         cmap = self._identity_captures.get(identity, {}) if identity is not None else (getattr(self, "_capability_map", None) or {})
         origin = ""
         if isinstance(cmap, dict):
             origin = str(cmap.get("target") or "")
         origin = origin or (getattr(self, "_fallback_target", None) or "") or (current_seed_target.get() or "")
-        pilot = current_pilot()
-        if pilot is not None:
-            identity = None
-            origin = pilot.target
-            capture_store = self._capture_requests()
-            samples = [capture_store.get(row["id"])["request"] | {"capture_id": row["id"]}
-                       for row in capture_store.list() if row.get("source") == "pilot_browser"]
-            samples = list({sample_reference(sample): sample for sample in samples}.values())
-            samples.sort(key=lambda sample: (not bool(urlsplit(sample["url"]).query), sample["url"]))
-        else:
-            samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
+        samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
         rows = summarize_samples(samples, fallback_origin=origin, limit=max(1, min(int(limit or 40), 80)))
-        if pilot is not None:
-            for row in rows:
-                parts = urlsplit(row["url"])
-                row["url"] = urlunsplit(parts._replace(query="", fragment=""))
         return json.dumps({
             "ok": True,
             "count": len(rows),
@@ -7384,12 +7185,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "next": (
                 "mutate_captured_request(sample_ref='req-...', location='query|header|body_json|body_form|path|method', "
                 "field='url', value='https://<interactsh>') — one field only."
-            ) if pilot is None else (
-                "Use mutate_captured_request with sample_ref, location='query', one listed field, "
-                "and a harmless value. It replays the private original request and its one-field mutation."
-            ) if rows else (
-                "No replayable GET/HEAD request was captured. Browser traffic metadata and XHR capture "
-                "are separate inventories; inspect an observed same-origin link or try a different page."
             ),
         }, indent=2)[:_tool_output_max_chars()]
 
@@ -7504,15 +7299,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         **kwargs: Any,
     ) -> str:
         """Change one field on a captured request and send it (Repeater + one mutation)."""
-        from app.services.agent.pilot_policy import current_pilot
-        from urllib.parse import urlsplit
         from app.services.agent.parameter_inventory import is_credential_cookie
         from app.services.agent.request_mutate import (
             apply_one_mutation,
             normalize_sample,
             sample_reference,
             samples_from_map,
-            set_cookie_pair,
         )
 
         cmap = self._identity_captures.get(identity, {}) if identity is not None else (getattr(self, "_capability_map", None) or {})
@@ -7520,18 +7312,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if isinstance(cmap, dict):
             origin = str(cmap.get("target") or "")
         origin = origin or (getattr(self, "_fallback_target", None) or "") or (current_seed_target.get() or "")
-        pilot = current_pilot()
-        if pilot is not None:
-            use_auth_session = False
-            identity = None
-            origin = pilot.target
-            capture_store = self._capture_requests()
-            samples = [capture_store.get(row["id"])["request"] | {"capture_id": row["id"]}
-                       for row in capture_store.list() if row.get("source") == "pilot_browser"]
-            samples = list({sample_reference(sample): sample for sample in samples}.values())
-            samples.sort(key=lambda sample: (not bool(urlsplit(sample["url"]).query), sample["url"]))
-        else:
-            samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
+        samples = samples_from_map(cmap if isinstance(cmap, dict) else {})
         if sample_ref:
             matches = [(i, row) for i, row in enumerate(samples)
                        if isinstance(row, dict)
@@ -7565,18 +7346,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
         except ValueError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
-
-        if pilot is not None:
-            # Browser state came from a fresh anonymous context. Keep any
-            # server-issued cookie paired with the original observed request.
-            compare = True
-            cookie_header = self._pilot_request_cookie_headers.get(str(sample.get("capture_id") or ""))
-            if cookie_header:
-                baseline["headers"]["Cookie"] = cookie_header
-                mutant["headers"]["Cookie"] = (
-                    set_cookie_pair(cookie_header, field, value)
-                    if str(location).lower() == "cookie" else cookie_header
-                )
 
         if str(location).lower() == "cookie" and is_credential_cookie(field):
             return json.dumps({"ok": False, "error": (
@@ -7974,21 +7743,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.passive_stack import origin_from_url
 
         target = origin_from_url(url) or url
-        from app.services.agent.pilot_policy import current_pilot
-
-        if current_pilot() is not None:
-            # Pilot traffic must use the budgeted, scope-checked exchange.
-            try:
-                exchange = await self._http_exchange(
-                    "GET", target if target.endswith("/") else target + "/",
-                    use_auth_session=False, timeout=15,
-                )
-                resp = exchange["response"]
-                html = str(exchange.get("_body_text") or resp.get("body") or resp.get("body_preview") or "")
-                headers = {str(k).lower(): str(v) for k, v in (resp.get("headers") or {}).items()}
-                return html[:250_000], headers, str(resp.get("url") or target)
-            except Exception as e:
-                return "", {}, f"{target} (fetch failed: {e})"
         try:
             async with httpx.AsyncClient(
                 verify=False,
@@ -10215,8 +9969,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         origin(url)
         from app.services.agent.assessment_scope import assert_method_allowed, assert_url_in_scope
         assert_url_in_scope(self, url)
-        from app.services.agent.pilot_policy import current_pilot
-        pilot = current_pilot()
         from app.services.agent.parameter_inventory import is_credential_cookie
 
         def _cookie_override_names(value) -> list[str]:
@@ -10231,15 +9983,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # not credentials; only those may be overridden alongside a session.
         credential_override = any(not name or is_credential_cookie(name) or name == "<unparsed>"
                                   for name in override_names)
-        if pilot is not None:
-            if identity not in (None, "anonymous") or credential_override:
-                raise ValueError("Pilot first pass is anonymous only")
-            if any(str(key).lower() in {
-                "authorization", "cookie", "proxy-authorization", "host",
-                "x-forwarded-host", "forwarded",
-            } for key in (headers or {})):
-                raise ValueError("Pilot first pass cannot override credentials or host routing")
-            use_auth_session = False
         method = (method or "GET").upper().strip()
         assert_method_allowed(self, url, method)
         raw_body, hdrs = coerce_request_body({"body": body, "headers": headers or {}}, headers or {})
@@ -10299,8 +10042,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 req.headers.pop("cookie", None)
                 jar.set_cookie_header(req)
             for hop in range(11):
-                if pilot is not None:
-                    await pilot.acquire(str(req.url), req.method)
                 resp = await client.send(req, stream=max_response_bytes is not None)
                 if max_response_bytes is not None:
                     chunks, size = [], 0

@@ -127,7 +127,7 @@ How it behaves:
   shared across tenants, sessions or runs; idle governors are dropped after
   an hour.
 - **Order.** The governor is in the transport, so a request reaches it only
-  after the tool's scope, RoE, method and pilot checks. It never replaces them.
+  after the tool's scope, RoE and method checks. It never replaces them.
 - **429/503.** The response goes back to the caller unchanged (no automatic
   retry: a probe may be measuring the limit). The host then cools down for
   `Retry-After` (seconds or HTTP date, clamped to 300 s) or for the

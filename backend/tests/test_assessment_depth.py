@@ -1,73 +1,48 @@
-"""Deep assessment mode: larger budgets and model-led steps, same gates."""
+"""Every operator run is deep; scheduled autonomy runs use the bounded profile."""
 
-from app.services.agent import limits as agent_limits
 from types import SimpleNamespace
 
 import pytest
 
 from app.services.agent import assessment_depth as depth_module
+from app.services.agent import limits as agent_limits
 from app.services.agent.assessment_depth import (
+    BOUNDED,
     DEEP,
-    STANDARD,
     assessment_depth,
-    current_assessment_depth,
     fireteam_dispatch_cap,
     hunter_budget,
-    resolve_assessment_depth,
-    set_assessment_depth,
 )
 
 
 @pytest.fixture
-def deep():
-    token = set_assessment_depth("deep")
+def bounded():
+    from app.services.agent.autonomy_limits import AutonomyLimits, current_autonomy_limits
+
+    token = current_autonomy_limits.set(AutonomyLimits())
     try:
         yield
     finally:
-        current_assessment_depth.reset(token)
+        current_autonomy_limits.reset(token)
 
 
-def test_resolve_defaults_to_deep():
-    assert resolve_assessment_depth("deep") is DEEP
-    assert resolve_assessment_depth("DEEP") is DEEP
-    assert resolve_assessment_depth("standard") is STANDARD
-    assert resolve_assessment_depth("bogus") is DEEP
-    assert resolve_assessment_depth(None) is DEEP
+def test_operator_runs_are_deep():
+    assert assessment_depth() is DEEP
 
 
-def test_standard_mode_keeps_existing_budgets():
-    assert assessment_depth() is STANDARD
-    assert hunter_budget(64) == 64
-    assert fireteam_dispatch_cap(600) == 600
-
-
-def test_deep_mode_scales_hunter_budgets_and_dispatch_cap(deep):
+def test_deep_scales_hunter_budgets_and_dispatch_cap():
     assert hunter_budget(64) == 64 * DEEP.hunter_budget_factor
     assert fireteam_dispatch_cap(600) == DEEP.fireteam_timeout_seconds
     assert fireteam_dispatch_cap(5000) == 5000
 
 
-def test_pilot_and_scheduled_autonomy_stay_standard(deep):
-    from app.services.agent.autonomy_limits import AutonomyLimits, current_autonomy_limits
-    from app.services.agent import pilot_policy
-
-    assert assessment_depth() is DEEP
-    token = current_autonomy_limits.set(AutonomyLimits())
-    try:
-        assert assessment_depth() is STANDARD
-        assert hunter_budget(64) == 64
-    finally:
-        current_autonomy_limits.reset(token)
-
-    original = pilot_policy.current_pilot
-    pilot_policy.current_pilot = lambda: object()
-    try:
-        assert assessment_depth() is STANDARD
-    finally:
-        pilot_policy.current_pilot = original
+def test_scheduled_autonomy_stays_bounded(bounded):
+    assert assessment_depth() is BOUNDED
+    assert hunter_budget(64) == 64
+    assert fireteam_dispatch_cap(600) == 600
 
 
-def test_specialist_turns_scale_with_depth(monkeypatch, deep):
+def test_specialist_turns_scale_with_depth(monkeypatch):
     from app.services.agent.fireteam_service import _scaled_turns
 
     monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 1.0)
@@ -76,7 +51,7 @@ def test_specialist_turns_scale_with_depth(monkeypatch, deep):
     assert _scaled_turns(8) == 8 * int(DEEP.specialist_turn_cap)
 
 
-def test_standard_specialist_turns_unchanged(monkeypatch):
+def test_bounded_specialist_turns_unchanged(monkeypatch, bounded):
     from app.services.agent.fireteam_service import _scaled_turns
 
     monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 1.0)
@@ -85,7 +60,7 @@ def test_standard_specialist_turns_unchanged(monkeypatch):
     assert _scaled_turns(8) == 32
 
 
-def test_hunter_post_budget_scales_but_verifier_budget_does_not(deep):
+def test_hunter_post_budget_scales_but_verifier_budget_does_not():
     from app.services.agent.evidence_store import verification_run
     from app.services.agent.scoped_assessment_tools import (
         HUNTER_POST_BUDGET, VERIFIER_POST_BUDGET, ScopedAssessmentTools,
@@ -93,7 +68,7 @@ def test_hunter_post_budget_scales_but_verifier_budget_does_not(deep):
 
     manager = SimpleNamespace()
     claim = ScopedAssessmentTools._scoped_claim_posts
-    claim(manager, HUNTER_POST_BUDGET + 1)  # over the standard hunter budget
+    claim(manager, HUNTER_POST_BUDGET + 1)  # over the bounded hunter budget
     with pytest.raises(ValueError):
         claim(manager, HUNTER_POST_BUDGET * DEEP.hunter_budget_factor)
 
@@ -106,7 +81,8 @@ def test_hunter_post_budget_scales_but_verifier_budget_does_not(deep):
         verification_run.reset(token)
 
 
-def test_specialist_opening_is_bare_in_standard_and_seeded_in_deep():
+def test_specialist_opening_is_seeded_unless_bounded():
+    from app.services.agent.autonomy_limits import AutonomyLimits, current_autonomy_limits
     from app.services.agent.fireteam_service import (
         PeerTraceBoard, ToolInvocation, _specialist_opening,
     )
@@ -117,60 +93,20 @@ def test_specialist_opening_is_bare_in_standard_and_seeded_in_deep():
         summary="GET /api/v2/users returns 200 with an internal_id field",
     )])
     manager = SimpleNamespace(_peer_trace_board=board, _engagement_brain={})
-    assert _specialist_opening(manager, "api_authz") == "Begin."
+    opening = _specialist_opening(manager, "api_authz")
+    assert "internal_id" in opening
+    assert opening.endswith("Begin.")
+    # A specialist is not shown its own results.
+    assert "internal_id" not in _specialist_opening(manager, "web_recon")
 
-    token = set_assessment_depth("deep")
+    token = current_autonomy_limits.set(AutonomyLimits())
     try:
-        opening = _specialist_opening(manager, "api_authz")
-        assert "internal_id" in opening
-        assert opening.endswith("Begin.")
-        # A specialist is not shown its own results.
-        assert "internal_id" not in _specialist_opening(manager, "web_recon")
+        assert _specialist_opening(manager, "api_authz") == "Begin."
     finally:
-        current_assessment_depth.reset(token)
-
-
-def test_org_default_mode_reads_project_settings(monkeypatch):
-    from app.services.agent import assessment_depth as mod
-
-    class FakeSettings:
-        @staticmethod
-        def get_config(db, org_id, module):
-            return {"assessment_mode": "deep"} if org_id == 7 else {}
-
-    class FakeSession:
-        def __enter__(self): return object()
-        def __exit__(self, *a): return False
-
-    monkeypatch.setitem(__import__("sys").modules, "app.models.project_settings",
-                        type("M", (), {"MODULE_AGENT": "agent", "ProjectSettings": FakeSettings}))
-    monkeypatch.setitem(__import__("sys").modules, "app.db.database",
-                        type("M", (), {"SessionLocal": FakeSession}))
-    assert mod.resolve_org_default_mode(7) == "deep"
-    assert mod.resolve_org_default_mode(1) is None       # no setting
-    assert mod.resolve_org_default_mode(None) is None     # no org
-
-
-def test_org_default_mode_ignores_invalid_values(monkeypatch):
-    from app.services.agent import assessment_depth as mod
-
-    class FakeSettings:
-        @staticmethod
-        def get_config(db, org_id, module):
-            return {"assessment_mode": "turbo"}
-
-    class FakeSession:
-        def __enter__(self): return object()
-        def __exit__(self, *a): return False
-
-    monkeypatch.setitem(__import__("sys").modules, "app.models.project_settings",
-                        type("M", (), {"MODULE_AGENT": "agent", "ProjectSettings": FakeSettings}))
-    monkeypatch.setitem(__import__("sys").modules, "app.db.database",
-                        type("M", (), {"SessionLocal": FakeSession}))
-    assert mod.resolve_org_default_mode(7) is None
+        current_autonomy_limits.reset(token)
 
 
 def test_depth_module_documents_unchanged_gates():
     doc = depth_module.__doc__ or ""
-    for phrase in ("scope enforcement", "proof policy", "pilot mode"):
+    for phrase in ("scope enforcement", "proof policy", "Scheduled autonomy"):
         assert phrase in doc

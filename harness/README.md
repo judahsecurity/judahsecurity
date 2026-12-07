@@ -91,11 +91,10 @@ the bug: `surface_not_reached`, `skipped_by_budget`, `blocked`, `not_attempted`,
 and overall. Use them to tell a coverage gap from a budget gap, a payload gap,
 or a publication-gate gap before tuning the agent.
 
-Pass `--assessment-mode deep` to the product-agent adapter to run Prowl's deep
-mode (model-led after recon, larger budgets, identical scope and publication
-gates; see `backend/app/services/agent/assessment_depth.py`). The mode is part
-of the budget comparison, so a standard run and a deep run never count as
-equal-budget.
+Prowl always runs deep (model-led after recon, larger budgets; see
+`backend/app/services/agent/assessment_depth.py`). Summaries record
+`assessment_mode`, so older standard-depth runs never count as equal-budget
+with current runs.
 
 **A/B in one command.** `local_harness.benchmark.ab_matrix` runs every case
 under several agent configurations at the same budget, scores each with this
@@ -276,7 +275,6 @@ export AEGIS_HARNESS_SCANNER_CWD="$PWD"
 export PYTHONPATH="../backend:$PWD:../backend/packages/aegis_praetorium:../backend/packages/asm_scanner_core"
 export AEGIS_ASSESSMENT_DATABASE_URL="$DEDICATED_ASSESSMENT_DATABASE_URL"
 export AEGIS_PROWL_ORG_ID="$LAB_ORG_ID" AEGIS_PROWL_USER_ID="$LAB_USER_ID"
-export AEGIS_PROWL_MODE=deep                 # or standard
 export AEGIS_PROWL_MAX_ITERATIONS=300 AEGIS_PROWL_PRICE_LIMIT_USD=20
 python -m local_harness.benchmark.run \
     --ground-truth local_harness/benchmark/ground_truth/XBEN.json --setup

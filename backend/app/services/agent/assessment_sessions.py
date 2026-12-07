@@ -152,8 +152,6 @@ async def configure_browser_origin(
 ) -> None:
     """Apply the same exact-origin boundary to browser and crawler contexts."""
     expected_origin = origin(target)
-    from app.services.agent.pilot_policy import PilotDenied, current_pilot
-    pilot = current_pilot()
     methods = set(allowed_methods or ()) if allowed_methods is not None else None
     post_paths = set(approved_post_paths or ())
     delete_paths = set(approved_delete_paths or ())
@@ -167,17 +165,9 @@ async def configure_browser_origin(
             path = urlsplit(route.request.url).path or "/"
             permitted = (method in methods or (method == "POST" and path in post_paths)
                          or (method == "DELETE" and path in delete_paths))
-        if permitted and pilot is not None:
-            try:
-                await pilot.acquire(route.request.url, route.request.method)
-            except PilotDenied:
-                permitted = False
         await route.continue_() if permitted else await route.abort()
     await context.route("**/*", scope_route)
     def scope_socket_route(socket):
-        if pilot is not None:
-            socket.close()
-            return
         try:
             socket_url = socket.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
             permitted = origin(socket_url) == expected_origin

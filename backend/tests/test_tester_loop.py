@@ -115,9 +115,6 @@ def test_ready_hypothesis_wave_refuses_stale_map_and_assist_mode():
         }]},
     }
     assert _ready_hypothesis_wave(state, [], target) is None
-    state["capability_map"]["target"] = target
-    state["mode"] = "assist"
-    assert _ready_hypothesis_wave(state, [], target) is None
 
 
 def test_scoped_cname_hypothesis_dispatches_on_its_own_origin():
@@ -974,65 +971,6 @@ def test_interceptor_job_forces_attach_not_second_crawl():
         "execution_trace": [],
     })
     assert step and step["tool_name"] == "execute_interceptor"
-
-
-def test_bounded_pilot_never_enters_unavailable_tester_pipeline():
-    target = "https://ginandjuice.shop:443"
-    state = {
-        "mode": "pilot",
-        "organization_id": 42,
-        "original_objective": f"Assess {target}",
-        "target_info": {"primary_target": target},
-        "execution_trace": [],
-    }
-    step = forced_next_step(state)
-    assert step and step["tool_name"] == "execute_browser"
-    assert json.loads(step["tool_args"]["args"])["actions"] == [
-        {"action": "navigate", "url": target},
-        {"action": "get_source"},
-    ]
-    after_browser = {
-        **state,
-        "execution_trace": [{"tool_name": "execute_browser", "success": True}],
-    }
-    next_step = forced_next_step(after_browser)
-    assert next_step and next_step["tool_name"] == "probe_pilot_ports"
-    assert next_step["tool_args"]["protocol"] == "tcp"
-    assert 443 in next_step["tool_args"]["ports"]
-    assert len(next_step["tool_args"]["ports"]) <= 20
-    after_ports = {
-        **state,
-        "execution_trace": [
-            {"tool_name": "execute_browser", "success": True},
-            {"tool_name": "probe_pilot_ports", "tool_args": {"protocol": "tcp"}, "success": True},
-        ],
-    }
-    udp_step = forced_next_step(after_ports)
-    assert udp_step and udp_step["tool_args"]["protocol"] == "udp"
-    after_udp = {
-        **after_ports,
-        "execution_trace": [*after_ports["execution_trace"],
-                            {"tool_name": "probe_pilot_ports",
-                             "tool_args": {"protocol": "udp"}, "success": True}],
-    }
-    assert forced_next_step(after_udp) is None
-    assert complete_blocked_reason(after_browser) is None
-
-
-def test_web_only_pilot_does_not_force_port_probes():
-    target = "https://ginandjuice.shop:443"
-    state = {
-        "mode": "pilot",
-        "pilot_policy": {"web_only": True},
-        "original_objective": f"Assess {target}",
-        "target_info": {"primary_target": target},
-        "execution_trace": [],
-    }
-    assert forced_next_step(state)["tool_name"] == "execute_browser"
-    after_browser = {**state, "execution_trace": [
-        {"tool_name": "execute_browser", "success": True},
-    ]}
-    assert forced_next_step(after_browser) is None
 
 
 def test_complete_blocked_after_fingerprint_only():

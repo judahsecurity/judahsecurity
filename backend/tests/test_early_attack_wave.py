@@ -18,9 +18,9 @@ def _hyp(hid, specialist, path):
     )
 
 
-def _state(*, hypotheses=(), trace=(), job="job-123", mode="agent"):
+def _state(*, hypotheses=(), trace=(), job="job-123"):
     return {
-        "mode": mode,
+        "mode": "agent",
         "session_id": "early-wave-test",
         "original_objective": URL,
         "interceptor_job_id": job,
@@ -62,11 +62,6 @@ def test_no_early_wave_without_a_background_walk(early_on):
     # background, so an early wave would only delay it.
     step = forced_next_step(_state(hypotheses=READY, job=None))
     assert step["tool_name"] == "execute_deep_crawl"
-
-
-def test_no_early_wave_outside_agent_mode(early_on):
-    step = forced_next_step(_state(hypotheses=READY, mode="chat"))
-    assert step["tool_name"] == "execute_interceptor"
 
 
 def test_waits_once_for_running_recon_without_collecting(early_on, monkeypatch):

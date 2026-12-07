@@ -17,7 +17,7 @@ class AgentConversation(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     title = Column(String(255), nullable=True)
-    mode = Column(String(20), default="assist")
+    mode = Column(String(20), default="agent")
     current_phase = Column(String(30), default="informational")
     is_active = Column(Boolean, default=True)
 

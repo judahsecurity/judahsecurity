@@ -1,30 +1,22 @@
 """Assessment depth: how much room the model gets to explore.
 
-``standard`` is the deterministic pipeline Prowl has always run: the tester
-loop picks most steps and specialists get short, fixed turn budgets.
+Every operator run is deep: specialists, hunters and the main loop get large
+budgets and each specialist is seeded with shared context. After the surface
+is mapped the model chooses what to test next (see
+model_led.pipeline_step_due). A model with a dozen tool calls can confirm a
+suspected bug but rarely finds a subtle one.
 
-``deep`` keeps the same recon, scope rules and publication gates, but gives
-specialists, hunters and the main loop much larger budgets and seeds each
-specialist with shared context. After the surface is mapped the model chooses
-what to test next (see model_led.pipeline_step_due). It exists because a model with a dozen tool calls
-can confirm a suspected bug but rarely finds a subtle one.
+Scheduled autonomy runs keep their own caps, so they use the fixed BOUNDED
+profile instead.
 
-This module owns only the budget/seeding dimension; the advisory-steering
-mechanism itself lives in model_led.py.
-
-What deep mode never changes:
-- scope enforcement, Lictor/Censor checks, method and credential gates;
-- operator autonomy limits (scheduled runs keep their own caps);
-- pilot mode, which stays bounded;
-- the proof policy, independent verification and publication invariants.
+Depth never changes scope enforcement, Lictor/Censor checks, method and
+credential gates, the proof policy, independent verification or publication
+invariants.
 """
 
 from __future__ import annotations
 
-from contextvars import ContextVar, Token
 from dataclasses import dataclass
-
-ASSESSMENT_MODES = ("standard", "deep")
 
 
 @dataclass(frozen=True)
@@ -46,8 +38,9 @@ class AssessmentDepth:
     seed_specialist_context: bool
 
 
-STANDARD = AssessmentDepth(
-    name="standard",
+# Scheduled autonomy runs: short, fixed budgets under the operator's caps.
+BOUNDED = AssessmentDepth(
+    name="bounded",
     specialist_turn_factor=1.0,
     specialist_turn_cap=4.0,
     max_parallel_specialists=4,
@@ -68,54 +61,15 @@ DEEP = AssessmentDepth(
     seed_specialist_context=True,
 )
 
-_DEPTHS = {depth.name: depth for depth in (STANDARD, DEEP)}
-
-current_assessment_depth: ContextVar[AssessmentDepth] = ContextVar(
-    "current_assessment_depth", default=STANDARD,
-)
-
-
-def resolve_assessment_depth(mode: str | None) -> AssessmentDepth:
-    """Map a requested mode to a depth; anything unset or unknown is deep."""
-    name = str(mode or "").strip().lower()
-    return _DEPTHS.get(name or "deep", DEEP)
-
-
-def resolve_org_default_mode(organization_id: int | None) -> str | None:
-    """A per-org default assessment mode from project_settings.agent, if set.
-
-    Returns None when there is no org, no setting, or the value is invalid, so
-    the caller falls back to deep.
-    """
-    if organization_id is None:
-        return None
-    try:
-        from app.db.database import SessionLocal
-        from app.models.project_settings import MODULE_AGENT, ProjectSettings
-
-        with SessionLocal() as db:
-            config = ProjectSettings.get_config(db, organization_id, MODULE_AGENT) or {}
-    except Exception:
-        return None
-    mode = str(config.get("assessment_mode") or "").strip().lower()
-    return mode if mode in _DEPTHS else None
-
-
-def set_assessment_depth(mode: str | None) -> Token:
-    return current_assessment_depth.set(resolve_assessment_depth(mode))
 
 
 def assessment_depth() -> AssessmentDepth:
-    """The depth for this run. Pilot and scheduled-autonomy runs stay standard."""
-    depth = current_assessment_depth.get()
-    if depth is STANDARD:
-        return depth
+    """The depth for this run: deep, or bounded for scheduled autonomy runs."""
     from app.services.agent.autonomy_limits import current_autonomy_limits
-    from app.services.agent.pilot_policy import current_pilot
 
-    if current_pilot() is not None or current_autonomy_limits.get() is not None:
-        return STANDARD
-    return depth
+    if current_autonomy_limits.get() is not None:
+        return BOUNDED
+    return DEEP
 
 
 def hunter_budget(base: int) -> int:

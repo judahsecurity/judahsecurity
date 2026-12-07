@@ -101,8 +101,6 @@ def build_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target", "-u", required=True)
     parser.add_argument("--scope", "-s", default="")
     parser.add_argument("--benchmark-proof", action="store_true")
-    parser.add_argument("--assessment-mode", choices=("standard", "deep"),
-                        default=os.environ.get("AEGIS_PROWL_MODE") or "standard")
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         # Vanguard-only flags (e.g. --fast) may be left in shared configs.

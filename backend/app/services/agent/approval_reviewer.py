@@ -6,7 +6,7 @@ approves them or passes them to a human. It never denies (a human decides
 anything it is unsure about) and it never sees:
 
 * tools in ``NEVER_AI_TOOLS`` (state-changing, custom code, broad scans),
-* approvals required by Rules of Engagement, login crawls, or a bounded pilot.
+* approvals required by Rules of Engagement or login crawls.
 
 A human can decide while the review runs; the first decision wins. Each AI
 decision is written to the platform audit log with its reason.

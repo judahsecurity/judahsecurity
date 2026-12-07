@@ -237,8 +237,8 @@ async def _restart():
 def postgres_settings(monkeypatch):
     monkeypatch.setattr(settings, "DATABASE_URL", POSTGRES_URL)
 
-    # The resume methods record runs in the action ledger and re-arm pilot
-    # policy from the app database; neither is under test here.
+    # The resume methods record runs in the action ledger and re-arm
+    # autonomous mode; neither is under test here.
     import app.services.agent.action_ledger as ledger
 
     monkeypatch.setattr(ledger, "start_run", lambda **kw: uuid.uuid4().hex)
@@ -249,10 +249,10 @@ def postgres_settings(monkeypatch):
 
     monkeypatch.setattr(orch_module, "_cancel_background_executions", no_background)
 
-    async def no_pilot(self, config, organization_id, session_id):
+    async def no_arm(self):
         return None
 
-    monkeypatch.setattr(AgentOrchestrator, "_arm_autonomous_from_state", no_pilot)
+    monkeypatch.setattr(AgentOrchestrator, "_arm_autonomous_from_state", no_arm)
     monkeypatch.setattr(AgentOrchestrator, "_persist_palace_brain", lambda *a, **kw: None)
 
 

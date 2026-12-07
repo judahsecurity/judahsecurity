@@ -301,9 +301,8 @@ class AgentState(TypedDict, total=False):
     session_id: str
     organization_id: Optional[int]
     
-    # Mode: assist | agent | pilot (bounded, analyst-supervised)
+    # Always "agent"; older checkpoints may hold "assist" or "pilot".
     mode: Optional[str]
-    pilot_policy: Optional[Dict[str, Any]]
     
     # Initial input (playbook)
     initial_todos: Optional[List[Dict[str, Any]]]
@@ -328,7 +327,7 @@ class AgentState(TypedDict, total=False):
     recon_worker_briefs: Optional[List[str]]
     # Kickoff saw 404/empty root — directory brute-force is mandatory
     needs_dir_brute: Optional[bool]
-    # "standard" | "deep" (assessment_depth.py); restored on resume.
+    # "deep", or "bounded" for scheduled autonomy runs (assessment_depth.py).
     assessment_mode: Optional[str]
     
     # Internal state
