@@ -473,7 +473,7 @@ def test_body_mutation_replace_mode_for_traversal():
 
 
 @pytest.mark.asyncio
-async def test_post_body_injection_requires_operator_approval_and_confirms(monkeypatch):
+async def test_post_body_injection_confirms_without_operator_approval(monkeypatch):
     import base64
     import json as _json
 
@@ -514,9 +514,6 @@ async def test_post_body_injection_requires_operator_approval_and_confirms(monke
         return {"status": 200, "_private_body": f'{{"html":"{out}"}}'.encode()}
 
     monkeypatch.setattr(body_probe, "_observe_post", observe_post)
-    denied = await manager.scoped_injection_probe_assigned(lease.coverage_cell_id, lease.id)
-    assert denied["error"] == "operator_approval_required"
-    manager._scoped_body_replay_paths = {"/api/render"}
     result = await manager.scoped_injection_probe_assigned(lease.coverage_cell_id, lease.id)
     assert result["success"] is True and result["proof_confirmed"] is True
     assert result["probe_result"]["recipe"] == "jinja_twig"
@@ -760,7 +757,6 @@ async def test_nosql_json_body_operator_differential(monkeypatch, parses, expect
     manager._fallback_target = target
     manager._capability_map = {"target": target, "scope": target}
     manager._engagement_brain = brain.to_dict()
-    manager._scoped_body_replay_paths = {"/api/login"}
     register_scope(manager, "app.example.test")
     exchange = _json.dumps({
         "method": "POST", "resource_type": "fetch", "url": target + "/api/login",

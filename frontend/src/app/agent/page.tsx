@@ -694,8 +694,6 @@ function AgentPageContent() {
   const [playbooks, setPlaybooks] = useState<{ id: string; name: string; description: string }[]>([]);
   const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>('custom');
   const [target, setTarget] = useState('');
-  const [bodyReplayPathsText, setBodyReplayPathsText] = useState('');
-  const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
   const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
@@ -1283,21 +1281,17 @@ function AgentPageContent() {
       return;
     }
 
-    const bodyReplayPaths = mode === 'pilot' ? [] : bodyReplayPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
-    const storedXssCleanupPaths = mode === 'pilot' ? [] : storedXssCleanupPathsText.split(/[\n,]/).map((value) => value.trim()).filter(Boolean);
     const ownerOnlyResources = (mode === 'pilot' ? [] : ownerOnlyText.split('\n').filter(Boolean)).map((line) => {
       const [resource, owner, other, ...extra] = line.split('|').map((value) => value.trim());
       return { target: resource, owner_identity: owner, other_identity: other, valid: !extra.length && Boolean(resource && owner && other) };
     });
-    if (bodyReplayPaths.length > 8 || storedXssCleanupPaths.length > 8 || ownerOnlyResources.length > 8 || ownerOnlyResources.some((row) => !row.valid)) {
+    if (ownerOnlyResources.length > 8 || ownerOnlyResources.some((row) => !row.valid)) {
       toast({ variant: 'destructive', title: 'Invalid assessment policy',
-        description: 'Use at most eight POST paths, eight stored XSS cleanup paths, and eight owner-only lines in URL | owner | other format.' });
+        description: 'Use at most eight owner-only lines in URL | owner | other format.' });
       return;
     }
-    const assessmentPolicy = bodyReplayPaths.length || storedXssCleanupPaths.length || ownerOnlyResources.length || authLoginPath.trim()
-      ? { body_replay_paths: bodyReplayPaths,
-          stored_xss_cleanup_paths: storedXssCleanupPaths,
-          auth_login_path: authLoginPath.trim() || undefined,
+    const assessmentPolicy = ownerOnlyResources.length || authLoginPath.trim()
+      ? { auth_login_path: authLoginPath.trim() || undefined,
           owner_only_resources: ownerOnlyResources.map((row) => ({
             target: row.target, owner_identity: row.owner_identity, other_identity: row.other_identity,
           })) }
@@ -2187,26 +2181,10 @@ function AgentPageContent() {
                             className="h-7 text-xs"
                           />
                           <Textarea
-                            aria-label="Approved POST replay paths"
-                            placeholder="Approved POST test paths, one per line (enables form XSS and captured body checks)"
-                            value={bodyReplayPathsText}
-                            onChange={(event) => setBodyReplayPathsText(event.target.value)}
-                            disabled={loading}
-                            className="text-xs min-h-16"
-                          />
-                          <Textarea
                             aria-label="Owner-only resources"
                             placeholder="Owner-only resource: URL | owner identity | other identity"
                             value={ownerOnlyText}
                             onChange={(event) => setOwnerOnlyText(event.target.value)}
-                            disabled={loading}
-                            className="text-xs min-h-16"
-                          />
-                          <Textarea
-                            aria-label="Stored XSS cleanup paths"
-                            placeholder="Approved DELETE cleanup paths for stored XSS canaries, one per line"
-                            value={storedXssCleanupPathsText}
-                            onChange={(event) => setStoredXssCleanupPathsText(event.target.value)}
                             disabled={loading}
                             className="text-xs min-h-16"
                           />

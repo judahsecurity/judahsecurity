@@ -1505,9 +1505,6 @@ async def _verify_scoped_csrf_candidate(
         target = urlsplit(cand.target)
         scoped_origin = f"{target.scheme}://{target.netloc}"
         try:
-            path = target.path or "/"
-            if path not in (getattr(tools_manager, "_scoped_csrf_action_paths", None) or set()):
-                raise ValueError("CSRF action path is no longer operator approved")
             tools_manager._scoped_origin(cand.target)
             tools_manager._scoped_claim_posts(2)
             tools_manager._scoped_claim_gets(3)
@@ -1681,8 +1678,6 @@ async def _verify_scoped_xml_xxe_candidate(
         return None
     failure = "Fresh XML callback did not reproduce the hunter signal"
     try:
-        if cell["path"] not in (getattr(tools_manager, "_scoped_body_replay_paths", None) or set()):
-            raise ValueError("The exact XML POST path was not approved for replay")
         capture = tools_manager._scoped_capture_row(str(cell["capture_id"]))
         if (not capture or capture.get("identity") != identity
                 or capture.get("verifier_run_id") is not None):

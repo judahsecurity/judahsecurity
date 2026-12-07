@@ -93,43 +93,59 @@ _WRITE_POLICY_METHODS = ("POST", "DELETE")
 
 
 def parse_method_policy(raw) -> dict | None:
-    """Normalise an operator method policy sent with a job; None means no policy.
+    """Normalise the agent write policy sent with a job; None means no policy.
 
-    The backend applies one in every Prowl-mode run: GET/HEAD are free, and a
-    write is allowed only as POST or DELETE to an exact approved path.
+    The backend sends one in every agent run (app/services/agent/write_policy.py):
+    GET/HEAD/OPTIONS and POST/PUT/PATCH are allowed in scope; DELETE only under
+    a path the run already wrote to (``written_paths``, plus writes this job
+    makes).
     """
     if raw is None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("method policy must be an object")
-    def paths(key):
-        values = raw.get(key) or []
-        if not isinstance(values, list) or len(values) > 32:
-            raise ValueError(f"{key} must be a short list")
-        out = set()
-        for value in values:
-            if (not isinstance(value, str) or not value.startswith("/") or value.startswith("//")
-                    or len(value) > 256 or any(c in value for c in "?#\\\r\n\t ")):
-                raise ValueError(f"invalid path in {key}")
-            out.add(value)
-        return out
-    return {"post_paths": paths("approved_post_paths"),
-            "delete_paths": paths("approved_delete_paths")}
+    values = raw.get("written_paths") or []
+    if not isinstance(values, list) or len(values) > 2000:
+        raise ValueError("written_paths must be a bounded list")
+    written = set()
+    for value in values:
+        if (not isinstance(value, str) or not value.startswith("/") or value.startswith("//")
+                or len(value) > 2048 or any(c in value for c in "?#\\\r\n\t ")):
+            raise ValueError("invalid path in written_paths")
+        written.add(value)
+    return {"written": written}
+
+
+_READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+_WRITE_METHODS = {"POST", "PUT", "PATCH"}
+
+
+def _under(path: str, parent: str) -> bool:
+    parent = parent.rstrip("/")
+    return bool(parent) and path.startswith(parent + "/") and len(path) > len(parent) + 1
 
 
 def method_allowed(policy: dict | None, method: str, target: str) -> tuple[bool, str]:
-    """Mirror assessment_scope.assert_method_allowed for proxied traffic."""
+    """Same rule as app/services/agent/write_policy.method_permitted.
+
+    A permitted write is added to the policy's written set, so a DELETE later
+    in the same job may clean up the object that write created.
+    """
     if policy is None:
         return True, ""
     method = (method or "").upper()
     path = urlsplit(target if "://" in target else "http://x" + (target or "/")).path or "/"
-    if method in ("GET", "HEAD"):
+    if method in _READ_METHODS:
         return True, ""
-    if method == "POST" and path in policy["post_paths"]:
+    if method in _WRITE_METHODS:
+        policy.setdefault("written", set()).add(path)
         return True, ""
-    if method == "DELETE" and path in policy["delete_paths"]:
-        return True, ""
-    return False, f"{method} {path} requires an exact operator-approved path"
+    if method == "DELETE":
+        if any(_under(path, prior) for prior in policy.get("written") or ()):
+            return True, ""
+        return False, (f"DELETE {path} is refused: only objects this run created, under a "
+                       "path it wrote to, may be deleted")
+    return False, f"{method} is not an assessment method"
 
 
 def _public(ip) -> bool:

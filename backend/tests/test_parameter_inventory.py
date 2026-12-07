@@ -176,7 +176,7 @@ def test_multipart_capture_exposes_field_names_and_keeps_response_truncation_exp
     inventory = build_surface_inventory({
         "final_origin": "https://app.test",
         "traffic": [{**public, "artifact_id": "capture-1"}],
-    }, body_replay_paths={"/api/upload"})
+    })
     assert {row["name"] for row in inventory["parameters"]} == {"template", "upload"}
     assert inventory["test_suggestions"] == []
 

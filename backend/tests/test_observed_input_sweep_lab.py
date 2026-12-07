@@ -137,7 +137,6 @@ def test_captured_post_sweep_replays_one_mutation_and_saves_both_responses(
         "identity": "anonymous", "verifier_run_id": None,
         "private": private, "public": public,
     }}
-    manager._scoped_body_replay_paths = {"/api/search"}
     brain = EngagementBrain(target=base)
     seed_parameter_coverage_cells(brain, [{
         "method": "POST", "host": "app.test", "path": "/api/search",

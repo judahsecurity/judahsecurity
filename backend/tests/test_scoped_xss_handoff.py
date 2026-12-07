@@ -37,7 +37,7 @@ async def test_captured_post_xhr_xss_requires_exact_body_and_fresh_execution(
     manager = ASMToolsManager()
     manager._fallback_target = "https://app.example.test"
     register_scope(manager, "app.example.test")
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/api/render"]})
+    manager.set_scoped_assessment_policy({})
     endpoint = "https://app.example.test/api/render"
     public, private = package_exchange(
         url=endpoint, page_url=TARGET, action_ref="navigate",

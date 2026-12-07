@@ -375,10 +375,9 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             priority="high",
             assumption="Cookie-authenticated state changes lack effective anti-CSRF controls",
             test=(
-                "For a leased csrf cell with operator-approved csrf_action_paths, call "
-                "scoped_csrf_assigned (token-less cross-site form POST, canary readback, "
-                "anonymous control, cleanup). Otherwise replay without the token and keep "
-                "the result a lead"
+                "For a leased csrf cell, call scoped_csrf_assigned (token-less cross-site "
+                "form POST, canary readback, anonymous control, cleanup below the action "
+                "path). Otherwise replay without the token and keep the result a lead"
             ),
             pass_criteria="Authenticated state changed without a valid anti-CSRF token",
             kill_criteria="Token required and bound; SameSite adequately blocks with no alternate vector",

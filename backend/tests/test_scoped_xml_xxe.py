@@ -100,7 +100,7 @@ async def test_xml_callback_summary_keeps_proof_with_large_request(monkeypatch):
 @pytest.mark.asyncio
 async def test_xml_parser_control_is_bounded_and_stays_a_lead(monkeypatch):
     manager, lease, _ = _observed_xml_manager()
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/catalog/product/stock"]})
+    manager.set_scoped_assessment_policy({})
 
     async def fake_http_exchange(**kwargs):
         assert kwargs["method"] == "POST" and kwargs["url"] == TARGET
@@ -123,15 +123,11 @@ async def test_xml_parser_control_is_bounded_and_stays_a_lead(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verifier_has_entity", [True, False])
-async def test_captured_xml_callback_requires_approval_and_fresh_verifier(
+async def test_captured_xml_callback_requires_oob_consent_and_fresh_verifier(
     monkeypatch, verifier_has_entity,
 ):
     manager, lease, capture_id = _observed_xml_manager()
-    denied = await manager.scoped_xml_entity_assigned(
-        lease.coverage_cell_id, lease.id, "external_callback",
-    )
-    assert denied["error"] == "operator_approval_required"
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/catalog/product/stock"]})
+    manager.set_scoped_assessment_policy({})
     denied = await manager.scoped_xml_entity_assigned(
         lease.coverage_cell_id, lease.id, "external_callback",
     )

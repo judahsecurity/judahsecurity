@@ -104,14 +104,8 @@ class OwnerOnlyResource(BaseModel):
 
 
 class AgentAssessmentPolicy(BaseModel):
-    body_replay_paths: list[str] = Field(default_factory=list, max_length=8)
-    stored_xss_cleanup_paths: list[str] = Field(default_factory=list, max_length=8)
-    # Operator-approved state-changing actions for the race and CSRF proofs.
-    # Each needs a matching cleanup path that accepts the __PROWL_NONCE__ canary.
-    race_action_paths: list[str] = Field(default_factory=list, max_length=8)
-    race_cleanup_paths: list[str] = Field(default_factory=list, max_length=8)
-    csrf_action_paths: list[str] = Field(default_factory=list, max_length=8)
-    csrf_cleanup_paths: list[str] = Field(default_factory=list, max_length=8)
+    # Write methods need no per-path approval (write_policy.py): POST/PUT/PATCH
+    # in scope, DELETE only on objects the run created.
     owner_only_resources: list[OwnerOnlyResource] = Field(default_factory=list, max_length=8)
     auth_login_path: Optional[str] = None
     # Explicit operator grants for lanes that are off by default. These arrive
@@ -132,17 +126,6 @@ class AgentAssessmentPolicy(BaseModel):
                 or any(not (char.isascii() and (char.isalnum() or char in "/_.-")) for char in path)):
             raise ValueError("Authenticated login path must be an exact same-origin path")
         return path
-
-    @field_validator("body_replay_paths", "stored_xss_cleanup_paths",
-                     "race_action_paths", "race_cleanup_paths",
-                     "csrf_action_paths", "csrf_cleanup_paths")
-    @classmethod
-    def validate_body_paths(cls, paths: list[str]) -> list[str]:
-        for path in paths:
-            if (not path.startswith("/") or path.startswith("//") or path == "/"
-                    or len(path) > 256 or any(char in path for char in "?#\\\r\n\t ")):
-                raise ValueError("Approved write and cleanup paths must be exact absolute paths without query values")
-        return paths
 
 
 class AgentQueryRequest(BaseModel):

@@ -256,42 +256,37 @@ def check(manager, cand):
 
 
 @pytest.mark.asyncio
-async def test_operator_policy_blocks_unapproved_post_before_http_send(manager, transport):
+async def test_write_policy_allows_in_scope_writes_without_approval(manager, transport):
     sent = []
     transport(lambda req: (sent.append(req), httpx.Response(200, text="ok"))[1])
     manager.set_scoped_assessment_policy({})
 
     result = json.loads(await manager.compare_requests(
         baseline={"method": "POST", "url": "https://app.test/login", "body": "x=1"},
-        mutant={"method": "POST", "url": "https://app.test/login", "body": "x=2"},
-        use_auth_session=False,
-    ))
-    assert "operator-approved path" in result["error"]
-    assert sent == []
-
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/login"]})
-    result = json.loads(await manager.compare_requests(
-        baseline={"method": "POST", "url": "https://app.test/login", "body": "x=1"},
-        mutant={"method": "POST", "url": "https://app.test/login", "body": "x=2"},
+        mutant={"method": "PUT", "url": "https://app.test/login", "body": "x=2"},
         use_auth_session=False,
     ))
     assert "error" not in result
-    assert len(sent) == 2
+    assert [req.method for req in sent] == ["POST", "PUT"]
 
 
 @pytest.mark.asyncio
-async def test_operator_policy_blocks_post_redirect(manager, transport):
+async def test_write_policy_deletes_only_what_the_run_created(manager, transport):
     sent = []
-    def handler(req):
-        sent.append(req)
-        return httpx.Response(307, headers={"location": "/write"})
-    transport(handler)
-    manager.set_scoped_assessment_policy({"body_replay_paths": ["/login"]})
+    transport(lambda req: (sent.append(req), httpx.Response(200, text="ok"))[1])
+    manager.set_scoped_assessment_policy({})
 
-    with pytest.raises(ValueError, match="operator-approved path"):
-        await manager._http_exchange("POST", "https://app.test/login", body="x=1")
-    assert len(sent) == 1
-    assert sent[0].method == "POST"
+    with pytest.raises(ValueError, match="only allowed on objects this run created"):
+        await manager._http_exchange("DELETE", "https://app.test/api/items/1")
+    assert sent == []
+
+    await manager._http_exchange("POST", "https://app.test/api/items", body="name=x")
+    await manager._http_exchange("DELETE", "https://app.test/api/items/42")
+    assert [req.method for req in sent] == ["POST", "DELETE"]
+    with pytest.raises(ValueError, match="only allowed on objects this run created"):
+        await manager._http_exchange("DELETE", "https://app.test/api/users/1")
+    with pytest.raises(ValueError, match="not an assessment method"):
+        await manager._http_exchange("TRACE", "https://app.test/")
 
 
 @pytest.mark.asyncio
@@ -328,8 +323,8 @@ async def test_scoped_deep_crawl_receives_method_route_guard(manager, monkeypatc
     assert seen and seen[0][0] == "execute_deep_crawl"
     spec = json.loads(seen[0][1]["args"])
     assert spec["allowed_origin"] == "https://app.test"
-    assert spec["allowed_methods"] == ["GET", "HEAD"]
-    assert spec["approved_post_paths"] == []
+    # The crawler maps without submitting forms; deliberate writes use other tools.
+    assert spec["write_policy"] == {"read_only": True}
 
 
 @pytest.mark.asyncio
@@ -566,7 +561,7 @@ def test_new_pilot_defaults_to_web_only_with_shorter_window(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scoped_browser_route_blocks_unapproved_post():
+async def test_scoped_browser_route_applies_write_policy():
     from app.services.agent.assessment_sessions import configure_browser_origin
 
     class Context:
@@ -589,17 +584,28 @@ async def test_scoped_browser_route_blocks_unapproved_post():
 
     context = Context()
     await configure_browser_origin(
-        context, "https://app.test", allowed_methods=["GET", "HEAD"],
-        approved_post_paths=["/approved"],
+        context, "https://app.test", write_policy={"written_paths": ["/api/carts"]},
     )
     for method, url, expected in (
         ("GET", "https://app.test/read", "continued"),
-        ("POST", "https://app.test/unapproved", "aborted"),
-        ("POST", "https://app.test/approved", "continued"),
-        ("POST", "https://other.test/approved", "aborted"),
+        ("POST", "https://app.test/api/items", "continued"),
+        ("PATCH", "https://app.test/profile", "continued"),
+        ("POST", "https://other.test/api/items", "aborted"),
+        ("DELETE", "https://app.test/api/users/1", "aborted"),
+        ("DELETE", "https://app.test/api/carts/7", "continued"),
+        # Written earlier in this same browser context.
+        ("DELETE", "https://app.test/api/items/9", "continued"),
+        ("TRACE", "https://app.test/", "aborted"),
     ):
         route = Route(method, url)
         await context.callback(route)
+        assert route.result == expected
+
+    crawl = Context()
+    await configure_browser_origin(crawl, "https://app.test", write_policy={"read_only": True})
+    for method, expected in (("GET", "continued"), ("POST", "aborted")):
+        route = Route(method, "https://app.test/form")
+        await crawl.callback(route)
         assert route.result == expected
 
 

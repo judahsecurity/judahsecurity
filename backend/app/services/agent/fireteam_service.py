@@ -732,7 +732,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "Submit a candidate only "
             "when its fresh nonce executes; static source and sink patterns remain leads. "
             "For a leased stored_xss form cell, call scoped_stored_xss_assigned only with "
-            "an observed readback page and an operator-approved nonce-addressed cleanup URL. "
+            "an observed readback page and a nonce-addressed cleanup URL below the form action path. "
             "It submits through the observed form, checks execution on a separate read, and "
             "requires successful cleanup. Cite its receipt for independent verification."
         ),

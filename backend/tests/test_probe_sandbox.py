@@ -451,17 +451,17 @@ from http.server import ThreadingHTTPServer as _HTTPServer
 
 def test_method_policy_parsing_and_decisions():
     assert egress.parse_method_policy(None) is None
-    policy = egress.parse_method_policy({"approved_post_paths": ["/cart"],
-                                         "approved_delete_paths": ["/cart/1"]})
+    policy = egress.parse_method_policy({"written_paths": ["/cart"]})
     allowed = lambda m, t: egress.method_allowed(policy, m, t)[0]  # noqa: E731
-    assert allowed("GET", "/anything?x=1") and allowed("HEAD", "/")
-    assert allowed("POST", "/cart") and allowed("POST", "/cart?coupon=1")
-    assert not allowed("POST", "/checkout")
+    assert allowed("GET", "/anything?x=1") and allowed("HEAD", "/") and allowed("OPTIONS", "/")
+    assert allowed("PUT", "/profile") and allowed("PATCH", "/profile")
     assert allowed("DELETE", "/cart/1") and not allowed("DELETE", "/cart")
-    assert not allowed("PUT", "/cart") and not allowed("PATCH", "/cart")
-    assert egress.method_allowed(None, "PUT", "/x") == (True, "")
-    for bad in ({"approved_post_paths": "/cart"}, {"approved_post_paths": ["cart"]},
-                {"approved_post_paths": ["/a?b"]}, "nope"):
+    assert not allowed("DELETE", "/orders/1")
+    assert allowed("POST", "/orders?x=1") and allowed("DELETE", "/orders/1")
+    assert not allowed("TRACE", "/") and not allowed("CONNECT", "/")
+    assert egress.method_allowed(None, "DELETE", "/x") == (True, "")
+    for bad in ({"written_paths": "/cart"}, {"written_paths": ["cart"]},
+                {"written_paths": ["/a?b"]}, "nope"):
         with pytest.raises(ValueError):
             egress.parse_method_policy(bad)
 
@@ -493,7 +493,7 @@ def policy_proxy(monkeypatch):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     job = {"allowed": ["127.0.0.1"], "oob": [], "log": [], "exchanges": [],
            "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-           "policy": egress.parse_method_policy({"approved_post_paths": ["/cart"]})}
+           "policy": egress.parse_method_policy({"written_paths": ["/cart"]})}
     egress._jobs["policy-token"] = job
     yield proxy.server_address[1], target.server_address[1], job, seen
     egress._jobs.pop("policy-token", None)
@@ -517,13 +517,15 @@ def _via_proxy(proxy_port, target_port, method, path):
 def test_egress_enforces_method_policy_end_to_end(policy_proxy):
     proxy_port, target_port, job, seen = policy_proxy
     assert _via_proxy(proxy_port, target_port, "GET", "/catalog?q=1") == 200
-    assert _via_proxy(proxy_port, target_port, "POST", "/cart") == 200
-    assert _via_proxy(proxy_port, target_port, "POST", "/checkout") == 403
-    assert _via_proxy(proxy_port, target_port, "PUT", "/cart") == 403
-    # Denied writes never reach the target.
-    assert ("POST", "/checkout") not in seen and ("PUT", "/cart") not in seen
+    assert _via_proxy(proxy_port, target_port, "PUT", "/profile") == 200
+    assert _via_proxy(proxy_port, target_port, "DELETE", "/users/1") == 403
+    assert _via_proxy(proxy_port, target_port, "DELETE", "/cart/7") == 200
+    assert _via_proxy(proxy_port, target_port, "POST", "/orders") == 200
+    assert _via_proxy(proxy_port, target_port, "DELETE", "/orders/9") == 200
+    # A refused DELETE never reaches the target.
+    assert ("DELETE", "/users/1") not in seen
     denied = [e for e in job["log"] if e.get("allowed") is False]
-    assert any("operator-approved" in e.get("reason", "") for e in denied)
+    assert any("objects this run created" in e.get("reason", "") for e in denied)
 
 
 def test_socks_lane_closed_under_method_policy(socks):
@@ -548,15 +550,10 @@ def test_sandbox_shell_runs_under_policy_and_sends_it(monkeypatch):
     monkeypatch.setattr(custom_probe, "_post_to_relay", fake_relay)
     manager = _shell_manager()
     manager._scoped_policy_applied = True
-    manager._scoped_body_replay_paths = {"/cart"}
-    manager._scoped_race_action_paths = set()
-    manager._scoped_csrf_action_paths = set()
+    manager._written_paths = {"/cart"}
     manager._scoped_auth_login_path = ""
-    manager._scoped_stored_xss_cleanup_paths = set()
-    manager._scoped_race_cleanup_paths = set()
-    manager._scoped_csrf_cleanup_paths = set()
     manager._oob_callbacks_allowed = False
     out = json.loads(asyncio.run(manager.sandbox_shell("curl -s https://app.example.com/")))
     assert "error" not in out, out
-    assert sent["method_policy"] == {"approved_post_paths": ["/cart"], "approved_delete_paths": []}
+    assert sent["method_policy"] == {"written_paths": ["/cart"]}
     assert sent["oob_allowed"] is False

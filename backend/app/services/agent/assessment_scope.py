@@ -80,30 +80,26 @@ def assert_url_in_scope(manager, url: str) -> str:
 
 
 def assert_method_allowed(manager, url: str, method: str) -> None:
-    """Enforce operator write approvals before any agent HTTP exchange."""
+    """Apply the agent write policy (write_policy.py) before an HTTP exchange.
+
+    Writes are recorded so a later DELETE can clean up what this run created.
+    """
     if not getattr(manager, "_scoped_policy_applied", False):
         return
-    from urllib.parse import urlsplit
+    from app.services.agent.write_policy import WRITE_METHODS, method_permitted, request_path
 
-    method = str(method or "GET").upper().strip()
-    path = urlsplit(url).path or "/"
-    if method in {"GET", "HEAD"}:
-        return
-    if method == "POST" and path in (
-        (getattr(manager, "_scoped_body_replay_paths", None) or set())
-        | (getattr(manager, "_scoped_race_action_paths", None) or set())
-        | (getattr(manager, "_scoped_csrf_action_paths", None) or set())
-        | ({getattr(manager, "_scoped_auth_login_path", "")}
-           if getattr(manager, "_scoped_auth_login_path", "") else set())
-    ):
-        return
-    if method == "DELETE" and path in (
-        (getattr(manager, "_scoped_stored_xss_cleanup_paths", None) or set())
-        | (getattr(manager, "_scoped_race_cleanup_paths", None) or set())
-        | (getattr(manager, "_scoped_csrf_cleanup_paths", None) or set())
-    ):
-        return
-    raise ValueError(f"{method} {path} requires an exact operator-approved path")
+    written = getattr(manager, "_written_paths", None)
+    if written is None:
+        written = set()
+    ok, why = method_permitted(method, url, written)
+    if not ok:
+        raise ValueError(why)
+    if str(method or "").upper().strip() in WRITE_METHODS:
+        written.add(request_path(url))
+        try:
+            manager._written_paths = written
+        except AttributeError:
+            pass
 
 
 def prepare_browser_scope(manager, spec: dict, *, fallback_target: str = "") -> dict:

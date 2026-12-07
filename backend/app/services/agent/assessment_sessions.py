@@ -146,27 +146,34 @@ def browser_storage_state(session: dict, target: str) -> dict:
 
 
 async def configure_browser_origin(
-    context, target: str, *, allowed_methods: list[str] | None = None,
-    approved_post_paths: list[str] | None = None,
-    approved_delete_paths: list[str] | None = None,
+    context, target: str, *, write_policy: dict | None = None,
 ) -> None:
-    """Apply the same exact-origin boundary to browser and crawler contexts."""
+    """Apply the same exact-origin boundary to browser and crawler contexts.
+
+    ``write_policy`` None leaves methods unrestricted (non-agent callers).
+    ``{"read_only": True}`` (the crawler) allows GET/HEAD/OPTIONS only.
+    ``{"written_paths": [...]}`` applies write_policy.method_permitted, and
+    writes made in this context count toward a later cleanup DELETE.
+    """
     expected_origin = origin(target)
     from app.services.agent.pilot_policy import PilotDenied, current_pilot
+    from app.services.agent.write_policy import READ_METHODS, WRITE_METHODS, method_permitted
     pilot = current_pilot()
-    methods = set(allowed_methods or ()) if allowed_methods is not None else None
-    post_paths = set(approved_post_paths or ())
-    delete_paths = set(approved_delete_paths or ())
+    policy = write_policy if isinstance(write_policy, dict) else None
+    written = set(str(p) for p in (policy or {}).get("written_paths") or [])
     async def scope_route(route):
         try:
             permitted = origin(route.request.url) == expected_origin
         except ValueError:
             permitted = False
-        if permitted and methods is not None:
+        if permitted and policy is not None:
             method = route.request.method.upper()
-            path = urlsplit(route.request.url).path or "/"
-            permitted = (method in methods or (method == "POST" and path in post_paths)
-                         or (method == "DELETE" and path in delete_paths))
+            if policy.get("read_only"):
+                permitted = method in READ_METHODS
+            else:
+                permitted = method_permitted(method, route.request.url, written)[0]
+                if permitted and method in WRITE_METHODS:
+                    written.add(urlsplit(route.request.url).path or "/")
         if permitted and pilot is not None:
             try:
                 await pilot.acquire(route.request.url, route.request.method)
