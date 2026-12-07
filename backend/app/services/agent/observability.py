@@ -97,11 +97,25 @@ def usage_from_llm_response(response: Any) -> Dict[str, int]:
     return {"input_tokens": 0, "output_tokens": 0}
 
 
-def model_id(llm: Any) -> str:
+def model_id(llm: Any, _depth: int = 0) -> str:
+    """Model name for pricing/telemetry.
+
+    ``ResilientFallbackChatModel`` (what ``get_llm_for_task`` returns) has no
+    ``model`` attribute, only ``primary`` and ``primary_label``
+    (``"provider:model"``), so look through it to the primary chat model.
+    """
     for attr in ("model", "model_name", "model_id"):
         v = getattr(llm, attr, None)
-        if v:
-            return str(v)
+        if v and isinstance(v, str):
+            return v
+    primary = getattr(llm, "primary", None)
+    if primary is not None and primary is not llm and _depth < 3:
+        inner = model_id(primary, _depth + 1)
+        if inner:
+            return inner
+    label = getattr(llm, "primary_label", None)
+    if label and isinstance(label, str):
+        return _bare_model_name(label)
     return ""
 
 
