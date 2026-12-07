@@ -280,6 +280,8 @@ class InvokeResponse(BaseModel):
 
 class AgentState(TypedDict, total=False):
     """Agent state for LangGraph."""
+    # Source checkout for a source-aware run (absolute, under AGENT_SOURCE_ROOT).
+    source_dir: str
     # Core state
     messages: List[Any]
     current_iteration: int

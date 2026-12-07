@@ -159,6 +159,8 @@ class AgentQueryRequest(BaseModel):
     # "deep" lets the model choose steps after recon with larger budgets.
     # Scope and publication gates are identical in both modes.
     assessment_mode: Optional[Literal["standard", "deep"]] = None
+    # Source checkout for a source-aware run, relative to AGENT_SOURCE_ROOT.
+    source_ref: Optional[str] = None
 
     @field_validator("question")
     @classmethod
@@ -587,6 +589,16 @@ async def query_agent(
     if pilot_config is not None:
         question = _pilot_question(question, pilot_config, request.playbook_id, request.load_session_id)
     assessment_policy = request.assessment_policy.model_dump() if request.assessment_policy else None
+    source_dir = None
+    if request.source_ref:
+        if mode != "agent":
+            raise HTTPException(status_code=400, detail="source_ref requires mode='agent'")
+        from app.services.agent.source_leads import SourceAccessError, resolve_source_dir
+
+        try:
+            source_dir = resolve_source_dir(request.source_ref)
+        except SourceAccessError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if mode == "agent":
         try:
             question = _agent_question_with_target(question, request.target)
@@ -626,6 +638,7 @@ async def query_agent(
                     assessment_policy=assessment_policy,
                     pilot_config=pilot_config,
                     assessment_mode=assessment_mode,
+                    source_dir=source_dir,
                 )
             )
             register_run(session_id, invoke_task)
