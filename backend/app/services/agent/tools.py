@@ -11664,22 +11664,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
 
         clean_challenge, missing_challenge = normalize_challenge(challenge)
-        # Coverage-cell handoffs carry execution-owned proof receipts and come
-        # from the deterministic pipeline; every other claim argues against
-        # itself before it reaches the verifier.
-        if self_challenge_required() and missing_challenge and not (coverage_cell_id and evidence_ids):
-            return json.dumps({
-                "error": "self_challenge_required",
-                "missing": missing_challenge,
-                "detail": (
-                    "Before submitting, argue against your own claim and pass challenge="
-                    "{" + ", ".join(f'"{name}": "..."' for name in SELF_CHALLENGE_FIELDS) + "}. "
-                    "Answer each with what you actually observed. If the argument kills the "
-                    "claim, do not submit: record the negative with evidence instead. "
-                    "disproof_test is one concrete request that would refute it."
-                ),
-            })
-        self._require_independent_verify = True
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         trace = {}
         claim_class = vulnerability_class or inferred_vulnerability_class(
@@ -11762,6 +11746,23 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ),
                     "",
                 )
+        # Coverage-cell handoffs (explicit or linked from the
+        # cited execution receipts above) carry execution-owned proof receipts and come
+        # from the deterministic pipeline; every other claim argues against
+        # itself before it reaches the verifier.
+        if self_challenge_required() and missing_challenge and not (coverage_cell_id and evidence_ids):
+            return json.dumps({
+                "error": "self_challenge_required",
+                "missing": missing_challenge,
+                "detail": (
+                    "Before submitting, argue against your own claim and pass challenge="
+                    "{" + ", ".join(f'"{name}": "..."' for name in SELF_CHALLENGE_FIELDS) + "}. "
+                    "Answer each with what you actually observed. If the argument kills the "
+                    "claim, do not submit: record the negative with evidence instead. "
+                    "disproof_test is one concrete request that would refute it."
+                ),
+            })
+        self._require_independent_verify = True
         cand = submit_candidate(
             brain,
             title=title or "",
