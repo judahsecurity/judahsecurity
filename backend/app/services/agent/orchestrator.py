@@ -170,6 +170,17 @@ def _escalate_blocked_complete(state: dict, updates: dict, blocker: str, phase: 
     updates["_decision"] = decision
 
 
+def _is_loop_guard_refusal(step: dict) -> bool:
+    """A trace step refused by loop_guard (fail loop or gate constant)."""
+    if not isinstance(step, dict):
+        return False
+    if step.get("error_message") == "fail_loop_blocked":
+        return True
+    # Gate refusals surface as a tool error string (some tools wrap errors
+    # in a successful envelope), so match the refusal token itself.
+    return "gate_constant_blocked:" in str(step.get("tool_output") or "")[:400]
+
+
 def json_dumps_safe(obj, **kwargs):
     """JSON dumps with datetime support."""
     return json.dumps(obj, cls=DateTimeEncoder, **kwargs)
@@ -1451,6 +1462,36 @@ class AgentOrchestrator:
                 ))],
             }
 
+        # Hard loop guard: the model kept sending calls the guard refuses
+        # (identical failing call, or new inputs to a gated route). Re-planning
+        # has not helped, so hand off to the operator instead of another turn.
+        escalate_after = int(getattr(settings, "AGENT_LOOP_GUARD_ESCALATE", 2) or 0)
+        recent_guarded = (state.get("execution_trace") or [])[-escalate_after:] if escalate_after else []
+        if (escalate_after and len(recent_guarded) == escalate_after
+                and state.get("mode") != "pilot"
+                and all(_is_loop_guard_refusal(step) for step in recent_guarded)):
+            blocked_tools = ", ".join(sorted({str(st.get("tool_name")) for st in recent_guarded}))
+            return {
+                "current_iteration": iteration,
+                "pending_question": UserQuestionRequest(
+                    question=(
+                        f"The agent is stuck: its last {escalate_after} calls ({blocked_tools}) "
+                        "were refused by the loop guard because they repeat a failing call or "
+                        "sweep a constant-response route. How should it proceed?"
+                    ),
+                    context=str(recent_guarded[-1].get("tool_output") or "")[:1200],
+                    format="text",
+                    phase=phase if phase in {"informational", "exploitation",
+                                             "post_exploitation"} else "informational",
+                ).model_dump(),
+                "awaiting_user_question": True,
+                "_decision": {"action": "ask_user", "tool_name": None},
+                "messages": [AIMessage(content=(
+                    "Pausing: repeated calls were refused by the loop guard. "
+                    "Waiting for operator direction."
+                ))],
+            }
+
         # A blocked task graph can make the model dispatch the same empty wave
         # forever. Close a repeatedly idle campaign with an explicit partial
         # report, once independent recon streams have also stopped.
@@ -2100,6 +2141,14 @@ class AgentOrchestrator:
                 # Break unproductive loops: if the model has been hammering one tool
                 # without new findings, steer it to a different, higher-value action.
                 tool_recommendations += self._repetition_guard_note(state, phase)
+                try:
+                    from app.services.agent.loop_guard import format_gate_facts
+
+                    gates_txt = format_gate_facts()
+                    if gates_txt:
+                        tool_recommendations += "\n\n" + gates_txt
+                except Exception:
+                    logger.debug("gate facts unavailable", exc_info=True)
                 try:
                     from app.services.agent.tester_loop import (
                         format_tester_loop_for_prompt,

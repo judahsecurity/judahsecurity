@@ -3226,10 +3226,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             tool_args=args_dict, secret_key=settings.SECRET_KEY,
             verifier_run_id=verifier.id if verifier else "",
         )
+        from app.services.agent import loop_guard
+
+        guard_key = "" if verifier else loop_guard.current_run_key()
+        refusal = loop_guard.check_call(guard_key, tool_name, tool_args) if guard_key else None
+        if refusal:
+            append_action(run_id, action_id, "skipped", tool_name, target=target,
+                          detail="Blocked by fail-loop guard", fingerprint=fingerprint)
+            return refusal
         append_action(run_id, action_id, "started", tool_name, target=target,
                       fingerprint=fingerprint)
         try:
             result = await self._execute_impl(tool_name, tool_args)
+            if guard_key:
+                loop_guard.observe_result(guard_key, tool_name, tool_args, result)
             from app.services.agent.evidence_store import evidence_store
             if tool_name not in ("read_evidence", "search_evidence"):
                 artifact_id = evidence_store(self).record("tool_output", result, success=result.get("success", False))
@@ -10283,6 +10293,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         run = verification_run.get()
         if run:
             hdrs["X-Aegis-Verify"] = run.nonce
+        from app.services.agent import loop_guard
+
+        # Verifier replays are deliberate re-tests, never a sweep.
+        gate_key = "" if run else loop_guard.current_run_key()
+        if gate_key:
+            gate_refusal = loop_guard.gate_check(
+                gate_key, method=method, url=url, identity=label, body=raw_body, headers=hdrs,
+            )
+            if gate_refusal:
+                raise ValueError(gate_refusal)
         start = _time.monotonic()
         governor_wait = 0.0  # time queued in the egress governor, not server time
         # Follow redirects manually: retain RFC cookie scope and never forward an
@@ -10331,6 +10351,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             session["cookies"] = [dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
                                        secure=c.secure, expires=c.expires) for c in client.cookies.jar]
         body_text = resp.text or ""
+        gate_fact = loop_guard.gate_observe(
+            gate_key, method=method, url=url, identity=label, body=raw_body, headers=hdrs,
+            status=resp.status_code, body_text=body_text,
+        ) if gate_key else None
         if resp.status_code == 401:
             session["authenticated"] = False
         exchange = {
@@ -10388,6 +10412,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "capture": capture,
             "trace": {**trace, "coverage_cell_id": coverage_cell_id},
             "_body_text": body_text,
+            **({"gate_fact": gate_fact} if gate_fact else {}),
         }
 
     async def replay_http_request(
@@ -10464,6 +10489,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "response": exchange["response"],
                 "note": note,
             }
+            if exchange.get("gate_fact"):
+                out["gate_fact"] = exchange["gate_fact"]
+                out["note"] = (
+                    "GATE: this route returned the identical response to "
+                    f"{exchange['gate_fact']['inputs']} distinct inputs; further new "
+                    "inputs to it will be refused. Switch hypothesis class. " + note
+                )
             return json.dumps(out, indent=2)[:_tool_output_max_chars()]
         except Exception as exc:
             return f"Error replaying request: {exc}"

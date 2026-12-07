@@ -268,6 +268,15 @@ class Settings(BaseSettings):
     # before the run pauses and asks the operator to defer or continue.
     # 0 disables the hand-off (every refusal just costs an iteration).
     AGENT_BLOCKED_COMPLETE_ESCALATE: int = 3
+    # Hard loop guards (services/agent/loop_guard.py). An identical tool call
+    # failing with the same error this many times is refused from then on
+    # (0 disables). A route answering this many distinct inputs with the
+    # identical response is recorded as a gate and new inputs to it are
+    # refused (0 disables). After this many consecutive guard refusals the
+    # main agent asks the operator instead of re-planning again (0 disables).
+    AGENT_FAIL_LOOP_LIMIT: int = 3
+    AGENT_GATE_CONSTANT_INPUTS: int = 5
+    AGENT_LOOP_GUARD_ESCALATE: int = 2
     # Add hunting-discipline rules (exhaust bypasses, depth over breadth,
     # re-examine negatives, hand off side clues) to Joshua and specialists.
     AGENT_HUNT_DISCIPLINE_PROMPT: bool = False
