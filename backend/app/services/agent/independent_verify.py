@@ -72,6 +72,9 @@ class FindingCandidate:
     # hunter's severity; see publication_severity.
     verified_severity: str = ""
     severity_rationale: str = ""
+    # Verifier run of the final re-check (AGENT_PUBLISH_RECHECK). Publication
+    # requires it to equal verifier_run_id: the re-check's own confirmation.
+    recheck_run_id: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -435,6 +438,33 @@ def publication_severity(candidate: FindingCandidate) -> str:
     return verifier if _severity_rank(verifier) < _severity_rank(hunter) else hunter
 
 
+def publish_recheck_required(candidate: FindingCandidate) -> bool:
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_PUBLISH_RECHECK", False):
+        return False
+    return publication_severity(candidate) in ("high", "critical")
+
+
+def awaiting_recheck(candidate: FindingCandidate) -> bool:
+    return (
+        candidate.status == "confirmed"
+        and not candidate.finding_id
+        and publish_recheck_required(candidate)
+        and candidate.recheck_run_id != candidate.verifier_run_id
+    )
+
+
+RECHECK_ADDENDUM = (
+    "\n\nFINAL RE-CHECK. Another verifier confirmed this candidate; you are the "
+    "last check before it is filed as a {severity} finding. Treat that "
+    "confirmation as untrusted. Reproduce the impact yourself with fresh "
+    "requests, confirm the filed title, target and description match what you "
+    "observe, and look for anything that makes it not a vulnerability or a "
+    "lower severity. Record confirmed only with your own new evidence."
+)
+
+
 def finding_publish_allowed(
     tools_manager: Any,
     *,
@@ -579,6 +609,12 @@ def publication_invariants(
         return False, f"Candidate already published as finding {candidate.finding_id}"
     if not candidate.verified_at or not candidate.verifier_run_id:
         return False, "Candidate is missing durable verifier execution metadata"
+    if publish_recheck_required(candidate) and candidate.recheck_run_id != candidate.verifier_run_id:
+        return False, (
+            "Awaiting final re-check: a second independent verifier must confirm "
+            f"candidate {candidate.id} before publication. Call "
+            f"independent_verify(candidate_id=\"{candidate.id}\")."
+        )
     if receipt.get("candidate_id") != candidate.id:
         return False, "Verification receipt belongs to another candidate"
     if (
@@ -850,7 +886,7 @@ async def run_independent_verifiers(
     if not profile:
         return [{"error": "independent_verifier specialist missing"}]
 
-    pending = [c for c in candidates if c.status == "pending"]
+    pending = [c for c in candidates if c.status == "pending" or awaiting_recheck(c)]
     if not pending:
         return []
 
@@ -859,68 +895,94 @@ async def run_independent_verifiers(
 
     async def _one(cand: FindingCandidate) -> Dict[str, Any]:
         async with sem:
-            mission = verifier_mission(cand, threat_slice=threat_slice)
-            if cand.hypothesis_id in (getattr(tools_manager, '_proof_plans', {}) or {}):
-                mission += (f"\nA controlled workflow is registered for hypothesis {cand.hypothesis_id}. "
-                            "Call run_authorization_proof with this hypothesis_id and no plan to reproduce it. "
-                            "Use the returned receipt's evidence_ids and proof={kind: workflow, run_id: receipt.run_id} "
-                            "in record_verify_verdict for a confirmed or refuted workflow verdict. "
-                            "An inconclusive workflow receipt must stay inconclusive with a specific next_step. "
-                            "A prior hunter receipt is not valid in this verifier run.")
-            from app.services.agent.evidence_store import VerificationRun, verification_run
-            run = VerificationRun(uuid.uuid4().hex, cand.id, cand.revision, cand.nonce)
-            token = verification_run.set(run)
-            try:
-                replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_browser_xss_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_client_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_response_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_cors_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_race_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_xml_xxe_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_injection_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_csrf_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                replayed = await _verify_scoped_jwt_candidate(tools_manager, cand, run)
-                if replayed is not None:
-                    return replayed
-                report = await _run_specialist(
-                    profile, mission, [cand.target], llm, tools_manager,
-                )
-                live = _candidate(_brain(tools_manager), cand.id)
-                if live and live.status == "pending":
-                    # Narrative text cannot promote a candidate to confirmed.
-                    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
-                                  evidence="Verifier did not record a supported verdict")
-                    live = _candidate(_brain(tools_manager), cand.id)
-            finally:
-                verification_run.reset(token)
-            return {
-                "candidate_id": cand.id,
-                "title": cand.title,
-                "status": (live.status if live else "inconclusive"),
-                "verifier_summary": (report.summary or "")[:1500],
-                "key_findings": list(report.key_findings or [])[:8],
-                "tool_calls": len(report.tool_calls or []),
-                "error": report.error,
-            }
+            if awaiting_recheck(cand):
+                return await _verify(cand, recheck=True)
+            result = await _verify(cand, recheck=False)
+            live = _candidate(_brain(tools_manager), cand.id)
+            if live and awaiting_recheck(live):
+                recheck = await _verify(live, recheck=True)
+                result["recheck"] = {
+                    "status": recheck.get("status"),
+                    "verifier_summary": recheck.get("verifier_summary", "")[:600],
+                }
+                result["status"] = recheck.get("status")
+            return result
+
+    async def _verify(cand: FindingCandidate, *, recheck: bool) -> Dict[str, Any]:
+        mission = verifier_mission(cand, threat_slice=threat_slice)
+        if recheck:
+            mission += RECHECK_ADDENDUM.format(severity=publication_severity(cand))
+        if cand.hypothesis_id in (getattr(tools_manager, '_proof_plans', {}) or {}):
+            mission += (f"\nA controlled workflow is registered for hypothesis {cand.hypothesis_id}. "
+                        "Call run_authorization_proof with this hypothesis_id and no plan to reproduce it. "
+                        "Use the returned receipt's evidence_ids and proof={kind: workflow, run_id: receipt.run_id} "
+                        "in record_verify_verdict for a confirmed or refuted workflow verdict. "
+                        "An inconclusive workflow receipt must stay inconclusive with a specific next_step. "
+                        "A prior hunter receipt is not valid in this verifier run.")
+        from app.services.agent.evidence_store import VerificationRun, verification_run
+        run = VerificationRun(uuid.uuid4().hex, cand.id, cand.revision, cand.nonce)
+        token = verification_run.set(run)
+        try:
+            if recheck:
+                return await _llm_verify(cand, run, mission, recheck=True)
+            replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_browser_xss_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_client_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_response_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_cors_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_race_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_xml_xxe_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_injection_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_csrf_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            replayed = await _verify_scoped_jwt_candidate(tools_manager, cand, run)
+            if replayed is not None:
+                return replayed
+            return await _llm_verify(cand, run, mission, recheck=False)
+        finally:
+            verification_run.reset(token)
+
+    async def _llm_verify(cand: FindingCandidate, run: Any, mission: str, *, recheck: bool) -> Dict[str, Any]:
+        report = await _run_specialist(
+            profile, mission, [cand.target], llm, tools_manager,
+        )
+        live = _candidate(_brain(tools_manager), cand.id)
+        recorded = bool(live and live.verifier_run_id == run.id and live.status != "pending")
+        if live and not recorded:
+            # Narrative text cannot promote a candidate to confirmed, and a
+            # re-check that recorded nothing cannot inherit the first verdict.
+            apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                          evidence=("Final re-check did not record a supported verdict"
+                                    if recheck else "Verifier did not record a supported verdict"))
+            live = _candidate(_brain(tools_manager), cand.id)
+        if recheck and live and live.status == "confirmed" and live.verifier_run_id == run.id:
+            _mark_rechecked(tools_manager, cand.id, run.id)
+        return {
+            "candidate_id": cand.id,
+            "title": cand.title,
+            "status": (live.status if live else "inconclusive"),
+            "verifier_summary": (report.summary or "")[:1500],
+            "key_findings": list(report.key_findings or [])[:8],
+            "tool_calls": len(report.tool_calls or []),
+            "error": report.error,
+        }
 
     return list(await asyncio.gather(*(_one(c) for c in pending)))
 
@@ -2141,6 +2203,22 @@ async def _verify_scoped_browser_xss_candidate(
             "verifier_summary": failure, "key_findings": [], "tool_calls": 1, "error": None}
 
 
+def _mark_rechecked(tools_manager: Any, candidate_id: str, run_id: str) -> None:
+    brain = _brain(tools_manager)
+    if brain is None:
+        return
+    rows = []
+    for raw in brain.candidates or []:
+        c = raw if isinstance(raw, FindingCandidate) else candidate_from_dict(raw)
+        if not c:
+            continue
+        if c.id == candidate_id and c.verifier_run_id == run_id:
+            c.recheck_run_id = run_id
+        rows.append(c.to_dict())
+    brain.candidates = rows
+    tools_manager._engagement_brain = brain.to_dict()
+
+
 def _brain(tools_manager: Any):
     from app.services.agent.engagement_brain import engagement_brain_from_dict
 
@@ -2533,6 +2611,7 @@ def submit_candidate(
                     c.counterevidence = c.proof_gap = {}
                     c.verifier_run_id = ""
                     c.verified_severity = c.severity_rationale = ""
+                    c.recheck_run_id = ""
                     brain.verification_receipts.pop(
                         verify_receipt_key(c.title, c.target), None
                     )
