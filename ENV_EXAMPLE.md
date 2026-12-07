@@ -268,8 +268,15 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 
 # Planner decisions through native tool calling (a forced submit_decision call
 # checked against the decision schema) instead of JSON parsed out of text.
-# Models that cannot bind tools keep answering in text.
-# AGENT_NATIVE_DECISION=false
+# Models that cannot bind tools keep answering in text. Specialists submit
+# each turn through a forced submit_step call whose tool enum is their
+# allowlist. A malformed reply gets one repair turn; a second one pauses the
+# planner with an operator question instead of ending the run as complete.
+# AGENT_NATIVE_DECISION=true
+# AGENT_SPECIALIST_NATIVE_STEP=true
+# Specialists keep their own lane's skill pack inline and see the others as a
+# names-only index they load with load_skill(name). false = inline every pack.
+# AGENT_SKILL_INDEX=true
 # Planner reads each tool's output in its next decision instead of a separate
 # analysis model call: one model call per tool step instead of two. Pilot mode
 # keeps its separate analysis. On by default; the newest output is shown as a

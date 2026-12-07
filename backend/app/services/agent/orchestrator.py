@@ -33,6 +33,7 @@ from app.services.agent.state import (
     LLMDecision,
     OutputAnalysis,
     ExtractedTargetInfo,
+    UserQuestion,
     UserQuestionRequest,
     QAHistoryEntry,
     ConversationObjective,
@@ -396,6 +397,15 @@ _NO_ANALYSIS_TOOLS = {
 }
 
 DECISION_TOOL_NAME = "submit_decision"
+_PARSE_FAILURE_REASON = "Failed to parse response"
+_PARSE_REPAIR_PROMPT = (
+    "Your last reply was not a valid decision, so nothing was executed. Resubmit "
+    "the same intent as one decision{how}. Do not restate the analysis."
+)
+_PARSE_FAILURE_QUESTION = (
+    "The planner returned two replies in a row that were not a valid decision, "
+    "so it was paused instead of reporting the assessment as complete. Continue?"
+)
 # Forced pipeline steps make no planner call, so an output can wait a few
 # steps before the planner sees it. Look this far back for unseen outputs and
 # show at most _PENDING_OUTPUT_MAX of them (newest in full window).
@@ -2427,6 +2437,10 @@ class AgentOrchestrator:
 
             # Parse decision
             decision = self._decision_from_response(response)
+            if decision.reasoning == _PARSE_FAILURE_REASON:
+                decision, step_usage = await self._repair_decision(
+                    state, llm, messages, response_text, phase=phase, usage=step_usage,
+                )
 
             logger.info(f"[{user_id}] Decision: action={decision.action}, tool={decision.tool_name}")
 
@@ -4353,6 +4367,54 @@ class AgentOrchestrator:
 
         return LLMDecision.model_validate(data)
 
+    async def _repair_decision(
+        self, state: AgentState, llm: Any, messages: list, bad_text: str, *,
+        phase: str, usage: Any,
+    ) -> tuple:
+        """Re-ask once after an unparseable decision; never fake completion.
+
+        A reply that is neither a decision nor a provider refusal used to end
+        the run as complete ("Parse error"). One corrective turn is cheap; if
+        that also fails, the run pauses with a question to the operator.
+        """
+        how = (f" with the {DECISION_TOOL_NAME} tool"
+               if getattr(settings, "AGENT_NATIVE_DECISION", False)
+               else " as EXACTLY ONE valid JSON object")
+        retry = list(messages) + [
+            AIMessage(content=clip_text(bad_text, 4000) or "(empty reply)"),
+            HumanMessage(content=_PARSE_REPAIR_PROMPT.format(how=how)),
+        ]
+        decision = None
+        try:
+            response, used = await _bounded_planning_call(
+                llm, retry,
+                target=(state.get("target_info") or {}).get("primary_target") or "",
+                phase=phase, prepare=_prepare_decision_llm,
+            )
+            from app.services.agent.observability import model_id, record_llm_usage
+
+            usage = record_llm_usage(
+                state, response, task=LLMTask.REASONING, model=model_id(used),
+            ) or usage
+            decision = self._decision_from_response(response)
+        except Exception as exc:
+            logger.warning("Planner decision repair failed: %s", exc)
+        if decision is not None and decision.reasoning != _PARSE_FAILURE_REASON:
+            return decision, usage
+        logger.warning("Planner returned no valid decision twice; asking the operator")
+        return LLMDecision(
+            thought=clip_text(bad_text, 1000),
+            reasoning=_PARSE_FAILURE_REASON,
+            action="ask_user",
+            user_question=UserQuestion(
+                question=_PARSE_FAILURE_QUESTION,
+                context="The model's replies could not be read as a next action.",
+                format="single_choice",
+                options=["continue testing", "stop here"],
+            ),
+            updated_todo_list=[],
+        ), usage
+
     def _decision_from_response(self, response: Any) -> LLMDecision:
         """Use a native submit_decision call when present, else parse the text."""
         for call in getattr(response, "tool_calls", None) or []:
@@ -4398,7 +4460,7 @@ class AgentOrchestrator:
 
         return LLMDecision(
             thought=text,
-            reasoning="Failed to parse response",
+            reasoning=_PARSE_FAILURE_REASON,
             action="complete",
             completion_reason="Parse error",
             updated_todo_list=[],

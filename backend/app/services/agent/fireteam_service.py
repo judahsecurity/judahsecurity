@@ -1436,7 +1436,8 @@ INSTRUCTIONS:
    For lists (paths/params/xss) call mutate_list once — do not ReAct them.
 3. Blind SSRF/XXE: execute_interactsh register, plant payload_url. Never 169.254.169.254 or localhost.
 4. Think briefly about which tool(s) will most quickly prove or kill the hypothesis.
-5. Respond ONLY with a JSON object of this shape:
+5. Respond with ONE step object of this shape — through the submit_step tool when it is
+   offered, otherwise as a bare JSON object:
 
    {{
      "tool_calls": [
@@ -1725,7 +1726,8 @@ async def _wrap_up_specialist(
     for _turn in range(_WRAPUP_TURNS):
         try:
             response = await _ledger_llm_call(
-                llm, specialist_call_messages(llm, messages), kind="agent_specialist_wrapup",
+                _prepare_step_llm(llm, allowed_tools), specialist_call_messages(llm, messages),
+                kind="agent_specialist_wrapup",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -1737,9 +1739,8 @@ async def _wrap_up_specialist(
         )
         if directive is not None and directive.max_spend_usd:
             report.reported_spend_usd += cost
-        text = getattr(response, "content", "") or ""
+        payload, text = _response_payload(response)
         messages.append(AIMessage(content=text))
-        payload = _extract_json(text)
         if not payload:
             break
         if payload.get("done"):
@@ -2002,6 +2003,8 @@ async def _run_specialist(
         seconds = float(directive.max_seconds)
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
+    step_llm = _prepare_step_llm(llm, allowed_tools)
+    step_repairs = 0
     while iteration < max_iter:
         if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
             report.verdict = "inconclusive"
@@ -2026,7 +2029,7 @@ async def _run_specialist(
             from app.services.agent.orchestrator import _ledger_llm_call
 
             response = await _ledger_llm_call(
-                llm, specialist_call_messages(llm, messages), kind="agent_specialist_model",
+                step_llm, specialist_call_messages(llm, messages), kind="agent_specialist_model",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -2047,10 +2050,15 @@ async def _run_specialist(
             report.stop_reason = "blocked"
             break
 
-        text = getattr(response, "content", "") or ""
+        payload, text = _response_payload(response)
         messages.append(AIMessage(content=text))
 
-        payload = _extract_json(text)
+        if not payload or (not payload.get("done") and not payload.get("tool_calls")):
+            # One corrective turn before treating a malformed reply as the end.
+            if step_repairs < 1 and iteration < max_iter:
+                step_repairs += 1
+                messages.append(HumanMessage(content=_step_repair_prompt()))
+                continue
         if not payload:
             report.summary = text[:2000]
             break
@@ -2358,6 +2366,112 @@ def _stringify_tool_result(result: Any) -> str:
             return out
         return json.dumps(result)[:3000]
     return str(result)[:3000]
+
+
+SPECIALIST_STEP_TOOL = "submit_step"
+_STEP_REPAIR_PROMPT = (
+    "Your last reply was not a valid step, so nothing ran. Resubmit it as one "
+    "step object (tool_calls with done=false, or done=true with your summary)"
+    "{how}. Do not restate the analysis."
+)
+
+
+def _specialist_step_tool(allowed_tools: list) -> dict:
+    """One specialist turn as an OpenAI-format function tool.
+
+    The tool enum is the specialist's allowlist, so the provider rejects a
+    call to anything else before it reaches the dispatcher.
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": SPECIALIST_STEP_TOOL,
+            "description": (
+                "Submit this turn: the tool calls to run (done=false), or done=true "
+                "with your summary, verdict and per-hypothesis results."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reasoning": {"type": "string"},
+                    "tool_calls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tool": {"type": "string", "enum": sorted(set(allowed_tools))},
+                                "args": {"type": "object"},
+                            },
+                            "required": ["tool"],
+                        },
+                    },
+                    "done": {"type": "boolean"},
+                    "summary": {"type": "string"},
+                    "key_findings": {"type": "array", "items": {"type": "string"}},
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["proven", "killed", "blocked", "retry", "inconclusive"],
+                    },
+                    "hypothesis_ids": {"type": "array", "items": {"type": "string"}},
+                    "hypothesis_results": {"type": "array", "items": {"type": "object"}},
+                    "evidence": {"type": "string"},
+                    "spawn": {"type": "array", "items": {"type": "string"}},
+                    "rewrite_hint": {"type": "string"},
+                    "leads": {"type": "array", "items": {"type": "object"}},
+                    "progress": {"type": "string"},
+                },
+                "required": ["done"],
+            },
+        },
+    }
+
+
+def _native_steps_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_SPECIALIST_NATIVE_STEP", True))
+
+
+def _prepare_step_llm(llm: Any, allowed_tools: list) -> Any:
+    """Bind the forced submit_step tool; models without tool binding answer in text."""
+    if not _native_steps_enabled():
+        return llm
+    from app.services.agent.model_router import (
+        DECISION_TOOL_KWARG, ResilientFallbackChatModel,
+    )
+
+    tool = _specialist_step_tool(allowed_tools)
+    try:
+        if isinstance(llm, ResilientFallbackChatModel):
+            return llm.bind(**{DECISION_TOOL_KWARG: tool})
+        return llm.bind_tools([tool], tool_choice=SPECIALIST_STEP_TOOL)
+    except Exception:
+        logger.debug("specialist model %s cannot bind tools", type(llm).__name__)
+        return llm
+
+
+def _response_payload(response: Any) -> tuple:
+    """(step payload or None, text to keep in the conversation history).
+
+    A native submit_step call wins; otherwise the first JSON object in the
+    text. A native step is stored back as its JSON so the history stays plain
+    text (no dangling tool_use turns).
+    """
+    for call in getattr(response, "tool_calls", None) or []:
+        if isinstance(call, dict) and call.get("name") == SPECIALIST_STEP_TOOL:
+            args = call.get("args")
+            if isinstance(args, dict):
+                return args, json.dumps(args, default=str)
+    from app.services.agent.orchestrator import llm_text
+
+    text = llm_text(getattr(response, "content", "") or "")
+    return _extract_json(text), text
+
+
+def _step_repair_prompt() -> str:
+    how = (f" with the {SPECIALIST_STEP_TOOL} tool" if _native_steps_enabled()
+           else " as ONE JSON object")
+    return _STEP_REPAIR_PROMPT.format(how=how)
 
 
 def _extract_json(text: str) -> Optional[dict]:

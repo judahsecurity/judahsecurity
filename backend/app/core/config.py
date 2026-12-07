@@ -329,7 +329,10 @@ class Settings(BaseSettings):
     # submit_decision call validated against the decision schema) instead of
     # pulling a JSON object out of free text. Providers that do not support
     # tool binding fall back to the text format.
-    AGENT_NATIVE_DECISION: bool = False
+    AGENT_NATIVE_DECISION: bool = True
+    # Fireteam specialists submit each turn through a forced submit_step tool
+    # call whose tool enum is their allowlist (text JSON as fallback).
+    AGENT_SPECIALIST_NATIVE_STEP: bool = True
     # Read each tool's output in the planner's next decision instead of a
     # separate analysis model call, so a tool step costs one call, not two,
     # and the planner sees the output itself rather than a 300-char summary.
