@@ -11599,8 +11599,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         proof_escalation_id: str = "",
         vulnerability_class: str = "",
         challenge: Any = None,
+        evidence_quotes: Optional[List[str]] = None,
     ) -> str:
         """Queue a medium+ finding for independent verification.
+
+        evidence_quotes: exact snippets copied from the response bodies or
+        headers of the cited evidence_ids (e.g. the leaked row, the reflected
+        payload, the error string). Each must appear word for word in that
+        recorded evidence, or the submission is rejected. Paraphrase is not
+        evidence.
 
         challenge: the hunter's adversarial self-review, an object with
         reachability, preconditions, downstream_controls, scope,
@@ -11724,6 +11731,27 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     ),
                     "",
                 )
+        from app.services.agent import fact_provenance
+        from app.services.agent.evidence_store import evidence_store as _evidence_store
+
+        provenance = fact_provenance.assess(
+            store=_evidence_store(self), evidence_ids=evidence_ids or [],
+            explicit_quotes=evidence_quotes, evidence_text=evidence or "",
+        )
+        if provenance["explicit"] and provenance["unmatched"]:
+            return json.dumps({
+                "error": "evidence_quote_not_recorded",
+                "unmatched_quotes": provenance["unmatched"],
+                "detail": (
+                    "These evidence_quotes do not appear verbatim in the recorded "
+                    "evidence you cited. Copy the exact bytes from the response "
+                    "(read_evidence on the evidence_id), cite the evidence_id that "
+                    "contains them, or drop the quote. Paraphrase is not evidence."
+                    if evidence_ids else
+                    "evidence_quotes need the evidence_ids of the exchanges that "
+                    "contain them."
+                ),
+            }, indent=2)
         cand = submit_candidate(
             brain,
             title=title or "",
@@ -11748,6 +11776,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             vulnerability_class=vulnerability_class or "",
             challenge=clean_challenge,
         )
+        cand.provenance = provenance["status"]
+        cand.provenance_unmatched = list(provenance["unmatched"])
+        for row in brain.candidates:
+            if isinstance(row, dict) and row.get("id") == cand.id:
+                row["provenance"] = cand.provenance
+                row["provenance_unmatched"] = cand.provenance_unmatched
         if coverage_cell_id and evidence_ids:
             for cell in brain.coverage_cells:
                 if (cell.get("id") == coverage_cell_id

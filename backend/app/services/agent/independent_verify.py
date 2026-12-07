@@ -67,6 +67,10 @@ class FindingCandidate:
     # "needs_analyst_review": inconclusive, but hunter evidence plus a completed
     # self-challenge make it worth a human look instead of a silent drop.
     review_status: str = ""
+    # fact_provenance verdict for the hunter's quotes against cited evidence:
+    # recorded | partial | unverified | no_quotes ("" = not assessed).
+    provenance: str = ""
+    provenance_unmatched: List[str] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -109,6 +113,22 @@ def self_challenge_required() -> bool:
     from app.core.config import settings
 
     return bool(getattr(settings, "AGENT_SELF_CHALLENGE", False))
+
+
+def _provenance_line(candidate: "FindingCandidate") -> str:
+    """Verifier-facing summary of whether the finder's quotes were recorded."""
+    status = getattr(candidate, "provenance", "") or ""
+    if status == "recorded":
+        return "Quote provenance: every quoted snippet appears verbatim in the cited evidence.\n"
+    if status in ("partial", "unverified"):
+        missing = "; ".join(q[:120] for q in (candidate.provenance_unmatched or [])[:4])
+        return (
+            f"Quote provenance: {status.upper()} — these finder quotes were NOT found in "
+            f"any cited evidence (treat as unobserved claims): {missing}\n"
+        )
+    if status == "no_quotes":
+        return "Quote provenance: the finder quoted no response bytes.\n"
+    return ""
 
 
 def candidate_from_dict(raw: Optional[Dict[str, Any]]) -> Optional[FindingCandidate]:
@@ -698,6 +718,7 @@ def verifier_mission(candidate: FindingCandidate, *, threat_slice: str = "") -> 
         f"Claimed request: {candidate.claimed_request or '—'}\n"
         f"Finder evidence (untrusted):\n{(candidate.evidence or '')[:2500]}\n"
         f"Finder evidence IDs: {', '.join((candidate.evidence_ids or [])[:8]) or '—'}\n"
+        f"{_provenance_line(candidate)}"
         f"Description (untrusted):\n{(candidate.description or '')[:1500]}\n\n"
         f"{_challenge_block(candidate)}"
         f"{threat_slice}\n"

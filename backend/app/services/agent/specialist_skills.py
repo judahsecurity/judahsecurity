@@ -211,8 +211,9 @@ SPECIALIST_SKILL_PACKS: Dict[str, str] = {
         "- Chain findings: a reflected value, a leaked id, an error message, or a "
         "token format is a lead to the next request, not an endpoint.\n"
         "- Nothing persists between sandbox_shell calls; keep each command bounded.\n"
-        "- submit_finding_candidate ONLY with cited exchange evidence_ids and "
-        "a clear reproduction. Independent verification decides publication.\n"
+        "- submit_finding_candidate ONLY with cited exchange evidence_ids, "
+        "evidence_quotes copied verbatim from those responses, and a clear "
+        "reproduction. Independent verification decides publication.\n"
         "- record_surface_coverage for what you ruled out, with evidence. Missing "
         "information is not proof of safety.\n"
     ),
