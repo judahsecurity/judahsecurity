@@ -101,13 +101,17 @@ equal-budget.
 under several agent configurations at the same budget, scores each with this
 scorer, and prints a per-class comparison against the first configuration.
 Presets set every flag explicitly: `strict` (previous behavior), `model_led`
-(advisory steering, hunting rules, self-challenge, weak-negative re-check) and
-`model_led_sandbox` (plus `sandbox_shell`; needs the probe sandbox running).
+(advisory steering, hunting rules, self-challenge, weak-negative re-check),
+`model_led_sandbox` (plus `sandbox_shell`; needs the probe sandbox running) and
+`artex` (`model_led` plus the planner/worker changes that are now the code
+defaults: loop guards, complete-gate hand-off, folded output, wrap-up round,
+skill index, native tool-call steps, one-intent directives). The other presets
+pin those changes off, so `--configs model_led,artex` measures them alone.
 
 ```bash
 python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \
   --organization-id "$LAB_ORG_ID" --user-id "$LAB_USER_ID" \
-  --configs strict,model_led --max-iterations 80 --price-limit-usd 4 \
+  --configs model_led,artex --max-iterations 80 --price-limit-usd 4 \
   --callback-suffix YOUR_CONTROLLED_OAST_SUFFIX   # optional; else SSRF positive is skipped
 ```
 

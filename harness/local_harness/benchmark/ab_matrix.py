@@ -65,6 +65,37 @@ PRESETS: Dict[str, Dict[str, str]] = {
     },
 }
 
+# Planner/worker changes modelled on ARTEX (loop guards, operator hand-off
+# for refused completes, folded output, wrap-up round, skill index, native
+# tool-call steps, one-intent directives). Their code defaults are on; the
+# older presets pin them off so they keep measuring the previous behavior.
+ARTEX_OFF: Dict[str, str] = {
+    "AGENT_FAIL_LOOP_LIMIT": "0",
+    "AGENT_GATE_CONSTANT_INPUTS": "0",
+    "AGENT_BLOCKED_COMPLETE_ESCALATE": "0",
+    "AGENT_FOLD_OUTPUT_ANALYSIS": "false",
+    "AGENT_PLANNER_WRAPUP": "false",
+    "AGENT_SKILL_INDEX": "false",
+    "AGENT_NATIVE_DECISION": "false",
+    "AGENT_SPECIALIST_NATIVE_STEP": "false",
+    "AGENT_ONE_INTENT_DIRECTIVES": "false",
+}
+ARTEX_ON: Dict[str, str] = {
+    "AGENT_FAIL_LOOP_LIMIT": "3",
+    "AGENT_GATE_CONSTANT_INPUTS": "5",
+    "AGENT_BLOCKED_COMPLETE_ESCALATE": "3",
+    "AGENT_FOLD_OUTPUT_ANALYSIS": "true",
+    "AGENT_PLANNER_WRAPUP": "true",
+    "AGENT_SKILL_INDEX": "true",
+    "AGENT_NATIVE_DECISION": "true",
+    "AGENT_SPECIALIST_NATIVE_STEP": "true",
+    "AGENT_ONE_INTENT_DIRECTIVES": "true",
+}
+for _preset in PRESETS.values():
+    _preset.update(ARTEX_OFF)
+# model_led plus the ARTEX-style changes: the code defaults on this branch.
+PRESETS["artex"] = {**PRESETS["model_led"], **ARTEX_ON}
+
 # Deep assessment (larger budgets, specialist seeding, advisory steering for
 # the run) is a product_agent flag, not an environment default, so presets
 # that use it name the mode here. Flags match the model_led presets so a

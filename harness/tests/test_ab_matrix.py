@@ -98,3 +98,13 @@ def test_deep_presets_pass_the_assessment_mode_flag(tmp_path):
     # deep differs from model_led only in budget, so the A/B isolates it.
     assert ab_matrix.PRESETS["deep"] == ab_matrix.PRESETS["model_led"]
     assert ab_matrix.PRESETS["deep_sandbox"] == ab_matrix.PRESETS["model_led_sandbox"]
+
+
+def test_artex_preset_isolates_the_planner_worker_changes():
+    artex = ab_matrix.PRESETS["artex"]
+    model_led = ab_matrix.PRESETS["model_led"]
+    changed = {k for k in artex if artex[k] != model_led.get(k)}
+    assert changed == set(ab_matrix.ARTEX_ON)
+    for name, preset in ab_matrix.PRESETS.items():
+        if name != "artex":
+            assert all(preset[k] == v for k, v in ab_matrix.ARTEX_OFF.items()), name
