@@ -1,6 +1,7 @@
 """Durable run snapshots so a restart does not wipe the engagement brain.
 
-LangGraph MemorySaver stays in-process. This writes capability_map + brain +
+With the default in-memory LangGraph checkpointer (AGENT_CHECKPOINTER=memory)
+the graph state is lost on restart. This writes capability_map + brain +
 todos next to ~/.aegis/sessions so the next invoke of the same session_id
 resumes the tester loop instead of starting cold.
 """

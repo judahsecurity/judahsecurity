@@ -125,6 +125,14 @@ class Settings(BaseSettings):
     # small app hosts use cloud APIs only.
     OLLAMA_FALLBACK_ENABLED: bool = False
 
+    @field_validator("AGENT_CHECKPOINTER")
+    @classmethod
+    def validate_agent_checkpointer(cls, v: str) -> str:
+        value = (v or "memory").strip().lower()
+        if value not in ("memory", "postgres"):
+            raise ValueError('AGENT_CHECKPOINTER must be "memory" or "postgres"')
+        return value
+
     @field_validator("DATABASE_URL")
     @classmethod
     def pin_database_driver(cls, v: str) -> str:
@@ -229,6 +237,12 @@ class Settings(BaseSettings):
     AGENT_MCP_QUEUE_TIMEOUT_SECONDS: float = 30.0
     AGENT_MCP_BREAKER_FAILURES: int = 5
     AGENT_MCP_BREAKER_COOLDOWN_SECONDS: float = 60.0
+    # LangGraph checkpointer for interactive agent runs. "memory" keeps
+    # checkpoints in-process (lost on restart). "postgres" stores them in the
+    # app database (DATABASE_URL) via AsyncPostgresSaver so a run paused for
+    # approval or a question, or interrupted mid-run, resumes after a backend
+    # restart. Checkpoint tables are created at startup.
+    AGENT_CHECKPOINTER: str = "memory"
     # Node-level ceiling for a single tool call. Bounds any one tool so a hung
     # tool can never block the turn, and guarantees a tool_complete event is
     # emitted (so the UI never dangles on a tool_start).

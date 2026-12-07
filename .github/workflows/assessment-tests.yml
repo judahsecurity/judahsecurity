@@ -28,6 +28,18 @@ jobs:
       SECRET_KEY: assessment-ci-only-secret-with-at-least-32-characters
       PYTHONPATH: backend:harness:backend/packages/aegis_praetorium:backend/packages/asm_scanner_core
       AEGIS_EVIDENCE_DIR: /tmp/assessment-evidence
+      # Runs the AGENT_CHECKPOINTER=postgres restart/resume tests.
+      AGENT_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/checkpoints
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: checkpoints
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

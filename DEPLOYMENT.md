@@ -722,7 +722,35 @@ You can add these to `.env` on the instance if you use the features; the app run
 |----------|---------|
 | `TAVILY_API_KEY` | Agent web search (CVE/exploit research). Get key at [tavily.com](https://tavily.com). |
 | `AGENT_TOOL_OUTPUT_MAX_CHARS` | Max characters of tool output sent to the agent (default 20000). |
+| `AGENT_CHECKPOINTER` | `memory` (default) or `postgres`. Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
+
+### Agent checkpoints (`AGENT_CHECKPOINTER`)
+
+Prowl's interactive runs save a LangGraph checkpoint after every step. With the
+default `AGENT_CHECKPOINTER=memory` those checkpoints live in the backend process:
+a restart or redeploy loses any run that was paused for an approval or a question,
+or still running.
+
+Set `AGENT_CHECKPOINTER=postgres` to keep them in the app database (`DATABASE_URL`,
+no separate setting). Then:
+
+- **Migration:** none to run by hand. At startup the backend creates LangGraph's
+  tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
+  `checkpoint_migrations`) in the database's default schema if they are missing.
+  The database user needs `CREATE` on that schema the first time.
+- **Resume:** approvals and answers sent after a restart continue the paused run.
+- **Failure:** if Postgres can't be reached at startup, the backend logs an error
+  and falls back to in-memory checkpoints rather than failing to start.
+- **Data and size:** checkpoints hold the full agent state: conversation, execution
+  trace and tool output, engagement brain, and the authenticated browser session
+  (cookies / bearer tokens) used during a run. LLM API keys are never in state.
+  Treat these tables like the rest of the app database (access, backups,
+  retention). LangGraph keeps every checkpoint; nothing prunes old threads yet,
+  so watch their size on busy deployments.
+- **PgBouncer:** works in transaction mode (prepared statements are disabled).
+
+Switching back to `memory` is safe; the tables are just no longer used.
 
 WhatWeb (technology enrichment) runs if the **whatweb** CLI is installed in the backend/scanner image; otherwise technology scans use Wappalyzer only. No env var required.
 

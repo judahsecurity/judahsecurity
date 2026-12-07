@@ -361,6 +361,10 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
+    # Agent checkpoint tables (AGENT_CHECKPOINTER=postgres). A no-op with the
+    # default "memory"; a Postgres failure is logged and falls back to memory.
+    from app.services.agent.checkpointer import init_checkpointer
+    await init_checkpointer()
     global _evidence_cleanup_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
 
@@ -370,6 +374,8 @@ async def shutdown_event():
     """Run on application shutdown."""
     if _evidence_cleanup_task is not None:
         _evidence_cleanup_task.cancel()
+    from app.services.agent.checkpointer import close_checkpointer
+    await close_checkpointer()
     logger.info("Shutting down application")
 
 

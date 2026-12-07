@@ -299,6 +299,11 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Agent max iterations per REST request (default 15; increase for longer tool chains)
 # AGENT_REST_MAX_ITERATIONS=15
 
+# Where LangGraph keeps agent run checkpoints: memory (default; lost on restart)
+# or postgres (stored in DATABASE_URL, so a run paused for approval/a question or
+# cut off mid-run resumes after a backend restart). Tables are created at startup.
+# AGENT_CHECKPOINTER=memory
+
 # Prowl hunting behavior (on by default in docker-compose.yml; see
 # docs/AGENT_RELIABILITY_ROLLOUT.md). Roll back with strict / false.
 # AGENT_STEERING_MODE=advisory
