@@ -27,6 +27,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, List, Optional
 from urllib.parse import urlparse
@@ -410,6 +411,196 @@ def provider_breaker_key(label: str, api_key: Optional[str]) -> str:
 def reset_provider_breakers() -> None:
     """Close every breaker (tests and operator key rotation)."""
     _PROVIDER_BREAKERS.clear()
+
+
+# ── Provider rotation ─────────────────────────────────────────────────────
+# ARTEX-style spreading of parallel work: successive specialist runs in one
+# session get providers A, B, A, B instead of all sharing one rate limit.
+# Enabled by ``settings.AGENT_PROVIDER_ROTATION`` and only for callers that
+# pass a ``rotation_scope`` to :func:`get_llm_for_task` (one call per run).
+
+ROTATION_CONFIG_KEY = "rotation"
+
+# Tasks that may rotate. Vision is excluded: not every provider reads images.
+_ROTATABLE_TASKS = frozenset(ALL_TASKS)
+
+# Cheap-tier model per provider for RECON. A provider without one sits out an
+# implicit recon pool so rotation never moves recon onto a flagship model.
+_RECON_MODEL_BY_PROVIDER = {
+    ExternalService.ANTHROPIC: "claude-haiku-4-5",
+    ExternalService.OPENAI: "gpt-4o-mini",
+}
+
+
+class RotationCandidate:
+    """One provider/model the rotation may assign. The key is never printed."""
+
+    __slots__ = ("provider", "model", "api_key")
+
+    def __init__(self, provider: str, model: str, api_key: str) -> None:
+        self.provider = provider
+        self.model = model
+        self.api_key = api_key
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+    @property
+    def breaker_key(self) -> str:
+        return provider_breaker_key(self.label, self.api_key)
+
+    def __repr__(self) -> str:
+        return f"RotationCandidate({self.label})"
+
+
+class _ProviderRotation:
+    """Round-robin cursors keyed by (organization, scope, task).
+
+    ``pick`` never awaits, so concurrent asyncio tasks cannot interleave inside
+    it; the lock also covers worker threads. Cursors are bounded LRU so a
+    long-lived process does not keep every session forever.
+    """
+
+    MAX_SCOPES = 4096
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next: "OrderedDict[tuple, int]" = OrderedDict()
+
+    def pick(self, scope: tuple, available: List[bool]) -> Optional[int]:
+        """Return the next available pool index after this scope's cursor."""
+        n = len(available)
+        if not n:
+            return None
+        with self._lock:
+            start = self._next.get(scope, 0) % n
+            for step in range(n):
+                index = (start + step) % n
+                if available[index]:
+                    self._next[scope] = index + 1
+                    self._next.move_to_end(scope)
+                    while len(self._next) > self.MAX_SCOPES:
+                        self._next.popitem(last=False)
+                    return index
+        return None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._next.clear()
+
+
+_PROVIDER_ROTATION = _ProviderRotation()
+
+
+def reset_provider_rotation() -> None:
+    """Forget every rotation cursor (tests)."""
+    _PROVIDER_ROTATION.clear()
+
+
+def provider_rotation_enabled() -> bool:
+    return bool(getattr(settings, "AGENT_PROVIDER_ROTATION", False))
+
+
+def _resolve_key(db, provider: str, organization_id: Optional[int]) -> Optional[str]:
+    """The same key lookup ``get_llm_for_task`` uses: org key, then settings."""
+    return resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
+
+
+def _rotation_entries(cfg: dict, task: str, base_provider: str, base_model: str) -> List[tuple[str, str]]:
+    """Ordered ``(provider, model)`` choices for ``task`` before key checks.
+
+    ``task_models["rotation"]`` may be a list of provider names (models follow
+    the task's tier) or a dict of task -> list of exact ``provider:model``
+    specs (``"default"`` applies to tasks it does not name). Without it the
+    pool is the task's own provider plus every cloud provider in fallback order.
+    """
+
+    def tier_model(provider: str) -> Optional[str]:
+        if provider == base_provider:
+            return base_model
+        if task == LLMTask.RECON:
+            return _RECON_MODEL_BY_PROVIDER.get(provider)
+        return _default_model_for_provider(provider) or None
+
+    task_models = cfg.get("task_models") if isinstance(cfg.get("task_models"), dict) else {}
+    configured = task_models.get(ROTATION_CONFIG_KEY)
+    entries: List[tuple[str, str]] = []
+    if isinstance(configured, dict):
+        specs = configured.get(task) or configured.get("default") or []
+        if isinstance(specs, (list, tuple)):
+            for spec in specs:
+                if isinstance(spec, str) and spec.strip():
+                    entries.append(parse_model_spec(spec))
+    elif isinstance(configured, (list, tuple)):
+        for name in configured:
+            provider = str(name or "").split(":", 1)[0].strip().lower()
+            model = tier_model(provider) if provider else None
+            if model:
+                entries.append((provider, model))
+    else:
+        for provider in (base_provider, *_CLOUD_FALLBACK_ORDER):
+            model = tier_model(provider)
+            if model:
+                entries.append((provider, model))
+
+    seen: set[tuple[str, str]] = set()
+    unique = []
+    for entry in entries:
+        if entry not in seen:
+            seen.add(entry)
+            unique.append(entry)
+    return unique
+
+
+def rotation_pool_for_task(
+    db, organization_id: Optional[int], agent_config: Optional[dict], task: str,
+) -> List[RotationCandidate]:
+    """The org's keyed cloud providers that may serve ``task`` (bring-your-own-key)."""
+    cfg = agent_config or {}
+    base_provider, base_model = parse_model_spec(resolve_model_spec_for_task(cfg, task))
+    pool: List[RotationCandidate] = []
+    for provider, model in _rotation_entries(cfg, task, base_provider, base_model):
+        if provider in KEYLESS_LLM_PROVIDERS:
+            continue
+        api_key = _resolve_key(db, provider, organization_id)
+        if api_key:
+            pool.append(RotationCandidate(provider, model, api_key))
+    return pool
+
+
+def pick_rotation_candidate(
+    db,
+    organization_id: Optional[int],
+    agent_config: Optional[dict],
+    task: str,
+    scope: str,
+) -> Optional[RotationCandidate]:
+    """Next provider for one run in ``scope``, or None to keep normal routing.
+
+    None when rotation is off, the task does not rotate, fewer than two keyed
+    providers exist, or every provider's breaker is open.
+    """
+    if not provider_rotation_enabled() or task not in _ROTATABLE_TASKS:
+        return None
+    pool = rotation_pool_for_task(db, organization_id, agent_config, task)
+    if len(pool) < 2:
+        return None
+    available = [not _PROVIDER_BREAKERS.is_open(c.breaker_key) for c in pool]
+    index = _PROVIDER_ROTATION.pick((organization_id, scope or "", task), available)
+    return pool[index] if index is not None else None
+
+
+def resolved_model_label(llm: Any) -> str:
+    """``provider:model`` the router assigned (wrapper primary), else the SDK model."""
+    label = getattr(llm, "primary_label", None)
+    if isinstance(label, str) and label:
+        return label
+    for attr in ("model_name", "model", "model_id"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 def adapt_messages(llm, messages):
@@ -809,6 +1000,7 @@ def get_llm_for_task(
     max_tokens: Optional[int] = None,
     timeout: Optional[float] = 120,
     max_retries: int = 2,
+    rotation_scope: Optional[str] = None,
 ) -> BaseChatModel:
     """Resolve the model + key for ``task``/``organization_id`` and build it.
 
@@ -817,6 +1009,12 @@ def get_llm_for_task(
 
     Cloud models are wrapped so credit/quota/auth failure cascades to other
     configured providers and then local Ollama — the product keeps working.
+
+    ``rotation_scope`` (a session id, or "" for org-wide) marks this call as
+    the start of one worker run. With ``AGENT_PROVIDER_ROTATION`` on, the run
+    gets the next provider of the org's keyed pool for this task tier; the
+    breakers and fallback chain stay as they are. Call once per run, not per
+    model call, so a run keeps one model for its whole context.
     """
     if agent_config is None:
         agent_config = _load_agent_config(db, organization_id)
@@ -824,7 +1022,18 @@ def get_llm_for_task(
     spec = resolve_model_spec_for_task(agent_config, task)
     provider, model = parse_model_spec(spec)
 
-    api_key = resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
+    rotated = None
+    if rotation_scope is not None:
+        try:
+            rotated = pick_rotation_candidate(
+                db, organization_id, agent_config, task, rotation_scope,
+            )
+        except Exception:
+            logger.warning("Provider rotation failed; using task routing", exc_info=True)
+    if rotated is not None:
+        provider, model, api_key = rotated.provider, rotated.model, rotated.api_key
+    else:
+        api_key = resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
 
     # If preferred has no key, jump to another cloud with a key before Ollama.
     if not api_key and provider not in KEYLESS_LLM_PROVIDERS:
@@ -842,8 +1051,8 @@ def get_llm_for_task(
     provider, model, api_key = _maybe_fallback_to_ollama(provider, model, api_key)
 
     logger.info(
-        "Resolved LLM task=%s org=%s -> provider=%s model=%s",
-        task, organization_id, provider, model,
+        "Resolved LLM task=%s org=%s -> provider=%s model=%s%s",
+        task, organization_id, provider, model, " (rotation)" if rotated else "",
     )
 
     primary = build_chat_model(

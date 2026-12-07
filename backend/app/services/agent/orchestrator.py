@@ -3250,6 +3250,18 @@ class AgentOrchestrator:
                 ))],
             })
         
+        # Fireteam specialists call their own models inside the tool; count
+        # those calls (with the provider/model each used) in the session total.
+        try:
+            pending = getattr(self.tool_manager, "_pending_llm_usage", None)
+            if isinstance(pending, list) and pending:
+                from app.services.agent.observability import add_usage_records
+                records = list(pending)
+                pending.clear()
+                add_usage_records(state, records)
+        except Exception:
+            logger.debug("specialist usage merge skipped", exc_info=True)
+
         if not tool_output:
             tool_output = step_data.get("error_message") or "No output"
         

@@ -196,6 +196,11 @@ class Settings(BaseSettings):
     # Anthropic prompt-cache lifetime for the planner prefix: "5m" (default) or
     # "1h" when tool steps often outlast five minutes between plan calls.
     AGENT_PROMPT_CACHE_TTL: str = "5m"
+    # Assign each fireteam specialist the next provider from the org's keyed
+    # cloud providers (A, B, A, B) instead of sending every parallel specialist
+    # to one provider's rate limit. Off = one model per task, as before.
+    # Pool: agent config task_models["rotation"], else every keyed cloud provider.
+    AGENT_PROVIDER_ROTATION: bool = False
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.

@@ -177,6 +177,50 @@ What it does not cover:
 - Round-robin the org's configured providers per claimed node, keeping the
   breakers for failover.
 
+#### Provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)
+
+Off by default. When it is off, every run resolves one model per task exactly
+as before. When it is on, each fireteam specialist run gets the next provider
+from the org's pool (A, B, A, B), so parallel specialists stop sharing one
+provider's rate limit. Claimed task-graph nodes can use the same mechanism by
+passing `rotation_scope` to `get_llm_for_task` once per run.
+
+- **Once per run.** `get_llm_for_task(..., rotation_scope=<session id>)` picks
+  the provider when a specialist starts. The specialist keeps that model for
+  its whole context. Calls without `rotation_scope` (the commander loop,
+  analysis, reports) never rotate.
+- **Pool.** The org's own keyed cloud providers. Keys are resolved the same
+  way the router resolves them (org key, then server setting) and are only
+  passed to the SDK client, never stored in agent state. Ollama and other
+  keyless providers are not in the pool. To choose the pool, set
+  `task_models["rotation"]` in the org's agent config:
+  - a list of provider names, e.g. `["anthropic", "openai"]`. Models follow
+    the task's tier.
+  - a dict of task to exact specs, e.g.
+    `{"offensive": ["anthropic:claude-sonnet-4-6", "openai:gpt-4o"]}`.
+    `"default"` covers tasks the dict does not name. A task with neither
+    uses the implicit pool.
+
+  Without the key, the pool is the task's own provider plus every other cloud
+  provider that has a key, in the router's fallback order.
+- **Tiers.** Rotation stays inside the task category. The task's own provider
+  keeps its resolved model. Other providers use their default model, except
+  for `recon`, which only rotates onto a known cheap model (Anthropic Haiku,
+  OpenAI gpt-4o-mini). Vision never rotates. Each task has its own cursor.
+- **Breakers.** A provider whose breaker is open (1 / 5 / 30 minutes) is
+  skipped. If every provider in the pool is open, or fewer than two have
+  keys, routing falls back to the normal per-task model. A rotated run keeps
+  the usual fallback chain behind its primary.
+- **State.** Cursors are kept in process memory, keyed by organization,
+  session and task, so organizations never share one. Bounded LRU (4096
+  scopes); picking never awaits, so concurrent specialists can't receive the
+  same slot.
+- **Accounting.** Each specialist report carries `model` (`provider:model`)
+  and its own `token_usage`. Every specialist model call is also added to the
+  session's `token_usage.calls` with its `model`, `task` and `agent` name.
+  This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
+  run budgets, whether rotation is on or off.
+
 ### Later: Go, only where it measurably helps
 
 Prowl's heavy scanning already runs Go binaries (nuclei, katana, httpx, naabu,

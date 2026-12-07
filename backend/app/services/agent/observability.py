@@ -105,11 +105,26 @@ def model_id(llm: Any) -> str:
     return ""
 
 
+_PROVIDER_PREFIXES = (
+    "anthropic", "openai", "deepseek", "kimi", "groq", "openrouter", "gemini", "ollama",
+)
+
+
+def _bare_model_name(model: str) -> str:
+    """Drop a router ``provider:`` prefix so pricing matches the model itself."""
+    model = model or ""
+    prefix, sep, rest = model.partition(":")
+    if sep and prefix.strip().lower() in _PROVIDER_PREFIXES and rest:
+        return rest
+    return model
+
+
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
                       cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> float:
     """Cost estimate. Cache tokens are part of ``input_tokens``; cache reads bill
     at 10% of input on Anthropic (50% assumed elsewhere) and Anthropic cache
     writes at 125%."""
+    model = _bare_model_name(model)
     pricing = MODEL_PRICING.get(model)
     if pricing is None:
         for key, rates in MODEL_PRICING.items():
@@ -177,6 +192,41 @@ def record_llm_usage(
     usage["cost_usd"] = call_cost  # type: ignore[assignment]
     usage["model"] = model  # type: ignore[assignment]
     return usage
+
+
+def add_usage_records(bucket: Dict[str, Any], records: Iterable[Dict[str, Any]]) -> int:
+    """Fold per-call records made elsewhere (fireteam specialists) into ``bucket``.
+
+    Each record has the shape of one ``token_usage["calls"]`` entry, as
+    :func:`record_llm_usage` writes it. Returns how many were added.
+    """
+    records = [r for r in (records or []) if isinstance(r, dict)]
+    if not records:
+        return 0
+    totals = bucket.get("token_usage") or empty_token_usage()
+    calls = list(totals.get("calls") or [])
+    for record in records:
+        inp = int(record.get("input_tokens") or 0)
+        out = int(record.get("output_tokens") or 0)
+        totals["input_tokens"] = int(totals.get("input_tokens") or 0) + inp
+        totals["output_tokens"] = int(totals.get("output_tokens") or 0) + out
+        totals["cache_read_tokens"] = (int(totals.get("cache_read_tokens") or 0)
+                                       + int(record.get("cache_read_tokens") or 0))
+        totals["cost_usd"] = round(float(totals.get("cost_usd") or 0)
+                                   + float(record.get("cost_usd") or 0), 6)
+        calls.append({
+            "task": str(record.get("task") or ""),
+            "model": str(record.get("model") or ""),
+            "input_tokens": inp,
+            "output_tokens": out,
+            "cache_read_tokens": int(record.get("cache_read_tokens") or 0),
+            "cost_usd": float(record.get("cost_usd") or 0),
+            **({"agent": str(record["agent"])} if record.get("agent") else {}),
+        })
+    totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+    totals["calls"] = calls[-50:]
+    bucket["token_usage"] = totals
+    return len(records)
 
 
 def replay_from_execution_trace(
