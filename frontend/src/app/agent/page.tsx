@@ -1540,7 +1540,7 @@ function AgentPageContent() {
         id: `${m.role}-${i}`, role: m.role as MessageRole, content: m.content,
         phase: m.role === 'agent' ? data.current_phase : undefined,
       }));
-      setMessages(restored); setShowHistory(false); setPendingAnswer(false);
+      setMessages(restored); setPendingAnswer(false);
       setEngagementReplay((data.engagement_replay as ReplayStep[]) || []);
       setReplayUsage((data.token_usage as TokenUsage) || null);
       setReplayCost(typeof data.cost_usd === 'number' ? data.cost_usd : null);
@@ -1562,7 +1562,7 @@ function AgentPageContent() {
   };
 
   const startNewConversation = () => {
-    setMessages([]); setPendingAnswer(false); setLiveSteps([]); setShowHistory(false); setChainData(null);
+    setMessages([]); setPendingAnswer(false); setLiveSteps([]); setChainData(null);
     setRunLedger(null);
     setEngagementReplay([]); setReplayUsage(null); setReplayCost(null);
     setShowModifyInput(false); setModifyInput('');
