@@ -96,10 +96,84 @@ same wave (judahsecurity/judahsecurity#233).
 
 ### Phase 4: egress governor and provider rotation (gaps 4, 5)
 
-- A per-host governor in `assessment_proxy.py`, shared by every specialist in
-  a run: token bucket, concurrency cap, jitter, backoff on 429/503, and an
-  optional short-TTL GET cache. Profiles: `passthrough` (default), `quiet`,
-  `balanced`, `aggressive`.
+#### 4a: egress governor (shipped)
+
+`AGENT_EGRESS_PROFILE` selects a per-host governor
+(`backend/app/services/agent/egress_governor.py`) shared by every specialist
+in a run. The default, `passthrough`, adds nothing: clients and openers are
+built exactly as before.
+
+| Profile | Rate / host | Burst | Concurrent / host | Jitter | Backoff (no `Retry-After`) | GET cache TTL |
+|---|---|---|---|---|---|---|
+| `passthrough` | off | – | off | – | none | off |
+| `quiet` | 2/s | 2 | 2 | 0–250 ms | 2 s doubling, cap 120 s | 30 s |
+| `balanced` | 8/s | 8 | 4 | 0–100 ms | 1 s doubling, cap 60 s | 15 s |
+| `aggressive` | 25/s | 25 | 10 | none | 0.5 s doubling, cap 30 s | off |
+
+How it behaves:
+
+- **Keying.** Hosts are keyed by scheme + host + port. Governors are keyed by
+  (organization, session, run) from the existing context variables
+  (`current_organization_id`, `current_session_id`, `active_run_id`), which
+  every specialist task and `asyncio.to_thread` worker inherits. Nothing is
+  shared across tenants, sessions or runs; idle governors are dropped after
+  an hour.
+- **Order.** The governor is in the transport, so a request reaches it only
+  after the tool's scope, RoE, method and pilot checks. It never replaces them.
+- **429/503.** The response goes back to the caller unchanged (no automatic
+  retry: a probe may be measuring the limit). The host then cools down for
+  `Retry-After` (seconds or HTTP date, clamped to 300 s) or for the
+  profile's exponential backoff. A non-429/503 response resets the backoff.
+  Each cooldown is logged and written to the run's action ledger as a
+  `backoff` receipt from `egress_governor`, with host, status, delay and source.
+- **Timing.** Time spent queued in the governor is reported on the response
+  (`egress_wait_s`) and subtracted from `observe_get`'s `elapsed_ms` (used by
+  the time-based SQLi proof) and from `http_exchange`'s `elapsed_s`.
+- **GET cache.** Off unless the profile sets a TTL, and then only for
+  requests that opt in (`observe_get(cache=True)`, an httpx request with
+  `extensions={"egress_cache": True}`, or a urllib `Request` with
+  `egress_cache = True`). Only `scoped_http_get` opts in. The key covers the
+  URL and every request header, so identities never share an entry. Never
+  cached: non-GET, non-200, `Set-Cookie`, `Cache-Control: no-store/private`,
+  `Vary: *`, bodies over 512 KiB or without `Content-Length`, any request
+  carrying `X-Aegis-Verify`, and anything sent while an independent
+  verification run is active. Proof probes (`response_probe`, `query_probe`,
+  `authz_proof`, body/injection/JWT probes) do not opt in. A cached
+  `scoped_http_get` result carries `served_from_cache: true`.
+- **Concurrency** counts a request from send until its response headers
+  arrive; a caller still reading a streamed body no longer holds a slot.
+- **asyncio.** httpx waits use `asyncio.sleep`. urllib probes already run in
+  `asyncio.to_thread` workers and sleep there; a governed urllib call made on
+  the event loop thread is not paced (and logs a warning) instead of blocking it.
+
+What it covers (in-process traffic built from `assessment_proxy.py`):
+
+- httpx clients from `assessment_httpx_options()`: `_http_exchange` (and the
+  request tools built on it), the CSRF probe and the assessment-proxy preflight.
+- urllib openers wrapped by `assessment_governed_opener()`: `observe_get`
+  (`scoped_http_get`, `scoped_http_compare`, query/authz probes), body,
+  injection, response/CORS and JWT probes.
+
+What it does not cover:
+
+- **Race probe**: its bounded burst (at most 20) must leave together, so it
+  uses `assessment_httpx_options(governed=False)`.
+- **External CLIs** (nuclei, katana, httpx, naabu, ffuf, ...) open their own
+  connections. Their own rate flags and the specialist contracts still apply.
+  Routing them through the assessment proxy does not put them under the
+  governor, because the governor is in-process.
+- **The Playwright browser**: it uses the assessment proxy but not the
+  governor.
+- **Agent HTTP not built from the assessment helpers**: `bypass_403`,
+  `test_cache_poisoning`, `test_race_condition`, `test_saml_sso`,
+  `test_credential_spray`, `discover_parameters`, homepage fetch,
+  `js_endpoints`, `js_sinks`, `lazy_chunks`, `assessment_kickoff` and
+  `custom_probe`'s relay. Moving these onto `assessment_httpx_options()` would
+  bring them under the governor (and the proxy). That is follow-up work.
+- Model-provider, search and CVE-database calls, which are not target traffic.
+
+#### 4b: provider rotation
+
 - Round-robin the org's configured providers per claimed node, keeping the
   breakers for failover.
 

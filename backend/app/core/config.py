@@ -223,6 +223,10 @@ class Settings(BaseSettings):
     # tool can never block the turn, and guarantees a tool_complete event is
     # emitted (so the UI never dangles on a tool_start).
     AGENT_TOOL_HARD_TIMEOUT_SECONDS: int = 600
+    # Per-host egress governor shared by every specialist in a run
+    # (egress_governor.py): passthrough | quiet | balanced | aggressive.
+    # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
+    AGENT_EGRESS_PROFILE: str = "passthrough"
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model

@@ -6,7 +6,10 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
-from app.services.agent.assessment_proxy import assessment_urllib_handlers
+from app.services.agent.assessment_proxy import (
+    assessment_governed_opener,
+    assessment_urllib_handlers,
+)
 
 from .browser import assert_in_scope
 from .http_observe import _NoRedirect, _cookie_header
@@ -19,7 +22,8 @@ def _headers(url: str, *, allowed_origin: str, state: dict | None,
     cookie = _cookie_header(state, url)
     if cookie:
         headers["Cookie"] = cookie
-    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
+    opener = assessment_governed_opener(
+        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
     try:
         response = opener.open(Request(url, headers=headers, method="GET"), timeout=15)
     except HTTPError as error:
@@ -79,7 +83,8 @@ def _cors_headers(url: str, *, origin: str | None, allowed_origin: str,
     cookie = _cookie_header(state, url)
     if cookie:
         headers["Cookie"] = cookie
-    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
+    opener = assessment_governed_opener(
+        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
     try:
         response = opener.open(Request(url, headers=headers, method="GET"), timeout=15)
     except HTTPError as error:

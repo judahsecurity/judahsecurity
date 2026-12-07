@@ -10282,6 +10282,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if run:
             hdrs["X-Aegis-Verify"] = run.nonce
         start = _time.monotonic()
+        governor_wait = 0.0  # time queued in the egress governor, not server time
         # Follow redirects manually: retain RFC cookie scope and never forward an
         # explicit Cookie/Authorization header to a different origin.
         from app.services.agent.assessment_proxy import assessment_httpx_options
@@ -10297,6 +10298,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if pilot is not None:
                     await pilot.acquire(str(req.url), req.method)
                 resp = await client.send(req, stream=max_response_bytes is not None)
+                governor_wait += float(resp.extensions.get("egress_wait_s") or 0.0)
                 if max_response_bytes is not None:
                     chunks, size = [], 0
                     try:
@@ -10336,7 +10338,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "headers": dict(req.headers), "body": raw_body or "", "body_len": len(raw_body or "")},
             "response": {"status": resp.status_code, "url": str(resp.url), "headers": dict(resp.headers),
                          "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
-                         "elapsed_s": round(_time.monotonic() - start, 3)},
+                         "elapsed_s": round(max(0.0, _time.monotonic() - start - governor_wait), 3)},
         }
         await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
                                            identity=label, source="http_exchange")
