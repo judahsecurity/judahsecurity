@@ -197,6 +197,8 @@ async def test_model_analysis_failure_keeps_tool_observation_and_continues(monke
         raise failure
 
     recorded_findings = []
+    # This exercises the separate analysis-model path (folding off).
+    monkeypatch.setattr(orchestrator_module.settings, "AGENT_FOLD_OUTPUT_ANALYSIS", False)
     monkeypatch.setattr(orchestrator_module, "_ledger_llm_call", unavailable)
     monkeypatch.setattr(evograph, "record_finding", lambda **kwargs: recorded_findings.append(kwargs))
     orchestrator = AgentOrchestrator()

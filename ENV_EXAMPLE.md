@@ -272,8 +272,10 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_NATIVE_DECISION=false
 # Planner reads each tool's output in its next decision instead of a separate
 # analysis model call: one model call per tool step instead of two. Pilot mode
-# keeps its separate analysis.
-# AGENT_FOLD_OUTPUT_ANALYSIS=false
+# keeps its separate analysis. On by default; the newest output is shown as a
+# head+tail window of AGENT_FOLD_OUTPUT_WINDOW_CHARS with a read_evidence pointer.
+# AGENT_FOLD_OUTPUT_ANALYSIS=true
+# AGENT_FOLD_OUTPUT_WINDOW_CHARS=8000
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of
 # scope. The default rule blocks government/military domains (.gov, .mil,

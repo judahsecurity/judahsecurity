@@ -315,8 +315,13 @@ class Settings(BaseSettings):
     # tool binding fall back to the text format.
     AGENT_NATIVE_DECISION: bool = False
     # Read each tool's output in the planner's next decision instead of a
-    # separate analysis model call, so a tool step costs one call, not two.
-    AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
+    # separate analysis model call, so a tool step costs one call, not two,
+    # and the planner sees the output itself rather than a 300-char summary.
+    AGENT_FOLD_OUTPUT_ANALYSIS: bool = True
+    # Characters of the newest tool output shown to the planner (head + tail
+    # with a read_evidence pointer when longer). Capped by
+    # AGENT_TOOL_OUTPUT_MAX_CHARS; 0 means use that cap.
+    AGENT_FOLD_OUTPUT_WINDOW_CHARS: int = 8000
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are

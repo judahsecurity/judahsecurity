@@ -222,7 +222,9 @@ def test_pending_output_is_the_newest_recent_deferred_step():
     trace = [_step(iteration=1, analysis_deferred=True), _step(iteration=2),
              _step(iteration=3, analysis_deferred=True), {"tool_name": "spawn_recon_workers"}]
     assert _pending_output_step(trace)[0] == 2
-    assert _pending_output_step(trace[:2] + [_step(), _step(), _step()]) is None
+    # Unseen outputs older than the lookback window are dropped.
+    assert _pending_output_step(trace[:2] + [_step()] * 5) is None
+    assert _pending_output_step(trace[:2] + [_step()] * 4)[0] == 0
 
 
 def _think_with_model(monkeypatch, *, trace, reply, native):
@@ -315,3 +317,37 @@ def test_loaded_docs_are_bounded():
     trace = [{"tool_name": "describe_tools", "tool_args": {"names": names}, "success": True}]
     lines = loaded_tool_docs(trace).splitlines()
     assert sum(line.startswith("- **") for line in lines) == 15
+
+
+# --- windowed output and multiple unseen outputs -------------------------------
+
+def test_folding_is_on_by_default():
+    from app.core.config import Settings
+
+    assert Settings.model_fields["AGENT_FOLD_OUTPUT_ANALYSIS"].default is True
+
+
+def test_long_output_keeps_head_and_tail_with_evidence_pointer(monkeypatch):
+    from app.services.agent.orchestrator import _latest_output_block
+
+    monkeypatch.setattr(settings, "AGENT_FOLD_OUTPUT_WINDOW_CHARS", 300, raising=False)
+    output = "HEAD-" + "x" * 5000 + "-TAIL"
+    block = _latest_output_block(_step(tool_output=output, artifact_id="ev123"))
+    assert "HEAD-" in block and "-TAIL" in block
+    assert 'read_evidence(evidence_id="ev123"' in block
+    assert "x" * 400 not in block
+
+
+def test_outputs_left_by_forced_steps_are_shown_and_cleared(monkeypatch):
+    trace = [
+        _step(iteration=1, analysis_deferred=True, tool_output="OLDER-OUTPUT-ONE"),
+        _step(iteration=2, analysis_deferred=True, tool_output="NEWEST-OUTPUT"),
+    ]
+    result, planner = _think_with_model(
+        monkeypatch, trace=trace, reply=AIMessage(content=json.dumps(USE_TOOL)), native=False,
+    )
+    prompt = planner.calls[0]["messages"][-1].content
+    assert "Earlier unseen output (step 1" in prompt and "OLDER-OUTPUT-ONE" in prompt
+    assert "Output of your last tool call (step 2" in prompt
+    assert prompt.index("OLDER-OUTPUT-ONE") < prompt.index("NEWEST-OUTPUT")
+    assert [s["analysis_deferred"] for s in result["execution_trace"]] == [False, False]
