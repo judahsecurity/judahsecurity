@@ -148,8 +148,15 @@ def record_finding(
     description: str,
     organization_id: Optional[int] = None,
     target: Optional[str] = None,
+    verified: bool = False,
 ) -> None:
-    """Record a finding and link it to an exact asset in the same organization."""
+    """Record a finding and link it to an exact asset in the same organization.
+
+    ``verified`` is True only for findings the platform published through
+    ``create_finding`` (proof gates passed). Everything else — notably the
+    output-analysis model's guesses — is stored as an unverified lead and is
+    never injected into later runs as prior intelligence.
+    """
     driver = _get_driver()
     if not driver:
         return
@@ -168,6 +175,7 @@ def record_finding(
                     finding_type: $ftype,
                     severity:     $sev,
                     description:  $desc,
+                    verified:     $verified,
                     created_at:   $ts
                 })
                 MERGE (step)-[:PRODUCED]->(f)
@@ -181,6 +189,7 @@ def record_finding(
                 ftype=finding_type, sev=severity,
                 desc=(description or "")[:500], ts=_now_iso(),
                 org=organization_id or -1, targets=targets,
+                verified=bool(verified),
             )
     except Exception as e:
         logger.debug(f"EvoGraph record_finding error: {e}")
@@ -289,11 +298,14 @@ def get_prior_chain_context(
                 org=organization_id, cur=current_session_id, limit=max_chains,
             ).data()
 
-            # Key findings (critical + high)
+            # Key findings (critical + high). Only platform-published findings
+            # count: unverified leads (and nodes written before the verified
+            # flag existed) must never reach a new run's prompt as fact.
             findings = s.run(
                 """
                 MATCH (c:AgentChain {organization_id: $org})-[:HAS_STEP]->()-[:PRODUCED]->(f:ChainFinding)
                 WHERE c.session_id <> $cur
+                  AND f.verified = true
                   AND f.severity IN ['critical', 'high']
                 RETURN f.finding_type AS type,
                        f.severity AS severity,
@@ -335,7 +347,7 @@ def get_prior_chain_context(
                     parts.append(f"  Outcome: {(c.get('outcome') or '')[:200]}")
 
         if findings:
-            parts.append("\n### Key Findings from Prior Sessions")
+            parts.append("\n### Verified Findings from Prior Sessions")
             for f in findings:
                 parts.append(f"- [{f.get('severity')}] {f.get('type')}: {(f.get('description') or '')[:200]}")
 
@@ -390,7 +402,7 @@ def get_session_chain(session_id: str, organization_id: Optional[int]) -> Dict[s
                        step.output_summary AS output_summary,
                        step.success AS success, step.thought AS thought,
                        step.created_at AS created_at,
-                       collect(DISTINCT {type: f.finding_type, severity: f.severity, description: f.description}) AS findings,
+                       collect(DISTINCT {type: f.finding_type, severity: f.severity, description: f.description, verified: f.verified}) AS findings,
                        collect(DISTINCT {tool: fail.tool_name, error: fail.error, lesson: fail.lesson}) AS failures
                 ORDER BY step.iteration
                 """,
@@ -421,7 +433,8 @@ def get_session_chain(session_id: str, organization_id: Optional[int]) -> Dict[s
                 if failures:
                     step_type = "failure"
                 elif findings:
-                    sev = next((f["severity"] for f in findings if f.get("severity") in ("critical", "high")), None)
+                    sev = next((f["severity"] for f in findings
+                                if f.get("verified") and f.get("severity") in ("critical", "high")), None)
                     step_type = "finding_critical" if sev else "finding"
 
                 tool_label = step.get("tool_name") or "think"

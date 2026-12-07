@@ -108,6 +108,32 @@ class DateTimeEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
+_FINDING_CREATED_RE = re.compile(
+    r"^Finding created: id=(?P<id>[^,]+), title=(?P<title>.*?)\.\.\., "
+    r"severity=(?P<severity>[a-z]+), asset=(?P<asset>[^,\s]*)"
+)
+
+
+def _published_finding(tool_name: str, step_data: dict) -> Optional[dict]:
+    """Parse a successful create_finding result into title/severity/asset.
+
+    Only a published finding (the tool's "Finding created:" receipt, after
+    every proof gate) returns a dict; refusals, RA-pending errors and every
+    other tool return None.
+    """
+    if tool_name != "create_finding" or not step_data.get("success"):
+        return None
+    match = _FINDING_CREATED_RE.match(str(step_data.get("tool_output") or ""))
+    if not match:
+        return None
+    return {
+        "id": match.group("id"),
+        "title": match.group("title"),
+        "severity": match.group("severity"),
+        "asset": match.group("asset"),
+    }
+
+
 def json_dumps_safe(obj, **kwargs):
     """JSON dumps with datetime support."""
     return json.dumps(obj, cls=DateTimeEncoder, **kwargs)
@@ -3138,6 +3164,18 @@ class AgentOrchestrator:
             success=step_data["success"],
             thought=step_data.get("thought", ""),
         )
+        published = _published_finding(tool_name, step_data)
+        if published:
+            evograph.record_finding(
+                session_id=session_id,
+                iteration=iteration,
+                finding_type="verified_finding",
+                severity=published["severity"],
+                description=published["title"],
+                organization_id=state.get("organization_id"),
+                target=published.get("asset") or (safe_args or {}).get("target"),
+                verified=True,
+            )
         if not step_data["success"] and step_data.get("error_message"):
             evograph.record_failure(
                 session_id=session_id,
@@ -3186,27 +3224,25 @@ class AgentOrchestrator:
         )
         merged_target = current_target.merge_from(new_target)
 
+        # The analysis model's "actionable findings" and "vulnerabilities" are
+        # guesses from one tool output, not proven issues. Store them as
+        # unverified leads (info, verified=False) so they show on the session
+        # chain but are never replayed into later runs as prior findings.
         session_id = state.get("session_id", "")
         iteration = step_data.get("iteration", 0)
-        for finding_text in (analysis.actionable_findings or []):
+        leads = list(analysis.actionable_findings or []) + list(
+            analysis.extracted_info.vulnerabilities or []
+        )
+        for lead in leads:
             evograph.record_finding(
                 session_id=session_id,
                 iteration=iteration,
-                finding_type="actionable",
-                severity="medium",
-                description=finding_text,
+                finding_type="unverified_lead",
+                severity="info",
+                description=lead,
                 organization_id=state.get("organization_id"),
                 target=merged_target.primary_target,
-            )
-        for vuln in (analysis.extracted_info.vulnerabilities or []):
-            evograph.record_finding(
-                session_id=session_id,
-                iteration=iteration,
-                finding_type="vulnerability",
-                severity="high",
-                description=vuln,
-                organization_id=state.get("organization_id"),
-                target=merged_target.primary_target,
+                verified=False,
             )
         return merged_target
 
