@@ -195,6 +195,10 @@ class Settings(BaseSettings):
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 7200  # Hard timeout for a single agent REST/WS turn (2h).
+    # Per-run spend ceilings (0 disables). When reached the loop stops choosing
+    # new tools and writes a partial report, like the iteration cap.
+    AGENT_RUN_TOKEN_BUDGET: int = 0
+    AGENT_RUN_COST_BUDGET_USD: float = 0.0
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
     # loop stops picking new tools and wraps up with a partial report. Keep below
     # AGENT_REQUEST_TIMEOUT_SECONDS so the graceful path wins over the hard cutoff.
