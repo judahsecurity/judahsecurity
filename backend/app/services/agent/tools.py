@@ -12845,6 +12845,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
             pool_refill = _refill_slot
 
+        # With the pool on, fold each finished specialist into the graph as soon
+        # as it reports, not after the whole wave: its lease is closed and any
+        # hunt cards it spawns become claimable by the next free slot. The
+        # post-wave loop skips summaries already applied here.
+        applied_live: dict[int, Any] = {}
+        member_done = _verify_completed_hunter
+        if pool_refill is not None:
+            async def _apply_member_result(report) -> None:
+                await _verify_completed_hunter(report)
+                summary = parse_executor_summary(report)
+                spawns = apply_executor_summary(graph, brain, summary)
+                applied_live[id(report)] = summary
+                if spawns:
+                    ensure_spawned_hypotheses(brain, spawns)
+                    persist_graph(brain, graph)
+                    fresh = sync_graph_from_brain(brain)
+                    for node_id, node in fresh.nodes.items():
+                        graph.nodes.setdefault(node_id, node)
+                _checkpoint_refill_lease()
+
+            member_done = _apply_member_result
+
         result = await run_fireteam(
             mission=mission,
             targets=target_list,
@@ -12855,7 +12877,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             directives=directives,
             llm_for_specialist=_llm_for_profile,
             progress_callback=_fireteam_progress,
-            report_callback=_verify_completed_hunter,
+            report_callback=member_done,
             member_timeout_sec=max(1.0, first_wave_timeout - 10.0),
             wave_timeout_sec=first_wave_timeout,
             refill=pool_refill,
@@ -12867,11 +12889,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             record_failure_approach,
             should_rewrite,
         )
-        executor_summaries = [parse_executor_summary(r) for r in result.reports]
+        executor_summaries = [
+            applied_live.get(id(r)) or parse_executor_summary(r) for r in result.reports
+        ]
         spawned: list = []
         rewrites: list = []
         for summary, report in zip(executor_summaries, result.reports):
-            spawned.extend(apply_executor_summary(graph, brain, summary))
+            if id(report) not in applied_live:
+                spawned.extend(apply_executor_summary(graph, brain, summary))
             if summary.rewrite_hint.startswith("execution_timeout"):
                 continue
             rewrite = should_rewrite(graph, summary, report)
