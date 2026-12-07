@@ -357,6 +357,9 @@ class AgentState(TypedDict, total=False):
     _emitted_question_key: Optional[str]
     token_usage: Optional[Dict[str, Any]]
     operator_steers: Optional[List[str]]
+    # Consecutive complete decisions refused by a coverage gate; at
+    # AGENT_BLOCKED_COMPLETE_ESCALATE the run asks the operator instead.
+    blocked_complete_count: Optional[int]
     prior_hunt_brief: Optional[str]
     compacted_brief: Optional[str]
     price_limit_usd: Optional[float]

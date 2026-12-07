@@ -264,6 +264,10 @@ class Settings(BaseSettings):
     # forced, and the completion gate is unchanged in both modes.
     AGENT_STEERING_MODE: str = "strict"
     AGENT_STEERING_FREE_TURNS: int = 2
+    # Consecutive model "complete" decisions refused by the coverage gates
+    # before the run pauses and asks the operator to defer or continue.
+    # 0 disables the hand-off (every refusal just costs an iteration).
+    AGENT_BLOCKED_COMPLETE_ESCALATE: int = 3
     # Add hunting-discipline rules (exhaust bypasses, depth over breadth,
     # re-examine negatives, hand off side clues) to Joshua and specialists.
     AGENT_HUNT_DISCIPLINE_PROMPT: bool = False

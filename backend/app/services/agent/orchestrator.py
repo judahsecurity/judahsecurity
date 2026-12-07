@@ -134,6 +134,42 @@ def _published_finding(tool_name: str, step_data: dict) -> Optional[dict]:
     }
 
 
+def _escalate_blocked_complete(state: dict, updates: dict, blocker: str, phase: str) -> None:
+    """Count consecutive blocked completions; hand off to the operator.
+
+    A model that keeps choosing ``complete`` while a coverage gate refuses it
+    burns one iteration per attempt. After AGENT_BLOCKED_COMPLETE_ESCALATE
+    consecutive refusals the run pauses on a question instead: the operator
+    either defers the remaining work (the answer then satisfies
+    completion_override_allowed) or tells the agent what to do next.
+    """
+    from app.services.agent.tester_loop import COMPLETE_GATE_QUESTION_ID
+
+    count = int(state.get("blocked_complete_count") or 0) + 1
+    updates["blocked_complete_count"] = count
+    limit = int(getattr(settings, "AGENT_BLOCKED_COMPLETE_ESCALATE", 3) or 0)
+    if limit <= 0 or count < limit or state.get("mode") == "pilot":
+        return
+    updates["blocked_complete_count"] = 0
+    updates["pending_question"] = UserQuestionRequest(
+        question=(
+            f"The agent tried to finish {count} times in a row but coverage gates "
+            "still block completion. Defer the remaining work and finish, or keep testing?"
+        ),
+        context=str(blocker or "")[:1200],
+        format="single_choice",
+        options=["defer methodologies and finish", "continue testing"],
+        default_value="continue testing",
+        phase=phase if phase in {"informational", "exploitation", "post_exploitation"}
+        else "informational",
+        question_id=COMPLETE_GATE_QUESTION_ID,
+    ).model_dump()
+    updates["awaiting_user_question"] = True
+    decision = dict(updates.get("_decision") or {})
+    decision["action"] = "ask_user"
+    updates["_decision"] = decision
+
+
 def json_dumps_safe(obj, **kwargs):
     """JSON dumps with datetime support."""
     return json.dumps(obj, cls=DateTimeEncoder, **kwargs)
@@ -2292,6 +2328,9 @@ class AgentOrchestrator:
             updates["engagement_brain"] = inbox_brain_update
 
         
+        if decision.action != "complete" and state.get("blocked_complete_count"):
+            updates["blocked_complete_count"] = 0
+
         # Handle actions
         if decision.action == "complete":
             # A run cannot finish while a background scan it started is still
@@ -2315,6 +2354,7 @@ class AgentOrchestrator:
                 updates["messages"] = [AIMessage(content=bg_block)]
                 return updates
             from app.services.agent.tester_loop import (
+                COMPLETE_BLOCK_FOOTER,
                 complete_blocked_reason,
                 completion_override_allowed,
             )
@@ -2338,6 +2378,7 @@ class AgentOrchestrator:
                 updates["_decision"] = blocked
                 updates["_current_step"] = step.model_dump()
                 updates["messages"] = [AIMessage(content=tester_block)]
+                _escalate_blocked_complete(state, updates, tester_block, phase)
                 return updates
             brain_state = state.get("engagement_brain") or {}
             cmap = state.get("capability_map") or {}
@@ -2382,10 +2423,12 @@ class AgentOrchestrator:
                             "independent_verify pending candidates, "
                             "assess_finding_risk on published medium+ findings, and "
                             "record_surface_coverage for untested inventory "
-                            "(finding | tested_clean | skipped+reason), then complete. "
-                            "Or set completion_reason to include 'defer methodologies' / "
-                            "'force complete' if intentionally skipping."
+                            "(finding | tested_clean | skipped+reason), then complete.\n"
+                            + COMPLETE_BLOCK_FOOTER
                         ))]
+                        _escalate_blocked_complete(
+                            state, updates, f"Methodology incomplete. Blocking: {blocker_txt}", phase,
+                        )
                         return updates
                 except Exception:
                     logger.exception("methodology complete-gate failed")

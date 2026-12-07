@@ -1118,6 +1118,32 @@ def format_tester_loop_for_prompt(progress: Dict[str, Any], state: Optional[Dict
 
 _OVERRIDE_TOKENS = ("force complete", "defer methodologies", "defer remaining")
 SYSTEM_CVE_COMPLETE_REASON = "CVE applicability answered; defer methodologies"
+# question_id of the system-issued question that asks the operator whether a
+# repeatedly blocked completion may skip the remaining coverage gates.
+COMPLETE_GATE_QUESTION_ID = "complete_gate_defer"
+# Shared footer for every coverage-gate block message. The model cannot
+# override a gate with completion_reason text (see completion_override_allowed),
+# so the message must not tell it that it can.
+COMPLETE_BLOCK_FOOTER = (
+    "Your completion_reason text cannot skip this gate; only the operator can "
+    "defer remaining work. Run the next action above. If you are genuinely "
+    "blocked (out of scope, no reachable inputs, missing credentials), use "
+    "ask_user to explain what is left and why."
+)
+
+
+def _operator_gate_answers(state: Dict[str, Any]) -> List[str]:
+    """Operator answers to the system's complete-gate question."""
+    answers: List[str] = []
+    for entry in state.get("qa_history") or []:
+        if not isinstance(entry, dict):
+            continue
+        question = entry.get("question") or {}
+        answer = entry.get("answer") or {}
+        if (isinstance(question, dict) and isinstance(answer, dict)
+                and question.get("question_id") == COMPLETE_GATE_QUESTION_ID):
+            answers.append(str(answer.get("answer") or ""))
+    return answers
 
 
 def completion_override_allowed(
@@ -1134,6 +1160,7 @@ def completion_override_allowed(
     operator_text = " ".join(
         [str(state.get("objective") or ""), str(state.get("original_objective") or "")]
         + [str(item) for item in (state.get("operator_steers") or [])]
+        + _operator_gate_answers(state)
     ).lower()
     if any(token in operator_text for token in _OVERRIDE_TOKENS):
         return True
@@ -1184,8 +1211,7 @@ def complete_blocked_reason(
             "Named CVE + URL: check_cve_applicability (homepage fingerprint) "
             "runs first — version-in-range is a finding. "
             "Nuclei spray is leftover coverage, not a substitute for that observe pass.\n"
-            "Or set completion_reason to include 'defer methodologies' / "
-            "'force complete' if intentionally skipping."
+            + COMPLETE_BLOCK_FOOTER
         )
     return None
 

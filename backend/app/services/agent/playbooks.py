@@ -95,7 +95,7 @@ PLAYBOOKS: List[Dict[str, Any]] = [
             "- Hunters submit_finding_candidate; independent_verify (fresh agent) then create_finding.\n"
             "- record_surface_coverage for every focus/input surface (finding | tested_clean | skipped+reason).\n"
             "- Do NOT complete while high-priority methodology cards are open, inventory is untested, "
-            "or candidates are pending verify (unless completion_reason includes 'defer methodologies').\n"
+            "or candidates are pending verify (only the operator can defer them).\n"
             "- Complete with proven/killed methodologies + coverage summary, not Nuclei-only.\n"
         ),
         "initial_todos": [
@@ -211,8 +211,8 @@ PLAYBOOKS: List[Dict[str, Any]] = [
             "21) For each solid lead: sanitize_evidence → validate_finding → create_finding "
             "(concrete request/response, impact, remediation; include cve_id). detect_bug_chains.\n"
             "22) Queue any remaining bulk gaps with create_scan before completing.\n"
-            "23) Complete only when high-priority methodologies are resolved (or completion_reason "
-            "includes 'defer methodologies'): scope covered, checklist status, confirmed findings, "
+            "23) Complete only when high-priority methodologies are resolved (or the operator "
+            "deferred them): scope covered, checklist status, confirmed findings, "
             "and recommended next steps.\n\n"
             "Think like a tester: every tool call should answer a question raised by prior evidence."
         ),
