@@ -12,7 +12,7 @@ aiohttp==3.14.5
     #   langchain-community
 aiosignal==1.4.0
     # via aiohttp
-alembic==1.12.1
+alembic==1.20.1
     # via -r requirements.in
 amqp==5.4.2
     # via kombu
@@ -22,7 +22,7 @@ annotated-doc==0.0.7
     #   typer
 annotated-types==0.8.0
     # via pydantic
-anthropic==2.16.0
+anthropic==2.17.0
     # via
     #   -r requirements.in
     #   langchain-anthropic
@@ -53,9 +53,9 @@ beautifulsoup4==4.15.0
     # via -r requirements.in
 billiard==4.3.2
     # via celery
-boto3==1.34.0
+boto3==1.44.18
     # via -r requirements.in
-botocore==1.34.162
+botocore==1.44.19
     # via
     #   boto3
     #   s3transfer
@@ -63,7 +63,7 @@ brotli==1.2.1
     # via fonttools
 cachebox==6.2.11
     # via deepdiff
-celery==5.3.4
+celery==5.4.0
     # via -r requirements.in
 certifi==2026.11.20
     # via
@@ -100,7 +100,7 @@ cpe==1.3.1
     # via stix2-validator
 croniter==7.0.0
     # via -r requirements.in
-cryptography==51.0.0
+cryptography==51.0.1
     # via
     #   -r requirements.in
     #   pyjwt
@@ -114,9 +114,7 @@ cybox==2.1.0.21
 deepdiff==9.2.1
     # via mitreattack-python
 deprecated==1.3.1
-    # via
-    #   limits
-    #   pygithub
+    # via limits
 distro==1.9.0
     # via langsmith
 dnspython==2.9.2
@@ -131,7 +129,7 @@ email-validator==2.4.0
     # via -r requirements.in
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.165.0
+fastapi==0.165.1
     # via -r requirements.in
 fonttools==4.69.1
     # via weasyprint
@@ -142,9 +140,7 @@ frozenlist==1.8.0
     #   aiohttp
     #   aiosignal
 greenlet==3.5.6
-    # via
-    #   playwright
-    #   sqlalchemy
+    # via playwright
 h11==0.16.0
     # via
     #   httpcore
@@ -156,7 +152,7 @@ httpcore2==2.17.0
     # via httpx2
 httptools==0.9.0
     # via uvicorn
-httpx==0.25.2
+httpx==0.29.0
     # via
     #   -r requirements.in
     #   langchain-core
@@ -197,6 +193,7 @@ jsonpointer==3.12
     # via
     #   jsonpatch
     #   jsonschema
+    #   langchain-core
 jsonschema==4.26.0
     # via stix2-validator
 jsonschema-specifications==2025.9.1
@@ -205,13 +202,13 @@ kombu==5.7.0
     # via celery
 langchain==1.5.2
     # via -r requirements.in
-langchain-anthropic==1.7.13
+langchain-anthropic==1.8.0
     # via -r requirements.in
 langchain-classic==1.1.0
     # via langchain-community
 langchain-community==0.4.2
     # via -r requirements.in
-langchain-core==1.8.5
+langchain-core==1.9.2
     # via
     #   langchain
     #   langchain-anthropic
@@ -223,7 +220,7 @@ langchain-core==1.8.5
     #   langgraph-checkpoint
     #   langgraph-prebuilt
     #   langgraph-sdk
-langchain-openai==1.8.5
+langchain-openai==1.8.6
     # via -r requirements.in
 langchain-protocol==0.0.22
     # via
@@ -299,7 +296,7 @@ numpy==2.4.6
     #   langchain-community
     #   mitreattack-python
     #   pandas
-openai==3.62.2
+openai==3.63.0
     # via
     #   -r requirements.in
     #   langchain-openai
@@ -331,7 +328,7 @@ packaging==26.4
     #   pytest
 pandas==3.1.2
     # via mitreattack-python
-passlib==1.7.4
+passlib==1.9.6
     # via -r requirements.in
 pillow==13.0.0
     # via
@@ -364,7 +361,7 @@ psycopg-pool==3.3.3
     # via
     #   -r requirements.in
     #   langgraph-checkpoint-postgres
-psycopg2-binary==2.9.9
+psycopg2-binary==2.9.13
     # via -r requirements.in
 pycomm3==1.2.16
     # via -r requirements.in
@@ -388,13 +385,13 @@ pydantic==2.14.4
     #   typer
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via
     #   -r requirements.in
     #   langchain-community
 pydyf==0.13.0
     # via weasyprint
-pygithub==2.1.1
+pygithub==2.11.0
     # via -r requirements.in
 pygments==2.21.0
     # via
@@ -426,7 +423,6 @@ python-dateutil==2.9.0.post0
     #   mitreattack-python
     #   mixbox
     #   pandas
-    #   pygithub
     #   stix
     #   stix2-validator
 python-docx==1.2.0
@@ -488,7 +484,7 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-s3transfer==0.9.0
+s3transfer==0.19.3
     # via boto3
 shellingham==1.5.4
     # via typer
@@ -501,17 +497,16 @@ six==1.17.0
     #   python-dateutil
     #   rfc3339-validator
     #   taxii2-client
-slowapi==0.1.9
+slowapi==0.1.10
     # via -r requirements.in
 sniffio==1.3.1
     # via
     #   anthropic
-    #   httpx
     #   langsmith
     #   openai
 soupsieve==4.1.4
     # via beautifulsoup4
-sqlalchemy==2.0.23
+sqlalchemy==2.1.9
     # via
     #   -r requirements.in
     #   alembic
