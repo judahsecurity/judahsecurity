@@ -650,6 +650,19 @@ class AgentOrchestrator:
         else:
             _turn_deadline_var.set(None)
 
+    def _sync_app_graph(self, organization_id: Any, session_id: Any, *, force: bool = True) -> None:
+        """Save the application graph (map, test results, live traffic) for the host."""
+        try:
+            from app.services.app_graph import sync_for_run
+
+            manager = self.tool_manager
+            if manager is not None:
+                sync_for_run(manager, organization_id, str(session_id or ""),
+                             getattr(manager, "_capability_map", None),
+                             getattr(manager, "_engagement_brain", None), force=force)
+        except Exception:
+            logger.debug("app graph sync at run end failed", exc_info=True)
+
     def _turn_time_remaining(self) -> Optional[float]:
         """Seconds left in the turn budget, or None when no budget is armed."""
         deadline = _turn_deadline_var.get(None)
@@ -3521,6 +3534,9 @@ class AgentOrchestrator:
                 self.tool_manager._engagement_brain = brain_update
             except Exception:
                 pass
+            # Test results land in the application graph (throttled).
+            self._sync_app_graph(state.get("organization_id"), state.get("session_id"),
+                                 force=False)
             open_n = len(
                 [
                     h
@@ -4273,6 +4289,7 @@ class AgentOrchestrator:
                 "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
                 "planning model unavailable",
             )) or completion_reason.startswith("Pilot stopped after ")
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "partial" if partial else ("completed" if response.task_complete else "paused"),
                        completion_reason)
             self._persist_palace_brain(organization_id, session_id, final_state)
@@ -4284,6 +4301,7 @@ class AgentOrchestrator:
             stopped = is_stop_requested(session_id)
             logger.info("[%s/%s] %s", user_id, session_id,
                         "Stopped by operator" if stopped else "External deadline cancelled run")
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "cancelled" if stopped else "timeout",
                        "Stopped by operator" if stopped else "External deadline cancelled run")
             evograph.record_chain_end(
@@ -4299,6 +4317,7 @@ class AgentOrchestrator:
             )
         except Exception as e:
             logger.exception(f"[{user_id}/{session_id}] Error: {e}")
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "error", type(e).__name__)
             evograph.record_chain_end(session_id=session_id, status="error", outcome=str(e)[:300])
             return InvokeResponse(error=str(e))
@@ -4402,18 +4421,21 @@ class AgentOrchestrator:
                 "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
                 "planning model unavailable",
             ))
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "partial" if partial else ("completed" if result.task_complete else "paused"), reason)
             return result
         
         except asyncio.CancelledError:
             from app.services.agent.run_control import is_stop_requested
             stopped = is_stop_requested(session_id)
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "cancelled" if stopped else "timeout",
                        "Stopped by operator" if stopped else "External deadline cancelled run")
             return self._stopped_response() if stopped else InvokeResponse(
                 answer=partial_report(run_id, "external time limit"), task_complete=True)
         except Exception as e:
             logger.error(f"[{user_id}/{session_id}] Resume error: {e}")
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "error", type(e).__name__)
             return InvokeResponse(error=str(e))
         finally:
@@ -4474,18 +4496,21 @@ class AgentOrchestrator:
                 "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
                 "planning model unavailable",
             ))
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "partial" if partial else ("completed" if result.task_complete else "paused"), reason)
             return result
         
         except asyncio.CancelledError:
             from app.services.agent.run_control import is_stop_requested
             stopped = is_stop_requested(session_id)
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "cancelled" if stopped else "timeout",
                        "Stopped by operator" if stopped else "External deadline cancelled run")
             return self._stopped_response() if stopped else InvokeResponse(
                 answer=partial_report(run_id, "external time limit"), task_complete=True)
         except Exception as e:
             logger.error(f"[{user_id}/{session_id}] Resume error: {e}")
+            self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "error", type(e).__name__)
             return InvokeResponse(error=str(e))
         finally:

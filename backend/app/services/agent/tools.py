@@ -7211,6 +7211,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "http_exchange", payload, target=url, test_type="custom_probe",
                 success=isinstance(status, int) and 0 < status < 400,
             )
+            from app.services.app_graph import observe_exchange
+
+            observe_exchange(self, request.get("method", ""), url, status,
+                             request_body=request.get("body"), response_body=body)
             index.append({"evidence_id": evidence_id, "method": request.get("method"),
                           "url": url, "status": status, "length": response.get("length")})
         return index
@@ -10363,6 +10367,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                                   test_type=trace.get("test_type", ""),
                                                   proof_escalation_id=trace.get("proof_escalation_id", ""),
                                                   success=resp.status_code < 400)
+        from app.services.app_graph import observe_exchange
+
+        # Application graph: status per identity, redirects, and where values
+        # the agent wrote are shown later (stored input).
+        observe_exchange(self, method, url, resp.status_code, request_body=raw_body,
+                         response_body=body_text, identity=str(label or "anonymous"),
+                         content_type=str(hdrs.get("Content-Type") or hdrs.get("content-type") or "")
+                         if isinstance(hdrs, dict) else "",
+                         location=str(resp.headers.get("location") or ""))
         capture = None
         if (identity not in (None, "anonymous") and not hypothesis_id and not run
                 and 200 <= resp.status_code < 300 and req.method == method
