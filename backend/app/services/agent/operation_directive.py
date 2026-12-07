@@ -56,6 +56,8 @@ class OperationDirective:
     proof_escalation_id: str = ""
     proof_strategy: str = ""
     proof_requirements: List[str] = field(default_factory=list)
+    # The observation this intent was derived from (one hypothesis per worker).
+    parent_fact: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -82,7 +84,8 @@ class OperationDirective:
             f"- CAPEC: {capecs}\n"
             f"- OWASP: {owasp}\n"
             f"- Hypothesis IDs: {hyps}\n"
-            f"- Execution lease: {self.lease_id or 'unleased'}\n"
+            + (f"- Parent fact: {self.parent_fact}\n" if self.parent_fact else "")
+            + f"- Execution lease: {self.lease_id or 'unleased'}\n"
             f"- Coverage cell: {self.coverage_cell_id or 'unassigned'}\n"
             f"- Coverage lease: {self.coverage_lease_id or 'unleased'}\n"
             f"- Max iterations: {self.max_iterations}\n"
@@ -350,6 +353,49 @@ class OperationDirective:
         return block
 
 
+_PRIORITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+def _one_intent() -> bool:
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_ONE_INTENT_DIRECTIVES", True))
+    except Exception:
+        return True
+
+
+def _top_intent(hypotheses: List[Any]) -> Any:
+    """Highest priority first; an in-progress card before a fresh one; stable."""
+    def rank(item):
+        index, h = item
+        return (
+            _PRIORITY_RANK.get(str(getattr(h, "priority", "") or "medium").lower(), 2),
+            0 if getattr(h, "status", "") == "in_progress" else 1,
+            index,
+        )
+
+    return min(enumerate(hypotheses), key=rank)[1]
+
+
+def _parent_fact(h: Any) -> str:
+    """One line naming the observation a hypothesis was derived from."""
+    parts = []
+    evidence = " ".join(str(getattr(h, "evidence", "") or "").split())
+    if evidence:
+        parts.append(evidence[:300])
+    source = str(getattr(h, "source", "") or "")
+    for label, value in (
+        ("observation", getattr(h, "observation_id", "")),
+        ("finding", getattr(h, "parent_finding", "")),
+    ):
+        if value:
+            parts.append(f"{label} {str(value)[:80]}")
+    if not parts:
+        return ""
+    return f"[{source or 'map'}] " + "; ".join(parts)
+
+
 def directives_from_hypotheses(
     *,
     brain: Any,
@@ -469,6 +515,10 @@ def directives_from_hypotheses(
             ]
         if (parameter_work or js_work) and not leased_hypothesis_id:
             matched = []
+        if len(matched) > 1 and _one_intent():
+            # One worker, one intent: the lane's best open hypothesis. The rest
+            # stay open for the next claim instead of riding along half-tested.
+            matched = [_top_intent(matched)]
         if matched:
             h0 = matched[0]
             # Combine tests when multiple methodology cards map to one specialist
@@ -560,6 +610,7 @@ def directives_from_hypotheses(
             proof_escalation_id=proof_escalation_id,
             proof_strategy=str(proof_escalation.get("strategy") or ""),
             proof_requirements=list(proof_escalation.get("requirements") or []),
+            parent_fact=_parent_fact(matched[0]) if len(matched) == 1 else "",
         )
         try:
             from app.services.agent.penetration_task_graph import format_executor_slice

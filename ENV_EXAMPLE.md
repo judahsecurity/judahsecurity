@@ -323,6 +323,7 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # docs/AGENT_RELIABILITY_ROLLOUT.md). Roll back with strict / false.
 # AGENT_STEERING_MODE=advisory
 # AGENT_STEERING_FREE_TURNS=2
+# AGENT_ONE_INTENT_DIRECTIVES=true
 # AGENT_HUNT_DISCIPLINE_PROMPT=true
 
 # Model-written probe scripts: off (default) | isolated | inprocess (lab only).

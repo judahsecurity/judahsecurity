@@ -271,6 +271,8 @@ def test_drain_never_modifies_existing_root_cause(env, running):
 
 
 def test_think_node_drains_inbox_into_live_brain(env, running, monkeypatch):
+    # The forced pipeline step answers this turn without a model call.
+    _strict_steering(monkeypatch)
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -317,6 +319,12 @@ def test_think_node_drains_inbox_into_live_brain(env, running, monkeypatch):
 
 # ------------------------------------------------------- durable inbox
 
+def _strict_steering(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_STEERING_MODE", "strict")
+
+
 def _simulate_restart(run_control):
     """Drop every in-process trace of the inbox, as a backend restart would."""
     run_control._candidate_inbox.clear()
@@ -331,6 +339,8 @@ def _payload(n):
 
 
 def test_inbox_survives_restart_and_resume_drains_it(env, running, monkeypatch):
+    # The forced pipeline step answers this turn without a model call.
+    _strict_steering(monkeypatch)
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -645,6 +655,8 @@ def test_inbox_backend_selection(env, monkeypatch):
 
 
 def test_db_inbox_route_and_think_node_end_to_end(env, running, monkeypatch):
+    # The forced pipeline step answers this turn without a model call.
+    _strict_steering(monkeypatch)
     """Running-session intake -> DB row -> restart -> resumed think turn drains + settles."""
     import asyncio
     from unittest.mock import AsyncMock

@@ -269,11 +269,15 @@ class Settings(BaseSettings):
     AGENT_EGRESS_PROFILE: str = "passthrough"
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
-    # "advisory" shows the pipeline step as a suggestion and gives the model
-    # AGENT_STEERING_FREE_TURNS of its own decisions before the step is forced.
-    # Mapping, proof bookkeeping, CVE applicability and pilot steps are always
-    # forced, and the completion gate is unchanged in both modes.
-    AGENT_STEERING_MODE: str = "strict"
+    # "advisory" (default) shows the pipeline step as a suggestion and gives the
+    # model AGENT_STEERING_FREE_TURNS of its own decisions before the step is
+    # forced. Kickoff mapping, proof bookkeeping, CVE applicability and pilot
+    # steps are always forced, and the completion gate is unchanged in both modes.
+    AGENT_STEERING_MODE: str = "advisory"
+    # Unleased specialist directives carry one hypothesis (the lane's highest
+    # priority open card, with the fact it came from) instead of bundling every
+    # open card in the lane. Leased and coverage-cell work is already single.
+    AGENT_ONE_INTENT_DIRECTIVES: bool = True
     AGENT_STEERING_FREE_TURNS: int = 2
     # Consecutive model "complete" decisions refused by the coverage gates
     # before the run pauses and asks the operator to defer or continue.

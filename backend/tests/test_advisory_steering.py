@@ -21,8 +21,11 @@ def _trace(*sources):
     return [{"tool_name": f"t{i}", "decision_source": s} for i, s in enumerate(sources)]
 
 
-def test_strict_mode_is_the_default_and_always_forces(monkeypatch):
-    assert settings.AGENT_STEERING_MODE == "strict"
+def test_advisory_is_the_default_and_strict_always_forces(monkeypatch):
+    from app.core.config import Settings
+
+    assert Settings.model_fields["AGENT_STEERING_MODE"].default == "advisory"
+    monkeypatch.setattr(settings, "AGENT_STEERING_MODE", "strict")
     assert steering_mode() == "strict"
     state = {"mode": "agent", "execution_trace": _trace("forced")}
     assert pipeline_step_due(state, FINGERPRINT)
@@ -132,6 +135,7 @@ def _think(monkeypatch, *, trace):
 
 
 def test_think_node_strict_forces_pipeline_step(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_STEERING_MODE", "strict")
     result, model_called = _think(monkeypatch, trace=_trace("forced"))
     assert not model_called
     assert result["_decision"]["tool_name"] == "fingerprint_api"

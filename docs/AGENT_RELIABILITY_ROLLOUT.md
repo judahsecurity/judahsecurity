@@ -54,14 +54,15 @@ the new scheduler detects more vulnerabilities.
 
 ## Steering and hunt-discipline experiments
 
-Two flags let the model lead more of an assessment. Both are off by default,
-so production behavior is unchanged until you enable them. Measure each one
-separately against a strict baseline with the comparison above.
+These flags let the model lead more of an assessment. Advisory steering is the
+code default (docker-compose already ran it); hunt discipline is off by default.
+Measure each one separately against a strict baseline with the comparison above.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `AGENT_STEERING_MODE` | `strict` | `advisory` turns post-map pipeline steps (enrichment, JS mining, threat-model sync, fireteam waves) into a suggestion in Joshua's prompt. |
+| `AGENT_STEERING_MODE` | `advisory` | `advisory` turns post-map pipeline steps (enrichment, JS mining, threat-model sync, fireteam waves) into a suggestion in Joshua's prompt. |
 | `AGENT_STEERING_FREE_TURNS` | `2` | In advisory mode, how many of its own decisions the model gets after the last forced step before the suggested step is forced (0-10). |
+| `AGENT_ONE_INTENT_DIRECTIVES` | `true` | An unleased specialist directive carries one hypothesis (the lane's highest-priority open card, in-progress first) plus the fact it was derived from, instead of every open card in the lane. `false` restores bundling. |
 | `AGENT_HUNT_DISCIPLINE_PROMPT` | `false` | Adds hunting rules to Joshua and every specialist: exhaust bypasses before recording a negative, depth over breadth, keep 2-3 routes open, re-examine weak negatives once, hand off side clues. Also replaces the specialist rule "If unsure, finish with done=true". |
 
 Advisory mode never defers the initial application map (crawl, map,

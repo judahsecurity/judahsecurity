@@ -36,8 +36,10 @@ async def test_manual_operator_note_blocks_automatic_directory_enrichment(monkey
 
 @pytest.mark.asyncio
 async def test_saved_operator_note_does_not_disable_observed_input_scheduler(monkeypatch):
+    from app.core.config import settings
     from app.services.agent import recon_workers, tester_loop
 
+    monkeypatch.setattr(settings, "AGENT_STEERING_MODE", "strict")
     note = "Focus on manual SQLi/XSS. Avoid automated scanners and directory brute forcing."
     seen = []
     async def no_recon(*_args, **_kwargs):
