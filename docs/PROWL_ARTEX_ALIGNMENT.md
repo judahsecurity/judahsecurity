@@ -1,6 +1,9 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: in progress. Tracking issue: judahsecurity/judahsecurity#226.
+Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
+default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
+which are on. 3b (task queue in Postgres) remains. Tracking issue:
+judahsecurity/judahsecurity#226.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -57,39 +60,36 @@ graph changes. This doc maps that shape onto what Prowl already has.
 - Run-level ceilings `AGENT_RUN_TOKEN_BUDGET` and `AGENT_RUN_COST_BUDGET_USD`
   (0 = off) end the loop with a partial report, like the iteration cap.
 
-### Phase 2: continuous worker pool (gaps 1, 2)
+### Phase 2: continuous worker pool (gaps 1, 2) — shipped
 
-Shipped behind `AGENT_WORKER_POOL` (default off): the claim queue
-(`claim_next`, judahsecurity/judahsecurity#227), the pool that refills a
-freed slot from it (judahsecurity/judahsecurity#232), and applying each
-specialist's result as it finishes so its spawned cards are claimable in the
-same wave (judahsecurity/judahsecurity#233).
+- **Claim queue** (judahsecurity/judahsecurity#227): `claim_next` leases the
+  single best ready node across all specialists; `release_unstarted_lease`
+  hands back a lease that never ran. Expired leases are still quarantined by
+  `recover_interrupted_leases`, never replayed.
+- **Worker pool** (`AGENT_WORKER_POOL`, judahsecurity/judahsecurity#232):
+  `run_fireteam` refills a freed slot from the claim queue while the wave has
+  time left, instead of idling until its slowest specialist ends. Attack waves
+  outside scheduled autonomy only, one run per specialist per dispatch.
+- **Results applied as they arrive** (judahsecurity/judahsecurity#233): with
+  the pool on, each finished specialist's summary is applied from its
+  completion callback, so its lease closes and its spawned cards are claimable
+  in the same wave. Skipping unchanged planning rounds already existed
+  (`hypothesis_signature` dedupe, and the autonomy worker's graph check).
+- **Early attack wave** (`AGENT_EARLY_ATTACK_WAVE`,
+  judahsecurity/judahsecurity#234): one wave on recon-seeded hypotheses while
+  the queued Interceptor walk runs; later waves use the full map.
 
-- Add a `WorkerPool` next to `run_fireteam`: N asyncio workers (N =
-  `max_parallel_specialists`) that loop `claim ready PTG node → run specialist
-  → write summary back → claim next`. Use the existing `SpecialistProfile`,
-  directives, budgets and wrap-up unchanged.
-- The planner becomes an event handler. Wake it on: a specialist summary
-  written back, a new observation event, or an operator steer. Debounce the
-  wake-ups, so a burst of results triggers one planning call. Skip the planning
-  call when a fingerprint of the open nodes and leads has not changed, the way
-  the autonomy worker does today.
-- Start attack work earlier: let the first wave run on hypotheses seeded from
-  recon observations (archive parameters, JS endpoints, fingerprinted
-  products) while the browser walk is still running, and let later waves pick
-  up the map. This trades some first-wave precision for earlier coverage, so it
-  needs its own setting and a comparison on staging.
-- `fireteam_dispatch` stays as a compatibility wrapper. It enqueues nodes and
-  returns `wave_changes` when they finish, so existing playbooks keep working.
-- Keep every existing gate: scope, Lictor/Censor checks, identity and action
-  classes, proof policy and independent verification all run inside the
-  specialist exactly as now.
-- Ship behind `AGENT_WORKER_POOL=1`, starting with `deep` mode.
+Every existing gate is unchanged: scope, Lictor/Censor checks, identity and
+action classes, proof policy and independent verification.
+
+Rollout: turn on `AGENT_WORKER_POOL` and `AGENT_EARLY_ATTACK_WAVE` on staging
+in `deep` mode and compare findings and run time with them off.
 
 ### Phase 3: durability (gap 3)
 
-- Replace `MemorySaver` with LangGraph's `AsyncPostgresSaver`.
-- Store the PTG queue (node status, claim lease, attempts) in Postgres,
+- Shipped (judahsecurity/judahsecurity#230): `AGENT_CHECKPOINTER=postgres`
+  replaces `MemorySaver` with LangGraph's `AsyncPostgresSaver`.
+- Remaining (3b): store the PTG queue (node status, claim lease, attempts) in Postgres,
   reusing the autonomy work-item lease and reconciliation rules: requeue only
   completed read-only work, and block actionful tools with unknown outcomes for
   the operator.
@@ -172,12 +172,7 @@ What it does not cover:
   bring them under the governor (and the proxy). That is follow-up work.
 - Model-provider, search and CVE-database calls, which are not target traffic.
 
-#### 4b: provider rotation
-
-- Round-robin the org's configured providers per claimed node, keeping the
-  breakers for failover.
-
-#### Provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)
+#### 4b: provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)
 
 Off by default. When it is off, every run resolves one model per task exactly
 as before. When it is on, each fireteam specialist run gets the next provider
