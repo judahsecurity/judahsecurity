@@ -1574,6 +1574,9 @@ class AgentOrchestrator:
                 org_id,
                 session_id=session_id,
             )
+        if state.get("source_dir") and not getattr(self.tool_manager, "_source_dir", ""):
+            # Resumed or restarted run: restore the source checkout binding.
+            self.tool_manager._source_dir = str(state["source_dir"])
 
         # Drain completed parallel recon streams into state before the LLM thinks
         # (non-blocking collect; soft 1.5s join so fast httpx/waf results land early).
@@ -2792,6 +2795,7 @@ class AgentOrchestrator:
             "get_coverage",
             "ingest_urls_into_map",
             "record_recon_inventory",
+            "scan_source_leads",
         ):
             if state.get("capability_map") and not tool_args.get("capability_map"):
                 if tool_name in ("fireteam_dispatch", "sync_engagement_brain", "build_threat_model"):
@@ -3461,6 +3465,10 @@ class AgentOrchestrator:
                     brain_update = parsed["engagement_brain"]
             except Exception:
                 pass
+        if tool_name == "scan_source_leads" and step_data.get("success"):
+            # Source leads are written straight into the manager's brain; the
+            # summary output deliberately omits the full brain.
+            brain_update = getattr(self.tool_manager, "_engagement_brain", None) or brain_update
         # Auto-seed brain when capability map first becomes ready
         if updates.get("capability_map") and updates["capability_map"].get("ready_for_attack"):
             try:
@@ -4100,6 +4108,7 @@ class AgentOrchestrator:
         pilot_config: Optional[Dict[str, Any]] = None,
         assessment_mode: Optional[str] = None,
         turn_budget_seconds: Optional[float] = None,
+        source_dir: Optional[str] = None,
     ) -> InvokeResponse:
         """Main entry point for agent invocation.
         
@@ -4115,6 +4124,9 @@ class AgentOrchestrator:
             price_limit_usd: Per-run spend cap override (0 = unlimited).
             assessment_mode: ``standard`` or ``deep`` (see assessment_depth.py);
                 None uses AGENT_ASSESSMENT_MODE.
+            source_dir: Source checkout already resolved under AGENT_SOURCE_ROOT
+                (source_leads.resolve_source_dir). Specialists read it and
+                static-analysis leads become live-test hypotheses.
         """
         from app.services.agent.run_control import (
             clear_stop,
@@ -4247,6 +4259,9 @@ class AgentOrchestrator:
                 input_data["pilot_policy"] = pilot_policy.as_config()
             if initial_todos is not None:
                 input_data["initial_todos"] = initial_todos
+            if source_dir:
+                input_data["source_dir"] = source_dir
+                self.tool_manager._source_dir = source_dir
             
             final_state = await self.graph.ainvoke(input_data, config)
             response = self._build_response(final_state)

@@ -276,6 +276,23 @@ class Settings(BaseSettings):
     # A specialist "killed" verdict backed by one evidence receipt or one
     # testing tool goes back once for a different technique before closing.
     AGENT_RECHECK_WEAK_NEGATIVES: bool = False
+    # The independent verifier scores severity from the impact it reproduced,
+    # without seeing the hunter's severity. A confirmed candidate publishes at
+    # the lower of the two. The LLM verifier must send severity with confirmed.
+    AGENT_VERIFIER_SEVERITY: bool = False
+    # Low findings need a confirmed independent-verify receipt too (medium+
+    # always do). Version-only CVE leads capped at low stay exempt; they are
+    # filed with "not demonstrated" and cannot be confirmed.
+    AGENT_VERIFY_LOW_FINDINGS: bool = False
+    # A confirmed high or critical candidate is re-checked by
+    # a second fresh verifier, as it will be filed, before create_finding may
+    # publish it. A re-check that does not confirm leaves it unpublishable.
+    AGENT_PUBLISH_RECHECK: bool = False
+    # Source-aware runs. A run may name a checkout (source_ref) relative to this
+    # directory; specialists then read the code and static-analysis hits become
+    # live-test hypotheses. Empty disables source-aware runs.
+    AGENT_SOURCE_ROOT: str = ""
+    AGENT_SOURCE_SEMGREP_CONFIG: str = "p/default"
     # Where run_custom_probe / run_poc_python execute model-written Python.
     # "off": tool disabled. "isolated": sent to the probe-runner container
     # through the scope-enforcing probe-egress relay (AGENT_PROBE_RUNNER_URL).

@@ -192,7 +192,7 @@ def save_run_snapshot(
         )
         return
     payload = json.loads(encoded)
-    if str(session_id).startswith("sched-"):
+    if _database_backed(session_id):
         try:
             from app.db.database import SessionLocal
             from app.models.agent_autonomy_work import AgentRunSnapshot
@@ -211,7 +211,7 @@ def save_run_snapshot(
                     return
                 db.commit()
         except Exception:
-            logger.exception("scheduled run snapshot database save failed")
+            logger.exception("run snapshot database save failed")
     try:
         _DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(_DIR, 0o700)
@@ -234,13 +234,35 @@ def save_run_snapshot(
         logger.debug("run snapshot save skipped", exc_info=True)
 
 
+def _database_backed(session_id: str) -> bool:
+    """Whether this session's snapshot lives in Postgres.
+
+    Scheduled sessions always do (their worker may move between containers).
+    Interactive sessions do once ``AGENT_CHECKPOINTER=postgres``: the LangGraph
+    checkpoint only records state between graph steps, while task-graph leases
+    are claimed inside a tool call, so a file on one container's disk is the
+    only record of those leases unless the snapshot is shared too.
+    """
+    sid = str(session_id or "")
+    if not sid or len(sid) > 64:
+        return False
+    if sid.startswith("sched-"):
+        return True
+    try:
+        from app.core.config import settings
+
+        return str(getattr(settings, "AGENT_CHECKPOINTER", "") or "").lower() == "postgres"
+    except Exception:
+        return False
+
+
 def load_run_snapshot(
     organization_id: Optional[int],
     session_id: Optional[str],
 ) -> Dict[str, Any]:
     if not organization_id or not session_id:
         return {}
-    if str(session_id).startswith("sched-"):
+    if _database_backed(session_id):
         try:
             from app.db.database import SessionLocal
             from app.models.agent_autonomy_work import AgentRunSnapshot
@@ -250,7 +272,7 @@ def load_run_snapshot(
                 if row and row.organization_id == int(organization_id):
                     return _validated_snapshot(deepcopy(row.payload))
         except Exception:
-            logger.debug("scheduled run snapshot database load failed", exc_info=True)
+            logger.debug("run snapshot database load failed", exc_info=True)
     path = _path(int(organization_id), session_id)
     if not path.is_file():
         return {}
