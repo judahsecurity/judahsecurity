@@ -653,7 +653,10 @@ def import_capture(
 
 def capture_from_screenshot(screenshot: Any) -> Optional[Dict[str, Any]]:
     """One-request capture from a screenshot's saved HTML source."""
-    path = getattr(screenshot, "source_path", None)
+    from app.services.screenshot_storage import resolve_stored_path
+
+    # source_path is stored relative to SCREENSHOTS_DIR, like file_path.
+    path = resolve_stored_path(getattr(screenshot, "source_path", None))
     if not path:
         return None
     try:

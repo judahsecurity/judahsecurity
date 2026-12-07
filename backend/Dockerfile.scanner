@@ -15,7 +15,7 @@
 # - Masscan (fast port scanner)
 # - Waybackurls (historical URL discovery)
 # - ParamSpider (parameter discovery)
-# - EyeWitness (screenshot capture)
+# - gowitness (screenshot capture)
 # - puredns (wildcard DNS filtering)
 # - subjack (subdomain takeover)
 # - jsluice (JS bundle analysis)
@@ -117,6 +117,14 @@ RUN mkdir -p /praetorian-bin && \
     go install github.com/praetorian-inc/pius/cmd/pius@latest && \
     go install github.com/praetorian-inc/titus/cmd/titus@v1.2.7
 
+# gowitness: parallel web screenshots (primary screenshot engine).
+# The module has no /v3 path suffix, so pin the tested 3.2.2 commit by pseudo-version.
+# Static build (pure-Go SQLite). The scanner is the main screenshot runner, so a
+# failed build fails the image instead of silently shipping without it.
+ARG GOWITNESS_VERSION=v0.0.0-20261011045312-601c84367aaf
+RUN CGO_ENABLED=0 go install github.com/sensepost/gowitness@${GOWITNESS_VERSION} && \
+    /praetorian-bin/gowitness version
+
 # =============================================================================
 # Aegis Vanguard - Hermes + Janus fetch stage
 # Hermes (trufflehog v3): prebuilt binary from trufflesecurity/trufflehog
@@ -148,7 +156,7 @@ FROM python:3.11-slim-bookworm
 LABEL maintainer="ASM Platform"
 LABEL description="Scanner worker with security scanning tools"
 
-# Install runtime dependencies including Chrome for EyeWitness/screenshots
+# Install runtime dependencies including Chromium for gowitness/Playwright screenshots
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nmap \
     masscan \
@@ -157,7 +165,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libpcap0.8 \
     git \
-    # Chrome/Chromium dependencies for EyeWitness and headless screenshots
+    # Chromium for gowitness and headless screenshots
     chromium \
     chromium-driver \
     xvfb \
@@ -255,22 +263,6 @@ RUN playwright install --with-deps chromium \
     || playwright install chromium \
     || echo "WARNING: playwright browser install failed; deep_crawl will use /usr/bin/chromium"
 
-# Install EyeWitness for screenshots (optional fallback)
-RUN git clone --depth 1 https://github.com/RedSiege/EyeWitness.git /opt/EyeWitness && \
-    cd /opt/EyeWitness && \
-    if [ -f "Python/requirements.txt" ]; then \
-        pip install --no-cache-dir -r Python/requirements.txt && \
-        chmod +x Python/EyeWitness.py; \
-    elif [ -f "requirements.txt" ]; then \
-        pip install --no-cache-dir -r requirements.txt; \
-    else \
-        pip install --no-cache-dir selenium netaddr Pillow; \
-    fi || echo "EyeWitness installation completed with warnings"
-
-# Set up EyeWitness environment variables (scanner uses system Python, no venv)
-ENV EYEWITNESS_PATH=/opt/EyeWitness/Python/EyeWitness.py
-ENV EYEWITNESS_VENV=/usr/bin/python3
-ENV EYEWITNESS_USE_XVFB=true
 ENV CHROME_BIN=/usr/bin/chromium
 ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
 
@@ -299,6 +291,9 @@ COPY --from=builder /tools/interactsh-client /usr/local/bin/interactsh-client
 COPY --from=praetorian-builder /praetorian-bin/pius /usr/local/bin/pius
 COPY --from=praetorian-builder /praetorian-bin/titus /usr/local/bin/titus
 
+# gowitness (screenshots) - drives the system Chromium at CHROME_BIN
+COPY --from=praetorian-builder /praetorian-bin/gowitness /usr/local/bin/gowitness
+
 # Hermes (TruffleHog v3) - remote secrets-finder
 COPY --from=aegis-builder /aegis-bin/trufflehog /usr/local/bin/trufflehog
 
@@ -315,15 +310,15 @@ RUN chmod +x /usr/local/bin/nuclei /usr/local/bin/subfinder /usr/local/bin/subfa
     /usr/local/bin/naabu /usr/local/bin/dnsx /usr/local/bin/katana /usr/local/bin/waybackurls \
     /usr/local/bin/gau /usr/local/bin/kiterunner /usr/local/bin/pius /usr/local/bin/titus \
     /usr/local/bin/trufflehog /usr/local/bin/puredns /usr/local/bin/subjack \
-    /usr/local/bin/jsluice /usr/local/bin/uncover /usr/local/bin/interactsh-client
+    /usr/local/bin/jsluice /usr/local/bin/uncover /usr/local/bin/interactsh-client \
+    /usr/local/bin/gowitness
 
 # Copy application code
 COPY . .
 
 # Create non-root user for security (but keep root for certain scans)
 RUN useradd -m -s /bin/bash scanner \
-    && chown -R scanner:scanner /app \
-    && chown -R scanner:scanner /opt/EyeWitness
+    && chown -R scanner:scanner /app
 
 # Update Nuclei templates
 RUN nuclei -update-templates || true

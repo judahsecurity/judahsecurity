@@ -96,6 +96,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends golang \
     && (go install github.com/hahwul/dalfox/v2@latest || echo "dalfox build skipped") \
     && cp /root/go/bin/* /tools/
 
+# gowitness: parallel web screenshots (primary engine; Playwright is the fallback).
+# The module has no /v3 path suffix, so pin the tested 3.2.2 commit by pseudo-version.
+# Static build (pure-Go SQLite) so it runs regardless of the final image's libc.
+ARG GOWITNESS_VERSION=v0.0.0-20261011045312-601c84367aaf
+RUN (CGO_ENABLED=0 GOTOOLCHAIN=go1.26.11 GOBIN=/tools \
+        go install github.com/sensepost/gowitness@${GOWITNESS_VERSION} \
+     && /tools/gowitness version) \
+    || echo "WARNING: gowitness build skipped; screenshots will use Playwright"
+
 # Feroxbuster (Rust — download release binary)
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then FX_ARCH="aarch64"; else FX_ARCH="x86_64"; fi && \
@@ -163,7 +172,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # Copy tools that were successfully downloaded (skips missing files gracefully)
 COPY --from=tool-downloader /tools/ /tmp/downloaded-tools/
 RUN mkdir -p /opt/projectdiscovery && \
-    for tool in nuclei subfinder subfaster httpx dnsx naabu katana tlsx ffuf amass masscan massdns waybackurls assetfinder gau gitleaks vulnx interactsh-client dalfox feroxbuster; do \
+    for tool in nuclei subfinder subfaster httpx dnsx naabu katana tlsx ffuf amass masscan massdns waybackurls assetfinder gau gitleaks vulnx interactsh-client dalfox feroxbuster gowitness; do \
         [ -f "/tmp/downloaded-tools/${tool}" ] && cp "/tmp/downloaded-tools/${tool}" /usr/local/bin/ && echo "installed ${tool}" || echo "skipped ${tool}"; \
     done && \
     # Keep a durable copy of ProjectDiscovery httpx — pip's httpx package later
@@ -178,16 +187,6 @@ RUN mkdir -p /opt/projectdiscovery && \
 # Curated high-value directory list for post-crawl path context (not full SecLists).
 COPY wordlists/ /opt/wordlists/
 
-# Install EyeWitness
-RUN git clone --depth 1 https://github.com/RedSiege/EyeWitness.git /opt/EyeWitness \
-    && cd /opt/EyeWitness \
-    && python3 -m venv eyewitness-venv \
-    && ./eyewitness-venv/bin/pip install --upgrade pip \
-    && ./eyewitness-venv/bin/pip install selenium netaddr rapidfuzz psutil \
-    && chmod +x Python/EyeWitness.py
-
-ENV EYEWITNESS_PATH="/opt/EyeWitness/Python/EyeWitness.py"
-ENV EYEWITNESS_VENV="/opt/EyeWitness/eyewitness-venv/bin/python"
 ENV SCREENSHOTS_DIR="/app/data/screenshots"
 
 # Install Python dependencies (install BEFORE copying code for better caching).
@@ -348,7 +347,6 @@ RUN adduser --disabled-password --gecos '' appuser \
     && chown -R appuser:appuser /home/appuser \
     && mkdir -p /app/data/screenshots /app/data/delphi_cache \
     && chown -R appuser:appuser /app/data \
-    && chown -R appuser:appuser /opt/EyeWitness \
     && chmod +x /app/docker-entrypoint.py
 
 # Stay root so the entrypoint can chown named volumes (they mount as root:root),

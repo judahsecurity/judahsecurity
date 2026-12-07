@@ -50,7 +50,7 @@
 │  │  • Naabu (Port Scanner)         │                                             │
 │  │  • Masscan (Mass Scanner)       │                                             │
 │  │  • Katana (Web Crawler)         │                                             │
-│  │  • EyeWitness (Screenshots)     │                                             │
+│  │  • gowitness (Screenshots)      │                                             │
 │  │  • WaybackURLs (Historical)     │                                             │
 │  │  • ParamSpider (Param Finder)   │                                             │
 │  └──────────────────────────────────┘                                             │
@@ -158,7 +158,7 @@ Automated recurring scans with flexible frequencies:
 | Weekly | Full discovery sweeps |
 
 ### 📸 Screenshots & Visual Recon
-- **EyeWitness Integration**: Automated web application screenshots
+- **gowitness Integration**: Parallel web screenshots with status, headers, technologies and perceptual-hash change detection (Playwright fallback)
 - **Gallery View**: Browse screenshots with filtering and search
 - **Scheduled Captures**: Automatic periodic screenshots
 
@@ -189,7 +189,7 @@ Automated recurring scans with flexible frequencies:
 | **Masscan** | Mass port scanner | Large-scale scanning |
 | **Nmap** | Service detection | Port/service fingerprinting |
 | **Katana** | Web crawler | URL and endpoint discovery |
-| **EyeWitness** | Screenshot capture | Visual reconnaissance |
+| **gowitness** | Screenshot capture | Visual reconnaissance |
 | **WaybackURLs** | Historical URLs | Attack surface history |
 | **ParamSpider** | Parameter finder | URL parameter discovery |
 | **Amass** | Asset discovery | Advanced enumeration |
@@ -656,7 +656,7 @@ MIT License - See LICENSE file for details.
 
 - [ProjectDiscovery](https://github.com/projectdiscovery) for Nuclei and security tools
 - [tomnomnom](https://github.com/tomnomnom/waybackurls) for waybackurls
-- [RedSiege](https://github.com/RedSiege) for EyeWitness
+- [SensePost](https://github.com/sensepost/gowitness) for gowitness
 - [shadcn/ui](https://ui.shadcn.com/) for React components
 - [crt.sh](https://crt.sh) for certificate transparency data
 - [WhoisXML API](https://whoisxmlapi.com/) for DNS and WHOIS data

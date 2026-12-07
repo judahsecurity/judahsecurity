@@ -1,62 +1,59 @@
 """
-Playwright-based screenshot capture for Docker/headless environments.
+Playwright screenshot engine (fallback when gowitness is unavailable).
 
-Used when EyeWitness is unavailable or fails. Playwright's bundled Chromium
-works reliably in containers without a display or xvfb.
+One browser per run, a bounded number of pages in flight at once, and a hard
+per-page deadline so a single hung site can't stall the run.
 """
 
 import asyncio
-import hashlib
 import logging
 import os
-from datetime import datetime
-from pathlib import Path
 from typing import List, Optional
+
+from app.services.screenshot_storage import (
+    ScreenshotResult,
+    file_sha256,
+    image_dimensions,
+    make_readable,
+    new_session_dir,
+    normalize_capture_url,
+    relative_to_root,
+    sanitize_filename,
+)
 
 logger = logging.getLogger(__name__)
 
-# Reuse result type from eyewitness_service for compatibility
-try:
-    from app.services.eyewitness_service import ScreenshotResult
-except ImportError:
-    from dataclasses import dataclass
-    @dataclass
-    class ScreenshotResult:
-        url: str
-        success: bool
-        file_path: Optional[str] = None
-        thumbnail_path: Optional[str] = None
-        source_path: Optional[str] = None
-        http_status: Optional[int] = None
-        page_title: Optional[str] = None
-        server_header: Optional[str] = None
-        response_headers: Optional[dict] = None
-        category: Optional[str] = None
-        default_creds: Optional[dict] = None
-        error_message: Optional[str] = None
-        image_hash: Optional[str] = None
-        width: Optional[int] = None
-        height: Optional[int] = None
-        file_size: Optional[int] = None
-
-
-def _sanitize_filename(url: str) -> str:
-    """Safe filename from URL."""
-    name = url.replace("https://", "").replace("http://", "")
-    for char in [":", "/", "?", "&", "=", "#", "%"]:
-        name = name.replace(char, "_")
-    if len(name) > 200:
-        name = name[:200] + "_" + hashlib.md5(url.encode()).hexdigest()[:8]
-    return name
+_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+_LAUNCH_ARGS = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+]
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
 def _check_playwright_available() -> bool:
-    """Return True if Playwright and Chromium are usable."""
+    """Return True if the Playwright package is importable."""
     try:
-        from playwright.async_api import async_playwright
+        from playwright.async_api import async_playwright  # noqa: F401
         return True
     except ImportError:
         return False
+
+
+async def _launch(p):
+    try:
+        return await p.chromium.launch(headless=True, args=_LAUNCH_ARGS)
+    except Exception as exc:
+        chrome = os.environ.get("CHROME_BIN")
+        if chrome and os.access(chrome, os.X_OK):
+            logger.info("Managed Chromium unavailable (%s); using CHROME_BIN=%s", exc, chrome)
+            return await p.chromium.launch(headless=True, args=_LAUNCH_ARGS, executable_path=chrome)
+        raise
 
 
 async def capture_screenshots_playwright(
@@ -66,141 +63,107 @@ async def capture_screenshots_playwright(
     timeout_ms: int = 30000,
     viewport_width: int = 1280,
     viewport_height: int = 720,
-    screenshots_dir: Optional[str] = None,
+    concurrency: int = 6,
+    screenshots_dir: Optional[str] = None,  # kept for call compatibility; root comes from SCREENSHOTS_DIR
 ) -> List[ScreenshotResult]:
-    """
-    Capture screenshots using Playwright (Chromium). Works in Docker without display.
-
-    Args:
-        urls: List of URLs to capture
-        organization_id: Org ID for storage path
-        timeout_ms: Page load timeout per URL
-        viewport_width: Viewport width
-        viewport_height: Viewport height
-        screenshots_dir: Base directory (default from SCREENSHOTS_DIR env)
-
-    Returns:
-        List of ScreenshotResult (same shape as EyeWitness for pipeline compatibility)
-    """
-    if not urls:
+    """Capture URLs concurrently. One result per distinct input URL, in order."""
+    targets = list(dict.fromkeys(normalize_capture_url(u) for u in urls if u and u.strip()))
+    if not targets:
         return []
 
     try:
         from playwright.async_api import async_playwright
     except ImportError:
-        logger.warning("Playwright not installed; run: pip install playwright && playwright install chromium")
-        return [
-            ScreenshotResult(url=u, success=False, error_message="Playwright not installed")
-            for u in urls
-        ]
+        return [ScreenshotResult(url=u, success=False, error_message="Playwright not installed",
+                                 engine="playwright") for u in targets]
 
-    base_dir = screenshots_dir or os.environ.get("SCREENSHOTS_DIR", "/app/data/screenshots")
-    org_dir = os.path.join(base_dir, str(organization_id))
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-    session_dir = os.path.join(org_dir, timestamp)
-    Path(session_dir).mkdir(parents=True, exist_ok=True)
+    session_dir = new_session_dir(organization_id)
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+    # Navigation timeout plus settle time and screenshot; anything past this is hung.
+    page_deadline = timeout_ms / 1000 + 20
 
-    results: List[ScreenshotResult] = []
-    # Process in small batches to avoid too many concurrent pages
-    batch_size = 5
-    for i in range(0, len(urls), batch_size):
-        batch = urls[i : i + batch_size]
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-gpu",
-                    "--single-process",
-                    "--no-zygote",
-                ],
-            )
-            try:
-                for url in batch:
-                    normalized = url if url.startswith(("http://", "https://")) else f"https://{url}"
-                    result = await _capture_one(
-                        browser, normalized, session_dir, base_dir, timeout_ms, viewport_width, viewport_height
-                    )
-                    results.append(result)
-            finally:
-                await browser.close()
+    async with async_playwright() as p:
+        browser = await _launch(p)
+        try:
+            async def run(url: str) -> ScreenshotResult:
+                async with semaphore:
+                    try:
+                        return await asyncio.wait_for(
+                            _capture_one(browser, url, session_dir, timeout_ms,
+                                         viewport_width, viewport_height),
+                            timeout=page_deadline,
+                        )
+                    except asyncio.TimeoutError:
+                        return ScreenshotResult(url=url, success=False, engine="playwright",
+                                                error_message="Timed out before capture")
 
-        if i + batch_size < len(urls):
-            await asyncio.sleep(0.5)
+            results = await asyncio.gather(*(run(u) for u in targets))
+        finally:
+            await browser.close()
 
-    return results
+    logger.info("Playwright: %d/%d captured", sum(r.success for r in results), len(results))
+    return list(results)
 
 
-async def _capture_one(
-    browser,
-    url: str,
-    session_dir: str,
-    base_dir: str,
-    timeout_ms: int,
-    viewport_width: int,
-    viewport_height: int,
-) -> ScreenshotResult:
-    """Capture a single URL; return ScreenshotResult."""
-    page = None
+async def _capture_one(browser, url: str, session_dir: str, timeout_ms: int,
+                       viewport_width: int, viewport_height: int) -> ScreenshotResult:
+    context = None
     try:
         context = await browser.new_context(
             viewport={"width": viewport_width, "height": viewport_height},
             ignore_https_errors=True,
-            user_agent="Mozilla/5.0 (Windows NT 10.0; rv:109.0) Gecko/20100101 Firefox/115.0",
+            user_agent=_USER_AGENT,
         )
         page = await context.new_page()
-        await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-        await asyncio.sleep(1)
-        title = await page.title()
-        filename = _sanitize_filename(url) + ".png"
-        path = os.path.join(session_dir, filename)
-        await page.screenshot(path=path, full_page=False)
-        await context.close()
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=3000)
+        except Exception:
+            pass  # busy pages never go idle; screenshot what loaded
 
-        if not os.path.exists(path):
-            return ScreenshotResult(url=url, success=False, error_message="Screenshot file not created")
+        base = sanitize_filename(url)
+        shot_path = os.path.join(session_dir, base + ".png")
+        await page.screenshot(path=shot_path, full_page=False, type="png")
+        if not os.path.isfile(shot_path):
+            return ScreenshotResult(url=url, success=False, engine="playwright",
+                                    error_message="Screenshot file not created")
+        make_readable(shot_path)
 
-        rel_path = os.path.relpath(path, base_dir)
-        file_size = os.path.getsize(path)
-        image_hash = _file_hash(path)
-        width, height = _image_dimensions(path)
-
-        return ScreenshotResult(
+        headers = dict(await response.all_headers()) if response else {}
+        server = headers.get("server")
+        result = ScreenshotResult(
             url=url,
             success=True,
-            file_path=rel_path,
-            page_title=title or None,
-            image_hash=image_hash,
-            width=width,
-            height=height,
-            file_size=file_size,
+            engine="playwright",
+            file_path=relative_to_root(shot_path),
+            http_status=response.status if response else None,
+            page_title=((await page.title()) or None),
+            server_header=server[:256] if server else None,
+            response_headers=headers or None,
+            final_url=page.url,
+            image_hash=file_sha256(shot_path),
+            file_size=os.path.getsize(shot_path),
         )
-    except Exception as e:
-        err_msg = str(e)[:500]
-        logger.debug("Playwright capture failed for %s: %s", url, err_msg)
-        return ScreenshotResult(url=url, success=False, error_message=err_msg)
+        if result.page_title:
+            result.page_title = result.page_title[:512]
+        result.width, result.height = image_dimensions(shot_path)
+
+        try:
+            html = await page.content()
+            source_file = os.path.join(session_dir, base + "_source.html")
+            with open(source_file, "wb") as fh:
+                fh.write(html.encode("utf-8", errors="replace")[:MAX_SOURCE_BYTES])
+            make_readable(source_file)
+            result.source_path = relative_to_root(source_file)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not save HTML for %s: %s", url, exc)
+        return result
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Playwright capture failed for %s: %s", url, exc)
+        return ScreenshotResult(url=url, success=False, engine="playwright", error_message=str(exc)[:500])
     finally:
-        if page and not page.is_closed():
+        if context is not None:
             try:
-                await page.close()
+                await context.close()
             except Exception:
                 pass
-
-
-def _file_hash(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _image_dimensions(path: str) -> tuple:
-    try:
-        from PIL import Image
-        with Image.open(path) as img:
-            return img.size
-    except Exception:
-        return None, None

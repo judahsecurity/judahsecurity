@@ -63,7 +63,7 @@
 │  │  │   │                    Security Tools Suite                                  │   │   │ │
 │  │  │   │  • Nuclei (Vulnerability Scanner)    • Masscan (Port Scanner)           │   │   │ │
 │  │  │   │  • Subfinder (Subdomain Discovery)   • Nmap (Service Detection)         │   │   │ │
-│  │  │   │  • HTTPX (HTTP Probing)              • EyeWitness (Screenshots)         │   │   │ │
+│  │  │   │  • HTTPX (HTTP Probing)              • gowitness (Screenshots)          │   │   │ │
 │  │  │   │  • DNSX (DNS Resolver)               • WaybackURLs (Historical URLs)    │   │   │ │
 │  │  │   │  • Naabu (Port Scanner)              • Katana (Web Crawler)             │   │   │ │
 │  │  │   │  • ParamSpider (Param Finder)        • FFUF (Web Fuzzer)                │   │   │ │

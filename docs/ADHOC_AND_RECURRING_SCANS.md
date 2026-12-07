@@ -25,7 +25,7 @@ All scan types are defined in `CONTINUOUS_SCAN_TYPES` (see `backend/app/models/s
 | **discovery**, **full_discovery**, **full** | Asset discovery (subdomains, DNS, HTTP probe, optional tech + vuln). |
 | **http_probe**  | HTTP probing to mark live web assets. |
 | **dns_resolution**, **subdomain_enum** | DNS and subdomain enumeration. |
-| **screenshot**  | Web screenshot capture (Playwright/EyeWitness). |
+| **screenshot**  | Web screenshot capture (gowitness, Playwright fallback). |
 | **paramspider**, **waybackurls**, **katana** | Parameter discovery, historical URLs, deep crawling. |
 | **login_portal** | Login portal and admin panel detection. |
 | **tldfinder**    | TLD/domain discovery (ProjectDiscovery tldfinder). |

@@ -38,6 +38,7 @@ TEMP_DIRECTORIES = [
     '/tmp/paramspider*',
     '/tmp/katana*',
     '/tmp/eyewitness*',
+    '/tmp/gowitness_*',
     '/tmp/masscan*',
     '/app/scans/*',
 ]
@@ -149,6 +150,7 @@ class CleanupService:
             '/tmp/paramspider_*',
             '/tmp/katana_*',
             '/tmp/eyewitness_*',
+            '/tmp/gowitness_*',
             '/tmp/masscan_*',
             '/tmp/naabu_*',
             '/tmp/subfinder_*',

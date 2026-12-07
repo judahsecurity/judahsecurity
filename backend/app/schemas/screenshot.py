@@ -67,11 +67,11 @@ class BulkScreenshotRequest(BaseModel):
     include_tags: Optional[List[str]] = Field(default=None, description="Only assets with these tags")
     exclude_tags: Optional[List[str]] = Field(default=None, description="Skip assets with these tags")
     
-    # EyeWitness options
+    # Capture options
     timeout: int = Field(default=30, ge=5, le=120, description="Timeout per URL in seconds")
-    threads: int = Field(default=5, ge=1, le=20, description="Number of concurrent threads")
-    delay: int = Field(default=0, ge=0, le=30, description="Delay between requests")
-    jitter: int = Field(default=0, ge=0, le=10, description="Random jitter")
+    threads: int = Field(default=8, ge=1, le=20, description="Number of pages captured in parallel")
+    delay: int = Field(default=2, ge=0, le=30, description="Seconds to let a page settle before the screenshot")
+    jitter: int = Field(default=0, ge=0, le=10, description="Unused (kept for API compatibility)")
 
 
 class BulkScreenshotResponse(BaseModel):
@@ -188,21 +188,23 @@ class ScreenshotChangesResponse(BaseModel):
     changes: List[ScreenshotChangeReport]
 
 
-# EyeWitness status
-class EyeWitnessStatusResponse(BaseModel):
-    """Status of screenshot capture tooling (Playwright preferred, EyeWitness fallback)."""
+# Screenshot engine status
+class ScreenshotEngineStatusResponse(BaseModel):
+    """Status of screenshot capture tooling (gowitness preferred, Playwright fallback)."""
     installed: bool
-    version: Optional[str] = None
-    path: str
-    venv_path: str
-    error: Optional[str] = None
-    # Expanded capture-health fields (backward compatible)
     capture_available: bool = False
-    preferred_engine: Optional[str] = None  # "playwright" | "eyewitness" | None
+    preferred_engine: Optional[str] = None  # "gowitness" | "playwright" | None
+    engine_order: List[str] = []
+    gowitness_installed: bool = False
+    gowitness_version: Optional[str] = None
+    gowitness_path: Optional[str] = None
+    chrome_path: Optional[str] = None
     playwright_available: bool = False
-    eyewitness_installed: bool = False
+    version: Optional[str] = None
+    path: Optional[str] = None
     screenshots_dir: Optional[str] = None
     screenshots_dir_writable: Optional[bool] = None
+    error: Optional[str] = None
 
 
 

@@ -98,13 +98,12 @@ TOOLS = {
         "installed": False,
         "version": None,
     },
-    "eyewitness": {
-        "name": "EyeWitness",
-        "description": "Screenshot and header capture for web assets",
+    "gowitness": {
+        "name": "gowitness",
+        "description": "Parallel screenshot, header and technology capture for web assets",
         "category": "screenshot",
         "type": "cli",
-        "check_command": None,  # Python script, check differently
-        "check_path": "/opt/EyeWitness/Python/EyeWitness.py",
+        "check_command": ["gowitness", "version"],
         "installed": False,
         "version": None,
     },

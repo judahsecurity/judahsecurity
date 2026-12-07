@@ -15,19 +15,21 @@ Usage:
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List
 
 from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
 from app.models.asset import Asset, AssetType, AssetStatus
-from app.models.screenshot import Screenshot, ScreenshotStatus, ScreenshotSchedule
+from app.models.screenshot import ScreenshotSchedule
 from app.models.organization import Organization
-from app.services.eyewitness_service import (
-    get_eyewitness_service,
-    EyeWitnessConfig,
-    ScreenshotResult,
+from app.services.screenshot_service import (
+    ScreenshotCaptureConfig,
+    capture_urls,
+    get_engine_status,
+    record_screenshot,
 )
+from app.services.screenshot_storage import normalize_capture_url
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +42,30 @@ class ScreenshotScheduler:
     # Default web-accessible asset types
     WEB_ASSET_TYPES = [AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.URL]
     
-    def __init__(self):
-        self.service = get_eyewitness_service()
+    async def _capture_for_assets(self, db: Session, organization_id: int, assets: List[Asset],
+                                  config: ScreenshotCaptureConfig) -> dict:
+        """Capture every asset's URL in one engine run and store the results."""
+        urls: List[str] = []
+        asset_url_map = {}
+        for asset in assets:
+            url = normalize_capture_url(getattr(asset, "live_url", None) or asset.value)
+            if url not in asset_url_map:
+                urls.append(url)
+                asset_url_map[url] = asset
+
+        results = await capture_urls(urls, organization_id, config)
+        successful = failed = 0
+        for result in results:
+            asset = asset_url_map.get(result.url)
+            if not asset:
+                continue
+            record_screenshot(db, asset, result)
+            if result.success:
+                successful += 1
+            else:
+                failed += 1
+        db.commit()
+        return {"total": len(results), "successful": successful, "failed": failed}
     
     async def run_scheduled_jobs(self) -> dict:
         """
@@ -60,11 +84,10 @@ class ScreenshotScheduler:
         }
         
         try:
-            # Check if EyeWitness is available
-            status = self.service.check_installation()
-            if not status["installed"]:
-                logger.error(f"EyeWitness not available: {status.get('error')}")
-                results["errors"].append(f"EyeWitness not available: {status.get('error')}")
+            status = get_engine_status()
+            if not status["capture_available"]:
+                logger.error(f"Screenshot capture unavailable: {status.get('error')}")
+                results["errors"].append(f"Screenshot capture unavailable: {status.get('error')}")
                 return results
             
             # Get all active schedules that are due
@@ -154,98 +177,12 @@ class ScreenshotScheduler:
             logger.info(f"No assets found for schedule {schedule.id}")
             return {"total": 0, "successful": 0, "failed": 0}
         
-        # Build URLs
-        urls = []
-        asset_url_map = {}
-        for asset in assets:
-            url = asset.value
-            if asset.asset_type in [AssetType.DOMAIN, AssetType.SUBDOMAIN]:
-                url = f"https://{asset.value}"
-            urls.append(url)
-            asset_url_map[url] = asset
-            asset_url_map[asset.value] = asset
-        
-        # Capture screenshots
-        config = EyeWitnessConfig(
-            timeout=schedule.timeout,
-            threads=schedule.threads,
-            delay=schedule.delay,
-            jitter=schedule.jitter
+        config = ScreenshotCaptureConfig(
+            timeout=schedule.timeout or 30,
+            threads=schedule.threads or ScreenshotCaptureConfig.threads,
+            delay=schedule.delay or ScreenshotCaptureConfig.delay,
         )
-        
-        results = await self.service.capture_screenshots(
-            urls, schedule.organization_id, config
-        )
-        
-        # Process results
-        successful = 0
-        failed = 0
-        
-        for result in results:
-            asset = asset_url_map.get(result.url) or asset_url_map.get(
-                result.url.replace("https://", "").replace("http://", "")
-            )
-            
-            if not asset:
-                continue
-            
-            # Get previous screenshot
-            previous = db.query(Screenshot).filter(
-                Screenshot.asset_id == asset.id,
-                Screenshot.status == ScreenshotStatus.SUCCESS
-            ).order_by(Screenshot.captured_at.desc()).first()
-            
-            # Create record
-            screenshot = Screenshot(
-                asset_id=asset.id,
-                url=result.url,
-                status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
-                file_path=result.file_path,
-                thumbnail_path=result.thumbnail_path,
-                source_path=result.source_path,
-                http_status=result.http_status,
-                page_title=result.page_title,
-                server_header=result.server_header,
-                response_headers=result.response_headers,
-                category=result.category,
-                default_creds_detected=bool(result.default_creds),
-                default_creds_info=result.default_creds,
-                width=result.width,
-                height=result.height,
-                file_size=result.file_size,
-                image_hash=result.image_hash,
-                error_message=result.error_message,
-                captured_at=datetime.utcnow(),
-            )
-            
-            # Check for changes
-            if previous and result.image_hash:
-                if previous.image_hash != result.image_hash:
-                    screenshot.has_changed = True
-                    screenshot.change_percentage = self.service.calculate_change_percentage(
-                        previous.image_hash,
-                        result.image_hash
-                    )
-                    screenshot.previous_screenshot_id = previous.id
-            
-            db.add(screenshot)
-            db.flush()  # Get the screenshot ID
-            
-            if result.success:
-                successful += 1
-                # Update asset's cached screenshot ID for faster list queries
-                if screenshot.file_path:
-                    asset.latest_screenshot_id = screenshot.id
-            else:
-                failed += 1
-        
-        db.commit()
-        
-        return {
-            "total": len(results),
-            "successful": successful,
-            "failed": failed
-        }
+        return await self._capture_for_assets(db, schedule.organization_id, assets, config)
     
     async def _run_default_screenshots(self, db: Session, results: dict):
         """
@@ -276,69 +213,10 @@ class ScreenshotScheduler:
             
             logger.info(f"Running default screenshots for org {org.id}: {len(assets)} assets")
             
-            # Build URLs
-            urls = []
-            asset_url_map = {}
-            for asset in assets:
-                url = asset.value
-                if asset.asset_type in [AssetType.DOMAIN, AssetType.SUBDOMAIN]:
-                    url = f"https://{asset.value}"
-                urls.append(url)
-                asset_url_map[url] = asset
-                asset_url_map[asset.value] = asset
-            
-            # Capture with default config
-            config = EyeWitnessConfig()
-            screenshot_results = await self.service.capture_screenshots(
-                urls, org.id, config
-            )
-            
-            # Process results
-            for result in screenshot_results:
-                asset = asset_url_map.get(result.url) or asset_url_map.get(
-                    result.url.replace("https://", "").replace("http://", "")
-                )
-                
-                if not asset:
-                    continue
-                
-                previous = db.query(Screenshot).filter(
-                    Screenshot.asset_id == asset.id,
-                    Screenshot.status == ScreenshotStatus.SUCCESS
-                ).order_by(Screenshot.captured_at.desc()).first()
-                
-                screenshot = Screenshot(
-                    asset_id=asset.id,
-                    url=result.url,
-                    status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
-                    file_path=result.file_path,
-                    http_status=result.http_status,
-                    page_title=result.page_title,
-                    server_header=result.server_header,
-                    image_hash=result.image_hash,
-                    error_message=result.error_message,
-                    captured_at=datetime.utcnow(),
-                )
-                
-                if previous and result.image_hash:
-                    if previous.image_hash != result.image_hash:
-                        screenshot.has_changed = True
-                        screenshot.previous_screenshot_id = previous.id
-                
-                db.add(screenshot)
-                db.flush()  # Get the screenshot ID
-                
-                if result.success:
-                    results["successful"] += 1
-                    # Update asset's cached screenshot ID for faster list queries
-                    if screenshot.file_path:
-                        asset.latest_screenshot_id = screenshot.id
-                else:
-                    results["failed"] += 1
-                
-                results["total_screenshots"] += 1
-            
-            db.commit()
+            job = await self._capture_for_assets(db, org.id, assets, ScreenshotCaptureConfig())
+            results["successful"] += job["successful"]
+            results["failed"] += job["failed"]
+            results["total_screenshots"] += job["total"]
     
     def _calculate_next_run(self, schedule: ScreenshotSchedule) -> datetime:
         """Calculate the next run time based on frequency."""
@@ -383,7 +261,7 @@ async def main():
     scheduler = ScreenshotScheduler()
     results = await scheduler.run_scheduled_jobs()
     
-    logger.info(f"Screenshot Scheduler completed:")
+    logger.info("Screenshot Scheduler completed:")
     logger.info(f"  Jobs run: {results['jobs_run']}")
     logger.info(f"  Total screenshots: {results['total_screenshots']}")
     logger.info(f"  Successful: {results['successful']}")

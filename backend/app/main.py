@@ -350,14 +350,20 @@ async def startup_event():
         else:
             logger.warning(f"✗ {tool} is not installed")
 
-    # Check EyeWitness installation
-    from app.services.eyewitness_service import get_eyewitness_service
-    eyewitness = get_eyewitness_service()
-    ew_status = eyewitness.check_installation()
-    if ew_status["installed"]:
-        logger.info("✓ EyeWitness is installed")
-    else:
-        logger.warning(f"✗ EyeWitness is not installed: {ew_status.get('error', '')}")
+    # Check screenshot engines (gowitness preferred, Playwright fallback)
+    try:
+        from app.services.screenshot_service import get_engine_status
+        shot_status = get_engine_status()
+        if shot_status["gowitness_installed"]:
+            logger.info(f"✓ gowitness is installed ({shot_status.get('gowitness_version')})")
+        else:
+            logger.warning(f"✗ gowitness is not available: {shot_status.get('error') or 'see /screenshots/status'}")
+        if not shot_status["capture_available"]:
+            logger.warning("✗ No screenshot engine available; screenshot scans will fail")
+        elif not shot_status["screenshots_dir_writable"]:
+            logger.warning(f"✗ Screenshots dir not writable: {shot_status['screenshots_dir']}")
+    except Exception as exc:
+        logger.warning(f"Screenshot engine check failed: {exc}")
 
     ensure_default_admin()
     ensure_default_scan_profiles()

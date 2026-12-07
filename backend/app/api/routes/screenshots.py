@@ -1,5 +1,5 @@
 """
-API routes for screenshot management using EyeWitness.
+API routes for screenshot management (gowitness, Playwright fallback).
 
 Provides endpoints to:
 - Capture screenshots of assets
@@ -11,10 +11,10 @@ Provides endpoints to:
 import os
 from datetime import datetime, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import func, and_, or_
+from sqlalchemy import or_
 
 from app.api.deps import get_db, get_current_active_user, get_current_user_optional, require_analyst, require_admin
 from app.models.user import User
@@ -33,11 +33,19 @@ from app.schemas.screenshot import (
     ScreenshotSummaryResponse,
     ScreenshotChangesResponse,
     ScreenshotChangeReport,
-    EyeWitnessStatusResponse,
+    ScreenshotEngineStatusResponse,
 )
-from app.services.eyewitness_service import (
-    get_eyewitness_service,
-    EyeWitnessConfig,
+from app.services.screenshot_service import (
+    ScreenshotCaptureConfig,
+    ScreenshotEngineUnavailable,
+    capture_urls,
+    get_engine_status,
+    record_screenshot,
+)
+from app.services.screenshot_storage import (
+    media_type_for,
+    normalize_capture_url,
+    resolve_stored_path,
 )
 
 router = APIRouter(prefix="/screenshots", tags=["screenshots"])
@@ -86,48 +94,15 @@ def list_screenshots(
 
 
 # =============================================================================
-# EyeWitness Status
+# Engine Status
 # =============================================================================
 
-@router.get("/status", response_model=EyeWitnessStatusResponse)
-def get_eyewitness_status(
+@router.get("/status", response_model=ScreenshotEngineStatusResponse)
+def get_screenshot_engine_status(
     current_user: User = Depends(get_current_active_user)
 ):
-    """Check screenshot capture health (Playwright preferred, EyeWitness fallback)."""
-    service = get_eyewitness_service()
-    ew = service.check_installation()
-    playwright_available = False
-    try:
-        from app.services.playwright_screenshot import _check_playwright_available
-        playwright_available = bool(_check_playwright_available())
-    except Exception:
-        playwright_available = False
-
-    screenshots_dir = service.SCREENSHOTS_DIR
-    dir_writable = None
-    try:
-        os.makedirs(screenshots_dir, exist_ok=True)
-        dir_writable = os.access(screenshots_dir, os.W_OK)
-    except Exception:
-        dir_writable = False
-
-    preferred = None
-    if playwright_available:
-        preferred = "playwright"
-    elif ew.get("installed"):
-        preferred = "eyewitness"
-
-    return {
-        **ew,
-        "installed": bool(ew.get("installed") or playwright_available),
-        "eyewitness_installed": bool(ew.get("installed")),
-        "playwright_available": playwright_available,
-        "capture_available": bool(preferred),
-        "preferred_engine": preferred,
-        "screenshots_dir": screenshots_dir,
-        "screenshots_dir_writable": dir_writable,
-        "error": None if preferred else ew.get("error") or "No screenshot engine available (install Playwright or EyeWitness)",
-    }
+    """Check screenshot capture health (gowitness preferred, Playwright fallback)."""
+    return get_engine_status()
 
 
 # =============================================================================
@@ -145,7 +120,7 @@ async def capture_asset_screenshot(
     """
     Capture a screenshot for a single asset.
 
-    Prefers Playwright (Docker/headless-friendly), falls back to EyeWitness.
+    Uses gowitness, falling back to Playwright.
     The asset must be a web-accessible type (domain, subdomain, URL).
     """
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
@@ -176,94 +151,16 @@ async def capture_asset_screenshot(
     else:
         url = asset.value
 
-    service = get_eyewitness_service()
-    result = None
-    capture_error = None
-
-    # Prefer Playwright (same as scanner worker path)
+    url = normalize_capture_url(url)
     try:
-        from app.services.playwright_screenshot import (
-            capture_screenshots_playwright,
-            _check_playwright_available,
-        )
-        if _check_playwright_available():
-            pw_results = await capture_screenshots_playwright(
-                [url],
-                asset.organization_id,
-                timeout_ms=timeout * 1000,
-            )
-            if pw_results and pw_results[0].success:
-                result = pw_results[0]
-            elif pw_results:
-                capture_error = pw_results[0].error_message or "Playwright capture failed"
-    except Exception as e:
-        capture_error = str(e)
+        results = await capture_urls([url], asset.organization_id, ScreenshotCaptureConfig(timeout=timeout))
+    except ScreenshotEngineUnavailable as exc:
+        raise HTTPException(status_code=503, detail=f"Screenshot capture unavailable: {exc}") from exc
+    result = results[0]
 
-    # Fall back to EyeWitness when Playwright is unavailable or failed
-    if result is None:
-        install_status = service.check_installation()
-        if not install_status.get("installed"):
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    capture_error
-                    or install_status.get("error")
-                    or "Screenshot capture unavailable (install Playwright or EyeWitness)"
-                ),
-            )
-        config = EyeWitnessConfig(timeout=timeout)
-        result = await service.capture_single(url, asset.organization_id, config)
-    
-    # Get previous screenshot for change detection
-    previous_screenshot = db.query(Screenshot).filter(
-        Screenshot.asset_id == asset_id,
-        Screenshot.status == ScreenshotStatus.SUCCESS
-    ).order_by(Screenshot.captured_at.desc()).first()
-    
-    # Create screenshot record
-    screenshot = Screenshot(
-        asset_id=asset_id,
-        url=url,
-        status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
-        file_path=result.file_path,
-        thumbnail_path=result.thumbnail_path,
-        source_path=result.source_path,
-        http_status=result.http_status,
-        page_title=result.page_title,
-        server_header=result.server_header,
-        response_headers=result.response_headers,
-        category=result.category,
-        default_creds_detected=bool(result.default_creds),
-        default_creds_info=result.default_creds,
-        width=result.width,
-        height=result.height,
-        file_size=result.file_size,
-        image_hash=result.image_hash,
-        error_message=result.error_message,
-        captured_at=datetime.utcnow(),
-    )
-    
-    # Check for changes
-    if previous_screenshot and result.image_hash:
-        if previous_screenshot.image_hash != result.image_hash:
-            screenshot.has_changed = True
-            try:
-                screenshot.change_percentage = service.calculate_change_percentage(
-                    previous_screenshot.image_hash,
-                    result.image_hash
-                )
-            except Exception:
-                screenshot.change_percentage = None
-            screenshot.previous_screenshot_id = previous_screenshot.id
-    
-    db.add(screenshot)
+    screenshot = record_screenshot(db, asset, result)
     db.commit()
     db.refresh(screenshot)
-    
-    # Update asset's cached screenshot ID for faster list queries
-    if screenshot.status == ScreenshotStatus.SUCCESS and screenshot.file_path:
-        asset.latest_screenshot_id = screenshot.id
-        db.commit()
     
     return ScreenshotResponse(
         id=screenshot.id,
@@ -305,16 +202,13 @@ async def capture_bulk_screenshots(
     if not check_org_access(current_user, request.organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
     
-    service = get_eyewitness_service()
-    
-    # Check installation
-    install_status = service.check_installation()
-    if not install_status["installed"]:
+    engine_status = get_engine_status()
+    if not engine_status["capture_available"]:
         raise HTTPException(
             status_code=503,
-            detail=f"EyeWitness not available: {install_status.get('error', 'Not installed')}"
+            detail=f"Screenshot capture unavailable: {engine_status.get('error')}"
         )
-    
+
     # Build asset query
     query = db.query(Asset).filter(
         Asset.organization_id == request.organization_id,
@@ -370,93 +264,44 @@ async def capture_bulk_screenshots(
     db.commit()
     db.refresh(scan)
     
-    # Build URLs
+    # Build URLs (prefer the probed live URL when we have one)
     urls = []
     asset_url_map = {}
     for asset in assets:
-        url = asset.value
-        if asset.asset_type in [AssetType.DOMAIN, AssetType.SUBDOMAIN]:
-            url = f"https://{asset.value}"
-        urls.append(url)
-        asset_url_map[url] = asset
-        # Also map without protocol for matching
-        asset_url_map[asset.value] = asset
-    
-    # Capture screenshots
-    config = EyeWitnessConfig(
+        url = normalize_capture_url(getattr(asset, "live_url", None) or asset.value)
+        if url not in asset_url_map:
+            urls.append(url)
+            asset_url_map[url] = asset
+
+    config = ScreenshotCaptureConfig(
         timeout=request.timeout,
         threads=request.threads,
-        delay=request.delay,
-        jitter=request.jitter
+        delay=request.delay or ScreenshotCaptureConfig.delay,
     )
-    
-    results = await service.capture_screenshots(urls, request.organization_id, config)
-    
-    # Process results and create screenshot records
+    try:
+        results = await capture_urls(urls, request.organization_id, config)
+    except ScreenshotEngineUnavailable as exc:
+        scan.status = ScanStatus.FAILED
+        scan.completed_at = datetime.utcnow()
+        scan.error_message = str(exc)[:500]
+        db.commit()
+        raise HTTPException(status_code=503, detail=f"Screenshot capture unavailable: {exc}") from exc
+
     successful = 0
     failed = 0
     screenshot_responses = []
-    
+
     for result in results:
-        # Find matching asset
-        asset = asset_url_map.get(result.url) or asset_url_map.get(
-            result.url.replace("https://", "").replace("http://", "")
-        )
-        
+        asset = asset_url_map.get(result.url)
         if not asset:
             continue
-        
-        # Get previous screenshot
-        previous_screenshot = db.query(Screenshot).filter(
-            Screenshot.asset_id == asset.id,
-            Screenshot.status == ScreenshotStatus.SUCCESS
-        ).order_by(Screenshot.captured_at.desc()).first()
-        
-        # Create record
-        screenshot = Screenshot(
-            asset_id=asset.id,
-            url=result.url,
-            status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
-            file_path=result.file_path,
-            thumbnail_path=result.thumbnail_path,
-            source_path=result.source_path,
-            http_status=result.http_status,
-            page_title=result.page_title,
-            server_header=result.server_header,
-            response_headers=result.response_headers,
-            category=result.category,
-            default_creds_detected=bool(result.default_creds),
-            default_creds_info=result.default_creds,
-            width=result.width,
-            height=result.height,
-            file_size=result.file_size,
-            image_hash=result.image_hash,
-            error_message=result.error_message,
-            captured_at=datetime.utcnow(),
-            scan_id=scan.id,
-        )
-        
-        # Check for changes
-        if previous_screenshot and result.image_hash:
-            if previous_screenshot.image_hash != result.image_hash:
-                screenshot.has_changed = True
-                screenshot.change_percentage = service.calculate_change_percentage(
-                    previous_screenshot.image_hash,
-                    result.image_hash
-                )
-                screenshot.previous_screenshot_id = previous_screenshot.id
-        
-        db.add(screenshot)
-        
+        screenshot = record_screenshot(db, asset, result, scan_id=scan.id)
         if result.success:
             successful += 1
-            # Update asset's cached screenshot ID (will be updated after commit with actual ID)
-            asset._pending_screenshot = screenshot
         else:
             failed += 1
-        
         screenshot_responses.append(ScreenshotResponse(
-            id=0,  # Will be set after commit
+            id=screenshot.id,
             asset_id=asset.id,
             url=result.url,
             status="success" if result.success else "failed",
@@ -468,7 +313,7 @@ async def capture_bulk_screenshots(
             captured_at=screenshot.captured_at,
             error_message=result.error_message,
         ))
-    
+
     # Update scan
     scan.status = ScanStatus.COMPLETED
     scan.completed_at = datetime.utcnow()
@@ -478,13 +323,6 @@ async def capture_bulk_screenshots(
         "failed": failed,
     }
     
-    db.commit()
-    
-    # Update assets' cached screenshot IDs (now that we have the actual IDs)
-    for asset in assets:
-        if hasattr(asset, '_pending_screenshot') and asset._pending_screenshot:
-            asset.latest_screenshot_id = asset._pending_screenshot.id
-            delattr(asset, '_pending_screenshot')
     db.commit()
     
     return BulkScreenshotResponse(
@@ -642,16 +480,21 @@ def get_screenshot_image(
     if not screenshot.file_path:
         raise HTTPException(status_code=404, detail="Screenshot file not available")
     
-    service = get_eyewitness_service()
-    full_path = service.get_screenshot_path(screenshot.file_path)
-    
-    if not os.path.exists(full_path):
+    full_path = resolve_stored_path(screenshot.file_path)
+    if not full_path or not os.path.isfile(full_path):
         raise HTTPException(status_code=404, detail="Screenshot file not found")
-    
+    if not os.access(full_path, os.R_OK):
+        raise HTTPException(status_code=500, detail="Screenshot file is not readable by the API")
+
+    media_type = media_type_for(full_path)
+    ext = {"image/jpeg": "jpg", "image/webp": "webp"}.get(media_type, "png")
     return FileResponse(
         full_path,
-        media_type="image/png",
-        filename=f"screenshot_{screenshot_id}.png"
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="screenshot_{screenshot_id}.{ext}"',
+            "Cache-Control": "private, max-age=86400",
+        },
     )
 
 

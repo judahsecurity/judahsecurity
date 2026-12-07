@@ -1,5 +1,5 @@
 """
-Screenshot model for storing website screenshots from EyeWitness.
+Screenshot model for storing website screenshots (gowitness / Playwright).
 
 Tracks screenshot history for each asset to monitor visual changes over time.
 """
@@ -48,7 +48,7 @@ class Screenshot(Base):
     status = Column(SQLEnum(ScreenshotStatus), default=ScreenshotStatus.PENDING)
     error_message = Column(Text, nullable=True)
     
-    # Response information captured by EyeWitness
+    # Response information captured with the screenshot
     http_status = Column(Integer, nullable=True)
     page_title = Column(String(512), nullable=True)
     server_header = Column(String(256), nullable=True)
@@ -56,11 +56,11 @@ class Screenshot(Base):
     # Headers captured
     response_headers = Column(JSON, nullable=True)
     
-    # Default credentials detection (EyeWitness feature)
+    # Default credentials detection (legacy EyeWitness rows)
     default_creds_detected = Column(Boolean, default=False)
     default_creds_info = Column(JSON, nullable=True)
     
-    # Category assigned by EyeWitness
+    # Category (legacy EyeWitness value, or a capture category override)
     category = Column(String(64), nullable=True)  # e.g., "CMS", "Network Devices", "High Value"
     
     # Image dimensions
@@ -121,7 +121,7 @@ class ScreenshotSchedule(Base):
     include_tags = Column(JSON, default=list)  # Only assets with these tags
     exclude_tags = Column(JSON, default=list)  # Skip assets with these tags
     
-    # EyeWitness options
+    # Capture options
     timeout = Column(Integer, default=30)  # Seconds
     threads = Column(Integer, default=5)
     delay = Column(Integer, default=0)  # Delay between requests

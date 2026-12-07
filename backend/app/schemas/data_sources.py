@@ -59,7 +59,7 @@ class DataSourceType(str, Enum):
     WAYBACKMACHINE = "waybackmachine"
     
     # Screenshot Tools
-    EYEWITNESS = "eyewitness"
+    EYEWITNESS = "eyewitness"  # legacy imports
     GOWITNESS = "gowitness"
     
     # Technology Detection
@@ -677,6 +677,23 @@ EYEWITNESS_MAPPING = DataSourceMapping(
     }
 )
 
+GOWITNESS_MAPPING = DataSourceMapping(
+    source=DataSourceType.GOWITNESS,
+    category=FindingCategory.SCREENSHOT,
+    description="Screenshot capture tool (gowitness JSON lines)",
+    output_format="jsonl",
+    field_mappings=[
+        FieldMapping("url", "url"),
+        FieldMapping("file_name", "screenshot_path"),
+        FieldMapping("title", "http_title"),
+        FieldMapping("response_code", "http_status_code"),
+    ],
+    default_values={
+        "severity": SeverityLevel.INFO,
+        "confidence": ConfidenceLevel.CONFIRMED,
+    }
+)
+
 WAYBACKMACHINE_MAPPING = DataSourceMapping(
     source=DataSourceType.WAYBACKMACHINE,
     category=FindingCategory.WAYBACK_URL,
@@ -729,6 +746,7 @@ DATA_SOURCE_MAPPINGS: Dict[DataSourceType, DataSourceMapping] = {
     DataSourceType.VIRUSTOTAL: VIRUSTOTAL_MAPPING,
     DataSourceType.WAPPALYZER: WAPPALYZER_MAPPING,
     DataSourceType.EYEWITNESS: EYEWITNESS_MAPPING,
+    DataSourceType.GOWITNESS: GOWITNESS_MAPPING,
     DataSourceType.WAYBACKMACHINE: WAYBACKMACHINE_MAPPING,
     DataSourceType.COMMONCRAWL: COMMONCRAWL_MAPPING,
 }

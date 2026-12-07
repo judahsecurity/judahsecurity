@@ -4483,7 +4483,7 @@ class ScannerWorker:
         """
         Handle screenshot capture scan job.
         
-        Captures screenshots of web assets using EyeWitness.
+        Captures screenshots of web assets (gowitness, Playwright fallback).
         Screenshots are stored and linked to assets for visual monitoring.
         """
         scan_id = job_data.get('scan_id')
@@ -4580,8 +4580,9 @@ class ScannerWorker:
                 if capture_error:
                     scan.results['error'] = capture_error
                     scan.results['hint'] = (
-                        'Install EyeWitness and Chromium in the scanner container, or enable xvfb for headless screenshots.'
-                        if 'not installed' in capture_error.lower() or 'not found' in capture_error.lower()
+                        'Install gowitness and Chromium in the scanner container (or Playwright), '
+                        'then check GET /api/v1/screenshots/status.'
+                        if 'unavailable' in capture_error.lower() or 'not found' in capture_error.lower()
                         else 'Check scanner logs for details.'
                     )
                 db.commit()

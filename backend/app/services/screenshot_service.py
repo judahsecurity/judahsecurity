@@ -1,15 +1,20 @@
 """
-Screenshot Service for automated screenshot capture.
+Screenshot Service: one entry point for every screenshot capture on the platform.
 
-Uses Playwright (Chromium) when available for reliable Docker/headless capture;
-falls back to EyeWitness when Playwright is not installed.
+Engine order:
+  1. gowitness  (parallel, records status/headers/title/tech + perceptual hash)
+  2. Playwright (fallback when gowitness or its browser is unavailable)
+
+Both engines write into the shared SCREENSHOTS_DIR volume via
+``screenshot_storage`` so the API container can always serve the files.
 """
 
-import asyncio
 import logging
 import os
+import asyncio
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
@@ -17,60 +22,243 @@ from sqlalchemy.orm import Session
 from app.db.database import SessionLocal
 from app.models.asset import Asset, AssetType
 from app.models.screenshot import Screenshot, ScreenshotStatus
-from app.services.eyewitness_service import (
-    get_eyewitness_service,
-    EyeWitnessConfig,
+from app.services.screenshot_storage import (
     ScreenshotResult,
+    is_changed,
+    normalize_capture_url,
+    screenshots_root,
 )
 
 logger = logging.getLogger(__name__)
 
-# Batch settings
-BATCH_SIZE = 20  # How many hosts to screenshot in parallel
-BATCH_DELAY = 2.0  # Seconds between batches
 SCREENSHOTS_DIR = os.environ.get("SCREENSHOTS_DIR", "/app/data/screenshots")
+DEFAULT_THREADS = int(os.environ.get("SCREENSHOT_THREADS", "8"))
+# Comma-separated engine order; e.g. "playwright" to force the fallback.
+ENGINE_ORDER = [
+    e.strip().lower()
+    for e in os.environ.get("SCREENSHOT_ENGINES", "gowitness,playwright").split(",")
+    if e.strip()
+]
+
+
+@dataclass
+class ScreenshotCaptureConfig:
+    timeout: int = 30
+    threads: int = DEFAULT_THREADS
+    delay: int = 2
+    user_agent: Optional[str] = None
+    proxy: Optional[str] = None
+
+
+class ScreenshotEngineUnavailable(RuntimeError):
+    pass
+
+
+def get_engine_status() -> Dict[str, Any]:
+    """Which engines can run here, and which one captures will use."""
+    from app.services import gowitness_service
+    from app.services.playwright_screenshot import _check_playwright_available
+
+    gw = gowitness_service.check_installation()
+    playwright_ok = _check_playwright_available()
+    available = {"gowitness": bool(gw.get("installed")), "playwright": playwright_ok}
+    preferred = next((e for e in ENGINE_ORDER if available.get(e)), None)
+
+    root = screenshots_root()
+    try:
+        os.makedirs(root, exist_ok=True)
+        writable = os.access(root, os.W_OK)
+    except OSError:
+        writable = False
+
+    return {
+        "installed": bool(preferred),
+        "capture_available": bool(preferred),
+        "preferred_engine": preferred,
+        "engine_order": ENGINE_ORDER,
+        "gowitness_installed": available["gowitness"],
+        "gowitness_version": gw.get("version"),
+        "gowitness_path": gw.get("path"),
+        "chrome_path": gw.get("chrome_path"),
+        "playwright_available": playwright_ok,
+        "version": gw.get("version"),
+        "path": gw.get("path"),
+        "screenshots_dir": root,
+        "screenshots_dir_writable": writable,
+        "error": None if preferred else (
+            gw.get("error") or "No screenshot engine available (install gowitness or Playwright)"
+        ),
+    }
+
+
+async def capture_urls(
+    urls: List[str],
+    organization_id: int,
+    config: Optional[ScreenshotCaptureConfig] = None,
+) -> List[ScreenshotResult]:
+    """Capture URLs with the first engine that can run.
+
+    Returns one result per distinct normalized URL (``result.url`` is the
+    normalized URL). Raises ScreenshotEngineUnavailable when no engine runs.
+    """
+    config = config or ScreenshotCaptureConfig()
+    targets = list(dict.fromkeys(normalize_capture_url(u) for u in urls if u and u.strip()))
+    if not targets:
+        return []
+
+    errors: List[str] = []
+    for engine in ENGINE_ORDER:
+        if engine == "gowitness":
+            from app.services.gowitness_service import (
+                GowitnessConfig,
+                GowitnessUnavailable,
+                capture_screenshots_gowitness,
+            )
+            try:
+                return await capture_screenshots_gowitness(
+                    targets,
+                    organization_id,
+                    GowitnessConfig(
+                        timeout=config.timeout,
+                        threads=config.threads,
+                        delay=config.delay,
+                        user_agent=config.user_agent,
+                        proxy=config.proxy,
+                    ),
+                )
+            except GowitnessUnavailable as exc:
+                logger.warning("gowitness unavailable, trying next engine: %s", exc)
+                errors.append(f"gowitness: {exc}")
+        elif engine == "playwright":
+            from app.services.playwright_screenshot import (
+                _check_playwright_available,
+                capture_screenshots_playwright,
+            )
+            if not _check_playwright_available():
+                errors.append("playwright: not installed")
+                continue
+            try:
+                return await capture_screenshots_playwright(
+                    targets,
+                    organization_id,
+                    timeout_ms=config.timeout * 1000,
+                    concurrency=config.threads,
+                )
+            except Exception as exc:  # browser failed to launch
+                logger.warning("Playwright unavailable: %s", exc)
+                errors.append(f"playwright: {exc}")
+    raise ScreenshotEngineUnavailable("; ".join(errors) or "No screenshot engine configured")
+
+
+def record_screenshot(
+    db: Session,
+    asset: Asset,
+    result: ScreenshotResult,
+    *,
+    scan_id: Optional[int] = None,
+    category_override: Optional[str] = None,
+) -> Screenshot:
+    """Persist one capture for an asset (flushes, does not commit)."""
+    previous = db.query(Screenshot).filter(
+        Screenshot.asset_id == asset.id,
+        Screenshot.status == ScreenshotStatus.SUCCESS,
+    ).order_by(Screenshot.captured_at.desc()).first()
+
+    screenshot = Screenshot(
+        asset_id=asset.id,
+        url=result.url,
+        status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
+        file_path=result.file_path,
+        thumbnail_path=result.thumbnail_path,
+        source_path=result.source_path,
+        http_status=result.http_status,
+        page_title=result.page_title,
+        server_header=result.server_header,
+        response_headers=result.response_headers,
+        category=category_override or result.category,
+        default_creds_detected=bool(result.default_creds),
+        default_creds_info=result.default_creds,
+        width=result.width,
+        height=result.height,
+        file_size=result.file_size,
+        image_hash=result.image_hash,
+        error_message=result.error_message,
+        captured_at=datetime.utcnow(),
+        scan_id=scan_id,
+    )
+    if result.success and previous is not None:
+        changed, pct = is_changed(previous.image_hash, result.image_hash)
+        screenshot.change_percentage = pct
+        if changed:
+            screenshot.has_changed = True
+            screenshot.previous_screenshot_id = previous.id
+    db.add(screenshot)
+    db.flush()
+
+    if result.success and screenshot.file_path:
+        asset.latest_screenshot_id = screenshot.id
+        try:
+            from app.services.sitemap_service import link_screenshot
+            link_screenshot(
+                db, asset, result.url,
+                screenshot_id=screenshot.id,
+                http_status=result.http_status,
+                response_title=result.page_title,
+            )
+        except Exception:
+            pass
+        # Saved HTML becomes an evidence file: login-form analysis and
+        # web-secret rules for the page this screenshot shows.
+        try:
+            from app.services.sitemap_evidence_service import record_screenshot_evidence
+            record_screenshot_evidence(db, asset, screenshot)
+        except Exception:
+            pass
+    return screenshot
 
 
 def _extract_hostname_from_url(url_or_host: str) -> str:
-    """
-    Extract the hostname from a URL or return the input if it's already a hostname.
-    
-    Examples:
-        'https://example.com/path' -> 'example.com'
-        'https://192.168.1.1:8443/login' -> '192.168.1.1'
-        'example.com' -> 'example.com'
-        '192.168.1.1' -> '192.168.1.1'
-    """
+    """'https://example.com:8443/path' -> 'example.com'; bare hosts pass through lowercased."""
     url_or_host = url_or_host.strip()
-    
-    # If it starts with http:// or https://, parse it
-    if url_or_host.startswith('http://') or url_or_host.startswith('https://'):
+    if url_or_host.startswith(("http://", "https://")):
         parsed = urlparse(url_or_host)
-        hostname = parsed.hostname or parsed.netloc
-        # Remove port if present
-        if ':' in hostname and not hostname.startswith('['):  # Not IPv6
-            hostname = hostname.split(':')[0]
-        return hostname.lower() if hostname else url_or_host.lower()
-    
-    # Otherwise it's already a hostname/IP
+        return (parsed.hostname or url_or_host).lower()
     return url_or_host.lower()
 
 
 def _normalize_url(url_or_host: str) -> str:
-    """
-    Normalize to a full URL, handling cases where input is already a URL.
-    
-    Examples:
-        'example.com' -> 'https://example.com'
-        'https://example.com' -> 'https://example.com' (unchanged)
-        'http://example.com/path' -> 'http://example.com/path' (unchanged)
-    """
-    url_or_host = url_or_host.strip()
-    
-    if url_or_host.startswith('http://') or url_or_host.startswith('https://'):
-        return url_or_host
-    
-    return f"https://{url_or_host}"
+    return normalize_capture_url(url_or_host)
+
+
+def _find_asset(db: Session, organization_id: int, url: str, original: Optional[str]) -> Optional[Asset]:
+    hostname = _extract_hostname_from_url(url)
+    asset = db.query(Asset).filter(
+        Asset.organization_id == organization_id,
+        Asset.value == hostname,
+        Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.IP_ADDRESS]),
+    ).first()
+    if not asset:
+        candidates = [c for c in (original, url) if c]
+        asset = db.query(Asset).filter(
+            Asset.organization_id == organization_id,
+            Asset.live_url.in_(candidates),
+        ).first()
+    if not asset:
+        asset = db.query(Asset).filter(
+            Asset.organization_id == organization_id,
+            Asset.value.in_([c for c in (original, url) if c]),
+        ).first()
+    if not asset:
+        asset = db.query(Asset).filter(
+            Asset.organization_id == organization_id,
+            Asset.ip_address == hostname,
+        ).first()
+    if not asset:
+        asset = db.query(Asset).filter(
+            Asset.organization_id == organization_id,
+            Asset.ip_addresses.contains([hostname]),
+        ).first()
+    return asset
 
 
 def _process_capture_results(
@@ -82,95 +270,22 @@ def _process_capture_results(
     category_override: Optional[str] = None,
     scan_id: Optional[int] = None,
 ) -> tuple:
-    """Process capture results into DB; returns (total_captured, total_failed, assets_updated)."""
-    total_captured = 0
-    total_failed = 0
-    assets_updated = 0
+    """Match results to assets and store them; returns (captured, failed, assets_updated)."""
+    total_captured = total_failed = assets_updated = 0
     for result in results:
-        result_hostname = _extract_hostname_from_url(result.url)
-        original_input = url_to_original.get(result.url)
-        asset = db.query(Asset).filter(
-            Asset.organization_id == organization_id,
-            Asset.value == result_hostname,
-            Asset.asset_type.in_([AssetType.DOMAIN, AssetType.SUBDOMAIN, AssetType.IP_ADDRESS]),
-        ).first()
-        if not asset and original_input:
-            asset = db.query(Asset).filter(
-                Asset.organization_id == organization_id,
-                Asset.live_url == original_input,
-            ).first()
+        asset = _find_asset(db, organization_id, result.url, url_to_original.get(result.url))
         if not asset:
-            asset = db.query(Asset).filter(
-                Asset.organization_id == organization_id,
-                Asset.ip_address == result_hostname,
-            ).first()
-        if not asset:
-            asset = db.query(Asset).filter(
-                Asset.organization_id == organization_id,
-                Asset.ip_addresses.contains([result_hostname]),
-            ).first()
-        if not asset:
-            logger.debug(f"No matching asset found for {result.url} (hostname: {result_hostname})")
+            logger.debug("No matching asset for %s", result.url)
             total_failed += 1
             continue
-        previous = db.query(Screenshot).filter(
-            Screenshot.asset_id == asset.id,
-            Screenshot.status == ScreenshotStatus.SUCCESS
-        ).order_by(Screenshot.captured_at.desc()).first()
-        screenshot = Screenshot(
-            asset_id=asset.id,
-            url=result.url,
-            status=ScreenshotStatus.SUCCESS if result.success else ScreenshotStatus.FAILED,
-            file_path=result.file_path,
-            thumbnail_path=result.thumbnail_path,
-            source_path=result.source_path,
-            http_status=result.http_status,
-            page_title=result.page_title,
-            server_header=result.server_header,
-            response_headers=result.response_headers,
-            category=category_override or result.category,
-            default_creds_detected=bool(result.default_creds),
-            default_creds_info=result.default_creds,
-            width=result.width,
-            height=result.height,
-            file_size=result.file_size,
-            image_hash=result.image_hash,
-            error_message=result.error_message,
-            captured_at=datetime.utcnow(),
-            scan_id=scan_id,
-        )
-        if previous and result.image_hash and previous.image_hash != result.image_hash:
-            screenshot.has_changed = True
-            screenshot.previous_screenshot_id = previous.id
-        db.add(screenshot)
-        db.flush()
+        shot = record_screenshot(db, asset, result, scan_id=scan_id, category_override=category_override)
         if result.success:
             total_captured += 1
-            if screenshot.file_path:
-                asset.latest_screenshot_id = screenshot.id
+            if shot.file_path:
                 assets_updated += 1
-            try:
-                from app.services.sitemap_service import link_screenshot
-                link_screenshot(
-                    db,
-                    asset,
-                    result.url,
-                    screenshot_id=screenshot.id if result.success else None,
-                    http_status=result.http_status,
-                    response_title=result.page_title,
-                )
-            except Exception:
-                pass
-            # Saved HTML becomes an evidence file: login-form analysis and
-            # web-secret rules for the page this screenshot shows.
-            try:
-                from app.services.sitemap_evidence_service import record_screenshot_evidence
-                record_screenshot_evidence(db, asset, screenshot)
-            except Exception:
-                pass
         else:
             total_failed += 1
-    return (total_captured, total_failed, assets_updated)
+    return total_captured, total_failed, assets_updated
 
 
 async def _capture_screenshots_async(
@@ -180,114 +295,59 @@ async def _capture_screenshots_async(
     hosts: List[str],
     max_hosts: int = 200,
     timeout: int = 30,
+    threads: Optional[int] = None,
     category_override: Optional[str] = None,
     scan_id: Optional[int] = None,
 ) -> dict:
-    """
-    Capture screenshots for hosts. Uses Playwright when available (Docker-friendly),
-    otherwise EyeWitness.
-    """
+    """Capture screenshots for hosts/URLs and link them to the org's assets."""
     hosts_to_scan = [h.strip() for h in hosts[:max_hosts] if h and h.strip()]
     total_hosts = len(hosts_to_scan)
     if not hosts_to_scan:
         return {"hosts_requested": 0, "screenshots_captured": 0, "screenshots_failed": 0, "assets_updated": 0}
 
-    urls = []
-    url_to_original = {}
+    url_to_original: Dict[str, str] = {}
     for host in hosts_to_scan:
-        url = _normalize_url(host)
-        urls.append(url)
-        url_to_original[url] = host
+        url_to_original.setdefault(normalize_capture_url(host), host)
 
-    total_captured = 0
-    total_failed = 0
-    assets_updated = 0
-    capture_error = None
-
-    # Prefer Playwright (works in Docker without display/xvfb)
+    config = ScreenshotCaptureConfig(timeout=timeout, threads=threads or DEFAULT_THREADS)
     try:
-        from app.services.playwright_screenshot import (
-            capture_screenshots_playwright,
-            _check_playwright_available,
-        )
-        if _check_playwright_available():
-            logger.info(f"Using Playwright for screenshot capture ({total_hosts} hosts)")
-            results = await capture_screenshots_playwright(
-                urls,
-                organization_id,
-                timeout_ms=timeout * 1000,
-                screenshots_dir=SCREENSHOTS_DIR,
-            )
-            try:
-                total_captured, total_failed, assets_updated = _process_capture_results(
-                    db,
-                    results,
-                    organization_id,
-                    url_to_original,
-                    category_override=category_override,
-                    scan_id=scan_id,
-                )
-                db.commit()
-            except Exception as e:
-                logger.error(f"Screenshot DB error: {e}", exc_info=True)
-                db.rollback()
-                capture_error = str(e)
-            if not capture_error:
-                logger.info(f"Screenshot capture complete: {total_captured} captured, {total_failed} failed")
-                return {
-                    "hosts_requested": total_hosts,
-                    "screenshots_captured": total_captured,
-                    "screenshots_failed": total_failed,
-                    "assets_updated": assets_updated,
-                }
-    except ImportError:
-        pass
-    except Exception as e:
-        logger.warning(f"Playwright screenshot failed: {e}")
-
-    # Fallback to EyeWitness
-    service = get_eyewitness_service()
-    install_status = service.check_installation()
-    if not install_status.get("installed"):
-        err = capture_error or install_status.get("error") or "Screenshot capture unavailable (install Playwright or EyeWitness)"
-        logger.warning(err)
+        results = await capture_urls(list(url_to_original), organization_id, config)
+    except ScreenshotEngineUnavailable as exc:
+        logger.warning("Screenshot capture unavailable: %s", exc)
         return {
-            "error": err,
+            "error": f"Screenshot capture unavailable: {exc}",
             "hosts_requested": total_hosts,
             "screenshots_captured": 0,
             "screenshots_failed": total_hosts,
+            "assets_updated": 0,
         }
-    config = EyeWitnessConfig(timeout=timeout, threads=BATCH_SIZE)
-    for i in range(0, len(urls), BATCH_SIZE):
-        batch_urls = urls[i:i + BATCH_SIZE]
-        logger.info(f"Capturing screenshots batch {i // BATCH_SIZE + 1} ({len(batch_urls)} URLs)")
-        try:
-            results = await service.capture_screenshots(batch_urls, organization_id, config)
-            tc, tf, au = _process_capture_results(
-                db,
-                results,
-                organization_id,
-                url_to_original,
-                category_override=category_override,
-                scan_id=scan_id,
-            )
-            total_captured += tc
-            total_failed += tf
-            assets_updated += au
-            db.commit()
-        except Exception as e:
-            logger.error(f"Batch screenshot error: {e}", exc_info=True)
-            db.rollback()
-            total_failed += len(batch_urls)
-        if i + BATCH_SIZE < len(urls):
-            await asyncio.sleep(BATCH_DELAY)
 
-    logger.info(f"Screenshot capture complete: {total_captured} captured, {total_failed} failed")
+    engine = next((r.engine for r in results if r.engine), None)
+    try:
+        captured, failed, updated = _process_capture_results(
+            db, results, organization_id, url_to_original,
+            category_override=category_override, scan_id=scan_id,
+        )
+        db.commit()
+    except Exception as exc:
+        logger.error("Screenshot DB error: %s", exc, exc_info=True)
+        db.rollback()
+        return {
+            "error": f"Failed to save screenshots: {exc}",
+            "engine": engine,
+            "hosts_requested": total_hosts,
+            "screenshots_captured": 0,
+            "screenshots_failed": total_hosts,
+            "assets_updated": 0,
+        }
+
+    logger.info("Screenshot capture complete (%s): %d captured, %d failed", engine, captured, failed)
     return {
+        "engine": engine,
         "hosts_requested": total_hosts,
-        "screenshots_captured": total_captured,
-        "screenshots_failed": total_failed,
-        "assets_updated": assets_updated,
+        "screenshots_captured": captured,
+        "screenshots_failed": failed,
+        "assets_updated": updated,
     }
 
 

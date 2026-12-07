@@ -146,7 +146,7 @@ class ExternalDiscoveryRequest(BaseModel):
     # Automated screenshots on discovered hosts
     run_screenshots: bool = Field(
         default=True,
-        description="Capture screenshots of all discovered domains/subdomains using EyeWitness",
+        description="Capture screenshots of all discovered domains/subdomains using gowitness",
     )
     max_screenshots: int = Field(
         default=200,

@@ -322,7 +322,7 @@
 │  │  ┌─────────────────┐  ┌──────────────────┐  ┌────────────────────┐  │    │
 │  │  │ discovery_svc   │  │ nuclei_service   │  │ agent/orchestrator │  │    │
 │  │  │ subdomain_svc   │  │ port_scanner_svc │  │ agent/tools        │  │    │
-│  │  │ dns_service     │  │ eyewitness_svc   │  │ agent/knowledge    │  │    │
+│  │  │ dns_service     │  │ gowitness_svc    │  │ agent/knowledge    │  │    │
 │  │  │ whoxy_service   │  │ katana_service   │  │ mcp/server         │  │    │
 │  │  │ tracxn_service  │  │ waybackurls_svc  │  │ graph_service      │  │    │
 │  │  │ geolocation_svc │  │ paramspider_svc  │  │ report_service     │  │    │
@@ -355,7 +355,7 @@
    │              │        │                                   │
    │  • Scanner   │───────▶│  Nuclei, Subfinder, HTTPX, DNSX, │
    │  • Scheduler │        │  Naabu, Masscan, Nmap, Katana,   │
-   │              │        │  EyeWitness, WaybackURLs,         │
+   │              │        │  gowitness, WaybackURLs,          │
    └──────────────┘        │  ParamSpider, FFUF, TLDFinder     │
                            └──────────────────────────────────┘
 
@@ -616,7 +616,7 @@
 │  │                                                                      │    │
 │  │  Screenshot Capture                                                  │    │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────────────┐    │    │
-│  │  │  Web     │─▶│EyeWitness│─▶│  Save    │─▶│ Link to Assets   │    │    │
+│  │  │  Web     │─▶│gowitness │─▶│  Save    │─▶│ Link to Assets   │    │    │
 │  │  │ Assets   │  │ Chromium │  │ Images   │  │                  │    │    │
 │  │  └──────────┘  └──────────┘  └──────────┘  └──────────────────┘    │    │
 │  │                                                                      │    │

@@ -44,10 +44,47 @@ interface Screenshot {
   http_status?: number;
   page_title?: string;
   status: string;
+  error_message?: string;
   captured_at: string;
   asset?: {
     hostname: string;
   };
+}
+
+function ScreenshotImage({
+  screenshot,
+  className,
+  iconSize,
+  showReason = false,
+}: {
+  screenshot: Screenshot;
+  className: string;
+  iconSize: string;
+  showReason?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  const hasFile = Boolean(screenshot.file_path || screenshot.thumbnail_path);
+
+  if (!hasFile || failed) {
+    const reason = !hasFile
+      ? screenshot.error_message || 'No screenshot captured'
+      : 'Image file unavailable';
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-2" title={reason}>
+        <Camera className={`${iconSize} text-muted-foreground`} />
+        {showReason && <p className="text-xs text-muted-foreground text-center">{reason}</p>}
+      </div>
+    );
+  }
+  return (
+    <img
+      src={api.getScreenshotImageUrl(screenshot.id)}
+      alt={screenshot.page_title || screenshot.url}
+      loading="lazy"
+      className={`w-full h-full ${className}`}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 export default function ScreenshotsPage() {
@@ -174,7 +211,7 @@ export default function ScreenshotsPage() {
             <CardContent className="flex flex-col items-center justify-center py-12">
               <Camera className="h-12 w-12 text-muted-foreground mb-4" />
               <p className="text-muted-foreground text-center">
-                No screenshots found. Screenshots will appear here after running EyeWitness scans.
+                No screenshots found. Screenshots will appear here after running a screenshot scan.
               </p>
             </CardContent>
           </Card>
@@ -187,20 +224,7 @@ export default function ScreenshotsPage() {
                 onClick={() => setSelectedScreenshot(screenshot)}
               >
                 <div className="aspect-video bg-muted relative">
-                  {screenshot.thumbnail_path || screenshot.file_path ? (
-                    <img
-                      src={api.getScreenshotImageUrl(screenshot.id)}
-                      alt={screenshot.page_title || screenshot.url}
-                      className="w-full h-full object-cover"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/placeholder-screenshot.png';
-                      }}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <Camera className="h-8 w-8 text-muted-foreground" />
-                    </div>
-                  )}
+                  <ScreenshotImage screenshot={screenshot} className="object-cover" iconSize="h-8 w-8" />
                   <Badge className={`absolute top-2 right-2 ${getStatusColor(screenshot.status)}`}>
                     {screenshot.status}
                   </Badge>
@@ -236,17 +260,7 @@ export default function ScreenshotsPage() {
                   onClick={() => setSelectedScreenshot(screenshot)}
                 >
                   <div className="w-32 h-20 bg-muted rounded overflow-hidden flex-shrink-0">
-                    {screenshot.thumbnail_path || screenshot.file_path ? (
-                      <img
-                        src={api.getScreenshotImageUrl(screenshot.id)}
-                        alt={screenshot.page_title || screenshot.url}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <Camera className="h-6 w-6 text-muted-foreground" />
-                      </div>
-                    )}
+                    <ScreenshotImage screenshot={screenshot} className="object-cover" iconSize="h-6 w-6" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="font-medium truncate">
@@ -285,16 +299,14 @@ export default function ScreenshotsPage() {
 
             <div className="space-y-4">
               <div className="aspect-video bg-muted rounded-lg overflow-hidden">
-                {selectedScreenshot?.file_path ? (
-                  <img
-                    src={api.getScreenshotImageUrl(selectedScreenshot.id)}
-                    alt={selectedScreenshot.page_title || selectedScreenshot.url}
-                    className="w-full h-full object-contain"
+                {selectedScreenshot && (
+                  <ScreenshotImage
+                    key={selectedScreenshot.id}
+                    screenshot={selectedScreenshot}
+                    className="object-contain"
+                    iconSize="h-12 w-12"
+                    showReason
                   />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center">
-                    <Camera className="h-12 w-12 text-muted-foreground" />
-                  </div>
                 )}
               </div>
 

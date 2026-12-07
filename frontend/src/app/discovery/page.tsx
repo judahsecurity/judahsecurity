@@ -873,7 +873,7 @@ function DiscoveryPageContent() {
                     <div className="border-t pt-4 mt-4">
                       <h4 className="font-medium text-sm mb-3 flex items-center gap-2">
                         <Camera className="h-4 w-4" />
-                        Screenshot Capture (EyeWitness)
+                        Screenshot Capture (gowitness)
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
                         Automatically capture screenshots of all discovered domains and subdomains for visual monitoring and change detection.
