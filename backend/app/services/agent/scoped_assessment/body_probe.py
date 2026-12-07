@@ -18,7 +18,6 @@ from urllib.parse import unquote_plus, urlsplit
 from urllib.request import Request, build_opener
 
 from app.services.agent.assessment_proxy import (
-    assessment_governed_opener,
     assessment_urllib_handlers,
 )
 
@@ -457,8 +456,7 @@ def _observe_post(url: str, mime: str, body: bytes,
     if cookies:
         headers["Cookie"] = cookies
     request = Request(url, data=body, headers=headers, method="POST")
-    opener = assessment_governed_opener(
-        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
+    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
     try:
         response = opener.open(request, timeout=timeout)
     except HTTPError as error:

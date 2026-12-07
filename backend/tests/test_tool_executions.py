@@ -1,5 +1,6 @@
 """Background execution of long-running agent tools."""
 
+from app.services.agent import limits as agent_limits
 import asyncio
 
 import pytest
@@ -111,13 +112,12 @@ async def test_executions_are_scoped_to_their_run_or_session():
 
 
 def test_background_only_for_long_scanners_outside_pilot_and_verification(monkeypatch):
-    from app.core.config import settings
 
-    monkeypatch.setattr(settings, "AGENT_TOOL_WAIT_SECONDS", 120, raising=False)
+    monkeypatch.setattr(agent_limits, "TOOL_WAIT_SECONDS", 120)
     assert background_enabled("execute_nuclei")
     assert not background_enabled("execute_browser")
     assert not background_enabled("create_finding")
-    monkeypatch.setattr(settings, "AGENT_TOOL_WAIT_SECONDS", 0, raising=False)
+    monkeypatch.setattr(agent_limits, "TOOL_WAIT_SECONDS", 0)
     assert not background_enabled("execute_nuclei")
 
 
@@ -173,11 +173,10 @@ async def test_orchestrator_backgrounds_slow_scanner_and_announces_completion(mo
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from app.core.config import settings
     from app.services.agent import action_ledger, evograph
     from app.services.agent.orchestrator import AgentOrchestrator
 
-    monkeypatch.setattr(settings, "AGENT_TOOL_WAIT_SECONDS", 1, raising=False)
+    monkeypatch.setattr(agent_limits, "TOOL_WAIT_SECONDS", 1)
     monkeypatch.setattr(tool_executions, "wait_seconds", lambda: 0.05)
     monkeypatch.setattr(evograph, "record_step", lambda **_kwargs: None)
     monkeypatch.setattr(evograph, "get_session_chain", lambda _session_id, _org_id: {})

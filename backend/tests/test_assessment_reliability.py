@@ -1,5 +1,6 @@
 """Regression tests exercise production transport, proof gates, and scheduler code."""
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import json
 import time
@@ -35,6 +36,7 @@ from app.services.agent.tools import (
     current_organization_id,
     current_session_id,
 )
+from tests.test_self_challenge import CHALLENGE
 
 
 def test_pilot_exposes_safe_verification_chain_with_live_tool_contracts(manager):
@@ -68,7 +70,7 @@ async def test_pilot_cannot_publish_low_severity_without_verifier(manager):
             title="Unverified reflection", description="Marker was reflected",
             severity="low", target="https://app.test/catalog",
         )
-        assert "independently confirmed candidate receipt" in result
+        assert "INDEPENDENT VERIFY GATE" in result
     finally:
         reset_pilot(token)
 
@@ -200,7 +202,7 @@ async def test_browser_xss_dialog_links_probe_and_candidate_to_observed_input(ma
     assert evidence_store(manager).records[browser_ids[0]]["coverage_cell_id"] == cell_id
     candidate_result = json.loads(await manager.submit_finding_candidate(
         title="Reflected XSS in searchTerm", target="https://app.test/catalog",
-        vulnerability_class="xss", evidence_ids=browser_ids,
+        vulnerability_class="xss", evidence_ids=browser_ids, challenge=CHALLENGE,
     ))
     assert "candidate" in candidate_result, candidate_result
     assert candidate_result["candidate"]["coverage_cell_id"] == cell_id
@@ -965,11 +967,12 @@ def test_summary_does_not_close_unrelated_hypotheses():
             specialist="api_authz",
             verdict="killed",
             evidence="Checked A only",
+            tools_run=["replay_http_request", "compare_requests"],
             hypothesis_results=[
                 {
                     "hypothesis_id": "a",
                     "verdict": "killed",
-                    "evidence_ids": ["execution-A"],
+                    "evidence_ids": ["execution-A", "execution-A2"],
                     "evidence": "A denied",
                 }
             ],
@@ -1041,10 +1044,9 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
     )
 
     async def fake_fireteam(*, mission, directives, **kwargs):
-        from app.core.config import settings
 
         assert 0 < kwargs["member_timeout_sec"] < kwargs["wave_timeout_sec"]
-        assert kwargs["wave_timeout_sec"] < settings.AGENT_TOOL_HARD_TIMEOUT_SECONDS
+        assert kwargs["wave_timeout_sec"] < agent_limits.TOOL_HARD_TIMEOUT_SECONDS
         directive = directives["api_authz"]
         assert len(directive.hypothesis_ids) == 1
         hypothesis_id = directive.hypothesis_ids[0]
@@ -1065,7 +1067,7 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
                         {
                             "hypothesis_id": hypothesis_id,
                             "verdict": "killed",
-                            "evidence_ids": ["http-denied"],
+                            "evidence_ids": ["http-denied", "http-denied-2"],
                             "evidence": "Attacker received a denial",
                         }
                     ],
@@ -1076,7 +1078,14 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
                             success=True,
                             summary="denied",
                             evidence_ids=["http-denied"],
-                        )
+                        ),
+                        ToolInvocation(
+                            tool="replay_http_request",
+                            args={"hypothesis_id": hypothesis_id},
+                            success=True,
+                            summary="denied",
+                            evidence_ids=["http-denied-2"],
+                        ),
                     ],
                 )
             ],
@@ -1098,7 +1107,7 @@ async def test_fireteam_dispatch_executes_only_its_leased_hypothesis(
     rows = manager._engagement_brain["task_graph"]["nodes"]
     sibling_id = ({"authz-a", "authz-b"} - {leased_id}).pop()
     assert rows[leased_id]["status"] == "killed"
-    assert rows[leased_id]["evidence_ids"] == ["http-denied"]
+    assert rows[leased_id]["evidence_ids"] == ["http-denied", "http-denied-2"]
     assert rows[sibling_id]["status"] == "ready"
     assert manager._engagement_brain["hypothesis_wave_history"] == ["wave-test"]
     assert any(
@@ -1386,7 +1395,8 @@ async def test_verifier_loop_requires_evidence_and_valid_proof(
 
         async def ainvoke(self, messages):
             self.calls += 1
-            if self.calls == 1:
+            step = self.calls - 1
+            if step == 0:
                 payload = {
                     "tool_calls": [
                         {
@@ -1395,7 +1405,7 @@ async def test_verifier_loop_requires_evidence_and_valid_proof(
                         }
                     ]
                 }
-            elif self.calls == 2:
+            elif step == 1:
                 rows = [
                     r
                     for r in evidence_store(manager).records.values()
@@ -1410,6 +1420,8 @@ async def test_verifier_loop_requires_evidence_and_valid_proof(
                                 "candidate_id": cand.id,
                                 "verdict": "confirmed",
                                 "evidence": "Private configuration exposed",
+                                "severity": "high",
+                                "severity_rationale": "Anonymous read of private configuration",
                                 "evidence_ids": [eid],
                                 "proof": {
                                     "kind": "response_match",

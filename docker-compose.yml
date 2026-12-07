@@ -107,28 +107,13 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
       - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
-      - AGENT_MAX_OUTPUT_TOKENS=${AGENT_MAX_OUTPUT_TOKENS:-4096}
-      - AGENT_TOOL_OUTPUT_MAX_CHARS=${AGENT_TOOL_OUTPUT_MAX_CHARS:-20000}
-      - AGENT_REQUEST_TIMEOUT_SECONDS=${AGENT_REQUEST_TIMEOUT_SECONDS:-7200}
-      - AGENT_TURN_BUDGET_SECONDS=${AGENT_TURN_BUDGET_SECONDS:-6900}
-      - AGENT_WS_MAX_ITERATIONS=${AGENT_WS_MAX_ITERATIONS:-160}
+      # Agent behaviour and limits are fixed in code. Only wiring is set here.
       - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
-      - AGENT_REST_MAX_ITERATIONS=${AGENT_REST_MAX_ITERATIONS:-15}
-      # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
-      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md).
-      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-memory}
-      # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
-      # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
-      - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
-      - AGENT_STEERING_FREE_TURNS=${AGENT_STEERING_FREE_TURNS:-2}
-      - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
-      - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
-      - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      - AGENT_SOURCE_ROOT=${AGENT_SOURCE_ROOT:-}
+      # Probe runner (--profile probe-sandbox). With a token, custom probes and
+      # sandbox_shell run there; without one they are unavailable.
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
-      - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
       # Legacy optional executor; normal Prowl mode uses the built-in backend tools.
       - PROWL_ASSESSMENT_URL=${PROWL_ASSESSMENT_URL:-}
       - PROWL_ADMIN_TOKEN=${PROWL_ADMIN_TOKEN:-}
@@ -322,7 +307,7 @@ services:
       - asm_network
 
   # Isolated execution for model-written probe scripts (run_custom_probe).
-  # Enable with `--profile probe-sandbox` and AGENT_CUSTOM_PROBE_MODE=isolated.
+  # Enable with `--profile probe-sandbox` and set AGENT_PROBE_RUNNER_TOKEN.
   # probe-runner sits only on probe_net (internal: no route out); its single
   # exit is probe-egress's scope-checking proxy, keyed by a per-job credential.
   probe-egress:
@@ -543,21 +528,11 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
       - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
       - TAVILY_API_KEY=${TAVILY_API_KEY:-}
-      - AGENT_MAX_OUTPUT_TOKENS=${AGENT_MAX_OUTPUT_TOKENS:-4096}
-      - AGENT_TOOL_OUTPUT_MAX_CHARS=${AGENT_TOOL_OUTPUT_MAX_CHARS:-20000}
-      - AGENT_TOOL_HARD_TIMEOUT_SECONDS=${AGENT_TOOL_HARD_TIMEOUT_SECONDS:-600}
-      # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
-      # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
-      - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
-      - AGENT_STEERING_FREE_TURNS=${AGENT_STEERING_FREE_TURNS:-2}
-      - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
-      - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
-      - AGENT_RECHECK_WEAK_NEGATIVES=${AGENT_RECHECK_WEAK_NEGATIVES:-true}
-      # Model-written probes: off | isolated (needs --profile probe-sandbox) | inprocess (lab only).
-      - AGENT_CUSTOM_PROBE_MODE=${AGENT_CUSTOM_PROBE_MODE:-off}
+      # Agent behaviour and limits are fixed in code. Only wiring is set here.
+      - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
+      - AGENT_SOURCE_ROOT=${AGENT_SOURCE_ROOT:-}
       - AGENT_PROBE_RUNNER_URL=${AGENT_PROBE_RUNNER_URL:-http://probe-egress:9000}
       - AGENT_PROBE_RUNNER_TOKEN=${AGENT_PROBE_RUNNER_TOKEN:-}
-      - AGENT_SANDBOX_SHELL=${AGENT_SANDBOX_SHELL:-true}
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}

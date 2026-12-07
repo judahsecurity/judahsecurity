@@ -620,10 +620,6 @@ _BOOKKEEPING_TOOLS = frozenset({
 })
 
 
-def recheck_weak_negatives_enabled() -> bool:
-    from app.core.config import settings
-
-    return bool(getattr(settings, "AGENT_RECHECK_WEAK_NEGATIVES", False))
 
 
 def weak_negative_reason(result: Dict[str, Any], summary: "ExecutorSummary") -> str:
@@ -702,7 +698,7 @@ def apply_executor_summary(
         node.evidence_ids = [str(item) for item in result.get("evidence_ids", [])][:50]
         weak_reason = (
             weak_negative_reason(result, summary)
-            if verdict == "killed" and recheck_weak_negatives_enabled() else ""
+            if verdict == "killed" else ""
         )
         if (weak_reason and not node.rechecked and node.attempts < node.max_attempts
                 and result.get("evidence_ids") and evidence):

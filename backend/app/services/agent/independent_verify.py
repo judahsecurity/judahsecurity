@@ -68,7 +68,7 @@ class FindingCandidate:
     # self-challenge make it worth a human look instead of a silent drop.
     review_status: str = ""
     # Severity the independent verifier assessed from the impact it reproduced
-    # (AGENT_VERIFIER_SEVERITY). Publication uses the lower of this and the
+    # (always required). Publication uses the lower of this and the
     # hunter's severity; see publication_severity.
     verified_severity: str = ""
     severity_rationale: str = ""
@@ -113,10 +113,6 @@ def normalize_challenge(raw: Any) -> tuple[Dict[str, str], List[str]]:
     return clean, missing
 
 
-def self_challenge_required() -> bool:
-    from app.core.config import settings
-
-    return bool(getattr(settings, "AGENT_SELF_CHALLENGE", False))
 
 
 def candidate_from_dict(raw: Optional[Dict[str, Any]]) -> Optional[FindingCandidate]:
@@ -410,16 +406,8 @@ def _severity_rank(severity: str) -> int:
     return SEVERITY_ORDER.index(value) if value in SEVERITY_ORDER else -1
 
 
-def verifier_severity_enabled() -> bool:
-    from app.core.config import settings
-
-    return bool(getattr(settings, "AGENT_VERIFIER_SEVERITY", False))
 
 
-def verify_low_findings_enabled() -> bool:
-    from app.core.config import settings
-
-    return bool(getattr(settings, "AGENT_VERIFY_LOW_FINDINGS", False))
 
 
 def publication_severity(candidate: FindingCandidate) -> str:
@@ -439,10 +427,6 @@ def publication_severity(candidate: FindingCandidate) -> str:
 
 
 def publish_recheck_required(candidate: FindingCandidate) -> bool:
-    from app.core.config import settings
-
-    if not getattr(settings, "AGENT_PUBLISH_RECHECK", False):
-        return False
     return publication_severity(candidate) in ("high", "critical")
 
 
@@ -477,7 +461,6 @@ def finding_publish_allowed(
     from app.services.agent.finding_gate import severity_requires_gate
     low_gated = (
         (severity or "").strip().lower() == "low"
-        and verify_low_findings_enabled()
         and not skip
     )
     if not severity_requires_gate(severity) and not low_gated:
@@ -500,11 +483,8 @@ def verified_publication_claim(
     """
     allowed = publication_severity(candidate)
     requested = (severity or "").strip().lower()
-    if verifier_severity_enabled():
-        # The verifier's assessment is a ceiling; filing lower is allowed.
-        severity_ok = 0 <= _severity_rank(requested) <= _severity_rank(allowed)
-    else:
-        severity_ok = candidate.severity.lower() == requested
+    # The verifier's assessment is a ceiling; filing lower is allowed.
+    severity_ok = 0 <= _severity_rank(requested) <= _severity_rank(allowed)
     if candidate.title != title or candidate.target != target or not severity_ok:
         return False, (
             "Verified title, target, or severity changed. Use the exact confirmed "
@@ -712,8 +692,6 @@ def _challenge_block(candidate: FindingCandidate) -> str:
 
 
 def _severity_line(candidate: FindingCandidate) -> str:
-    if not verifier_severity_enabled():
-        return f"Severity: {candidate.severity}\n"
     return (
         "Severity: not shown. Assess it yourself from what YOUR exchanges "
         "demonstrate: impact (what an attacker actually gains: data read, data "

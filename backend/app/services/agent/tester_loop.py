@@ -1293,16 +1293,12 @@ def _early_attack_wave(
 ) -> Optional[Dict[str, Any]]:
     """One attack wave on recon-seeded hypotheses while the browser walk runs.
 
-    Only when ``AGENT_EARLY_ATTACK_WAVE`` is on, in agent mode, and the
+    Only in agent mode, and when the
     Interceptor crawl was queued at kickoff, so the walk keeps running on the
     Interceptor workers while the wave runs. At most one early dispatch per
     run; if recon streams are still running and nothing is ready yet, wait for
     them once without collecting, so the next think step seeds the graph.
     """
-    from app.core.config import settings
-
-    if not getattr(settings, "AGENT_EARLY_ATTACK_WAVE", False):
-        return None
     if state.get("mode") != "agent" or not state.get("interceptor_job_id"):
         return None
     if any(step.get("tool_name") == "execute_interceptor" for step in trace):

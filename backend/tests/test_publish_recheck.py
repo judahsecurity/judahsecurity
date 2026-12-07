@@ -7,14 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.config import settings
 from app.services.agent import independent_verify as iv
 from app.services.agent.engagement_brain import EngagementBrain
 
 
 @pytest.fixture
 def recheck_on(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", True, raising=False)
     store = SimpleNamespace(validate=lambda *a, **k: (True, ""))
     monkeypatch.setattr("app.services.agent.evidence_store.evidence_store", lambda _m: store)
     monkeypatch.setattr("app.services.agent.proof_policy.proof_kind_allowed", lambda c, k: (True, ""))
@@ -119,27 +117,3 @@ def test_medium_candidate_skips_recheck(recheck_on, monkeypatch):
     assert iv.publication_invariants(iv._brain(manager), live, _receipt(manager, live))[0]
 
 
-def test_unrechecked_high_candidate_is_blocked_then_rechecked(recheck_on, monkeypatch):
-    # Confirmed before the setting existed (or the wave was cut short).
-    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", False, raising=False)
-    missions = _install_verifiers(monkeypatch, ["confirmed"])
-    cand, manager = _setup()
-    _run([cand], manager)
-    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", True, raising=False)
-    live = _live(manager, cand.id)
-    ok, why = iv.publication_invariants(iv._brain(manager), live, _receipt(manager, live))
-    assert not ok and "Awaiting final re-check" in why
-
-    missions.clear()
-    _install_verifiers(monkeypatch, ["confirmed"])
-    _run([live], manager)
-    live = _live(manager, cand.id)
-    assert live.recheck_run_id == live.verifier_run_id
-    assert iv.publication_invariants(iv._brain(manager), live, _receipt(manager, live))[0]
-
-
-def test_recheck_off_by_default(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_PUBLISH_RECHECK", False, raising=False)
-    cand = iv.FindingCandidate(id="c", title="t", severity="critical", status="confirmed")
-    assert not iv.publish_recheck_required(cand)
-    assert not iv.awaiting_recheck(cand)

@@ -100,14 +100,16 @@ equal-budget.
 **A/B in one command.** `local_harness.benchmark.ab_matrix` runs every case
 under several agent configurations at the same budget, scores each with this
 scorer, and prints a per-class comparison against the first configuration.
-Presets set every flag explicitly: `strict` (previous behavior), `model_led`
-(advisory steering, hunting rules, self-challenge, weak-negative re-check) and
-`model_led_sandbox` (plus `sandbox_shell`; needs the probe sandbox running).
+Agent behaviour is fixed in code, so presets differ only in wiring: `agent`
+(no probe runner) and `agent_sandbox` (keeps `AGENT_PROBE_RUNNER_URL`/`TOKEN`
+from the environment, so `sandbox_shell` works; needs the probe sandbox
+running). To compare two agent versions, run the same preset from each checkout
+into its own `--out-dir`.
 
 ```bash
 python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \
   --organization-id "$LAB_ORG_ID" --user-id "$LAB_USER_ID" \
-  --configs strict,model_led --max-iterations 80 --price-limit-usd 4 \
+  --configs agent,agent_sandbox --max-iterations 80 --price-limit-usd 4 \
   --callback-suffix YOUR_CONTROLLED_OAST_SUFFIX   # optional; else SSRF positive is skipped
 ```
 

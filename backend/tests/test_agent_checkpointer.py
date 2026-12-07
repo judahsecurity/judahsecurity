@@ -1,4 +1,4 @@
-"""AGENT_CHECKPOINTER: in-memory default, Postgres checkpoints that survive a restart.
+"""Agent checkpointer: Postgres checkpoints that survive a restart when the database is Postgres.
 
 The Postgres tests need a database and are skipped unless
 ``AGENT_TEST_POSTGRES_URL`` is set, e.g.
@@ -14,9 +14,8 @@ import uuid
 import pytest
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
-from pydantic import ValidationError
 
-from app.core.config import Settings, settings
+from app.core.config import settings
 from app.db.url import libpq_database_url
 from app.services.agent import checkpointer as ckpt
 from app.services.agent import orchestrator as orch_module
@@ -43,24 +42,17 @@ def _fresh_checkpointer_module(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_setting_defaults_to_memory_and_rejects_unknown_values():
-    assert Settings.model_fields["AGENT_CHECKPOINTER"].default == "memory"
-    assert Settings(AGENT_CHECKPOINTER=" Postgres ").AGENT_CHECKPOINTER == "postgres"
-    with pytest.raises(ValidationError):
-        Settings(AGENT_CHECKPOINTER="redis")
-
-
 def test_libpq_url_drops_sqlalchemy_driver():
     assert libpq_database_url("postgresql+psycopg2://u:p@db:5432/asm") == "postgresql://u:p@db:5432/asm"
     assert libpq_database_url("postgresql://u:p@db/asm") == "postgresql://u:p@db/asm"
     assert libpq_database_url("sqlite:///x.db") == "sqlite:///x.db"
 
 
-def test_memory_setting_never_touches_postgres(monkeypatch):
+def test_non_postgres_database_never_touches_postgres(monkeypatch):
     async def must_not_connect(_url):
         raise AssertionError("memory checkpointer must not connect to Postgres")
 
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "memory")
+    monkeypatch.setattr(settings, "DATABASE_URL", "sqlite:///x.db")
     monkeypatch.setattr(ckpt, "open_postgres_checkpointer", must_not_connect)
     saver = asyncio.run(ckpt.init_checkpointer())
     assert isinstance(saver, MemorySaver)
@@ -71,7 +63,7 @@ def test_memory_setting_never_touches_postgres(monkeypatch):
     assert orchestrator.graph.checkpointer is saver
 
 
-def test_postgres_setting_opens_once_and_graph_compiles_with_it(monkeypatch):
+def test_postgres_database_opens_once_and_graph_compiles_with_it(monkeypatch):
     opened = []
     sentinel = MemorySaver()  # stands in for the Postgres saver
 
@@ -79,7 +71,6 @@ def test_postgres_setting_opens_once_and_graph_compiles_with_it(monkeypatch):
         opened.append(url)
         return sentinel, None
 
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres")
     monkeypatch.setattr(settings, "DATABASE_URL", "postgresql+psycopg2://u:p@db:5432/asm")
     monkeypatch.setattr(ckpt, "open_postgres_checkpointer", fake_open)
 
@@ -122,7 +113,7 @@ def test_postgres_failure_falls_back_to_memory_without_retrying(monkeypatch, cap
         attempts.append(1)
         raise OSError("connection refused")
 
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@db/asm")
     monkeypatch.setattr(ckpt, "open_postgres_checkpointer", broken_open)
 
     async def scenario():
@@ -244,7 +235,6 @@ async def _restart():
 
 @pytest.fixture
 def postgres_settings(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres")
     monkeypatch.setattr(settings, "DATABASE_URL", POSTGRES_URL)
 
     # The resume methods record runs in the action ledger and re-arm pilot

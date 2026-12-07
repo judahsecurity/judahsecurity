@@ -7,7 +7,7 @@ Two configuration modes:
      the platform agent's pydantic ``app.core.config.settings``):
 
          from aegis_praetorium import PraetoriumConfig, set_config
-         set_config(PraetoriumConfig(lictor_enabled=settings.AGENT_LICTOR_ENABLED, ...))
+         set_config(PraetoriumConfig(enforce_scope=settings.AGENT_ENFORCE_ORG_SCOPE, ...))
 
   2. Environment variables (preferred for the Aegis Vanguard container):
 

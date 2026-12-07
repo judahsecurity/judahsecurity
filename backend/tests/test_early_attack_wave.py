@@ -1,9 +1,8 @@
-"""AGENT_EARLY_ATTACK_WAVE: attack recon leads while the browser walk runs."""
+"""Early attack wave: attack recon leads while the browser walk runs."""
 
 import asyncio
 import pytest
 
-from app.core.config import settings
 from app.services.agent import recon_workers
 from app.services.agent.engagement_brain import EngagementBrain, Hypothesis
 from app.services.agent.tester_loop import forced_next_step
@@ -36,17 +35,10 @@ def _state(*, hypotheses=(), trace=(), job="job-123", mode="agent"):
 
 @pytest.fixture
 def early_on(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_EARLY_ATTACK_WAVE", True, raising=False)
     monkeypatch.setattr(recon_workers, "has_pending", lambda _sid: False)
 
 
 READY = [_hyp("h-api", "api_authz", "/api/v1/users"), _hyp("h-js", "spa_client", "/static/app.js")]
-
-
-def test_off_by_default_walk_comes_first(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_EARLY_ATTACK_WAVE", False, raising=False)
-    step = forced_next_step(_state(hypotheses=READY))
-    assert step["tool_name"] == "execute_interceptor"
 
 
 def test_ready_recon_leads_dispatch_before_the_walk(early_on):

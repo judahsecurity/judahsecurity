@@ -237,16 +237,13 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Get key at: https://tavily.com (free tier available)
 # TAVILY_API_KEY=
 
-# Agent LLM max output tokens (default 4096; increase for long answers, e.g. 8192, 16384, 64000)
-# AGENT_MAX_OUTPUT_TOKENS=4096
-
-# Agent tool output truncation (chars passed to LLM; default 20000)
-# AGENT_TOOL_OUTPUT_MAX_CHARS=20000
-
-# Long scanners (nuclei, nmap, ffuf, sqlmap, ...) are waited on this many seconds
-# once running; still running -> they continue in the background (same hard cap)
-# and the agent gets an execution_id for wait/cancel_tool_execution. 0 disables.
-# AGENT_TOOL_WAIT_SECONDS=120
+# Agent run behaviour and limits (iterations, timeouts, output caps, steering,
+# verification) are fixed in code: backend/app/services/agent/limits.py.
+# Only deployment wiring is configurable:
+# AGENT_PRICE_LIMIT_USD=20        # USD cap per agent session; 0 disables
+# AGENT_SOURCE_ROOT=              # directory of checkouts for source-aware runs
+# AGENT_SOURCE_SEMGREP_CONFIG=p/default
+# AGENT_ENFORCE_ORG_SCOPE=false   # restrict tool targets to the org's assets
 
 # Platform audit log (logins, settings, approvals, exports, user changes).
 # AUDIT_ENABLED=true
@@ -259,61 +256,14 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Web app URL used for links in notifications (optional)
 # PUBLIC_APP_URL=https://prowl.example.com
 
-# Planner tool docs: "full" (default, ~15k tokens/step) or "index" (one line per
-# tool, ~3.6k tokens; the agent calls describe_tools for details). The fixed
-# prompt prefix is cached on Anthropic either way. Benchmark before switching.
-# Tools the agent reads with describe_tools keep their full docs in the prompt
-# for the rest of the run.
-# AGENT_TOOL_DOCS_MODE=full
-
-# Planner decisions through native tool calling (a forced submit_decision call
-# checked against the decision schema) instead of JSON parsed out of text.
-# Models that cannot bind tools keep answering in text.
-# AGENT_NATIVE_DECISION=false
-# Planner reads each tool's output in its next decision instead of a separate
-# analysis model call: one model call per tool step instead of two. Pilot mode
-# keeps its separate analysis.
-# AGENT_FOLD_OUTPUT_ANALYSIS=false
-
 # Tool guard: regex block-list checked before any agent tool runs, on top of
-# scope. The default rule blocks government/military domains (.gov, .mil,
-# gov.<cc>); set DEFAULT_RULES=false only for engagements authorized against them.
-# Extra rules: JSON list of {"name","pattern","reminder","enabled"}.
-# AGENT_TOOL_GUARD_ENABLED=true
-# AGENT_TOOL_GUARD_DEFAULT_RULES=true
+# scope. The built-in rule blocks government/military domains (.gov, .mil,
+# gov.<cc>). Extra rules: JSON list of {"name","pattern","reminder","enabled"}.
 # AGENT_TOOL_GUARD_RULES=[{"name":"no-prod","pattern":"prod\\.example\\.com"}]
 
-# External MCP (Burp/Caido) isolation: concurrency limits, slot wait, and a
-# per-server circuit breaker on transport failures.
-# AGENT_MCP_MAX_CONCURRENT_PER_SERVER=4
-# AGENT_MCP_MAX_CONCURRENT_TOTAL=16
-# AGENT_MCP_QUEUE_TIMEOUT_SECONDS=30
-# AGENT_MCP_BREAKER_FAILURES=5
-# AGENT_MCP_BREAKER_COOLDOWN_SECONDS=60
-
-# Agent request timeout in seconds (default 3600). WebSocket hunts use this too —
-# 11 minutes is too short for crawl + fireteam on a live app.
-# AGENT_REQUEST_TIMEOUT_SECONDS=3600
-# AGENT_TURN_BUDGET_SECONDS=1800
-
-# Agent max iterations per REST request (default 15; increase for longer tool chains)
-# AGENT_REST_MAX_ITERATIONS=15
-
-# Where LangGraph keeps agent run checkpoints: memory (default; lost on restart)
-# or postgres (stored in DATABASE_URL, so a run paused for approval/a question or
-# cut off mid-run resumes after a backend restart). Tables are created at startup.
-# AGENT_CHECKPOINTER=memory
-
-# Prowl hunting behavior (on by default in docker-compose.yml; see
-# docs/AGENT_RELIABILITY_ROLLOUT.md). Roll back with strict / false.
-# AGENT_STEERING_MODE=advisory
-# AGENT_STEERING_FREE_TURNS=2
-# AGENT_HUNT_DISCIPLINE_PROMPT=true
-
-# Model-written probe scripts: off (default) | isolated | inprocess (lab only).
-# isolated needs `docker compose --profile probe-sandbox` and two random tokens
-# (openssl rand -hex 24). See docs/AGENT_RELIABILITY_ROLLOUT.md.
-# AGENT_CUSTOM_PROBE_MODE=off
+# Probe runner for model-written probe scripts and sandbox_shell. Run
+# `docker compose --profile probe-sandbox` and set two random tokens
+# (openssl rand -hex 24). Without AGENT_PROBE_RUNNER_TOKEN those tools are off.
 # AGENT_PROBE_RUNNER_TOKEN=
 # PROBE_RUNNER_TOKEN=
 

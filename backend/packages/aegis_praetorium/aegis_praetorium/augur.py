@@ -611,7 +611,7 @@ def filter_nuclei(raw: str, max_chars: int = 20000) -> AugurReading:
     body += "\n" + "\n".join(kept_lines)
     truncated = False
     if len(body) > max_chars:
-        body = body[: max_chars] + "\n\n... (augur: clipped, raise AGENT_TOOL_OUTPUT_MAX_CHARS for more)"
+        body = body[: max_chars] + "\n\n... (augur: clipped, output limit reached)"
         truncated = True
 
     return AugurReading(

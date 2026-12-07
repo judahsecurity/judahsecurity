@@ -1,11 +1,11 @@
 """Vulnerable/patched multi-user fixtures for the cell→proof escalation path."""
 
+from app.services.agent import limits as agent_limits
 import json
 
 import httpx
 import pytest
 
-from app.core.config import settings
 
 from app.services.agent.assessment_scope import register_scope
 from app.services.agent.coverage_cells import migrate_coverage_cells
@@ -34,7 +34,7 @@ async def test_boundary_output_over_cap_stays_valid_json(monkeypatch):
     """An over-cap result must be compacted, never sliced into invalid JSON."""
     # Large enough for compare_requests' full output (~3.2k here), too small
     # for the boundary result built on top of it (~4.5k).
-    monkeypatch.setattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 4000)
+    monkeypatch.setattr(agent_limits, "TOOL_OUTPUT_MAX_CHARS", 4000)
     result, escalation_id = await _run_two_user_boundary(
         monkeypatch, False, full_assertions=False
     )
@@ -142,7 +142,7 @@ async def _run_two_user_boundary(monkeypatch, patched, full_assertions=True):
             matrix["hypothesis_id"],
             cell["id"],
         )
-        assert len(raw) <= settings.AGENT_TOOL_OUTPUT_MAX_CHARS
+        assert len(raw) <= agent_limits.TOOL_OUTPUT_MAX_CHARS
         result = json.loads(raw)
         resumed = engagement_brain_from_dict(manager._engagement_brain)
         if not full_assertions:

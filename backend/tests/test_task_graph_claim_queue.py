@@ -141,10 +141,11 @@ def test_summary_closes_lease_and_frees_specialist():
         specialist="sqli_hunter",
         assigned_hypothesis_id=lease.hypothesis_id,
         lease_id=lease.id,
+        tools_run=["replay_http_request", "execute_sqlmap"],
         hypothesis_results=[{
             "hypothesis_id": lease.hypothesis_id,
             "verdict": "killed",
-            "evidence_ids": ["ev-1"],
+            "evidence_ids": ["ev-1", "ev-2"],
             "evidence": "parameter is bound server-side",
         }],
     ))

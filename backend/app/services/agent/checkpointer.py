@@ -1,13 +1,13 @@
-"""LangGraph checkpointer for interactive agent runs (``AGENT_CHECKPOINTER``).
+"""LangGraph checkpointer for interactive agent runs.
 
-``memory`` (default) keeps checkpoints in this process; a restart loses them.
-``postgres`` stores them in the app database through LangGraph's
-``AsyncPostgresSaver`` so a run paused for approval or a question, or cut off
-mid-run, resumes from its last checkpoint after the backend restarts.
+When the app database is Postgres, checkpoints are stored there through
+LangGraph's ``AsyncPostgresSaver``, so a run paused for approval or a question,
+or cut off mid-run, resumes from its last checkpoint after the backend
+restarts. If Postgres is not the database, or the saver cannot be set up, the
+process uses in-memory checkpoints instead and a restart loses them.
 
 The orchestrator compiles its graph with :func:`get_checkpointer` after
-awaiting :func:`init_checkpointer`, which the API also calls at startup. With
-``memory`` nothing here touches Postgres.
+awaiting :func:`init_checkpointer`, which the API also calls at startup.
 
 What is persisted is the full ``AgentState`` (see ``state.py``): messages,
 execution trace, tool results, engagement brain and ``auth_session``. Resolved
@@ -103,17 +103,22 @@ def active_backend() -> str:
     return "postgres" if _saver is not None else "memory"
 
 
-async def init_checkpointer() -> BaseCheckpointSaver:
-    """Open the configured checkpointer once per process and return it.
+def postgres_database() -> bool:
+    """Whether the app database is Postgres (checkpoints and snapshots go there)."""
+    return str(settings.DATABASE_URL or "").strip().lower().startswith("postgres")
 
-    With ``AGENT_CHECKPOINTER=memory`` this returns the in-memory saver without
-    importing psycopg or connecting anywhere. With ``postgres``, a connection or
-    setup failure is logged and the process falls back to in-memory checkpoints
+
+async def init_checkpointer() -> BaseCheckpointSaver:
+    """Open the checkpointer once per process and return it.
+
+    Without a Postgres database this returns the in-memory saver without
+    importing psycopg or connecting anywhere. With one, a connection or setup
+    failure is logged and the process falls back to in-memory checkpoints
     rather than refusing to start (the agent still works; runs just do not
     survive a restart). It is not retried until the process restarts.
     """
     global _saver, _pool, _failed, _lock
-    if settings.AGENT_CHECKPOINTER != "postgres" or _saver is not None or _failed:
+    if not postgres_database() or _saver is not None or _failed:
         return get_checkpointer()
     if _lock is None:
         _lock = asyncio.Lock()
@@ -126,7 +131,7 @@ async def init_checkpointer() -> BaseCheckpointSaver:
         except Exception as exc:
             _failed = True
             logger.error(
-                "AGENT_CHECKPOINTER=postgres but Postgres checkpointer setup failed "
+                "Postgres checkpointer setup failed "
                 "(%s: %s); falling back to in-memory checkpoints. Interrupted runs "
                 "will not survive a restart until this is fixed.",
                 type(exc).__name__, exc,

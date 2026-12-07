@@ -15,7 +15,7 @@ from app.services.agent.engagement_brain import EngagementBrain
 from app.services.agent.coverage_cells import seed_parameter_coverage_cells
 from app.services.agent.fireteam_service import get_specialist
 from app.services.agent.independent_verify import (
-    FindingCandidate, _verify_scoped_sql_candidate, apply_verdict,
+    FindingCandidate, _mark_rechecked, _verify_scoped_sql_candidate, apply_verdict,
     check_verify_receipt, run_independent_verifiers,
     submit_candidate,
 )
@@ -26,6 +26,7 @@ from app.services.agent.scoped_assessment.browser_traffic import package_exchang
 from app.services.agent.scoped_assessment.http_observe import _sql_error_family
 from app.services.agent.scoped_assessment_tools import HUNTER_GET_BUDGET
 from app.services.agent.tools import ASMToolsManager
+from tests.test_self_challenge import CHALLENGE
 
 
 TARGET = "https://app.example.test/catalog"
@@ -309,6 +310,8 @@ def test_error_proof_issues_publication_receipt_after_fresh_verifier(monkeypatch
     finally:
         verification_run.reset(token)
     assert verdict.status == "confirmed", verdict.verifier_summary
+    # A high finding also needs the final re-check by a second verifier.
+    _mark_rechecked(manager, candidate.id, verdict.verifier_run_id)
     assert check_verify_receipt(
         manager._verify_receipts, title=candidate.title, target=TARGET,
         tools_manager=manager,
@@ -816,6 +819,8 @@ def test_string_proof_issues_publication_receipt_after_fresh_verifier(monkeypatc
     finally:
         verification_run.reset(token)
     assert verdict.status == "confirmed", verdict.verifier_summary
+    # A high finding also needs the final re-check by a second verifier.
+    _mark_rechecked(manager, candidate.id, verdict.verifier_run_id)
     assert check_verify_receipt(
         manager._verify_receipts, title=candidate.title, target=TARGET,
         tools_manager=manager,
@@ -921,7 +926,7 @@ async def test_candidate_handoff_links_real_sql_proof_to_observed_cell(monkeypat
     )
     await manager.submit_finding_candidate(
         title="SQL injection in catalog category", target=candidate_target,
-        evidence_ids=[proof_id], vulnerability_class="sql_injection",
+        evidence_ids=[proof_id], vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
     cell = next(row for row in brain.coverage_cells if row.get("test_type") == "sqli")
     assert manager._engagement_brain["candidates"][0]["coverage_cell_id"] == cell["id"]
@@ -945,7 +950,7 @@ async def test_candidate_handoff_recovers_uncited_exact_sql_proof(monkeypatch):
 
     await manager.submit_finding_candidate(
         title="SQL injection in catalog category",
-        target=TARGET + "?category=gin", vulnerability_class="sql_injection",
+        target=TARGET + "?category=gin", vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
 
     candidate = manager._engagement_brain["candidates"][0]
@@ -972,7 +977,7 @@ async def test_uncited_sql_proof_is_not_borrowed_for_generic_claim(monkeypatch):
 
     await manager.submit_finding_candidate(
         title="Possible SQL injection in catalog", target=TARGET,
-        vulnerability_class="sql_injection",
+        vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
 
     candidate = manager._engagement_brain["candidates"][0]
@@ -997,7 +1002,7 @@ async def test_fresh_sql_proof_revises_same_observed_candidate(monkeypatch):
     )
     await manager.submit_finding_candidate(
         title="SQL injection in catalog category", target=TARGET,
-        evidence_ids=[first_id], vulnerability_class="sql_injection",
+        evidence_ids=[first_id], vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
     first = manager._engagement_brain["candidates"][0]
     manager._engagement_brain["candidates"][0]["status"] = "inconclusive"
@@ -1008,7 +1013,7 @@ async def test_fresh_sql_proof_revises_same_observed_candidate(monkeypatch):
 
     await manager.submit_finding_candidate(
         title="Different wording for SQLi in category", target=TARGET,
-        evidence_ids=[second_id], vulnerability_class="sql_injection",
+        evidence_ids=[second_id], vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
 
     candidates = manager._engagement_brain["candidates"]
@@ -1088,7 +1093,7 @@ async def test_numeric_sql_proof_handoff_and_independent_replay():
     manager._engagement_brain = brain.to_dict()
     await manager.submit_finding_candidate(
         title="Numeric SQL injection in category", target=TARGET,
-        evidence_ids=[hunter], vulnerability_class="sql_injection",
+        evidence_ids=[hunter], vulnerability_class="sql_injection", challenge=CHALLENGE,
     )
     candidate = manager._engagement_brain["candidates"][0]
     assert candidate["coverage_cell_id"]

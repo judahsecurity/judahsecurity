@@ -2,7 +2,7 @@
 
 One command replaces the manual loop in the README: for each configuration it
 writes the lab manifest, starts each positive/negative lab case on loopback,
-runs the in-product agent with that configuration's flags and the same budget,
+runs the in-product agent with that configuration's wiring and the same budget,
 scores the runs with ``product_class_benchmark``, and finally prints a
 per-class comparison against the first configuration (the baseline).
 
@@ -13,7 +13,7 @@ database, and ``AEGIS_EVIDENCE_DIR``. Example::
     cd harness
     python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \\
         --organization-id "$LAB_ORG_ID" --user-id "$LAB_USER_ID" \\
-        --configs strict,model_led --max-iterations 80 --price-limit-usd 4
+        --configs agent,agent_sandbox --max-iterations 80 --price-limit-usd 4
 
 Use ``--dry-run`` to print the plan without running anything.
 """
@@ -32,46 +32,15 @@ from typing import Dict, List, Optional
 
 HARNESS = Path(__file__).resolve().parents[2]
 
-# Each preset sets every flag explicitly, so runs never inherit a stray .env.
+# Agent behaviour is fixed in code, so presets only differ in deployment
+# wiring. "agent" runs without the probe runner; "agent_sandbox" keeps
+# AGENT_PROBE_RUNNER_URL/TOKEN from the environment, so sandbox_shell and
+# custom probes are available. To compare agent versions, run the same preset
+# from two checkouts into different --out-dir paths and compare the reports.
 PRESETS: Dict[str, Dict[str, str]] = {
-    "strict": {
-        "AGENT_STEERING_MODE": "strict",
-        "AGENT_HUNT_DISCIPLINE_PROMPT": "false",
-        "AGENT_SELF_CHALLENGE": "false",
-        "AGENT_RECHECK_WEAK_NEGATIVES": "false",
-        "AGENT_CUSTOM_PROBE_MODE": "off",
-        "AGENT_SANDBOX_SHELL": "false",
-    },
-    # The compose defaults on this branch, without the sandbox containers.
-    "model_led": {
-        "AGENT_STEERING_MODE": "advisory",
-        "AGENT_STEERING_FREE_TURNS": "2",
-        "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
-        "AGENT_SELF_CHALLENGE": "true",
-        "AGENT_RECHECK_WEAK_NEGATIVES": "true",
-        "AGENT_CUSTOM_PROBE_MODE": "off",
-        "AGENT_SANDBOX_SHELL": "false",
-    },
-    # model_led plus sandbox_shell; needs probe-egress/probe-runner reachable
-    # at AGENT_PROBE_RUNNER_URL with AGENT_PROBE_RUNNER_TOKEN set.
-    "model_led_sandbox": {
-        "AGENT_STEERING_MODE": "advisory",
-        "AGENT_STEERING_FREE_TURNS": "2",
-        "AGENT_HUNT_DISCIPLINE_PROMPT": "true",
-        "AGENT_SELF_CHALLENGE": "true",
-        "AGENT_RECHECK_WEAK_NEGATIVES": "true",
-        "AGENT_CUSTOM_PROBE_MODE": "isolated",
-        "AGENT_SANDBOX_SHELL": "true",
-    },
+    "agent": {"AGENT_PROBE_RUNNER_TOKEN": ""},
+    "agent_sandbox": {},
 }
-
-# Deep assessment (larger budgets, specialist seeding, advisory steering for
-# the run) is a product_agent flag, not an environment default, so presets
-# that use it name the mode here. Flags match the model_led presets so a
-# model_led vs deep comparison isolates the budget dimension.
-PRESETS["deep"] = dict(PRESETS["model_led"])
-PRESETS["deep_sandbox"] = dict(PRESETS["model_led_sandbox"])
-PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
 
 COMPARE_FIELDS = ("passed", "true_positives", "verified_true_positives", "false_positives",
                   "false_negatives", "recall", "verified_recall", "precision",
@@ -128,7 +97,7 @@ def _agent_command(args: argparse.Namespace, step: dict) -> List[str]:
             command += [flag, str(value)]
     if case["bug_class"] == "ssrf" and case["polarity"] == "positive":
         command.append("--require-oast")
-    command += ["--assessment-mode", PRESET_ASSESSMENT_MODE.get(step["config"], "standard")]
+    command += ["--assessment-mode", "deep"]
     return command
 
 
@@ -238,7 +207,7 @@ def render(comparison: dict) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--configs", default="strict,model_led",
+    parser.add_argument("--configs", default="agent",
                         help=f"Comma-separated presets; first is the baseline. Known: {', '.join(PRESETS)}")
     parser.add_argument("--classes", default="", help="Comma-separated bug classes (default: all)")
     parser.add_argument("--organization-id", type=int)

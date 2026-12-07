@@ -182,6 +182,7 @@ def _confirmed_candidate() -> FindingCandidate:
         status="confirmed",
         nonce="nonce-1",
         verifier_run_id="verify-1",
+        recheck_run_id="verify-1",  # the final re-check also confirmed it
         evidence_ids=["evidence-1"],
         verified_at="2026-09-23T00:00:00+00:00",
     )

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.config import settings
 from app.services.agent.engagement_brain import EngagementBrain
 from app.services.agent.independent_verify import (
     FindingCandidate,
@@ -19,11 +18,6 @@ from app.services.agent.independent_verify import (
     verified_publication_claim,
     verifier_mission,
 )
-
-
-@pytest.fixture
-def verifier_severity(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_VERIFIER_SEVERITY", True, raising=False)
 
 
 @pytest.fixture
@@ -69,16 +63,11 @@ def test_publication_severity_takes_the_lower_claim():
     assert publication_severity(_candidate(verified_severity="bogus")) == "high"
 
 
-def test_mission_hides_hunter_severity_when_enabled(verifier_severity):
+def test_mission_hides_hunter_severity():
     mission = verifier_mission(_candidate(severity="critical", nonce="n1"))
     assert "Severity: critical" not in mission
     assert "Severity: not shown" in mission
     assert "cannot exceed the impact" in mission
-
-
-def test_mission_shows_hunter_severity_by_default(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_VERIFIER_SEVERITY", False, raising=False)
-    assert "Severity: critical" in verifier_mission(_candidate(severity="critical", nonce="n1"))
 
 
 def test_confirmed_verdict_records_verifier_severity(accept_proof):
@@ -111,7 +100,7 @@ def test_resubmission_clears_verifier_severity(accept_proof):
     assert again.verified_severity == ""
 
 
-def test_publication_rejects_hunter_severity_above_verifier(verifier_severity):
+def test_publication_rejects_hunter_severity_above_verifier():
     cand = _candidate(verified_severity="medium")
     ok, why, _ = verified_publication_claim(cand, title="T", target="https://x", severity="high")
     assert not ok
@@ -120,14 +109,7 @@ def test_publication_rejects_hunter_severity_above_verifier(verifier_severity):
     assert verified_publication_claim(cand, title="T", target="https://x", severity="low")[0]
 
 
-def test_publication_exact_match_when_disabled(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_VERIFIER_SEVERITY", False, raising=False)
-    cand = _candidate()
-    assert not verified_publication_claim(cand, title="T", target="https://x", severity="low")[0]
-    assert verified_publication_claim(cand, title="T", target="https://x", severity="high")[0]
-
-
-def test_record_verdict_tool_requires_severity_for_confirmed(verifier_severity):
+def test_record_verdict_tool_requires_severity_for_confirmed():
     from app.services.agent.tools import ASMToolsManager
 
     manager = ASMToolsManager.__new__(ASMToolsManager)
@@ -144,14 +126,7 @@ def _manager():
     )
 
 
-def test_low_findings_skip_gate_by_default(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_VERIFY_LOW_FINDINGS", False, raising=False)
-    ok, why = finding_publish_allowed(_manager(), title="Verbose error", target="https://x", severity="low")
-    assert ok and why == "info_ok"
-
-
-def test_low_findings_need_receipt_when_enabled(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_VERIFY_LOW_FINDINGS", True, raising=False)
+def test_low_findings_need_receipt():
     ok, why = finding_publish_allowed(_manager(), title="Verbose error", target="https://x", severity="low")
     assert not ok and "INDEPENDENT VERIFY GATE" in why
     # Info stays ungated; version-only CVE leads pass skip=True.

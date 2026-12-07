@@ -15,11 +15,8 @@ its own.
 
 Configuration (``app.core.config.settings``):
 
-* ``AGENT_TOOL_GUARD_ENABLED`` — master switch (default on).
-* ``AGENT_TOOL_GUARD_DEFAULT_RULES`` — include the built-in government /
-  military domain rule (default on). Turn off for engagements that are
-  authorized against such targets.
-* ``AGENT_TOOL_GUARD_RULES`` — JSON list of extra rules:
+The built-in government / military domain rule always applies.
+``AGENT_TOOL_GUARD_RULES`` is a JSON list of extra rules:
   ``[{"name": "...", "pattern": "...", "reminder": "...", "enabled": true}]``.
   The first matching enabled rule wins. ``reminder`` may use ``{match}``,
   ``{tool}`` and ``{rule}``; a named group ``(?P<match>...)`` selects the
@@ -227,7 +224,7 @@ def evaluate(
     return GuardDecision(blocked=False)
 
 
-_cache_key: Optional[tuple] = None
+_cache_key: Optional[str] = None
 _cache_rules: List[GuardRule] = []
 
 
@@ -240,22 +237,17 @@ def configured_rules() -> List[GuardRule]:
     global _cache_key, _cache_rules
     from app.core.config import settings
 
-    enabled = bool(getattr(settings, "AGENT_TOOL_GUARD_ENABLED", True))
-    defaults = bool(getattr(settings, "AGENT_TOOL_GUARD_DEFAULT_RULES", True))
     custom_raw = getattr(settings, "AGENT_TOOL_GUARD_RULES", "") or ""
-    key = (enabled, defaults, custom_raw)
+    key = custom_raw
     if key == _cache_key:
         return _cache_rules
-    rules: List[GuardRule] = []
-    if enabled:
-        if defaults:
-            rules.extend(compile_rules(DEFAULT_RULES))
-        if custom_raw:
-            try:
-                parsed = json.loads(custom_raw) if isinstance(custom_raw, str) else custom_raw
-                rules.extend(compile_rules(parsed if isinstance(parsed, list) else []))
-            except (ValueError, ToolGuardConfigError) as exc:
-                logger.error("AGENT_TOOL_GUARD_RULES ignored: %s", exc)
+    rules: List[GuardRule] = list(compile_rules(DEFAULT_RULES))
+    if custom_raw:
+        try:
+            parsed = json.loads(custom_raw) if isinstance(custom_raw, str) else custom_raw
+            rules.extend(compile_rules(parsed if isinstance(parsed, list) else []))
+        except (ValueError, ToolGuardConfigError) as exc:
+            logger.error("AGENT_TOOL_GUARD_RULES ignored: %s", exc)
     _cache_key, _cache_rules = key, rules[:MAX_RULES]
     return _cache_rules
 

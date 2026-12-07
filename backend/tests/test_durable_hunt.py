@@ -1,5 +1,6 @@
 """Durable autonomy turns persist, requeue once, and quarantine unknown work."""
 
+from app.services.agent import limits as agent_limits
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 import time
@@ -313,11 +314,10 @@ def test_settle_reserve_is_bounded():
 
 
 def test_turn_budget_override_only_shortens_the_deadline(monkeypatch):
-    from app.core.config import settings
     from app.services.agent.orchestrator import AgentOrchestrator, _turn_deadline_var
 
-    monkeypatch.setattr(settings, "AGENT_TURN_BUDGET_SECONDS", 6900)
-    monkeypatch.setattr(settings, "AGENT_REQUEST_TIMEOUT_SECONDS", 7200)
+    monkeypatch.setattr(agent_limits, "TURN_BUDGET_SECONDS", 6900)
+    monkeypatch.setattr(agent_limits, "REQUEST_TIMEOUT_SECONDS", 7200)
     agent = AgentOrchestrator.__new__(AgentOrchestrator)
     token = _turn_deadline_var.set(None)
     try:

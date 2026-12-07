@@ -6,6 +6,7 @@ Tool arguments and raw output are deliberately excluded from this audit surface.
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 import logging
 import uuid
 from contextvars import ContextVar
@@ -193,9 +194,7 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
     now = datetime.utcnow()
     deadline_passed = bool(row.status == "running" and row.deadline_at and now > row.deadline_at)
     last_event_at = events[-1].created_at if events else row.started_at
-    from app.core.config import settings
-
-    idle_limit = max(720, int(getattr(settings, "AGENT_TOOL_HARD_TIMEOUT_SECONDS", 600)) + 120)
+    idle_limit = max(720, int(agent_limits.TOOL_HARD_TIMEOUT_SECONDS) + 120)
     stalled = bool(row.status == "running" and not deadline_passed
                    and (now - last_event_at).total_seconds() > idle_limit)
     partial_status = row.status in ("partial", "timeout", "cancelled", "error") or deadline_passed

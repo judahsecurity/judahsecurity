@@ -89,13 +89,13 @@ class _AssetTableScopeResolver(ScopeResolver):
 def bootstrap_aegis_praetorium() -> None:
     """Push platform settings into the shared package and install the resolver."""
     cfg = PraetoriumConfig(
-        lictor_enabled=getattr(settings, "AGENT_LICTOR_ENABLED", True),
-        censor_enabled=getattr(settings, "AGENT_CENSOR_ENABLED", True),
-        augur_enabled=getattr(settings, "AGENT_AUGUR_ENABLED", True),
-        augur_verbose=getattr(settings, "AGENT_AUGUR_VERBOSE", False),
+        lictor_enabled=True,
+        censor_enabled=True,
+        augur_enabled=True,
+        augur_verbose=False,
         enforce_scope=getattr(settings, "AGENT_ENFORCE_ORG_SCOPE", False),
-        rate_capacity=getattr(settings, "AGENT_TOOL_RATE_CAPACITY", 30),
-        rate_per_minute=getattr(settings, "AGENT_TOOL_RATE_PER_MINUTE", 30),
+        rate_capacity=30,
+        rate_per_minute=30,
     )
     set_config(cfg)
     set_scope_resolver(_AssetTableScopeResolver())

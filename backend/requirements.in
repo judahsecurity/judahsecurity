@@ -74,7 +74,7 @@ langchain-openai>=0.2.0
 langchain-anthropic>=0.2.0
 langchain-community>=0.3.0
 langgraph>=0.2.28
-# Durable agent checkpoints (AGENT_CHECKPOINTER=postgres). psycopg 3 sits
+# Durable agent checkpoints (when DATABASE_URL is Postgres). psycopg 3 sits
 # beside psycopg2, which SQLAlchemy keeps using.
 langgraph-checkpoint-postgres>=3.0
 psycopg[binary]>=3.2

@@ -4,6 +4,7 @@ MCP Server Implementation
 Provides a server for exposing security tools via the Model Context Protocol.
 """
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import json
 import logging
@@ -18,7 +19,6 @@ from datetime import datetime
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 
-from app.core.config import settings
 from aegis_praetorium import (
     HookContext as LictorHookContext,
     PostHookContext as LictorPostHookContext,
@@ -2844,18 +2844,17 @@ class MCPServer:
                 }
 
         # 2. Censor — input validation
-        if getattr(settings, "AGENT_CENSOR_ENABLED", True):
-            verdict = get_censor().validate(name, arguments)
-            if not verdict.ok:
-                logger.info("censor rejected %s: %s", name, verdict.error)
-                return {
-                    "success": False,
-                    "output": "",
-                    "error": verdict.error,
-                    "exit_code": -1,
-                    "censor_blocked": True,
-                }
-            arguments = verdict.normalized
+        verdict = get_censor().validate(name, arguments)
+        if not verdict.ok:
+            logger.info("censor rejected %s: %s", name, verdict.error)
+            return {
+                "success": False,
+                "output": "",
+                "error": verdict.error,
+                "exit_code": -1,
+                "censor_blocked": True,
+            }
+        arguments = verdict.normalized
 
         # 3. Lictor pre-hooks
         lictor = get_lictor()
@@ -2868,36 +2867,33 @@ class MCPServer:
         binary = self._HANDLER_BINARY.get(name, name.replace("execute_", ""))
         pre_command = [binary] + parsed
 
-        if getattr(settings, "AGENT_LICTOR_ENABLED", True):
-            pre_ctx = LictorHookContext(
-                tool_name=name,
-                args=raw_args,
-                parsed_args=parsed,
-                command=pre_command,
-                org_id=org_id,
-                user_id=user_id,
-                session_id=session_id,
-            )
-            pre_result = lictor.run_pre(pre_ctx)
-            if not pre_result.allowed:
-                return {
-                    "success": False,
-                    "output": "",
-                    "error": pre_result.reason or "Lictor blocked execution",
-                    "exit_code": -1,
-                    "lictor_blocked": True,
-                }
-            # If Lictor injected/changed tokens, rewrite arguments["args"] so
-            # the handler's own command construction picks them up.
-            if pre_result.modified_command and pre_result.modified_command != pre_command:
-                added = self._diff_tokens(pre_command, pre_result.modified_command)
-                if added:
-                    addendum = " ".join(shlex.quote(t) for t in added)
-                    arguments["args"] = (raw_args + " " + addendum).strip()
-                    pre_command = pre_result.modified_command
-            lictor_metadata = pre_result.metadata
-        else:
-            lictor_metadata = {}
+        pre_ctx = LictorHookContext(
+            tool_name=name,
+            args=raw_args,
+            parsed_args=parsed,
+            command=pre_command,
+            org_id=org_id,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        pre_result = lictor.run_pre(pre_ctx)
+        if not pre_result.allowed:
+            return {
+                "success": False,
+                "output": "",
+                "error": pre_result.reason or "Lictor blocked execution",
+                "exit_code": -1,
+                "lictor_blocked": True,
+            }
+        # If Lictor injected/changed tokens, rewrite arguments["args"] so
+        # the handler's own command construction picks them up.
+        if pre_result.modified_command and pre_result.modified_command != pre_command:
+            added = self._diff_tokens(pre_command, pre_result.modified_command)
+            if added:
+                addendum = " ".join(shlex.quote(t) for t in added)
+                arguments["args"] = (raw_args + " " + addendum).strip()
+                pre_command = pre_result.modified_command
+        lictor_metadata = pre_result.metadata
 
         # 4. Handler
         start = time.monotonic()
@@ -2911,28 +2907,26 @@ class MCPServer:
             result = {"success": True, "output": str(result), "error": None, "exit_code": 0}
 
         # 5. Lictor post-hooks
-        if getattr(settings, "AGENT_LICTOR_ENABLED", True):
-            post_ctx = LictorPostHookContext(
-                tool_name=name,
-                args=arguments.get("args", "") if isinstance(arguments.get("args"), str) else "",
-                command=pre_command,
-                result=result,
-                duration_ms=duration_ms,
-                org_id=org_id,
-                user_id=user_id,
-                session_id=session_id,
-                metadata=lictor_metadata,
-            )
-            post_result = lictor.run_post(post_ctx)
-            if post_result.modified_result is not None:
-                result = post_result.modified_result
+        post_ctx = LictorPostHookContext(
+            tool_name=name,
+            args=arguments.get("args", "") if isinstance(arguments.get("args"), str) else "",
+            command=pre_command,
+            result=result,
+            duration_ms=duration_ms,
+            org_id=org_id,
+            user_id=user_id,
+            session_id=session_id,
+            metadata=lictor_metadata,
+        )
+        post_result = lictor.run_post(post_ctx)
+        if post_result.modified_result is not None:
+            result = post_result.modified_result
 
         # 6. Augur — smart output interpretation + next-step pivots
         # Incomplete scanner output is a lead for review, not a completed
         # scan result for Augur to summarize or promote into next steps.
-        if (getattr(settings, "AGENT_AUGUR_ENABLED", True)
-                and result.get("output") and not result.get("timed_out")):
-            max_chars = getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000)
+        if result.get("output") and not result.get("timed_out"):
+            max_chars = agent_limits.TOOL_OUTPUT_MAX_CHARS
             reading = get_augur().interpret(name, result["output"], max_chars=max_chars)
             if reading is not None:
                 augur_block = {
@@ -2942,8 +2936,6 @@ class MCPServer:
                     "next_steps": [ns.to_dict() for ns in reading.next_steps],
                     "raw_truncated": reading.raw_truncated,
                 }
-                if getattr(settings, "AGENT_AUGUR_VERBOSE", False):
-                    result["raw_output"] = result["output"]
                 result["output"] = reading.to_text()
                 result["augur"] = augur_block
 

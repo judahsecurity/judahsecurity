@@ -17,6 +17,7 @@ from app.services.agent.independent_verify import (
 )
 from app.services.agent.tools import ASMToolsManager
 from app.services.agent.scoped_assessment.browser_traffic import package_exchange
+from tests.test_self_challenge import CHALLENGE
 
 
 TARGET = "https://app.example.test/catalog"
@@ -239,7 +240,7 @@ async def test_xss_candidate_handoff_links_real_browser_receipt():
     )
     await manager.submit_finding_candidate(
         title="Reflected XSS in catalog search", target=TARGET,
-        evidence_ids=[proof_id], vulnerability_class="xss",
+        evidence_ids=[proof_id], vulnerability_class="xss", challenge=CHALLENGE,
     )
     cell = next(row for row in brain.coverage_cells if row.get("test_type") == "xss")
     assert manager._engagement_brain["candidates"][0]["coverage_cell_id"] == cell["id"]

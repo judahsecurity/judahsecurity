@@ -143,7 +143,6 @@ async def test_without_refill_wave_is_unchanged(monkeypatch):
 
 import json
 
-from app.core.config import settings
 from app.services.agent.engagement_brain import (
     EngagementBrain,
     Hypothesis,
@@ -169,8 +168,7 @@ def _hyp(hid, specialist):
                       kill_criteria="k", specialist=specialist)
 
 
-def _prepare(manager, monkeypatch, pool_on):
-    monkeypatch.setattr(settings, "AGENT_WORKER_POOL", pool_on, raising=False)
+def _prepare(manager, monkeypatch):
     manager._engagement_brain = EngagementBrain(
         target="https://app.test",
         hypotheses=[_hyp("h-xss", "xss"), _hyp("h-sqli", "sqli"), _hyp("h-ssrf", "ssrf")],
@@ -190,7 +188,7 @@ def _report(name, directive, mission):
 
 @pytest.mark.asyncio
 async def test_dispatch_refills_from_task_graph(manager, monkeypatch):
-    _prepare(manager, monkeypatch, pool_on=True)
+    _prepare(manager, monkeypatch)
     seen = {}
 
     calls = []
@@ -233,29 +231,10 @@ async def test_dispatch_refills_from_task_graph(manager, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_without_pool_passes_no_refill(manager, monkeypatch):
-    _prepare(manager, monkeypatch, pool_on=False)
-    got = {}
-
-    async def fake_fireteam(*, mission, specialists, directives, refill=None, **_kw):
-        got.setdefault("refill", refill)
-        names = [getattr(s, "name", s) for s in specialists]
-        return FireteamResult(mission=mission, specialists_run=names,
-                              reports=[_report(n, directives[n], mission) for n in names])
-
-    monkeypatch.setattr("app.services.agent.fireteam_service.run_fireteam", fake_fireteam)
-    result = json.loads(await manager.fireteam_dispatch(
-        mission="Test inputs", targets=["https://app.test"], specialists=["xss"],
-    ))
-    assert got["refill"] is None
-    assert set(result["specialists_run"]) == {"xss"}
-
-
-@pytest.mark.asyncio
 async def test_finished_specialist_is_applied_live_and_its_spawn_is_claimable(
     manager, monkeypatch,
 ):
-    _prepare(manager, monkeypatch, pool_on=True)
+    _prepare(manager, monkeypatch)
     events = []
 
     async def fake_fireteam(*, mission, specialists, directives, refill=None,

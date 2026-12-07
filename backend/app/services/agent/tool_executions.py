@@ -2,7 +2,7 @@
 
 A slow scanner (nuclei, nmap, ffuf, sqlmap ...) used to hold the agent's turn
 until it finished or hit the hard cap, then get killed. With background
-execution the orchestrator waits a bounded time (``AGENT_TOOL_WAIT_SECONDS``)
+execution the orchestrator waits a bounded time (``limits.TOOL_WAIT_SECONDS``)
 once the tool is actually running. If it is still running, the agent gets an
 ``execution_id`` and keeps working; the tool continues under the same hard
 cap. The agent reads the result later with ``wait_tool_execution`` or stops it
@@ -21,6 +21,7 @@ turn as before.
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import logging
 import os
@@ -124,22 +125,19 @@ def mark_running() -> None:
 
 
 def background_enabled(tool_name: str) -> bool:
-    from app.core.config import settings
     from app.services.agent.evidence_store import verification_run
     from app.services.agent.pilot_policy import current_pilot
 
     if tool_name not in BACKGROUND_TOOLS:
         return False
-    if float(getattr(settings, "AGENT_TOOL_WAIT_SECONDS", 0) or 0) <= 0:
+    if float(agent_limits.TOOL_WAIT_SECONDS or 0) <= 0:
         return False
     # Bounded pilots and independent verification need the result in-turn.
     return current_pilot() is None and verification_run.get() is None
 
 
 def wait_seconds() -> float:
-    from app.core.config import settings
-
-    return max(1.0, float(getattr(settings, "AGENT_TOOL_WAIT_SECONDS", 120) or 120))
+    return max(1.0, float(agent_limits.TOOL_WAIT_SECONDS or 120))
 
 
 def run_executions(run_id: str) -> List[ToolExecution]:

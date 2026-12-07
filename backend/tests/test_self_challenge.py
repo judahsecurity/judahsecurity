@@ -3,7 +3,6 @@
 import asyncio
 import json
 
-from app.core.config import settings
 from app.services.agent.engagement_brain import EngagementBrain, engagement_brain_from_dict
 from app.services.agent.evidence_store import VerificationRun, verification_run
 from app.services.agent.independent_verify import (
@@ -54,14 +53,7 @@ def test_normalize_challenge_reports_missing_fields():
     assert normalize_challenge(CHALLENGE) == (CHALLENGE, [])
 
 
-def test_challenge_not_required_by_default():
-    assert settings.AGENT_SELF_CHALLENGE is False
-    out = _submit(_manager())
-    assert "error" not in out
-
-
-def test_challenge_required_when_enabled(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True)
+def test_challenge_required():
     manager = _manager()
     out = _submit(manager)
     assert out["error"] == "self_challenge_required"
@@ -138,9 +130,7 @@ def test_candidate_summary_exposes_review_fields():
     assert row["challenge"]["disproof_test"] == CHALLENGE["disproof_test"]
 
 
-def test_self_challenge_prompt_follows_flag(monkeypatch):
-    assert SELF_CHALLENGE_GUIDANCE not in render_system_prompt(mode="agent", **CONTEXT)
-    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True)
+def test_self_challenge_prompt_is_always_on():
     assert SELF_CHALLENGE_GUIDANCE in render_system_prompt(mode="agent", **CONTEXT)
     from app.services.agent.prompts import render_system_prompt_parts
 

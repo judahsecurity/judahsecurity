@@ -1,10 +1,11 @@
 """Cache-friendly planner prompt: same content, stable prefix, provider-safe blocks."""
 
+from app.services.agent import limits as agent_limits
 import collections
 import string
 
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 
 from app.services.agent.prompt_cache import adapt_messages, build_system_message, system_message_for
 from app.services.agent.prompts import (
@@ -157,12 +158,10 @@ def test_tool_docs_keep_indented_detail_lines():
 
 
 def test_cache_marker_ttl_setting(monkeypatch):
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "AGENT_PROMPT_CACHE_TTL", "1h")
+    monkeypatch.setattr(agent_limits, "PROMPT_CACHE_TTL", "1h")
     message = build_system_message("static", "tools", "dynamic")
     assert message.content[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
-    monkeypatch.setattr(settings, "AGENT_PROMPT_CACHE_TTL", "5m")
+    monkeypatch.setattr(agent_limits, "PROMPT_CACHE_TTL", "5m")
     message = build_system_message("static", "tools", "dynamic")
     assert message.content[0]["cache_control"] == {"type": "ephemeral"}
 

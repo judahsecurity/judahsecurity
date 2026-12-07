@@ -1,4 +1,4 @@
-"""Interactive run snapshots in Postgres when AGENT_CHECKPOINTER=postgres."""
+"""Interactive run snapshots in Postgres when the database is Postgres."""
 
 import pytest
 from sqlalchemy import create_engine
@@ -44,7 +44,7 @@ def _rows(factory, sid=SESSION):
 
 
 def test_postgres_checkpointer_stores_interactive_snapshot_in_database(store, monkeypatch, tmp_path):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres", raising=False)
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@db/asm", raising=False)
     run_snapshot.save_run_snapshot(ORG, SESSION, _state())
     row = _rows(store)
     assert row is not None and row.organization_id == ORG
@@ -55,15 +55,15 @@ def test_postgres_checkpointer_stores_interactive_snapshot_in_database(store, mo
     assert loaded["capability_map"]["target"] == "https://app.test"
 
 
-def test_memory_checkpointer_keeps_interactive_snapshot_on_disk_only(store, monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "memory", raising=False)
+def test_non_postgres_database_keeps_interactive_snapshot_on_disk_only(store, monkeypatch):
+    monkeypatch.setattr(settings, "DATABASE_URL", "sqlite:///x.db", raising=False)
     run_snapshot.save_run_snapshot(ORG, SESSION, _state())
     assert _rows(store) is None
     assert run_snapshot.load_run_snapshot(ORG, SESSION)["current_phase"] == "exploitation"
 
 
 def test_mid_wave_lease_from_database_is_quarantined_on_resume(store, monkeypatch, tmp_path):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres", raising=False)
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@db/asm", raising=False)
     run_snapshot.save_run_snapshot(ORG, SESSION, _state(lease_id="lease-1"))
     for path in tmp_path.iterdir():
         path.unlink()
@@ -73,7 +73,7 @@ def test_mid_wave_lease_from_database_is_quarantined_on_resume(store, monkeypatc
 
 
 def test_other_organization_cannot_read_or_overwrite(store, monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres", raising=False)
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@db/asm", raising=False)
     run_snapshot.save_run_snapshot(ORG, SESSION, _state())
     run_snapshot.save_run_snapshot(ORG + 1, SESSION, {**_state(), "current_phase": "x"})
     assert _rows(store).organization_id == ORG
@@ -81,7 +81,7 @@ def test_other_organization_cannot_read_or_overwrite(store, monkeypatch):
 
 
 def test_overlong_session_id_stays_on_disk(store, monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "postgres", raising=False)
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://u:p@db/asm", raising=False)
     sid = "s" * 65
     run_snapshot.save_run_snapshot(ORG, sid, _state())
     assert _rows(store, sid) is None

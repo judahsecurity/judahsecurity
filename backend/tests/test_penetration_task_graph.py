@@ -283,6 +283,7 @@ def test_lease_records_structured_evidence_ids():
             specialist=specialist,
             assigned_hypothesis_id=lease.hypothesis_id,
             lease_id=lease.id,
+            tools_run=["replay_http_request", "compare_requests"],
             hypothesis_results=[
                 {
                     "hypothesis_id": lease.hypothesis_id,

@@ -1227,16 +1227,8 @@ decides; you never confirm your own finding.
 """
 
 
-def self_challenge_guidance() -> str:
-    from app.services.agent.independent_verify import self_challenge_required
-
-    return SELF_CHALLENGE_GUIDANCE if self_challenge_required() else ""
 
 
-def hunt_discipline_enabled() -> bool:
-    from app.core.config import settings
-
-    return bool(getattr(settings, "AGENT_HUNT_DISCIPLINE_PROMPT", False))
 
 
 _TOOL_LINE = re.compile(r"^- ((?:\*\*[a-z0-9_]+\*\*(?:\s*\([^)]*\))?(?:\s*/\s*|,\s*)?)+):\s*(.*)$")
@@ -1418,12 +1410,7 @@ def render_system_prompt_parts(*, mode: str, **context: object) -> tuple:
         return "", "", render_system_prompt(mode=mode, **context)
     static = (_REACT_STATIC.format(**context) + "\n\n" + PROOF_GUIDANCE
               + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE)
-    # Flag-driven guidance is fixed for the process, so it stays in the cached prefix.
-    if hunt_discipline_enabled():
-        static += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
-    challenge = self_challenge_guidance()
-    if challenge:
-        static += "\n\n" + challenge
+    static += "\n\n" + HUNT_DISCIPLINE_GUIDANCE + "\n\n" + SELF_CHALLENGE_GUIDANCE
     tools = "## Available Tools\n" + str(context.get("available_tools") or "")
     dynamic = _REACT_DYNAMIC.format(**context)
     return static, tools, dynamic
@@ -1436,9 +1423,5 @@ def render_system_prompt(*, mode: str, **context: object) -> str:
     rendered = template.format(**context)
     if mode != "pilot":
         rendered += "\n\n" + PROOF_GUIDANCE + "\n\n" + APPLICATION_ASSESSMENT_GUIDANCE
-        if hunt_discipline_enabled():
-            rendered += "\n\n" + HUNT_DISCIPLINE_GUIDANCE
-        challenge = self_challenge_guidance()
-        if challenge:
-            rendered += "\n\n" + challenge
+        rendered += "\n\n" + HUNT_DISCIPLINE_GUIDANCE + "\n\n" + SELF_CHALLENGE_GUIDANCE
     return rendered

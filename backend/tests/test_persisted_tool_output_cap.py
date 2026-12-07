@@ -1,5 +1,6 @@
 """Persisted trace keeps the capped tool output the model saw."""
 
+from app.services.agent import limits as agent_limits
 from app.services.agent.orchestrator import _cap_persisted_tool_output
 from app.services.agent.state import cap_trace_step
 
@@ -19,9 +20,8 @@ def test_cap_truncates_with_evidence_pointer_and_lengths():
 
 
 def test_node_updates_are_capped(monkeypatch):
-    from app.core.config import settings
 
-    monkeypatch.setattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 5, raising=False)
+    monkeypatch.setattr(agent_limits, "TOOL_OUTPUT_MAX_CHARS", 5)
     big = {"tool_name": "execute_nuclei", "tool_output": "y" * 100}
     updates = _cap_persisted_tool_output({
         "_current_step": big,

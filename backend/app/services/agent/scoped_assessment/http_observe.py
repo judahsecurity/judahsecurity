@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from app.services.agent.assessment_proxy import (
-    assessment_governed_opener,
     assessment_urllib_handlers,
 )
 
@@ -186,14 +185,8 @@ def _cookie_header(storage_state: dict | None, url: str) -> str:
 
 def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None = None,
                 *, replay_headers: dict[str, str] | None = None,
-                reflection_marker: str = "", capture_body: bool = False,
-                cache: bool = False) -> dict:
-    """GET one in-scope URL without redirects; return bounded response metadata.
-
-    ``cache=True`` lets the egress governor answer from its short-TTL GET cache
-    (only when the active profile enables one). Leave it off for anything a
-    proof compares or times: those need a fresh response.
-    """
+                reflection_marker: str = "", capture_body: bool = False) -> dict:
+    """GET one in-scope URL without redirects; return bounded response metadata."""
     assert_in_scope(url, allowed_origins)
     # Callers may supply only the sanitized, non-credential headers from an
     # observed browser exchange. Credentials still come from the named identity.
@@ -205,16 +198,12 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
     if cookies:
         headers["Cookie"] = cookies
     request = Request(url, headers=headers, method="GET")
-    request.egress_cache = bool(cache)
     timer = _ConnectTimer()
-    opener = assessment_governed_opener(
-        build_opener(*_timed_handlers(assessment_urllib_handlers(), timer), _NoRedirect()))
+    opener = build_opener(*_timed_handlers(assessment_urllib_handlers(), timer), _NoRedirect())
     # Wall-clock from a ready connection to the full (bounded) body read. It is
     # a coarse timing signal for differential time-based SQLi proofs, so the
     # TCP, proxy-tunnel and TLS setup are excluded: their jitter would otherwise
-    # push fast controls over the proof's threshold. The egress governor waits
-    # before the connection opens, so its queue time is excluded too.
-    # perf_counter is monotonic.
+    # push fast controls over the proof's threshold. perf_counter is monotonic.
     started = time.perf_counter()
     try:
         response = opener.open(request, timeout=15)
@@ -225,10 +214,7 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
         if timer.ready_at:
             elapsed_ms = int((time.perf_counter() - timer.ready_at) * 1000)
         else:
-            # No connection was timed (e.g. a cached response): fall back to the
-            # full span minus any time queued in the egress governor.
-            governor_wait = float(getattr(response, "egress_wait_s", 0.0) or 0.0)
-            elapsed_ms = max(0, int((time.perf_counter() - started - governor_wait) * 1000))
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
         truncated = len(data) > MAX_BODY
         data = data[:MAX_BODY]
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()[:100]
@@ -268,8 +254,6 @@ def observe_get(url: str, allowed_origins: list[str], storage_state: dict | None
             "reflection_detected": bool(reflection_marker and
                                         reflection_marker.encode() in data),
         }
-        if getattr(response, "egress_cache_hit", False):
-            result["served_from_cache"] = True
         if capture_body:
             result["_private_body"] = data
             result["_private_location"] = location

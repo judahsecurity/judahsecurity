@@ -4,6 +4,7 @@ Agent Tools
 Tools for the AI agent to interact with the ASM platform.
 """
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import hashlib
 import json
@@ -28,13 +29,13 @@ from app.models.technology import Technology
 from app.models.agent_note import AgentNote
 from app.core.config import settings
 
-# Max chars for tool output (used for truncation; align with AGENT_TOOL_OUTPUT_MAX_CHARS)
+# Max chars for tool output (used for truncation; align with limits.TOOL_OUTPUT_MAX_CHARS)
 # Dispatch modes that keep their own narrow lanes and skip model follow-ups.
 _FOLLOWUP_EXCLUDED_MODES = frozenset({"recon", "coverage_followup", "cms_followup"})
 
 
 def _tool_output_max_chars() -> int:
-    return getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000)
+    return agent_limits.TOOL_OUTPUT_MAX_CHARS
 
 logger = logging.getLogger(__name__)
 
@@ -7177,7 +7178,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         except Exception as exc:
             return f"mcp_call failed: {exc}"
         text = json.dumps(result, default=str) if not isinstance(result, str) else result
-        return text[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return text[: int(agent_limits.TOOL_OUTPUT_MAX_CHARS or 20000)]
 
     async def mcp_disconnect(self, name: str) -> str:
         """Detach an external MCP server."""
@@ -7234,38 +7235,32 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         Allowed imports: json, re, httpx, hashlib, hmac, base64, time, math,
         datetime, collections, urllib.parse. Hosts must be in engagement scope.
-        Print results to stdout. Runs only when AGENT_CUSTOM_PROBE_MODE allows it;
-        "isolated" executes in the probe-runner container behind a scope proxy.
+        Print results to stdout. Runs in the probe-runner container behind a
+        scope proxy; unavailable when no probe runner is configured.
         """
         from app.services.agent.custom_probe import (
             custom_probe_mode,
-            run_custom_probe_async,
             run_custom_probe_isolated,
         )
 
         mode = custom_probe_mode()
-        if self._scoped_policy_applied and mode != "isolated":
-            return json.dumps({"error": "In-process custom probes cannot enforce operator method and path approvals; use structured replay tools or the isolated probe runner."})
         if mode == "off":
             return json.dumps({
                 "error": "custom_probe_disabled",
-                "detail": "Custom Python probes are disabled on this deployment "
-                          "(AGENT_CUSTOM_PROBE_MODE=off). Use mutate_captured_request, "
+                "detail": "Custom Python probes need the probe runner, which this "
+                          "deployment does not have. Use mutate_captured_request, "
                           "replay_http_request, compare_requests, or mutate_list.",
             })
         hosts = self._probe_scope_hosts(allowed_hosts)
-        if mode == "isolated":
-            result = await run_custom_probe_isolated(
-                source, allowed_hosts=hosts, timeout_sec=timeout_sec,
-                method_policy=self._probe_method_policy(),
-                oob_allowed=bool(self._oob_callbacks_allowed),
-            )
-        else:
-            result = await run_custom_probe_async(source, allowed_hosts=hosts, timeout_sec=timeout_sec)
+        result = await run_custom_probe_isolated(
+            source, allowed_hosts=hosts, timeout_sec=timeout_sec,
+            method_policy=self._probe_method_policy(),
+            oob_allowed=bool(self._oob_callbacks_allowed),
+        )
         result["execution"] = mode
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
-        oob_allowed = mode != "isolated" or bool(self._oob_callbacks_allowed)
+        oob_allowed = bool(self._oob_callbacks_allowed)
         result["oob_allowed"] = oob_allowed
         result["hint"] = (
             ("In-scope hosts plus Interactsh/OAST. " if oob_allowed else "In-scope hosts only. ")
@@ -7282,7 +7277,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "bodies with search_evidence, and cite the evidence_id in "
                 "submit_finding_candidate instead of pasting stdout."
             )
-        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return json.dumps(result, default=str)[: int(agent_limits.TOOL_OUTPUT_MAX_CHARS or 20000)]
 
     async def sandbox_shell(
         self,
@@ -7303,10 +7298,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         """
         from app.services.agent.custom_probe import custom_probe_mode, run_sandbox_shell
 
-        if custom_probe_mode() != "isolated" or not getattr(settings, "AGENT_SANDBOX_SHELL", False):
+        if custom_probe_mode() != "isolated":
             return json.dumps({
                 "error": "sandbox_shell_disabled",
-                "detail": "Requires AGENT_CUSTOM_PROBE_MODE=isolated and AGENT_SANDBOX_SHELL=true.",
+                "detail": "The sandbox shell needs the probe runner (AGENT_PROBE_RUNNER_TOKEN).",
             })
         result = await run_sandbox_shell(
             command, allowed_hosts=self._probe_scope_hosts(allowed_hosts), timeout_sec=timeout_sec,
@@ -7321,7 +7316,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "with read_evidence, search with search_evidence, cite the IDs in "
                 "submit_finding_candidate."
             )
-        return json.dumps(result, default=str)[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+        return json.dumps(result, default=str)[: int(agent_limits.TOOL_OUTPUT_MAX_CHARS or 20000)]
 
     def _probe_method_policy(self) -> Optional[Dict[str, List[str]]]:
         """The operator method policy for probe-egress to enforce, if one applies."""
@@ -10292,7 +10287,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if run:
             hdrs["X-Aegis-Verify"] = run.nonce
         start = _time.monotonic()
-        governor_wait = 0.0  # time queued in the egress governor, not server time
         # Follow redirects manually: retain RFC cookie scope and never forward an
         # explicit Cookie/Authorization header to a different origin.
         from app.services.agent.assessment_proxy import assessment_httpx_options
@@ -10308,7 +10302,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 if pilot is not None:
                     await pilot.acquire(str(req.url), req.method)
                 resp = await client.send(req, stream=max_response_bytes is not None)
-                governor_wait += float(resp.extensions.get("egress_wait_s") or 0.0)
                 if max_response_bytes is not None:
                     chunks, size = [], 0
                     try:
@@ -10348,7 +10341,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "headers": dict(req.headers), "body": raw_body or "", "body_len": len(raw_body or "")},
             "response": {"status": resp.status_code, "url": str(resp.url), "headers": dict(resp.headers),
                          "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
-                         "elapsed_s": round(max(0.0, _time.monotonic() - start - governor_wait), 3)},
+                         "elapsed_s": round(max(0.0, _time.monotonic() - start), 3)},
         }
         await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
                                            identity=label, source="http_exchange")
@@ -11581,7 +11574,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         challenge: the hunter's adversarial self-review, an object with
         reachability, preconditions, downstream_controls, scope,
         benign_explanation, strongest_objection and disproof_test (one or two
-        sentences each). Required when AGENT_SELF_CHALLENGE is on, except for
+        sentences each). Always required, except for
         execution-owned coverage-cell proofs.
 
         Set vulnerability_class to exposure, sql_injection, xss, authorization,
@@ -11598,14 +11591,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from types import SimpleNamespace
 
         from app.services.agent.independent_verify import (
-            SELF_CHALLENGE_FIELDS, normalize_challenge, self_challenge_required,
+            SELF_CHALLENGE_FIELDS, normalize_challenge,
         )
 
         clean_challenge, missing_challenge = normalize_challenge(challenge)
         # Coverage-cell handoffs carry execution-owned proof receipts and come
         # from the deterministic pipeline; every other claim argues against
         # itself before it reaches the verifier.
-        if self_challenge_required() and missing_challenge and not (coverage_cell_id and evidence_ids):
+        if missing_challenge and not (coverage_cell_id and evidence_ids):
             return json.dumps({
                 "error": "self_challenge_required",
                 "missing": missing_challenge,
@@ -11764,12 +11757,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.independent_verify import (
             SEVERITY_ORDER,
             apply_verdict,
-            verifier_severity_enabled,
         )
 
         if (
-            verifier_severity_enabled()
-            and (verdict or "").strip().lower() == "confirmed"
+            (verdict or "").strip().lower() == "confirmed"
             and (severity or "").strip().lower() not in SEVERITY_ORDER
         ):
             return json.dumps(
@@ -12376,7 +12367,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # so completed reports and leases are reconciled before returning.
         from app.services.agent.assessment_depth import assessment_depth, fireteam_dispatch_cap
         outer_cap = fireteam_dispatch_cap(
-            max(1.0, float(getattr(settings, "AGENT_TOOL_HARD_TIMEOUT_SECONDS", 600) or 600))
+            max(1.0, float(agent_limits.TOOL_HARD_TIMEOUT_SECONDS or 600))
         )
         depth = assessment_depth()
         if depth.max_parallel_specialists > int(max_parallel or 0):
@@ -12594,8 +12585,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.model_router import LLMTask as _LLMTask
 
         def _llm_for_profile(profile):
-            # Called once per specialist run, so with AGENT_PROVIDER_ROTATION
-            # successive specialists in this session alternate providers.
             task = getattr(profile, "llm_task", None) or _LLMTask.OFFENSIVE
             try:
                 _, org_id = get_tenant_context()
@@ -12605,7 +12594,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     return get_llm_for_task(
                         db, org_id, task,
                         temperature=0, timeout=120, max_retries=2,
-                        rotation_scope=current_session_id.get() or "",
                     )
                 finally:
                     db.close()
@@ -12925,15 +12913,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             max(1.0, _remaining_dispatch_time() - reserve),
         )
 
-        # Continuous worker pool (AGENT_WORKER_POOL): a slot freed by a finished
+        # Continuous worker pool: a slot freed by a finished
         # specialist claims the next ready node now instead of idling until the
         # slowest specialist ends. Limited to graph-driven attack waves outside
         # scheduled autonomy, and to specialists not yet run in this dispatch,
         # so every per-specialist record below (coverage, follow-up and retry
         # leases) still holds at most one entry per name.
         pool_refill = None
-        if (bool(getattr(settings, "AGENT_WORKER_POOL", False))
-                and mode == "attack" and task_leases and not autonomy_limits):
+        if mode == "attack" and task_leases and not autonomy_limits:
             from app.services.agent.penetration_task_graph import (
                 claim_next, release_unstarted_lease,
             )

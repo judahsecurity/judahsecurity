@@ -1,6 +1,5 @@
 """Weak negatives go back once for a different technique before closing."""
 
-from app.core.config import settings
 from app.services.agent.penetration_task_graph import (
     NODE_KILLED,
     NODE_READY,
@@ -46,15 +45,7 @@ def test_weak_negative_reason():
     assert weak_negative_reason({"evidence_ids": ["e1", "e2"]}, strong) == ""
 
 
-def test_weak_kill_closes_immediately_when_flag_off():
-    brain, graph, specialist, node, lease = _leased()
-    apply_executor_summary(graph, brain, _killed(specialist, node, lease,
-                                                 evidence_ids=["e1"], tools=["replay_http_request"]))
-    assert graph.nodes[node.id].status == NODE_KILLED
-
-
 def test_weak_kill_is_rechecked_once(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_RECHECK_WEAK_NEGATIVES", True)
     brain, graph, specialist, node, lease = _leased()
     apply_executor_summary(graph, brain, _killed(specialist, node, lease,
                                                  evidence_ids=["e1"], tools=["replay_http_request"]))
@@ -73,8 +64,7 @@ def test_weak_kill_is_rechecked_once(monkeypatch):
     assert hypothesis.test.count("RE-CHECK") == 1
 
 
-def test_strong_kill_closes_with_flag_on(monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_RECHECK_WEAK_NEGATIVES", True)
+def test_strong_kill_closes_without_recheck(monkeypatch):
     brain, graph, specialist, node, lease = _leased()
     apply_executor_summary(graph, brain, _killed(
         specialist, node, lease, evidence_ids=["e1", "e2", "e3"],

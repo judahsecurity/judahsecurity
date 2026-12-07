@@ -14,7 +14,7 @@ This document compares [RedAmon](https://github.com/samugit83/redamon) (AI-power
 | **Graph** | Neo4j, 17 node types, 20+ relationship types | Neo4j for attack surface / asset relationships |
 | **Project settings** | 180+ parameters in UI | Project/org settings; scan profiles; agent config in code/env |
 | **Web search** | Tavily for CVE/exploit research | ✅ **Added** — optional `web_search` when `TAVILY_API_KEY` is set |
-| **Tool output limit** | Configurable "Tool Output Max Chars" (default 20000) | ✅ **Aligned** — `AGENT_TOOL_OUTPUT_MAX_CHARS` (default 20000) |
+| **Tool output limit** | Configurable "Tool Output Max Chars" (default 20000) | ✅ **Aligned** — `limits.TOOL_OUTPUT_MAX_CHARS` (20000) |
 | **Exploitation** | Metasploit MCP, execute_code, kali_shell | No Metasploit; agent uses scan/CLI tools only |
 | **GVM/OpenVAS** | Optional 170k+ NVT network vuln scanner | Not present |
 | **GitHub secrets** | GitHub Secret Hunter (repos, gists, commits) | GitHub secret scanning (different implementation) |
@@ -24,7 +24,7 @@ This document compares [RedAmon](https://github.com/samugit83/redamon) (AI-power
 ## Updates We Have Made (RedAmon-Inspired)
 
 1. **Tool output max chars**  
-   Default `AGENT_TOOL_OUTPUT_MAX_CHARS` set to **20000** (was 8000) to match RedAmon’s default. Agent tool layer uses this setting for truncation instead of hardcoded values.
+   `TOOL_OUTPUT_MAX_CHARS` in `backend/app/services/agent/limits.py` is **20000** (was 8000) to match RedAmon’s default. Agent tool layer uses this limit for truncation instead of hardcoded values.
 
 2. **Web search for the agent**  
    Optional **`web_search`** tool: when `TAVILY_API_KEY` is set, the agent can run web searches (e.g. CVE details, exploit docs). Available in all phases. See [ENV_EXAMPLE.md](../ENV_EXAMPLE.md) and agent prompts.

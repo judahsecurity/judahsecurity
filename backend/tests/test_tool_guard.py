@@ -101,25 +101,20 @@ def _configure(monkeypatch, **values):
 
 
 def test_invalid_custom_rules_keep_default_rule(monkeypatch):
-    _configure(monkeypatch, AGENT_TOOL_GUARD_ENABLED=True,
-               AGENT_TOOL_GUARD_DEFAULT_RULES=True, AGENT_TOOL_GUARD_RULES="[{\"pattern\": \"(\"}]")
+    _configure(monkeypatch, AGENT_TOOL_GUARD_RULES="[{\"pattern\": \"(\"}]")
     assert check_tool_call("execute_curl", {"args": "https://a.gov"}).blocked
 
 
-def test_settings_switches(monkeypatch):
-    _configure(monkeypatch, AGENT_TOOL_GUARD_ENABLED=True,
-               AGENT_TOOL_GUARD_DEFAULT_RULES=False,
+def test_custom_rules_add_to_the_default_rule(monkeypatch):
+    _configure(monkeypatch,
                AGENT_TOOL_GUARD_RULES=json.dumps([{"name": "acme", "pattern": "acme\\.com"}]))
-    assert not check_tool_call("execute_curl", {"args": "https://a.gov"}).blocked
+    assert check_tool_call("execute_curl", {"args": "https://a.gov"}).blocked
     assert check_tool_call("execute_curl", {"args": "https://acme.com"}).rule == "acme"
-
-    _configure(monkeypatch, AGENT_TOOL_GUARD_ENABLED=False)
-    assert not check_tool_call("execute_curl", {"args": "https://acme.com"}).blocked
+    assert not check_tool_call("execute_curl", {"args": "https://example.com"}).blocked
 
 
 def test_read_only_platform_queries_are_exempt(monkeypatch):
-    _configure(monkeypatch, AGENT_TOOL_GUARD_ENABLED=True,
-               AGENT_TOOL_GUARD_DEFAULT_RULES=True, AGENT_TOOL_GUARD_RULES="")
+    _configure(monkeypatch, AGENT_TOOL_GUARD_RULES="")
     assert not check_tool_call("query_assets", {"search": "agency.gov"}).blocked
     assert check_tool_call("execute_httpx", {"args": "-u agency.gov"}).blocked
 
@@ -129,8 +124,7 @@ async def test_tool_manager_blocks_before_confirmation_and_execution(monkeypatch
     from app.services.agent import action_ledger, confirmation_service
     from app.services.agent.tools import ASMToolsManager
 
-    _configure(monkeypatch, AGENT_TOOL_GUARD_ENABLED=True,
-               AGENT_TOOL_GUARD_DEFAULT_RULES=True, AGENT_TOOL_GUARD_RULES="")
+    _configure(monkeypatch, AGENT_TOOL_GUARD_RULES="")
     manager = ASMToolsManager()
     gate_calls, mcp_calls = [], []
 

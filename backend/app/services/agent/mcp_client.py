@@ -14,6 +14,7 @@ breaker; only failures to reach the server do.
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 import json
 import logging
 import threading
@@ -24,7 +25,6 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -43,14 +43,6 @@ class McpTransportError(McpError):
 
 class McpUnavailable(McpError):
     """The call was not sent: breaker open or no concurrency slot in time."""
-
-
-def _setting(name: str, default: float) -> float:
-    try:
-        value = float(getattr(settings, name, default))
-    except (TypeError, ValueError):
-        return default
-    return value if value > 0 else default
 
 
 class CircuitBreaker:
@@ -121,7 +113,7 @@ _global_slots_size = 0
 
 def _global_semaphore() -> threading.BoundedSemaphore:
     global _global_slots, _global_slots_size
-    size = int(_setting("AGENT_MCP_MAX_CONCURRENT_TOTAL", 16))
+    size = int(agent_limits.MCP_MAX_CONCURRENT_TOTAL)
     with _global_slots_lock:
         if _global_slots is None or _global_slots_size != size:
             _global_slots, _global_slots_size = threading.BoundedSemaphore(size), size
@@ -139,14 +131,14 @@ class McpSession:
         self._id = 0
         self._id_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(
-            int(_setting("AGENT_MCP_MAX_CONCURRENT_PER_SERVER", 4))
+            int(agent_limits.MCP_MAX_CONCURRENT_PER_SERVER)
         )
         self.breaker = CircuitBreaker(
-            int(_setting("AGENT_MCP_BREAKER_FAILURES", 5)),
-            _setting("AGENT_MCP_BREAKER_COOLDOWN_SECONDS", 60),
+            int(agent_limits.MCP_BREAKER_FAILURES),
+            agent_limits.MCP_BREAKER_COOLDOWN_SECONDS,
         )
         self._client = httpx.Client(
-            timeout=float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8),
+            timeout=float(agent_limits.MCP_CONNECT_TIMEOUT_SECONDS or 8),
             follow_redirects=True,
         )
 
@@ -263,7 +255,7 @@ def _parse_sse_endpoint(block: str, base_url: str) -> Optional[str]:
 
 def _handshake_sse(url: str, name: str) -> McpSession:
     """Classic MCP SSE: GET /sse yields an endpoint event, then POST JSON-RPC there."""
-    timeout = float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8)
+    timeout = float(agent_limits.MCP_CONNECT_TIMEOUT_SECONDS or 8)
     with httpx.stream(
         "GET",
         url,
@@ -364,7 +356,7 @@ def call_tool(org_id: int, server: str, tool_name: str, arguments: Optional[dict
     if not session:
         raise McpError(f"not connected: {server}. Call mcp_connect first.")
     session.breaker.before_call()
-    wait = _setting("AGENT_MCP_QUEUE_TIMEOUT_SECONDS", 30)
+    wait = agent_limits.MCP_QUEUE_TIMEOUT_SECONDS
     verdict = False
     try:
         if not session.slots.acquire(timeout=wait):

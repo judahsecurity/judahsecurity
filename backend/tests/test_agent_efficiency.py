@@ -1,5 +1,6 @@
 """Specialist wrap-up, stop reasons, wave deltas and shared LLM breakers."""
 
+from app.services.agent import limits as agent_limits
 import json
 from types import SimpleNamespace
 
@@ -476,8 +477,7 @@ async def test_search_evidence_tool_is_registered_and_offered_to_specialists():
 
 
 def test_turn_multiplier_scales_and_is_bounded(monkeypatch):
-    from app.core.config import settings
 
     for factor, turns, expected in ((1.0, 8, 8), (2.5, 8, 20), (10, 8, 32), (0.1, 8, 4), ("bad", 8, 8)):
-        monkeypatch.setattr(settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", factor, raising=False)
+        monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", factor)
         assert fireteam_service._scaled_turns(turns) == expected

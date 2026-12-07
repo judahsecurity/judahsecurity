@@ -361,8 +361,8 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
-    # Agent checkpoint tables (AGENT_CHECKPOINTER=postgres). A no-op with the
-    # default "memory"; a Postgres failure is logged and falls back to memory.
+    # Agent checkpoint tables when the database is Postgres. A Postgres
+    # failure is logged and falls back to in-memory checkpoints.
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
     global _evidence_cleanup_task

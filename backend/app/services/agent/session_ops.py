@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 import json
 import hashlib
 from collections import Counter
@@ -132,7 +133,7 @@ def compact_execution_trace(
 
 def should_auto_compact(trace: List[Any], threshold: Optional[int] = None) -> bool:
     limit = threshold if threshold is not None else int(
-        getattr(settings, "AGENT_COMPACT_TRACE_STEPS", 24) or 24
+        agent_limits.COMPACT_TRACE_STEPS or 24
     )
     if limit <= 0:
         return False

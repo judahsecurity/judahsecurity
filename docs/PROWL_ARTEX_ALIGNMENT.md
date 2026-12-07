@@ -1,9 +1,14 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
-default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
-which are on. All five gaps are closed. Tracking issue:
-judahsecurity/judahsecurity#226.
+Status: phases 1, 2, 4 and item 3a are merged. All five gaps are closed.
+Tracking issue: judahsecurity/judahsecurity#226.
+
+Later simplification: the `AGENT_*` switches named below no longer exist. The
+worker pool, early attack wave, verifier severity, low-finding verification,
+final re-check and Postgres checkpoints (when the database is Postgres) are
+always on. Provider rotation, the egress governor, the run token/cost budgets,
+native decisions and folded output analysis were removed. Limits live in
+`backend/app/services/agent/limits.py`.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the

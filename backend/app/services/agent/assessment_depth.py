@@ -5,9 +5,8 @@ loop picks most steps and specialists get short, fixed turn budgets.
 
 ``deep`` keeps the same recon, scope rules and publication gates, but gives
 specialists, hunters and the main loop much larger budgets and seeds each
-specialist with shared context. It also turns on advisory steering for the
-run (see model_led.steering_mode), so after the surface is mapped the model
-chooses what to test next. It exists because a model with a dozen tool calls
+specialist with shared context. After the surface is mapped the model chooses
+what to test next (see model_led.pipeline_step_due). It exists because a model with a dozen tool calls
 can confirm a suspected bug but rarely finds a subtle one.
 
 This module owns only the budget/seeding dimension; the advisory-steering
@@ -31,7 +30,7 @@ ASSESSMENT_MODES = ("standard", "deep")
 @dataclass(frozen=True)
 class AssessmentDepth:
     name: str
-    # Multiplies AGENT_SPECIALIST_TURN_MULTIPLIER; the product is clamped to
+    # Multiplies limits.SPECIALIST_TURN_MULTIPLIER; the product is clamped to
     # [0.5, specialist_turn_cap].
     specialist_turn_factor: float
     specialist_turn_cap: float
@@ -77,20 +76,16 @@ current_assessment_depth: ContextVar[AssessmentDepth] = ContextVar(
 
 
 def resolve_assessment_depth(mode: str | None) -> AssessmentDepth:
-    """Map a requested mode to a depth, falling back to the configured default."""
+    """Map a requested mode to a depth; anything unset or unknown is deep."""
     name = str(mode or "").strip().lower()
-    if not name:
-        from app.core.config import settings
-
-        name = str(getattr(settings, "AGENT_ASSESSMENT_MODE", "standard") or "standard").lower()
-    return _DEPTHS.get(name, STANDARD)
+    return _DEPTHS.get(name or "deep", DEEP)
 
 
 def resolve_org_default_mode(organization_id: int | None) -> str | None:
     """A per-org default assessment mode from project_settings.agent, if set.
 
     Returns None when there is no org, no setting, or the value is invalid, so
-    the caller falls back to the global AGENT_ASSESSMENT_MODE default.
+    the caller falls back to deep.
     """
     if organization_id is None:
         return None

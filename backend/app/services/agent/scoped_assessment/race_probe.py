@@ -89,9 +89,7 @@ async def probe_race(action_url: str, readback_url: str, cleanup_template: str, 
         headers["Cookie"] = cookie
 
     seq, burst = _seq_canary(nonce), _burst_canary(nonce)
-    # The burst must leave together to test a race, so it bypasses the egress
-    # governor's concurrency cap; it is bounded by MAX_CONCURRENCY instead.
-    options = assessment_httpx_options(governed=False)
+    options = assessment_httpx_options()
     async with httpx.AsyncClient(timeout=30, follow_redirects=False, **options) as client:
         # Sequential control: the same canary twice, in series.
         seq_statuses = [await _submit(client, action_url, method=method, field=field,

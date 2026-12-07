@@ -721,19 +721,21 @@ You can add these to `.env` on the instance if you use the features; the app run
 | Variable | Purpose |
 |----------|---------|
 | `TAVILY_API_KEY` | Agent web search (CVE/exploit research). Get key at [tavily.com](https://tavily.com). |
-| `AGENT_TOOL_OUTPUT_MAX_CHARS` | Max characters of tool output sent to the agent (default 20000). |
-| `AGENT_CHECKPOINTER` | `memory` (default) or `postgres`. Where agent run checkpoints live; see [Agent checkpoints](#agent-checkpoints-agent_checkpointer). |
+| `AGENT_PRICE_LIMIT_USD` | USD cap per agent session (default 20; 0 disables). |
+| `AGENT_PROBE_RUNNER_TOKEN` | Enables custom probes and `sandbox_shell` in the probe-runner container (`--profile probe-sandbox`). |
 | `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Neo4j graph (attack surface relationships). |
 
-### Agent checkpoints (`AGENT_CHECKPOINTER`)
+Agent behaviour and limits (iterations, timeouts, output caps, steering and
+verification) are fixed in code (`backend/app/services/agent/limits.py`) and
+have no environment settings.
 
-Prowl's interactive runs save a LangGraph checkpoint after every step. With the
-default `AGENT_CHECKPOINTER=memory` those checkpoints live in the backend process:
-a restart or redeploy loses any run that was paused for an approval or a question,
-or still running.
+### Agent checkpoints
 
-Set `AGENT_CHECKPOINTER=postgres` to keep them in the app database (`DATABASE_URL`,
-no separate setting). Then:
+Prowl's interactive runs save a LangGraph checkpoint after every step. When the
+app database (`DATABASE_URL`) is Postgres, checkpoints are stored there, so a run
+paused for an approval or a question, or still running, survives a restart or
+redeploy. With any other database they live in the backend process and a
+restart loses them. With Postgres:
 
 - **Migration:** none to run by hand. At startup the backend creates LangGraph's
   tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`,
@@ -757,7 +759,6 @@ no separate setting). Then:
   re-running it. The table comes from `db/migrations/add_agent_autonomy_work.sql`
   (startup `create_all` also creates it if missing).
 
-Switching back to `memory` is safe; the tables are just no longer used.
 
 WhatWeb (technology enrichment) runs if the **whatweb** CLI is installed in the backend/scanner image; otherwise technology scans use Wappalyzer only. No env var required.
 

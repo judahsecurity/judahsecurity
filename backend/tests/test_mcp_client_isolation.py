@@ -1,5 +1,6 @@
 """External MCP isolation: concurrency limits and per-server circuit breaker."""
 
+from app.services.agent import limits as agent_limits
 import threading
 
 import pytest
@@ -106,9 +107,8 @@ def test_tool_errors_do_not_trip_breaker(attached):
 
 
 def test_busy_server_refuses_after_bounded_wait(attached, monkeypatch):
-    from app.core.config import settings
 
-    monkeypatch.setattr(settings, "AGENT_MCP_QUEUE_TIMEOUT_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(agent_limits, "MCP_QUEUE_TIMEOUT_SECONDS", 0.05)
     session = attached(FakeSession(lambda *_: {"ok": True}, per_server=1))
     session.slots.acquire()  # another call holds the only slot
     try:

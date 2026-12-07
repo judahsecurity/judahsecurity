@@ -5,6 +5,7 @@ REST and WebSocket endpoints for the AI security agent.
 Includes conversation history CRUD and real-time WebSocket streaming.
 """
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import json
 import logging
@@ -58,7 +59,7 @@ def _agent_question_with_target(question: str, target: Optional[str]) -> str:
 
 def _run_timeout_s() -> int:
     """Wall-clock cap for one invoke. Never below 1h — nginx 60s must not win."""
-    return max(int(settings.AGENT_REQUEST_TIMEOUT_SECONDS), 3600)
+    return max(int(agent_limits.REQUEST_TIMEOUT_SECONDS), 3600)
 
 
 def _timeout_result(session_id: str, org_id: int, user_id: int) -> InvokeResponse:
@@ -632,7 +633,7 @@ async def query_agent(
                     session_id=session_id,
                     initial_todos=todos,
                     mode=mode,
-                    max_iterations=settings.AGENT_WS_MAX_ITERATIONS,
+                    max_iterations=agent_limits.WS_MAX_ITERATIONS,
                     load_session_id=load_session_id,
                     price_limit_usd=price_limit_usd,
                     assessment_policy=assessment_policy,
@@ -1112,7 +1113,7 @@ async def get_agent_status():
         "providers_configured": configured,
         "resilient_fallback": True,
         "hint": hint,
-        "max_iterations": settings.AGENT_MAX_ITERATIONS if available else None,
+        "max_iterations": agent_limits.MAX_ITERATIONS if available else None,
         "request_timeout_seconds": _run_timeout_s(),
         "features": {
             "attack_surface_analysis": True,
@@ -1766,7 +1767,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 initial_todos=todos,
                                 mode=run_mode,
                                 status_callback=status_callback,
-                                max_iterations=settings.AGENT_WS_MAX_ITERATIONS,
+                                max_iterations=agent_limits.WS_MAX_ITERATIONS,
                                 load_session_id=load_id,
                                 price_limit_usd=limit,
                                 assessment_policy=policy,

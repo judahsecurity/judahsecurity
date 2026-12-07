@@ -818,7 +818,6 @@ class ScopedAssessmentTools:
         self._scoped_claim_gets(1)
         result = await asyncio.to_thread(
             http_observe.observe_get, url, [allowed], state, capture_body=True,
-            cache=True,
         )
         private_body = result.pop("_private_body", b"") or b""
         result.pop("_private_location", None)

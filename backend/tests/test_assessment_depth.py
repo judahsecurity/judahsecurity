@@ -1,11 +1,11 @@
 """Deep assessment mode: larger budgets and model-led steps, same gates."""
 
+from app.services.agent import limits as agent_limits
 from types import SimpleNamespace
 
 import pytest
 
 from app.services.agent import assessment_depth as depth_module
-from app.services.agent import orchestrator as orchestrator_module
 from app.services.agent.assessment_depth import (
     DEEP,
     STANDARD,
@@ -27,14 +27,12 @@ def deep():
         current_assessment_depth.reset(token)
 
 
-def test_resolve_uses_request_then_configured_default(monkeypatch):
+def test_resolve_defaults_to_deep():
     assert resolve_assessment_depth("deep") is DEEP
     assert resolve_assessment_depth("DEEP") is DEEP
-    assert resolve_assessment_depth("bogus") is STANDARD
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_ASSESSMENT_MODE", "deep")
+    assert resolve_assessment_depth("standard") is STANDARD
+    assert resolve_assessment_depth("bogus") is DEEP
     assert resolve_assessment_depth(None) is DEEP
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_ASSESSMENT_MODE", "standard")
-    assert resolve_assessment_depth(None) is STANDARD
 
 
 def test_standard_mode_keeps_existing_budgets():
@@ -72,18 +70,18 @@ def test_pilot_and_scheduled_autonomy_stay_standard(deep):
 def test_specialist_turns_scale_with_depth(monkeypatch, deep):
     from app.services.agent.fireteam_service import _scaled_turns
 
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", 1.0)
+    monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 1.0)
     assert _scaled_turns(8) == 8 * int(DEEP.specialist_turn_factor)
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", 4.0)
+    monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 4.0)
     assert _scaled_turns(8) == 8 * int(DEEP.specialist_turn_cap)
 
 
 def test_standard_specialist_turns_unchanged(monkeypatch):
     from app.services.agent.fireteam_service import _scaled_turns
 
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", 1.0)
+    monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 1.0)
     assert _scaled_turns(8) == 8
-    monkeypatch.setattr(orchestrator_module.settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", 9.0)
+    monkeypatch.setattr(agent_limits, "SPECIALIST_TURN_MULTIPLIER", 9.0)
     assert _scaled_turns(8) == 32
 
 

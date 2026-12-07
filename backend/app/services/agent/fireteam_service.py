@@ -15,6 +15,7 @@ failed hunter instead of looping the same prompt.
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 import asyncio
 import inspect
 import json
@@ -1301,13 +1302,11 @@ def _record_specialist_usage(
 
 
 def _scaled_turns(turns: int) -> int:
-    """Apply AGENT_SPECIALIST_TURN_MULTIPLIER and the assessment depth to a turn limit."""
-    from app.core.config import settings
-
+    """Apply limits.SPECIALIST_TURN_MULTIPLIER and the assessment depth to a turn limit."""
     from app.services.agent.assessment_depth import assessment_depth
 
     try:
-        factor = float(getattr(settings, "AGENT_SPECIALIST_TURN_MULTIPLIER", 1.0) or 1.0)
+        factor = float(agent_limits.SPECIALIST_TURN_MULTIPLIER or 1.0)
     except (TypeError, ValueError):
         factor = 1.0
     depth = assessment_depth()
@@ -1392,7 +1391,6 @@ def validated_leads(report: "SpecialistReport", scope_hosts: Iterable[str]) -> l
 # ---------------------------------------------------------------------------
 
 
-_STRICT_FINISH_RULE = "If unsure, finish with done=true."
 _HUNT_FINISH_RULE = (
     "Before finishing with verdict=killed, try the bypasses that fit what you "
     "observed; one failed technique is inconclusive, not killed. Finish with "
@@ -1402,9 +1400,7 @@ _HUNT_FINISH_RULE = (
 
 
 def _specialist_finish_rule() -> str:
-    from app.services.agent.prompts import hunt_discipline_enabled
-
-    return _HUNT_FINISH_RULE if hunt_discipline_enabled() else _STRICT_FINISH_RULE
+    return _HUNT_FINISH_RULE
 
 
 _SPECIALIST_SYSTEM_PROMPT = """\
@@ -1743,13 +1739,9 @@ async def _run_specialist(
     suffix_parts.append(PROOF_GUIDANCE)
     from app.services.agent.prompts import APPLICATION_ASSESSMENT_GUIDANCE
     suffix_parts.append(APPLICATION_ASSESSMENT_GUIDANCE)
-    from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, hunt_discipline_enabled
-    if hunt_discipline_enabled():
-        suffix_parts.append(HUNT_DISCIPLINE_GUIDANCE)
-    from app.services.agent.prompts import self_challenge_guidance
-
-    if self_challenge_guidance():
-        suffix_parts.append(self_challenge_guidance())
+    from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, SELF_CHALLENGE_GUIDANCE
+    suffix_parts.append(HUNT_DISCIPLINE_GUIDANCE)
+    suffix_parts.append(SELF_CHALLENGE_GUIDANCE)
     if not getattr(tools_manager, "_credential_testing_allowed", False):
         suffix_parts.append(
             "This run has no operator authorization for credential guessing, default "
@@ -1833,9 +1825,7 @@ async def _run_specialist(
         # specialists from spending turns on a disabled tool.
         allowed_tools = [name for name in allowed_tools
                          if name not in ("run_custom_probe", "run_poc_python")]
-    from app.core.config import settings as _settings
-
-    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_SHELL", False)
+    if (custom_probe_mode() == "isolated"
             and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
         allowed_tools.append("sandbox_shell")
     from app.services.agent.pilot_policy import current_pilot

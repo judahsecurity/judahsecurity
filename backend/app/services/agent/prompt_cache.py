@@ -16,6 +16,7 @@ that would reject them.
 
 from __future__ import annotations
 
+from app.services.agent import limits as agent_limits
 from typing import Any, List, Sequence
 
 from langchain_core.messages import BaseMessage, SystemMessage
@@ -24,14 +25,9 @@ CACHE_MARKER = {"type": "ephemeral"}
 
 
 def cache_marker() -> dict:
-    """The cache_control block; AGENT_PROMPT_CACHE_TTL="1h" keeps the prefix
+    """The cache_control block; limits.PROMPT_CACHE_TTL="1h" keeps the prefix
     cached across long tool steps (writes cost 2x instead of 1.25x)."""
-    try:
-        from app.core.config import settings
-
-        ttl = str(getattr(settings, "AGENT_PROMPT_CACHE_TTL", "") or "").strip().lower()
-    except Exception:  # pragma: no cover - settings unavailable
-        ttl = ""
+    ttl = str(agent_limits.PROMPT_CACHE_TTL or "").strip().lower()
     return {**CACHE_MARKER, "ttl": "1h"} if ttl == "1h" else dict(CACHE_MARKER)
 
 

@@ -52,26 +52,21 @@ evidence of completed negative tests; zero findings alone does not establish
 coverage. Compare finding quality against ground truth before claiming that
 the new scheduler detects more vulnerabilities.
 
-## Steering and hunt-discipline experiments
+## Steering and hunt discipline
 
-Two flags let the model lead more of an assessment. Both are off by default,
-so production behavior is unchanged until you enable them. Measure each one
-separately against a strict baseline with the comparison above.
+Both are always on; they were settings during rollout and are now fixed.
 
-| Setting | Default | Effect |
-|---|---|---|
-| `AGENT_STEERING_MODE` | `strict` | `advisory` turns post-map pipeline steps (enrichment, JS mining, threat-model sync, fireteam waves) into a suggestion in Joshua's prompt. |
-| `AGENT_STEERING_FREE_TURNS` | `2` | In advisory mode, how many of its own decisions the model gets after the last forced step before the suggested step is forced (0-10). |
-| `AGENT_HUNT_DISCIPLINE_PROMPT` | `false` | Adds hunting rules to Joshua and every specialist: exhaust bypasses before recording a negative, depth over breadth, keep 2-3 routes open, re-examine weak negatives once, hand off side clues. Also replaces the specialist rule "If unsure, finish with done=true". |
-
-Advisory mode never defers the initial application map (crawl, map,
-inspect_js), proof bookkeeping (candidate handoff, independent_verify,
-create_finding), CVE-applicability steps, or bounded pilots. The completion
-gate is unchanged in both modes, so the model cannot finish before coverage is
-met. Each deferral is logged as `Advisory steering: deferring pipeline step`.
-
-Suggested sequence: strict baseline, then `AGENT_HUNT_DISCIPLINE_PROMPT=true`,
-then that plus `AGENT_STEERING_MODE=advisory`, all at the same budget.
+- **Advisory steering.** After the application is mapped, post-map pipeline
+  steps (enrichment, JS mining, threat-model sync, fireteam waves) appear as a
+  suggestion in Joshua's prompt. The model gets two of its own decisions after
+  the last forced step before the suggested step is forced. The initial map
+  (crawl, map, inspect_js), proof bookkeeping (candidate handoff,
+  independent_verify, create_finding), CVE-applicability steps and bounded
+  pilots are never deferred, and the completion gate still requires coverage.
+  Each deferral is logged as `Advisory steering: deferring pipeline step`.
+- **Hunt discipline.** Joshua and every specialist get hunting rules: exhaust
+  bypasses before recording a negative, depth over breadth, keep 2-3 routes
+  open, re-examine weak negatives once, hand off side clues.
 
 ## Custom probes (run_custom_probe / run_poc_python)
 
@@ -80,15 +75,11 @@ runner executed them inside the backend container behind AST checks, and those
 checks are bypassable: module attributes reach `os` (shell as the backend user),
 `codecs` (file reads), and raw `urllib`/`httpx` transports (any host). Because
 probe source is model-written and target content can steer the model, the tool
-is now controlled by `AGENT_CUSTOM_PROBE_MODE`:
+now only runs in the isolated probe runner. Without `AGENT_PROBE_RUNNER_TOKEN`
+the tool is refused and removed from specialist tool lists; with it, the
+script runs in `probe-runner` via `probe-egress`. The in-process runner is gone.
 
-| Mode | Behavior |
-|---|---|
-| `off` (default) | Tool refused and removed from specialist tool lists. |
-| `isolated` | Script runs in `probe-runner` via `probe-egress`. |
-| `inprocess` | Legacy runner in the backend container. Isolated lab hosts only. |
-
-`isolated` architecture (`backend/probe_sandbox/`, compose profile
+Architecture (`backend/probe_sandbox/`, compose profile
 `probe-sandbox`):
 
 - `probe-runner` is attached only to `probe_net`, an `internal: true` network
@@ -121,14 +112,12 @@ Enable:
 ```bash
 echo "AGENT_PROBE_RUNNER_TOKEN=$(openssl rand -hex 24)" >> .env
 echo "PROBE_RUNNER_TOKEN=$(openssl rand -hex 24)" >> .env
-echo "AGENT_CUSTOM_PROBE_MODE=isolated" >> .env
 docker compose --profile probe-sandbox up -d --build probe-egress probe-runner backend autonomy-worker
 ```
 
 ### sandbox_shell
 
-With `AGENT_CUSTOM_PROBE_MODE=isolated` and `AGENT_SANDBOX_SHELL=true` (the
-compose default), specialists that have `run_custom_probe` also get
+With the probe runner configured, specialists that have `run_custom_probe` also get
 `sandbox_shell(command, allowed_hosts?, timeout_sec<=120)`. It runs `bash -c`
 as uid 65534 in `probe-runner`, whose image carries curl, wget, jq, sqlmap,
 ffuf, python (requests, httpx, pyjwt) and `/opt/wordlists`. curl, wget and

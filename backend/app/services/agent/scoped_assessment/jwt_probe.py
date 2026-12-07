@@ -37,7 +37,6 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from app.services.agent.assessment_proxy import (
-    assessment_governed_opener,
     assessment_urllib_handlers,
 )
 
@@ -190,8 +189,7 @@ def fetch_jwks(url: str, *, allowed_origin: str) -> dict:
     assert_in_scope(url, [allowed_origin])
     if not _JWKS_PATH.search(urlsplit(url).path or ""):
         raise ValueError("jwks_url must be a JWKS or OpenID keys endpoint")
-    opener = assessment_governed_opener(
-        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
+    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
     with opener.open(Request(url, headers={"Accept": "application/json"}, method="GET"),
                      timeout=20) as response:
         data = json.loads(response.read(MAX_BODY))
@@ -220,8 +218,7 @@ def _request(url: str, *, allowed_origin: str, session: dict, where: str, name: 
             cookies.append(f"{name}={token}")
     if cookies:
         headers["Cookie"] = "; ".join(cookies)
-    opener = assessment_governed_opener(
-        build_opener(*assessment_urllib_handlers(), _NoRedirect()))
+    opener = build_opener(*assessment_urllib_handlers(), _NoRedirect())
     try:
         response = opener.open(Request(url, headers=headers, method="GET"), timeout=20)
     except HTTPError as error:

@@ -360,15 +360,15 @@ async def run_custom_probe_async(
 
 # --- execution mode / isolated runner client --------------------------------
 
-PROBE_MODES = ("off", "isolated", "inprocess")
-
-
 def custom_probe_mode() -> str:
-    """off | isolated | inprocess. Unknown values fail closed to off."""
+    """"isolated" when the probe runner is wired up (AGENT_PROBE_RUNNER_TOKEN), else "off".
+
+    Custom probes and the sandbox shell only ever run in the probe-runner
+    container behind the scope-enforcing egress relay, never in this process.
+    """
     from app.core.config import settings
 
-    mode = str(getattr(settings, "AGENT_CUSTOM_PROBE_MODE", "off") or "off").strip().lower()
-    return mode if mode in PROBE_MODES else "off"
+    return "isolated" if str(getattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "") or "").strip() else "off"
 
 
 async def run_custom_probe_isolated(

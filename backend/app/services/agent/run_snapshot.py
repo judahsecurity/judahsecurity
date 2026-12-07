@@ -1,6 +1,6 @@
 """Durable run snapshots so a restart does not wipe the engagement brain.
 
-With the default in-memory LangGraph checkpointer (AGENT_CHECKPOINTER=memory)
+With in-memory LangGraph checkpoints (no Postgres database)
 the graph state is lost on restart. This writes capability_map + brain +
 todos next to ~/.aegis/sessions so the next invoke of the same session_id
 resumes the tester loop instead of starting cold.
@@ -238,7 +238,7 @@ def _database_backed(session_id: str) -> bool:
     """Whether this session's snapshot lives in Postgres.
 
     Scheduled sessions always do (their worker may move between containers).
-    Interactive sessions do once ``AGENT_CHECKPOINTER=postgres``: the LangGraph
+    Interactive sessions do when the app database is Postgres: the LangGraph
     checkpoint only records state between graph steps, while task-graph leases
     are claimed inside a tool call, so a file on one container's disk is the
     only record of those leases unless the snapshot is shared too.
@@ -249,9 +249,9 @@ def _database_backed(session_id: str) -> bool:
     if sid.startswith("sched-"):
         return True
     try:
-        from app.core.config import settings
+        from app.services.agent.checkpointer import postgres_database
 
-        return str(getattr(settings, "AGENT_CHECKPOINTER", "") or "").lower() == "postgres"
+        return postgres_database()
     except Exception:
         return False
 

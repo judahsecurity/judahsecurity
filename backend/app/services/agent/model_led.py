@@ -84,17 +84,15 @@ def registry_step_due(state: Optional[Dict[str, Any]]) -> bool:
 
 # --- advisory steering for the deterministic assessment pipeline ------------
 #
-# In "strict" mode every step tester_loop.forced_next_step returns replaces the
-# model's decision. In "advisory" mode a pipeline step is first shown to the
-# model as a suggestion; the model gets ``free_turns`` of its own decisions
-# after the last forced step, and only then is the pipeline step forced. The
-# pipeline still runs to completion, but the model can chase a live lead
-# between steps instead of being driven straight through the checklist.
+# A step tester_loop.forced_next_step returns is first shown to the model as a
+# suggestion; the model gets ``STEERING_FREE_TURNS`` of its own decisions after
+# the last forced step, and only then is the pipeline step forced. The pipeline
+# still runs to completion, but the model can chase a live lead between steps
+# instead of being driven straight through the checklist.
 
-STEERING_MODES = ("strict", "advisory")
-DEFAULT_STEERING_FREE_TURNS = 2
+STEERING_FREE_TURNS = 2
 
-# Steps that stay forced in every mode: the initial application map (nothing
+# Steps that are always forced: the initial application map (nothing
 # can be hunted without it) and proof bookkeeping (a confirmed candidate must
 # not wait behind the model's curiosity).
 ALWAYS_FORCED_TOOLS = frozenset({
@@ -110,30 +108,8 @@ ALWAYS_FORCED_TOOLS = frozenset({
 _ALWAYS_FORCED_BROWSER_OPERATIONS = frozenset({"map", "crawl", "inspect_js"})
 
 
-def steering_mode() -> str:
-    from app.core.config import settings
-
-    # A deep assessment always steers advisory for that run, whatever the
-    # global default, so the model chooses steps after recon.
-    try:
-        from app.services.agent.assessment_depth import assessment_depth
-
-        if assessment_depth().name == "deep":
-            return "advisory"
-    except Exception:
-        pass
-    mode = str(getattr(settings, "AGENT_STEERING_MODE", "strict") or "strict").strip().lower()
-    return mode if mode in STEERING_MODES else "strict"
-
-
 def steering_free_turns() -> int:
-    from app.core.config import settings
-
-    try:
-        value = int(getattr(settings, "AGENT_STEERING_FREE_TURNS", DEFAULT_STEERING_FREE_TURNS))
-    except (TypeError, ValueError):
-        return DEFAULT_STEERING_FREE_TURNS
-    return max(0, min(value, 10))
+    return STEERING_FREE_TURNS
 
 
 def always_forced(step: Optional[Dict[str, Any]]) -> bool:
@@ -166,15 +142,13 @@ def pipeline_step_due(
     state: Optional[Dict[str, Any]],
     step: Optional[Dict[str, Any]],
     *,
-    mode: Optional[str] = None,
     free_turns: Optional[int] = None,
 ) -> bool:
     """Whether a forced pipeline step should replace the model's decision now."""
     if not step:
         return False
     state = state or {}
-    mode = steering_mode() if mode is None else mode
-    if mode != "advisory" or state.get("mode") == "pilot" or always_forced(step):
+    if state.get("mode") == "pilot" or always_forced(step):
         return True
     free_turns = steering_free_turns() if free_turns is None else free_turns
     return model_turns_since_forced(state.get("execution_trace")) >= free_turns

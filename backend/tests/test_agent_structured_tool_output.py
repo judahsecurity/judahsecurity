@@ -1,5 +1,6 @@
 """Structured tool results must survive the agent's text trace boundary."""
 
+from app.services.agent import limits as agent_limits
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -53,6 +54,8 @@ async def test_saved_operator_note_does_not_disable_observed_input_scheduler(mon
 
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
     monkeypatch.setattr(tester_loop, "forced_next_step", next_step)
+    # Run the pipeline step now instead of giving the model its free turns.
+    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     orchestrator = AgentOrchestrator()
     orchestrator._emit_status = AsyncMock()
     orchestrator._resolve_llm = lambda *_args: pytest.fail("saved steer triggered a model call")
@@ -221,7 +224,7 @@ async def test_model_analysis_failure_keeps_tool_observation_and_continues(monke
     assert result["target_info"]["primary_target"] == "https://ginandjuice.shop"
     assert "task_complete" not in result
     assert recorded_findings == []
-    assert timeouts == [orchestrator_module.settings.AGENT_ANALYZE_TIMEOUT_SECONDS]
+    assert timeouts == [agent_limits.ANALYZE_TIMEOUT_SECONDS]
 
 
 @pytest.mark.asyncio
@@ -270,6 +273,8 @@ async def test_planner_provider_timeout_reports_partial_coverage(monkeypatch, fa
     monkeypatch.setattr(orchestrator_module, "_ledger_llm_call", unavailable)
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
     monkeypatch.setattr(tester_loop, "forced_next_step", lambda _state: None)
+    # Run the pipeline step now instead of giving the model its free turns.
+    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     monkeypatch.setattr(action_ledger, "partial_report", lambda _run_id, reason: f"Partial: {reason}")
     orchestrator = AgentOrchestrator()
     orchestrator._resolve_llm = lambda *_args: object()
@@ -286,7 +291,7 @@ async def test_planner_provider_timeout_reports_partial_coverage(monkeypatch, fa
     assert result["task_complete"] is True
     assert "Planning model unavailable" in result["completion_reason"]
     assert result["execution_trace"] == []
-    assert seen[0]["timeout"] == orchestrator_module.settings.AGENT_PLAN_TIMEOUT_SECONDS
+    assert seen[0]["timeout"] == agent_limits.PLAN_TIMEOUT_SECONDS
     assert orchestrator._route_after_think(result) == "generate_response"
     report = await orchestrator._generate_response_node(result)
     assert report["messages"][0].content.startswith("Partial: Planning model unavailable")
@@ -321,7 +326,7 @@ async def test_planner_tries_configured_alternate_after_queue_timeout(monkeypatc
     assert response == "planned"
     assert chosen is alternate
     assert attempted == [
-        (preferred, orchestrator_module.settings.AGENT_PLAN_TIMEOUT_SECONDS),
-        (alternate, orchestrator_module.settings.AGENT_PLAN_TIMEOUT_SECONDS),
+        (preferred, agent_limits.PLAN_TIMEOUT_SECONDS),
+        (alternate, agent_limits.PLAN_TIMEOUT_SECONDS),
     ]
     assert "alternate:model" in (consume_llm_degrade_notice() or "")

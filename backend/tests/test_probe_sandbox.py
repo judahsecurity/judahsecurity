@@ -16,18 +16,20 @@ egress = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(egress)
 
 
-def test_probe_mode_defaults_off_and_fails_closed(monkeypatch):
-    assert settings.AGENT_CUSTOM_PROBE_MODE == "off"
+def test_probe_mode_follows_the_runner_token(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "")
     assert custom_probe_mode() == "off"
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "sandbox-please")
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "  ")
     assert custom_probe_mode() == "off"
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "Isolated")
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "t" * 30)
     assert custom_probe_mode() == "isolated"
 
 
 def test_disabled_tool_refuses_without_running(monkeypatch):
     from app.services.agent import custom_probe
     from app.services.agent.tools import ASMToolsManager
+
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "")
 
     def boom(*_args, **_kwargs):
         raise AssertionError("probe must not run while disabled")
@@ -262,12 +264,9 @@ def _shell_manager():
     return manager
 
 
-def test_sandbox_shell_needs_isolated_mode_and_flag(monkeypatch):
+def test_sandbox_shell_needs_the_probe_runner(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "")
     manager = _shell_manager()
-    out = json.loads(asyncio.run(manager.sandbox_shell("curl -s https://app.example.com/")))
-    assert out["error"] == "sandbox_shell_disabled"
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "inprocess")
-    monkeypatch.setattr(settings, "AGENT_SANDBOX_SHELL", True)
     out = json.loads(asyncio.run(manager.sandbox_shell("curl -s https://app.example.com/")))
     assert out["error"] == "sandbox_shell_disabled"
 
@@ -276,8 +275,7 @@ def test_sandbox_shell_posts_command_and_records_exchanges(monkeypatch):
     from app.services.agent import custom_probe
     from app.services.agent.evidence_store import evidence_store
 
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
-    monkeypatch.setattr(settings, "AGENT_SANDBOX_SHELL", True)
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "t" * 30)
     sent = {}
 
     async def fake_relay(job, hosts, timeout, **_policy):
@@ -300,8 +298,7 @@ def test_sandbox_shell_posts_command_and_records_exchanges(monkeypatch):
 def test_sandbox_shell_refuses_guarded_command_before_network(monkeypatch):
     from app.services.agent import custom_probe
 
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
-    monkeypatch.setattr(settings, "AGENT_SANDBOX_SHELL", True)
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "t" * 30)
 
     async def boom(*_a, **_k):
         raise AssertionError("guarded command must not reach the relay")
@@ -537,8 +534,7 @@ def test_socks_lane_closed_under_method_policy(socks):
 def test_sandbox_shell_runs_under_policy_and_sends_it(monkeypatch):
     from app.services.agent import custom_probe
 
-    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
-    monkeypatch.setattr(settings, "AGENT_SANDBOX_SHELL", True)
+    monkeypatch.setattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "t" * 30)
     sent = {}
 
     async def fake_relay(job, hosts, timeout_sec, *, method_policy=None, oob_allowed=True):
