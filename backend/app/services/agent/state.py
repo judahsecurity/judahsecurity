@@ -360,6 +360,10 @@ class AgentState(TypedDict, total=False):
     # Consecutive complete decisions refused by a coverage gate; at
     # AGENT_BLOCKED_COMPLETE_ESCALATE the run asks the operator instead.
     blocked_complete_count: Optional[int]
+    # Budget wrap-up: ran once, the run ended on a budget, and where it stopped.
+    wrapup_done: Optional[bool]
+    run_exhausted: Optional[bool]
+    wrapup_progress: Optional[str]
     prior_hunt_brief: Optional[str]
     compacted_brief: Optional[str]
     price_limit_usd: Optional[float]

@@ -198,7 +198,7 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
     idle_limit = max(720, int(getattr(settings, "AGENT_TOOL_HARD_TIMEOUT_SECONDS", 600)) + 120)
     stalled = bool(row.status == "running" and not deadline_passed
                    and (now - last_event_at).total_seconds() > idle_limit)
-    partial_status = row.status in ("partial", "timeout", "cancelled", "error") or deadline_passed
+    partial_status = row.status in ("partial", "exhausted", "timeout", "cancelled", "error") or deadline_passed
     hypothesis_rows = []
     hypothesis_counts: dict[str, int] = {}
     for hypothesis in hypotheses:

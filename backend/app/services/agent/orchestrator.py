@@ -181,6 +181,92 @@ def _is_loop_guard_refusal(step: dict) -> bool:
     return "gate_constant_blocked:" in str(step.get("tool_output") or "")[:400]
 
 
+_PLANNER_WRAPUP_TOOLS = (
+    "submit_finding_candidate",
+    "record_surface_coverage",
+    "update_hypothesis",
+    "save_note",
+)
+_PLANNER_WRAPUP_MAX_CALLS = 4
+_RESUME_PREFIX = "Resume: "
+_WRAPUP_REASONS = {
+    "time": "the turn time budget is spent",
+    "iterations": "the iteration budget is spent",
+}
+_WRAPUP_PROMPT = """BUDGET STOP: {reason}. Do not probe the target again.
+
+Objective: {objective}
+
+Write back only what the tool outputs below already evidence, then say where
+you stopped. Allowed tools (at most {max_calls} calls): {tools}.
+- submit_finding_candidate only with cited evidence_ids and evidence_quotes
+  copied from those outputs.
+- record_surface_coverage / update_hypothesis for inputs you tested and what
+  the evidence showed.
+- Never claim a result that a tool output does not show.
+
+Respond with EXACTLY ONE JSON object:
+{{"tool_calls": [{{"tool": "<allowed tool>", "args": {{...}}}}],
+  "progress": "what was tested, where it stopped, and the exact next step to try"}}
+
+{unseen}
+
+## Execution trace
+{trace}
+
+## Engagement brain
+{brain}
+"""
+
+
+def _parse_wrapup(text: str) -> Dict[str, Any]:
+    """Allowed write-back calls and the progress note from a wrap-up reply."""
+    plan: Dict[str, Any] = {"tool_calls": [], "progress": ""}
+    raw = str(text or "")
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        plan["progress"] = raw.strip()[:600]
+        return plan
+    try:
+        data = json.loads(raw[start:end + 1])
+    except (TypeError, ValueError):
+        plan["progress"] = raw.strip()[:600]
+        return plan
+    if not isinstance(data, dict):
+        return plan
+    plan["progress"] = str(data.get("progress") or "").strip()[:600]
+    for call in data.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        name = str(call.get("tool") or "")
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        if name in _PLANNER_WRAPUP_TOOLS:
+            plan["tool_calls"].append({"tool": name, "args": args})
+        if len(plan["tool_calls"]) >= _PLANNER_WRAPUP_MAX_CALLS:
+            break
+    return plan
+
+
+_BUDGET_STOP_PHRASES = ("time budget", "spend cap", "iteration budget",
+                        "token budget", "cost budget")
+
+
+def run_end_status(reason: str, task_complete: bool, partial_closure: bool = False) -> str:
+    """Ledger status for a finished turn.
+
+    A budget stop is "exhausted" (the run ran out, its work can resume);
+    other incomplete closures stay "partial".
+    """
+    lowered = str(reason or "").lower()
+    if any(phrase in lowered for phrase in _BUDGET_STOP_PHRASES):
+        return "exhausted"
+    if partial_closure or any(phrase in lowered for phrase in (
+        "no schedulable hypotheses", "planning model unavailable",
+    )) or str(reason or "").startswith("Pilot stopped after "):
+        return "partial"
+    return "completed" if task_complete else "paused"
+
+
 def json_dumps_safe(obj, **kwargs):
     """JSON dumps with datetime support."""
     return json.dumps(obj, cls=DateTimeEncoder, **kwargs)
@@ -663,6 +749,7 @@ class AgentOrchestrator:
         builder.add_node("process_approval", self._process_approval_node)
         builder.add_node("await_question", self._await_question_node)
         builder.add_node("process_answer", self._process_answer_node)
+        builder.add_node("wrap_up", self._wrap_up_node)
         builder.add_node("generate_response", self._generate_response_node)
         
         # Entry point
@@ -688,6 +775,7 @@ class AgentOrchestrator:
                 "execute_tool": "execute_tool",
                 "await_approval": "await_approval",
                 "await_question": "await_question",
+                "wrap_up": "wrap_up",
                 "generate_response": "generate_response",
             }
         )
@@ -701,9 +789,11 @@ class AgentOrchestrator:
             self._route_after_analyze,
             {
                 "think": "think",
+                "wrap_up": "wrap_up",
                 "generate_response": "generate_response",
             }
         )
+        builder.add_edge("wrap_up", "generate_response")
         
         # Approval flow
         builder.add_edge("await_approval", END)
@@ -3922,6 +4012,89 @@ class AgentOrchestrator:
             ],
         }
     
+    async def _wrap_up_node(self, state: AgentState, config=None) -> dict:
+        """One bounded write-back round when a budget ends the run.
+
+        Like a specialist's wrap-up: no probing, only write-back tools
+        (candidates, coverage, notes) for what earlier tool output already
+        shows, plus a progress note saying where the run stopped and the exact
+        next step. The note goes into the engagement brain's next_steps so a
+        continuation (scheduled_hunt) resumes from it instead of starting over.
+        """
+        kind = self._budget_stop_kind(state) or "budget"
+        trace = list(state.get("execution_trace") or [])
+        updates: Dict[str, Any] = {"wrapup_done": True, "run_exhausted": True}
+        pending = _pending_output_steps(trace) if _fold_output_analysis(state) else []
+        unseen = (_latest_output_block(pending[0][1], [item for _, item in pending[1:]])
+                  if pending else "")
+        from app.services.agent.engagement_brain import format_engagement_brain_for_prompt
+
+        prompt = _WRAPUP_PROMPT.format(
+            reason=_WRAPUP_REASONS.get(kind, kind),
+            tools=", ".join(_PLANNER_WRAPUP_TOOLS),
+            max_calls=_PLANNER_WRAPUP_MAX_CALLS,
+            objective=state.get("original_objective") or state.get("objective") or "",
+            trace=format_execution_trace(trace),
+            brain=format_engagement_brain_for_prompt(state.get("engagement_brain")),
+            unseen=unseen,
+        )
+        try:
+            llm = self._resolve_llm(state, LLMTask.REASONING)
+            response = await _ledger_llm_call(
+                llm, [HumanMessage(content=prompt)], kind="agent_wrapup",
+                target=(state.get("target_info") or {}).get("primary_target") or "",
+                phase=state.get("current_phase", "informational"),
+                timeout=float(getattr(settings, "AGENT_WRAPUP_TIMEOUT_SECONDS", 60)),
+            )
+            from app.services.agent.observability import model_id, record_llm_usage
+            record_llm_usage(state, response, task=LLMTask.REASONING, model=model_id(llm))
+            updates["token_usage"] = state.get("token_usage")
+            plan = _parse_wrapup(llm_text(response.content))
+        except Exception as exc:
+            logger.warning("Planner wrap-up unavailable: %s", type(exc).__name__)
+            return updates
+
+        iteration = int(state.get("current_iteration") or 0)
+        new_steps = []
+        for call in plan["tool_calls"]:
+            name, args = call["tool"], call["args"]
+            try:
+                result = await self.tool_manager.execute(name, args)
+            except Exception as exc:
+                result = {"success": False, "error": type(exc).__name__, "output": str(exc)[:300]}
+            output = result.get("output")
+            new_steps.append({
+                "iteration": iteration, "phase": state.get("current_phase", "informational"),
+                "thought": "Budget wrap-up: write back evidenced results",
+                "tool_name": name, "tool_args": redact_tool_args(args),
+                "tool_output": output if isinstance(output, str) else json_dumps_safe(output),
+                "success": bool(result.get("success")), "error_message": result.get("error"),
+                "decision_source": "wrapup",
+            })
+        if pending:
+            for index, step in pending:
+                trace[index] = {**step, "analysis_deferred": False}
+        if new_steps or pending:
+            updates["execution_trace"] = trace + new_steps
+
+        brain = getattr(self.tool_manager, "_engagement_brain", None) or state.get("engagement_brain")
+        progress = plan["progress"]
+        if progress:
+            updates["wrapup_progress"] = progress
+            if isinstance(brain, dict):
+                brain = dict(brain)
+                steps = [s for s in (brain.get("next_steps") or [])
+                         if not str(s).startswith(_RESUME_PREFIX)]
+                brain["next_steps"] = [f"{_RESUME_PREFIX}{progress}"[:600], *steps][:20]
+                updates["engagement_brain"] = brain
+                try:
+                    self.tool_manager._engagement_brain = brain
+                except Exception:
+                    pass
+        elif isinstance(brain, dict) and brain is not state.get("engagement_brain"):
+            updates["engagement_brain"] = brain
+        return updates
+
     async def _generate_response_node(self, state: AgentState, config=None) -> dict:
         """Generate final response."""
         from app.services.agent.run_control import is_stop_requested
@@ -3944,6 +4117,8 @@ class AgentOrchestrator:
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
         completion_reason = completion_reason or "Session ended"
+        if state.get("wrapup_progress"):
+            completion_reason += f" | Stopped at: {str(state['wrapup_progress'])[:400]}"
 
         if completion_reason == _PLAN_UNAVAILABLE_REASON:
             from app.services.agent.action_ledger import active_run_id, partial_report
@@ -4068,16 +4243,38 @@ class AgentOrchestrator:
             return "process_answer"
         return "think"
     
+    def _budget_stop_kind(self, state: AgentState) -> Optional[str]:
+        """Which budget ended the run: "time", "spend", "iterations" or None."""
+        if self._turn_budget_exceeded():
+            return "time"
+        if self._spend_budget_reason(state):
+            return "spend"
+        if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
+            return "iterations"
+        return None
+
+    def _budget_stop_route(self, state: AgentState) -> Optional[str]:
+        """Route for a budget stop: one wrap-up round first, then the report.
+
+        A spend stop makes no further model call. Pilot runs and runs that
+        already wrapped up go straight to the report.
+        """
+        kind = self._budget_stop_kind(state)
+        if kind is None:
+            return None
+        if (kind != "spend" and not state.get("wrapup_done") and not state.get("task_complete")
+                and state.get("mode") != "pilot"
+                and bool(getattr(settings, "AGENT_PLANNER_WRAPUP", True))):
+            return "wrap_up"
+        return "generate_response"
+
     def _route_after_think(self, state: AgentState) -> str:
         from app.services.agent.run_control import is_stop_requested
         if is_stop_requested(state.get("session_id")):
             return "generate_response"
-        if self._turn_budget_exceeded():
-            return "generate_response"
-        if self._spend_budget_reason(state):
-            return "generate_response"
-        if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
-            return "generate_response"
+        budget_route = self._budget_stop_route(state)
+        if budget_route:
+            return budget_route
         if state.get("task_complete"):
             return "generate_response"
         if state.get("awaiting_user_approval"):
@@ -4107,13 +4304,7 @@ class AgentOrchestrator:
             return "generate_response"
         if state.get("task_complete"):
             return "generate_response"
-        if self._turn_budget_exceeded():
-            return "generate_response"
-        if self._spend_budget_reason(state):
-            return "generate_response"
-        if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
-            return "generate_response"
-        return "think"
+        return self._budget_stop_route(state) or "think"
     
     def _route_after_approval(self, state: AgentState) -> str:
         if state.get("task_complete"):
@@ -4463,11 +4654,8 @@ class AgentOrchestrator:
             completion_reason = str(final_state.get("completion_reason") or "")
             if partial_closure:
                 completion_reason = self.tool_manager._scoped_assessment_partial_reason
-            partial = partial_closure or any(phrase in completion_reason.lower() for phrase in (
-                "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
-                "planning model unavailable",
-            )) or completion_reason.startswith("Pilot stopped after ")
-            finish_run(run_id, "partial" if partial else ("completed" if response.task_complete else "paused"),
+            finish_run(run_id, run_end_status(completion_reason, response.task_complete,
+                                              partial_closure=bool(partial_closure)),
                        completion_reason)
             self._persist_palace_brain(organization_id, session_id, final_state)
 
@@ -4592,11 +4780,7 @@ class AgentOrchestrator:
             self._persist_palace_brain(organization_id, session_id, final_state)
             result = self._build_response(final_state)
             reason = str(final_state.get("completion_reason") or "")
-            partial = any(phrase in reason.lower() for phrase in (
-                "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
-                "planning model unavailable",
-            ))
-            finish_run(run_id, "partial" if partial else ("completed" if result.task_complete else "paused"), reason)
+            finish_run(run_id, run_end_status(reason, result.task_complete), reason)
             return result
         
         except asyncio.CancelledError:
@@ -4664,11 +4848,7 @@ class AgentOrchestrator:
             self._persist_palace_brain(organization_id, session_id, final_state)
             result = self._build_response(final_state)
             reason = str(final_state.get("completion_reason") or "")
-            partial = any(phrase in reason.lower() for phrase in (
-                "time budget", "spend cap", "iteration budget", "no schedulable hypotheses",
-                "planning model unavailable",
-            ))
-            finish_run(run_id, "partial" if partial else ("completed" if result.task_complete else "paused"), reason)
+            finish_run(run_id, run_end_status(reason, result.task_complete), reason)
             return result
         
         except asyncio.CancelledError:

@@ -74,7 +74,7 @@ def notify_emails(addresses: Iterable[str], subject: str, body: str) -> bool:
 
 def continuation_plan(snapshot: dict, run: dict | None, target: str) -> tuple[str, str] | None:
     """Return a value-free work revision and prompt for an unfinished assessment."""
-    if not run or run.get("status") not in {"partial", "paused"}:
+    if not run or run.get("status") not in {"partial", "exhausted", "paused"}:
         return None
     if not snapshot or snapshot.get("reauthentication_required"):
         return None
@@ -133,6 +133,11 @@ def continuation_plan(snapshot: dict, run: dict | None, target: str) -> tuple[st
         "run the bounded checks required by the task graph. Verify candidates "
         "independently. Do not repeat completed probes or expand scope."
     )
+    # A budget-stopped run's wrap-up recorded where it stopped; start there.
+    resume = next((str(step) for step in (brain.get("next_steps") or [])
+                   if str(step).startswith("Resume: ")), "")
+    if resume:
+        prompt += " Previous run stopped here — " + resume[len("Resume: "):][:500]
     return revision, prompt
 
 

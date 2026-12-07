@@ -285,6 +285,11 @@ class Settings(BaseSettings):
     AGENT_FAIL_LOOP_LIMIT: int = 3
     AGENT_GATE_CONSTANT_INPUTS: int = 5
     AGENT_LOOP_GUARD_ESCALATE: int = 2
+    # When the time or iteration budget ends a run, give the planner one
+    # bounded write-back round (candidates, coverage, notes; no probing) and
+    # record where it stopped so a continuation resumes there.
+    AGENT_PLANNER_WRAPUP: bool = True
+    AGENT_WRAPUP_TIMEOUT_SECONDS: int = 60
     # Add hunting-discipline rules (exhaust bypasses, depth over breadth,
     # re-examine negatives, hand off side clues) to Joshua and specialists.
     AGENT_HUNT_DISCIPLINE_PROMPT: bool = False

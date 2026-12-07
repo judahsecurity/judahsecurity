@@ -27,6 +27,7 @@ SEVERITY_ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "�
 RUN_STATUS_TEXT = {
     "completed": "finished",
     "partial": "finished with partial coverage",
+    "exhausted": "ran out of budget (resumable)",
     "paused": "is waiting for your input",
     "cancelled": "was stopped",
     "timeout": "hit its time limit",
