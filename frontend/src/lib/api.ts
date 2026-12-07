@@ -3015,6 +3015,13 @@ class ApiClient {
     return response.data;
   }
 
+  async getAgentRunAsset(sessionId: string, host?: string) {
+    const response = await this.client.get(`/agent/conversations/${sessionId}/asset`, {
+      params: host ? { host } : undefined,
+    });
+    return response.data as { asset_id: number; host: string; value: string };
+  }
+
   async getAgentRunLedger(sessionId: string) {
     const response = await this.client.get(`/agent/conversations/${sessionId}/ledger`);
     return response.data;

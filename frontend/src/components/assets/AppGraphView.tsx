@@ -267,7 +267,19 @@ function byWorstFinding(a: AppGraphNodeData, b: AppGraphNodeData): number {
   return rank(a) - rank(b) || (b.findings?.length || 0) - (a.findings?.length || 0);
 }
 
-export function AppGraphView({ assetId, sessionId }: { assetId: number; sessionId?: string }) {
+export function AppGraphView({
+  assetId,
+  sessionId,
+  compact = false,
+  refreshKey,
+}: {
+  assetId: number;
+  sessionId?: string;
+  /** Narrow container (the agent page's run panel): one column, graph above the details. */
+  compact?: boolean;
+  /** Reload when this changes (e.g. the run's status or finding count). */
+  refreshKey?: string;
+}) {
   const [graph, setGraph] = useState<AppGraphData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -291,7 +303,7 @@ export function AppGraphView({ assetId, sessionId }: { assetId: number; sessionI
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const view = useMemo(() => (graph && focus ? neighbourhood(graph, focus, rels) : null), [graph, focus, rels]);
   const focused = useMemo(() => graph?.nodes.find((n) => n.id === focus) || (focus ? placeholder(focus) : null), [graph, focus]);
@@ -332,9 +344,11 @@ export function AppGraphView({ assetId, sessionId }: { assetId: number; sessionI
             <Network className="h-4 w-4" />
             Application graph
           </CardTitle>
-          <CardDescription>
-            How pages and endpoints connect, what was tested and found on each, and the leads Prowl&apos;s planner sees.
-          </CardDescription>
+          {!compact && (
+            <CardDescription>
+              How pages and endpoints connect, what was tested and found on each, and the leads Prowl&apos;s planner sees.
+            </CardDescription>
+          )}
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} aria-label="Reload graph">
           <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
@@ -381,7 +395,7 @@ export function AppGraphView({ assetId, sessionId }: { assetId: number; sessionI
               ))}
             </div>
 
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+            <div className={cn('grid gap-4', !compact && 'lg:grid-cols-[minmax(0,1fr)_320px]')}>
               <div className="space-y-2">
                 <div className="relative">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -410,7 +424,7 @@ export function AppGraphView({ assetId, sessionId }: { assetId: number; sessionI
                     </div>
                   )}
                 </div>
-                <div className="h-[460px] rounded-md border bg-muted/20">
+                <div className={cn('rounded-md border bg-muted/20', compact ? 'h-[380px]' : 'h-[460px]')}>
                   {view && (
                     <ReactFlow
                       key={focus}
