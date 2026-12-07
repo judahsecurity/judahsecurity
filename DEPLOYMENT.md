@@ -749,6 +749,13 @@ no separate setting). Then:
   retention). LangGraph keeps every checkpoint; nothing prunes old threads yet,
   so watch their size on busy deployments.
 - **PgBouncer:** works in transaction mode (prepared statements are disabled).
+- **Run snapshots:** interactive runs also keep their restart snapshot
+  (engagement brain, task-graph leases, capability map; credentials omitted) in
+  the `agent_run_snapshots` table, as scheduled runs already do, instead of only
+  on the backend container's disk. Leases claimed mid-wave are recorded there,
+  so a run resumed on another container quarantines interrupted work instead of
+  re-running it. The table comes from `db/migrations/add_agent_autonomy_work.sql`
+  (startup `create_all` also creates it if missing).
 
 Switching back to `memory` is safe; the tables are just no longer used.
 
