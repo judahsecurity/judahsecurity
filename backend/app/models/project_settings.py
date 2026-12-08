@@ -30,6 +30,7 @@ MODULE_SCAN_TOGGLES = "scan_toggles"
 MODULE_RULES_OF_ENGAGEMENT = "rules_of_engagement"
 MODULE_COMMONCRAWL = "commoncrawl"
 MODULE_NOTIFICATIONS = "notifications"
+MODULE_SCREENSHOTS = "screenshots"
 
 ALL_MODULES = [
     MODULE_TARGET,
@@ -49,6 +50,7 @@ ALL_MODULES = [
     MODULE_RULES_OF_ENGAGEMENT,
     MODULE_COMMONCRAWL,
     MODULE_NOTIFICATIONS,
+    MODULE_SCREENSHOTS,
 ]
 
 
@@ -425,6 +427,21 @@ def default_notifications_config():
     }
 
 
+def default_screenshots_config():
+    """Automatic web screenshots (schedule_worker screenshot sweep).
+
+    New live web assets are captured within about an hour of being found;
+    every live web asset is re-captured once its latest screenshot is older
+    than ``refresh_days`` (0 = capture new assets only, never refresh).
+    """
+    return {
+        "enabled": True,
+        "refresh_days": 7,
+        # Upper bound on URLs per automatic run; the rest wait for the next sweep.
+        "max_per_run": 200,
+    }
+
+
 def get_default_config(module: str) -> dict:
     """Return default config for a module."""
     defaults = {
@@ -445,6 +462,7 @@ def get_default_config(module: str) -> dict:
         MODULE_RULES_OF_ENGAGEMENT: default_rules_of_engagement_config,
         MODULE_COMMONCRAWL: default_commoncrawl_config,
         MODULE_NOTIFICATIONS: default_notifications_config,
+        MODULE_SCREENSHOTS: default_screenshots_config,
     }
     fn = defaults.get(module)
     return fn() if fn else {}

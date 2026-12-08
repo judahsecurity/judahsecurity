@@ -36,6 +36,28 @@ Guardian-CLI–style tools (Nuclei, Nmap, Masscan, FFuf, Amass, Subfinder, HTTPX
 
 ---
 
+## Automatic screenshots (no setup needed)
+
+The schedule worker runs a screenshot sweep about once an hour
+(`backend/app/services/screenshot_automation.py`). For each active organization it queues one
+`screenshot` scan covering:
+
+1. **New assets:** live, in-scope web assets (domain, subdomain, IP, URL) with no successful screenshot yet.
+2. **Refresh:** assets whose latest screenshot is older than `refresh_days` (default 7, so weekly).
+
+Rules it follows:
+
+- Assets tried in the last 24 hours are skipped, so a site that is down is retried daily, not hourly.
+- Only one automatic run per organization is queued or running at a time.
+- Targets excluded by the organization's Rules of Engagement are dropped; the count is kept in `scan.config.out_of_scope_skipped`.
+- Each run is capped at `max_per_run` URLs (default 200); the rest wait for the next sweep.
+
+Per-organization settings live in the `screenshots` settings module (**Settings → Automatic Screenshots**,
+or `PUT /api/v1/organizations/{id}/settings/screenshots`): `enabled`, `refresh_days` (0 = new assets only,
+max 365), `max_per_run` (1–1000). `SCREENSHOT_SWEEP_INTERVAL` (seconds, default 3600) sets how often the sweep runs.
+
+---
+
 ## Adding a new scan type (Guardian-style)
 
 1. **ScanType enum** (`backend/app/models/scan.py`): Add e.g. `MY_SCAN = "my_scan"`.

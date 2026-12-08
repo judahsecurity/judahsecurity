@@ -144,6 +144,8 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if DATABASE_URL:
     DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 CHECK_INTERVAL = int(os.getenv("SCHEDULE_CHECK_INTERVAL", "60"))  # Check every minute
+# Automatic screenshots: new live web assets + weekly refresh (see screenshot_automation).
+SCREENSHOT_SWEEP_INTERVAL = int(os.getenv("SCREENSHOT_SWEEP_INTERVAL", "3600"))
 
 # Global shutdown flag
 shutdown_requested = False
@@ -670,6 +672,22 @@ class ScheduleWorker:
         finally:
             db.close()
 
+    async def run_screenshot_sweep(self):
+        """Queue screenshots for new live web assets and captures past their refresh age."""
+        from app.services.screenshot_automation import run_screenshot_sweep
+
+        db = self.get_db_session()
+        if not db:
+            return
+        try:
+            orgs, urls = run_screenshot_sweep(db, send_scan_to_sqs)
+            if orgs:
+                logger.info(f"Screenshot sweep: queued {urls} URL(s) across {orgs} org(s)")
+        except Exception as exc:
+            logger.error(f"Screenshot sweep failed: {exc}", exc_info=True)
+        finally:
+            db.close()
+
     async def run_censys_asm_syncs(self):
         """Run continuous Censys ASM syncs for connections whose interval is due.
 
@@ -1088,6 +1106,7 @@ class ScheduleWorker:
         # Track when we last ran the daily CommonCrawl refresh so we fire it
         # once every 24 hours regardless of how often the loop ticks.
         last_daily_cc_run: Optional[datetime] = None
+        last_screenshot_sweep: Optional[datetime] = None
 
         while not shutdown_requested:
             try:
@@ -1129,6 +1148,12 @@ class ScheduleWorker:
                     logger.info("Running daily CommonCrawl subdomain refresh…")
                     await self.run_daily_commoncrawl_refresh()
                     last_daily_cc_run = now
+
+                # Automatic screenshots — new assets and weekly refresh
+                if (last_screenshot_sweep is None
+                        or (now - last_screenshot_sweep).total_seconds() >= SCREENSHOT_SWEEP_INTERVAL):
+                    await self.run_screenshot_sweep()
+                    last_screenshot_sweep = now
 
                 await asyncio.sleep(CHECK_INTERVAL)
             except Exception as e:

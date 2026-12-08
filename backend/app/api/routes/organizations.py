@@ -18,6 +18,7 @@ from app.models.vulnerability import Vulnerability, Severity
 from app.models.user import User, UserRole
 from app.models.project_settings import (
     ProjectSettings, ALL_MODULES, get_default_config, MODULE_COMMONCRAWL, MODULE_NOTIFICATIONS,
+    MODULE_SCREENSHOTS,
 )
 from app.schemas.organization import (
     OrganizationCreate,
@@ -577,6 +578,8 @@ def update_project_settings_module(
     if module == MODULE_NOTIFICATIONS:
         _require_org_admin(current_user, target=module)
         _validate_notifications_config(body.config)
+    if module == MODULE_SCREENSHOTS:
+        _validate_screenshots_config(body.config)
     if module == "agent" and any(key.startswith(_APPROVAL_POLICY_PREFIXES) for key in body.config):
         # Approval policy decides what the agent may run without a person.
         _require_org_admin(current_user, target="agent.approval_policy")
@@ -616,6 +619,17 @@ def _require_org_admin(user: User, target: str = MODULE_NOTIFICATIONS) -> None:
               detail={"reason": "admin role required"})
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only organization admins can change notification settings")
+
+
+def _validate_screenshots_config(config: Dict[str, Any]) -> None:
+    """Automatic screenshot settings: refuse values the sweep can't use."""
+    if "enabled" in config and not isinstance(config["enabled"], bool):
+        raise HTTPException(status_code=422, detail="enabled must be true or false")
+    for key, low, high in (("refresh_days", 0, 365), ("max_per_run", 1, 1000)):
+        if key in config:
+            value = config[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise HTTPException(status_code=422, detail=f"{key} must be a whole number from {low} to {high}")
 
 
 def _validate_notifications_config(config: Dict[str, Any]) -> None:

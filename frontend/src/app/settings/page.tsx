@@ -35,6 +35,7 @@ import {
   TrendingUp,
   RefreshCw,
   Search,
+  Camera,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
@@ -236,6 +237,11 @@ export default function SettingsPage() {
   const [ccTimeout, setCcTimeout] = useState('120');
   const [ccKeywordSearch, setCcKeywordSearch] = useState(true);
   const [ccSettingsLoaded, setCcSettingsLoaded] = useState(false);
+
+  // Automatic screenshot settings
+  const [shotEnabled, setShotEnabled] = useState(true);
+  const [shotRefreshDays, setShotRefreshDays] = useState('7');
+  const [shotSettingsLoaded, setShotSettingsLoaded] = useState(false);
   
   const { toast } = useToast();
 
@@ -346,6 +352,38 @@ export default function SettingsPage() {
     }
   };
 
+  const fetchShotSettings = async (orgId: number) => {
+    try {
+      const data = await api.getProjectSettings(orgId, 'screenshots');
+      setShotEnabled(data.enabled ?? true);
+      setShotRefreshDays(String(data.refresh_days ?? 7));
+    } catch {
+      // Keep the defaults shown; saving will create the settings row.
+    } finally {
+      setShotSettingsLoaded(true);
+    }
+  };
+
+  const handleSaveShotSettings = async () => {
+    if (!selectedOrg) return;
+    setSaving('screenshots');
+    try {
+      await api.updateProjectSettingsModule(parseInt(selectedOrg), 'screenshots', {
+        enabled: shotEnabled,
+        refresh_days: parseInt(shotRefreshDays),
+      });
+      toast({ title: 'Saved', description: 'Screenshot settings updated' });
+    } catch (error: any) {
+      toast({
+        title: 'Error',
+        description: error?.response?.data?.detail || 'Failed to save screenshot settings',
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(null);
+    }
+  };
+
   const handleSaveCcSettings = async () => {
     if (!selectedOrg) return;
     setSaving('commoncrawl');
@@ -376,8 +414,10 @@ export default function SettingsPage() {
       setApiKeys({});
       setApiUsers({});
       setCcSettingsLoaded(false);
+      setShotSettingsLoaded(false);
       fetchApiConfigs(parseInt(selectedOrg));
       fetchCcSettings(parseInt(selectedOrg));
+      fetchShotSettings(parseInt(selectedOrg));
     }
   }, [selectedOrg]);
 
@@ -829,6 +869,74 @@ export default function SettingsPage() {
                 <p className="text-xs text-muted-foreground">Federated domain discovery</p>
               </div>
             </div>
+          </CardContent>
+        </Card>
+
+        {/* Automatic Screenshots */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Camera className="h-5 w-5" />
+              Automatic Screenshots
+            </CardTitle>
+            <CardDescription>
+              New live web assets are screenshotted automatically, usually within an hour of being
+              found. Existing screenshots are refreshed on the schedule below.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            {!shotSettingsLoaded ? (
+              <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading settings…
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Capture screenshots automatically</p>
+                    <p className="text-sm text-muted-foreground">
+                      Turn off to capture screenshots only when you request them
+                    </p>
+                  </div>
+                  <Switch checked={shotEnabled} onCheckedChange={setShotEnabled} />
+                </div>
+
+                <div className={`space-y-2 ${!shotEnabled ? 'opacity-40 pointer-events-none' : ''}`}>
+                  <Label>Refresh existing screenshots</Label>
+                  <p className="text-xs text-muted-foreground">
+                    How often to re-capture assets that already have a screenshot, to catch visual changes.
+                  </p>
+                  <Select value={shotRefreshDays} onValueChange={setShotRefreshDays}>
+                    <SelectTrigger className="w-64">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="1">Daily</SelectItem>
+                      <SelectItem value="7">Weekly (default)</SelectItem>
+                      <SelectItem value="14">Every 2 weeks</SelectItem>
+                      <SelectItem value="30">Monthly</SelectItem>
+                      <SelectItem value="0">Never (new assets only)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="pt-4 border-t">
+                  <Button onClick={handleSaveShotSettings} disabled={saving === 'screenshots'}>
+                    {saving === 'screenshots' ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        Saving…
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle className="h-4 w-4 mr-2" />
+                        Save Screenshot Settings
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
 
