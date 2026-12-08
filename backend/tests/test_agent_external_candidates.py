@@ -285,12 +285,10 @@ def test_think_node_drains_inbox_into_live_brain(env, running, monkeypatch):
 
     def next_step(state):
         seen.append(state)
-        return {"tool_name": "get_engagement_brain", "tool_args": {}, "thought": "look"}
+        return {"tool_name": "execute_deep_crawl", "tool_args": {}, "thought": "map"}
 
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
     monkeypatch.setattr(tester_loop, "forced_next_step", next_step)
-    # Run the pipeline step now instead of giving the model its free turns.
-    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     orch = AgentOrchestrator()
     orch._emit_status = AsyncMock()
     orch._resolve_llm = lambda *_args: pytest.fail("no model call expected")
@@ -359,10 +357,8 @@ def test_inbox_survives_restart_and_resume_drains_it(env, running, monkeypatch):
     # first think turn drains what the previous process queued.
     monkeypatch.setattr(recon_workers, "drain_completed", AsyncMock(return_value=[]))
     monkeypatch.setattr(tester_loop, "forced_next_step",
-                        lambda state: {"tool_name": "get_engagement_brain", "tool_args": {},
+                        lambda state: {"tool_name": "execute_deep_crawl", "tool_args": {},
                                        "thought": "look"})
-    # Run the pipeline step now instead of giving the model its free turns.
-    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     orch = AgentOrchestrator()
     orch._emit_status = AsyncMock()
     orch._resolve_llm = lambda *_args: pytest.fail("no model call expected")
@@ -672,10 +668,8 @@ def test_db_inbox_route_and_think_node_end_to_end(env, running, monkeypatch):
 
     monkeypatch.setattr(recon_workers, "drain_completed", AsyncMock(return_value=[]))
     monkeypatch.setattr(tester_loop, "forced_next_step",
-                        lambda state: {"tool_name": "get_engagement_brain", "tool_args": {},
+                        lambda state: {"tool_name": "execute_deep_crawl", "tool_args": {},
                                        "thought": "look"})
-    # Run the pipeline step now instead of giving the model its free turns.
-    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     orch = AgentOrchestrator()
     orch._emit_status = AsyncMock()
     orch._resolve_llm = lambda *_args: pytest.fail("no model call expected")
