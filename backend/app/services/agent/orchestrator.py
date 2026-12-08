@@ -1781,9 +1781,21 @@ class AgentOrchestrator:
             target_info_formatted = json_dumps_safe(state.get("target_info") or {}, indent=2)
             qa_history_formatted = format_qa_history(state.get("qa_history") or [])
             objective_history_formatted = format_objective_history(state.get("objective_history") or [])
-            from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs, render_tool_docs
+            from app.services.agent.prompts import (
+                CORE_TOOL_NAMES, loaded_tool_docs, render_tool_docs, tool_doc_entries,
+            )
+            from app.services.agent.tool_contracts import tool_signatures, undocumented_tool_index
 
-            available_tools = render_tool_docs(get_phase_tools(phase), "core")
+            phase_docs = get_phase_tools(phase)
+            registry = getattr(self.tool_manager, "tools", None) or {}
+            available_tools = render_tool_docs(phase_docs, "core", signatures=tool_signatures(registry))
+            # Tools allowed in this phase but missing from the docs still get a
+            # signature and purpose line, so the planner knows they exist.
+            available_tools += undocumented_tool_index(
+                registry,
+                (name for name in registry if is_tool_allowed_in_phase(name, phase)),
+                tool_doc_entries(phase_docs),
+            )
             # Docs the planner loaded with describe_tools stay in the prompt.
             available_tools += loaded_tool_docs(merged_trace, CORE_TOOL_NAMES)
             available_tools += self._unavailable_tools_note()

@@ -384,7 +384,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
   - **JavaScript execution**: `{{"actions": [{{"action": "navigate", "url": "https://target.com"}}, {{"action": "execute_js", "script": "document.cookie"}}]}}`
   - **SSRF detection**: Navigate and inspect network_requests in the output to see outgoing connections
   Actions: navigate, fill, click, type, execute_js, get_source, get_cookies, set_cookie, screenshot, wait, check_xss, submit_form, check_response
-- **nuclei_help**, **naabu_help**, **httpx_help**, **subfinder_help**, **dnsx_help**, **katana_help**, **tldfinder_help**, **waybackurls_help**, **nmap_help**, **masscan_help**, **ffuf_help**, **amass_help**, **whatweb_help**, **knockpy_help**, **gau_help**, **kiterunner_help**, **schemathesis_help**, **astf_help**, **sqlmap_help**, **nikto_help**, **wafw00f_help**, **testssl_help**, **sslyze_help**, **arjun_help**, **wpscan_help**, **xsstrike_help**, **gitleaks_help**, **jwt_help**, **semgrep_help**, **trivy_help**, **cmseek_help**: Get CLI usage for each tool
+- **nuclei_help**, **naabu_help**, **httpx_help**, **subfinder_help**, **dnsx_help**, **katana_help**, **tldfinder_help**, **waybackurls_help**, **nmap_help**, **masscan_help**, **ffuf_help**, **amass_help**, **whatweb_help**, **knockpy_help**, **gau_help**, **kiterunner_help**, **schemathesis_help**, **astf_help**, **sqlmap_help**, **nikto_help**, **wafw00f_help**, **testssl_help**, **sslyze_help**, **arjun_help**, **wpscan_help**, **xsstrike_help**, **gitleaks_help**, **jwt_help**, **semgrep_help**, **trivy_help**, **cmseek_help**: Get CLI usage for each tool. Every execute_<cli> tool has a <cli>_help() that returns its flags; call it before the first run of an unfamiliar CLI.
 - **get_parameter_inventory**: Read the value-free parameter worklist discovered across pages, forms, browser traffic, and API samples. Args: specialist ("all"|"xss"|"sqli"|"injection"), offset (default 0), limit (default 40, max 100). Each input lists its planned class checks, exact coverage cell ID, status, and first-pass outcome; `not_scheduled` and `unscheduled_checks_on_page` expose handoff gaps. Paginate through every observed input. XSS/SQLi specialists receive one exact input lease per wave.
 - **fireteam_dispatch**: Schedule parallel short-lived specialist executors from the Penetration Task Graph. After sync_engagement_brain / deep_crawl, prefer specialists="auto" so ready nodes run from the page assessment (auth_logic, api_authz, xss, sqli, ssrf, …). XSS/SQLi input cells remain open until each has evidence-backed coverage; keep dispatching while they are open. Once the live surface is mapped, one bounded scanner-coverage lane can run in the same wave as logic hunts; it does not wait for every high-priority card. Returns executor summaries + graph snapshot — not raw scan dumps. A failed hunter is rewritten once (auto-prompter), not looped. Args: mission (optional if map/brain present), targets (list), specialists ("auto" or name list), max_parallel (default 4), mode ("attack"|"recon"). Example: fireteam_dispatch(specialists="auto", targets=["https://target.com"])
 - **spawn_recon_workers**: Launch Copilot-style background recon streams (non-blocking). Packs: `early` (httpx/waf/whatweb — auto on URL paste), `enrich` (ferox_dirs+katana_urls), `nuclei_recon` (informational Nuclei only, optional after mapping), `full`. Or pass kinds=[...]. Results inject into the next think automatically. Example: spawn_recon_workers(pack="enrich", target="https://target.com")
@@ -395,7 +395,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **browse_as_identity**: Browser capture in a fresh origin-bound registered identity context.
 - **validate_js_secret_candidate**: Operator-enabled provider hook; candidates never auto-publish.
 - **run_oob_callback_workflow**: Nuclei-style correlated OAST for one custom in-scope HTTP probe. It creates a fresh Interactsh session, injects the callback into one query/header/JSON/form/raw field, polls with a bounded cooldown, and returns execution-owned `evidence_ids` plus an `oob_callback` proof object for `record_verify_verdict`. Prefer this during independent verification. Raw bodies use `{{callback_url}}`. For **blind out-of-band SQLi** on an observed GET query field (no reflection, error, or timing signal), pass `sql_family` (mysql|postgresql|oracle|sqlserver) and `field=<parameter>`: the server builds a server-owned SQL payload embedding `{{callback_host}}` and injects it via `query_template`. Only when the run authorizes callbacks (operator grant); otherwise it returns `oob_callbacks_not_authorized`.
-- **replay_http_request**: Replay/tamper a captured XHR/API request from the capability map (like Burp Repeater-lite). Args: method, url, headers (dict), body (optional), sample_index (optional int into capability_map.api_samples), use_auth_session (default true — attaches cookies from deep_crawl login). Example: replay_http_request(sample_index=0) or replay_http_request(method="GET", url="https://target.com/api/users?id=1")
+- **replay_http_request**: Replay/tamper a captured XHR/API request from the capability map (like Burp Repeater-lite). Args: method, **url** (take it from capability_map.api_samples), headers (dict), body (optional), use_auth_session (default true — attaches cookies from deep_crawl login), identity (optional test identity). Example: replay_http_request(method="GET", url="https://target.com/api/users?id=1")
 - **analyze_screenshot**: Describe a screenshot taken by execute_browser (action "screenshot") with a separate vision model and get a text summary (page type, forms, versions, errors, visible sensitive data). Args: **path** (from the screenshot action), question (optional). The image itself never enters your context.
 - **suggest_capability_chains**: After proving one or more results, map them to capability primitives (read_file, secret, credential, victim_browser, cross_origin_read, redirect, server_fetch, admin_surface, ...) and queue chain hypothesis cards for combinations that reach real impact; also lists chains missing one primitive. Prove each step with its own receipt before filing. Args: target (optional).
 - **wait_tool_execution** / **get_tool_execution** / **cancel_tool_execution** / **list_tool_executions**: Long scanners (nuclei, nmap, naabu, masscan, ffuf, katana, sqlmap, nikto, testssl, ...) that are still running after a bounded wait continue in the background and return an execution_id instead of output. Keep working, then wait_tool_execution(execution_id, timeout_seconds=120) to read the result; while running, get_tool_execution shows a bounded live output tail (partial_output_max_bytes, default 4096) (a timeout is not a failure; wait again or cancel_tool_execution). Never re-launch a scan that is still running. Unfinished executions are cancelled when the run ends.
@@ -844,6 +844,9 @@ TOOL_PHASE_MAP = {
 
     # LLM Red Team Scanner
     "execute_llm_red_team": ["informational", "exploitation", "post_exploitation"],
+    "execute_garak": ["informational", "exploitation", "post_exploitation"],
+    "garak_help": ["informational", "exploitation", "post_exploitation"],
+    "execute_uncover": ["informational", "exploitation", "post_exploitation"],
     
     # Guardian-parity tools: active scanners require exploitation phase
     "execute_sqlmap": ["exploitation", "post_exploitation"],
@@ -951,9 +954,6 @@ TOOL_PHASE_MAP = {
     "update_threat_model": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
-    "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],
-    "run_port_scan": ["informational", "exploitation", "post_exploitation"],
-    "check_http_status": ["informational", "exploitation", "post_exploitation"],
 }
 
 
@@ -1132,9 +1132,10 @@ _TOOL_LINE = re.compile(r"^- ((?:\*\*[a-z0-9_]+\*\*(?:\s*\([^)]*\))?(?:\s*/\s*|,
 _TOOL_NAME = re.compile(r"\*\*([a-z0-9_]+)\*\*")
 TOOL_INDEX_SUMMARY_CHARS = 140
 TOOL_INDEX_NOTE = (
-    "Tool index (one line each). Before you first use a tool in this run, call "
-    "describe_tools(names=[...]) to read its full arguments and rules (you may pass "
-    "several names). Reading docs is free and needs no approval."
+    "Tool index (one line each). Each line shows the call signature: arguments "
+    "without ? are required, use exactly these names. Before you first use a tool "
+    "in this run, call describe_tools(names=[...]) for its rules and examples (you "
+    "may pass several names). Reading docs is free and needs no approval."
 )
 
 
@@ -1191,32 +1192,41 @@ def tool_doc_entries(tool_docs: str) -> dict:
     return entries
 
 
-def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
+def tool_index(tool_docs: str, keep_full: frozenset = frozenset(),
+               signatures: dict | None = None) -> str:
     """Shorten a tool-doc block to one summary line per tool, keeping headings.
 
-    Tools named in ``keep_full`` keep their whole doc ("core" mode)."""
+    Tools named in ``keep_full`` keep their whole doc ("core" mode).
+    ``signatures`` maps a tool to its call signature generated from code, so
+    the arguments shown always match what the tool accepts."""
+    signatures = signatures or {}
     out = [TOOL_INDEX_NOTE]
     for names, first, detail in _tool_blocks(tool_docs):
         if names is None:
             if first.startswith("#") or first.startswith("**CRITICAL"):
                 out.append(first)
-        elif keep_full.intersection(names):
+            continue
+        signature = signatures.get(names[0]) if len(names) == 1 else None
+        if keep_full.intersection(names):
             out.append(first)
             out.extend(detail)
+            if signature:
+                out.append(f"  Call: {signature}")
         else:
             match = _TOOL_LINE.match(first)
-            out.append(f"- {match.group(1).strip()}: {_summary(match.group(2))}")
+            label = signature or match.group(1).strip()
+            out.append(f"- {label}: {_summary(match.group(2))}")
     return "\n".join(out)
 
 
-def render_tool_docs(tool_docs: str, mode: str = "core") -> str:
+def render_tool_docs(tool_docs: str, mode: str = "core", signatures: dict | None = None) -> str:
     """Render a phase's tool docs for the prompt in "full", "core" or "index" mode."""
     mode = (mode or "core").strip().lower()
     if mode == "full":
         return tool_docs
     if mode == "index":
-        return tool_index(tool_docs)
-    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES)
+        return tool_index(tool_docs, signatures=signatures)
+    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES, signatures=signatures)
 
 
 def all_tool_docs() -> dict:
