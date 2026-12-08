@@ -21,8 +21,6 @@ FINAL_REPORT_TIMEOUT_SECONDS = 60
 
 # Tool output
 TOOL_OUTPUT_MAX_CHARS = 20000   # truncation for model context
-ANALYZE_MAX_CHARS = 8000        # output read by the per-step analysis
-ANALYZE_TIMEOUT_SECONDS = 90    # per-step analysis must not stall a run
 COMPACT_TRACE_STEPS = 24        # compact the trace past this many steps
 
 # Tools
