@@ -7,11 +7,11 @@ recorded verdict on every named finding:
 
 1. ``get_finding_retest_context``: read the original request/response, PoC,
    steps and the identity the proof needs;
-2. re-prove with a minimal, targeted check (``replay_finding_proof`` for a
-   faithful replay of the sealed original request, and/or normal scoped tools),
-   plus a normal control request;
-3. ``record_finding_retest`` with the verdict, the evidence of this run and the
-   argument against it.
+2. ``replay_finding_proof``: resend the recorded proof request and baseline
+   control; the verdict is decided in code. The agent may only restore the
+   original preconditions (e.g. log in as the proof's identity) and replay
+   again; it does not re-prove the finding with new payloads;
+3. ``record_finding_retest`` with the verdict and the argument against it.
 
 Mirrors ARTEX's dedicated retest sessions (github.com/BaaRai/ARTEX,
 agent/retester.go); independent implementation.
@@ -95,8 +95,8 @@ def retest_missing(state: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
             missing.append({
                 "id": f"retest_verdict_{fid}",
                 "title": f"No retest verdict recorded for finding {fid}",
-                "next": (f"re-prove finding {fid} (replay_finding_proof and/or a minimal scoped "
-                         f"check plus a normal control), then record_finding_retest(finding_id={fid}, ...)"),
+                "next": (f"replay_finding_proof(finding_id={fid}), then "
+                         f"record_finding_retest(finding_id={fid}, ...)"),
             })
     return missing
 
@@ -117,9 +117,8 @@ def retest_tool_block(tool_name: str, state: Optional[Dict[str, Any]] = None) ->
         return None
     return (
         f"Blocked: '{tool_name}' is a full-assessment tool and this run is a retest of named "
-        "findings. Read get_finding_retest_context, re-prove with a minimal targeted check "
-        "(replay_finding_proof, or the specific request tool the proof used) plus a normal "
-        "control, then record_finding_retest."
+        "findings. Read get_finding_retest_context, replay the recorded proof with "
+        "replay_finding_proof, then record_finding_retest."
     )
 
 

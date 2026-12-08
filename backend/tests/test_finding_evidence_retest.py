@@ -19,9 +19,11 @@ from app.services.agent.finding_evidence import (
 )
 from app.services.agent.finding_retest import (
     ReplayPlan,
+    judge_control,
     judge_replay,
-    overall_verdict,
     plan_replays,
+    run_replay,
+    same_request,
     record_outcome,
     RetestOutcome,
     status_change,
@@ -170,13 +172,85 @@ def test_judge_without_indicator():
     assert judge_replay(_plan(), 200, "totally different page").verdict == "inconclusive"
 
 
-def test_overall_and_status_changes():
-    from app.services.agent.finding_retest import ReplayResult as R
+def _bindings(*refs, records=None):
+    records = records or {**RECORDS, "c" * 32: _record("c" * 32, url="https://app.test/orders/mine",
+                                                       body="your orders")}
+    meta, _, errors = bind_evidence({}, records, normalize_refs(list(refs))[0])
+    assert not errors
+    return evidence_state(meta)["bindings"]
 
-    assert overall_verdict([R("a", "fixed", ""), R("b", "reproduced", "")]) == "reproduced"
-    assert overall_verdict([R("a", "fixed", ""), R("b", "fixed", "")]) == "fixed"
-    assert overall_verdict([R("a", "fixed", ""), R("b", "inconclusive", "")]) == "inconclusive"
-    assert overall_verdict([]) == "inconclusive"
+
+def _sender(responses):
+    calls = []
+
+    async def send(plan):
+        calls.append((plan.method, plan.url))
+        value = responses[plan.url]
+        return value if isinstance(value, dict) else {"status": value[0], "body": value[1]}
+    return send, calls
+
+
+PROOF = {"evidence_id": "a" * 32, "role": "proof", "indicator": "of bob"}
+CONTROL = {"evidence_id": "c" * 32, "role": "baseline"}
+
+
+@pytest.mark.asyncio
+async def test_run_replay_needs_a_working_control_before_fixed():
+    fixed_proof = {"https://app.test/orders/7": (403, "denied")}
+    send, calls = _sender({**fixed_proof, "https://app.test/orders/mine": (200, "your orders")})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "fixed" and len(calls) == 2 and report.controls[0]["verdict"] == "passed"
+
+    # No control bound: a refused request alone is not a fix.
+    send, _ = _sender(fixed_proof)
+    report = await run_replay(_bindings(PROOF), send)
+    assert report.verdict == "inconclusive" and "no baseline control" in report.reason
+
+    # The control fails too (expired session, outage): not a fix.
+    send, _ = _sender({**fixed_proof, "https://app.test/orders/mine": (401, "login")})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "inconclusive" and "control also fails" in report.reason
+
+    # Reproduced does not need the control.
+    send, calls = _sender({"https://app.test/orders/7": (200, "order 7 of bob")})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "reproduced" and len(calls) == 1
+
+    # A sender that refuses (missing identity, out of scope) leaves it inconclusive.
+    send, _ = _sender({"https://app.test/orders/7": {"skip": "needs test identity 'alice'"}})
+    report = await run_replay(_bindings(PROOF, CONTROL), send)
+    assert report.verdict == "inconclusive" and "alice" in report.reason
+
+    # Nothing bound: nothing to replay, no improvising.
+    send, calls = _sender({})
+    report = await run_replay([], send)
+    assert report.verdict == "inconclusive" and "nothing to replay" in report.reason and not calls
+
+
+def test_judge_control():
+    plan = _plan(baseline_status=200, baseline_body="your orders")
+    assert judge_control(plan, 200, "your orders, updated").verdict == "passed"
+    assert judge_control(plan, 204, "").verdict == "passed"
+    assert judge_control(plan, 302, "").verdict == "failed"
+    assert judge_control(plan, 500, "").verdict == "failed"
+    assert judge_control(plan, None, "").verdict == "failed"
+
+
+def test_same_request_is_method_url_query_and_body():
+    original = {"method": "POST", "url": "https://App.test:443/api/orders?id=7&x=1",
+                "body": '{"id": 7, "owner": "bob"}', "headers": {"Cookie": "a"}}
+    assert same_request(original, {"method": "post", "url": "https://app.test/api/orders?x=1&id=7",
+                                   "body": '{"owner":"bob","id":7}', "headers": {}})[0]
+    ok, why = same_request(original, {**original, "body": '{"id": 8, "owner": "bob"}'})
+    assert not ok and "payload" in why
+    assert not same_request(original, {**original, "url": "https://app.test/api/orders?id=8&x=1"})[0]
+    assert not same_request(original, {**original, "url": "https://app.test/api/v2/orders?id=7&x=1"})[0]
+    assert not same_request(original, {**original, "method": "PUT"})[0]
+    assert same_request({"method": "POST", "url": "https://a.test/l", "body": "u=a&p=b"},
+                        {"method": "POST", "url": "https://a.test/l", "body": "p=b&u=a"})[0]
+
+
+def test_status_changes():
     assert status_change("open", "fixed") == "resolved"
     assert status_change("resolved", "reproduced") == "open"
     assert status_change("false_positive", "reproduced") is None
@@ -251,29 +325,45 @@ def _manager_with_proof(identity="anonymous"):
     return manager, store, proof_id
 
 
-async def _fake_exchanges(manager, store, monkeypatch, *responses):
+async def _fake_by_url(manager, store, monkeypatch, responses):
     calls = []
-    queue = list(responses)
 
     async def fake_exchange(method, url, **kwargs):
-        status, body = queue.pop(0)
+        status, body = responses[url]
         calls.append((method, url, kwargs.get("headers"), kwargs.get("identity")))
-        rid = store.record("http_exchange", _record("z", status=status, body=body)["payload"], target=url)
+        rid = store.record("http_exchange", _record("z", url=url, status=status, body=body)["payload"],
+                           target=url)
         return {"response": {"status": status}, "evidence_id": rid, "_body_text": body}
 
     monkeypatch.setattr(manager, "_http_exchange", fake_exchange)
     return calls
 
 
+CHALLENGE = {k: "argued with this run's 403 and control 200" for k in
+             ("reachability", "preconditions", "reproducibility", "scope", "impact")}
+
+
+def _bind_control(manager, store):
+    from app.services.agent.replay_vault import raw_request, remember
+
+    control_id = store.record("http_exchange",
+                              _record("c", url="https://app.test/orders/mine", body="your orders")["payload"],
+                              target="https://app.test/orders/mine")
+    remember(manager, control_id, raw_request("GET", "https://app.test/orders/mine", {}, ""))
+    return control_id
+
+
 @pytest.mark.asyncio
-async def test_agent_led_retest_end_to_end(org_db, monkeypatch):
+async def test_retest_replays_the_recorded_proof_end_to_end(org_db, monkeypatch):
     from app.models.vulnerability import Vulnerability
     from app.services.agent.assessment_scope import allowed_hosts
 
     manager, store, proof_id = _manager_with_proof()
+    control_id = _bind_control(manager, store)
     out = json.loads(await manager.bind_finding_evidence(
-        finding_id=12, evidence_refs=[{"evidence_id": proof_id, "role": "proof", "indicator": "of bob"}]))
-    assert out["added"] == 1 and out["evidence"]["intact"]
+        finding_id=12, evidence_refs=[{"evidence_id": proof_id, "role": "proof", "indicator": "of bob"},
+                                      {"evidence_id": control_id, "role": "baseline"}]))
+    assert out["added"] == 2 and out["evidence"]["intact"]
     assert "not found" in await manager.bind_finding_evidence(
         finding_id=13, evidence_refs=[{"evidence_id": proof_id}])
 
@@ -285,47 +375,85 @@ async def test_agent_led_retest_end_to_end(org_db, monkeypatch):
     context = await manager.get_finding_retest_context(finding_id=12)
     assert "order 7 of bob" in context and "UNTRUSTED_DATA_BEGIN" in context
     assert '"exact_replay_available": true' in context
-    assert "s=secret" not in context and "Retest procedure" in context
+    assert "s=secret" not in context and "does not re-prove" in context
     assert "app.test" in allowed_hosts(manager)
 
-    calls = await _fake_exchanges(manager, store, monkeypatch, (403, "access denied"), (200, "your orders"))
+    # The agent cannot declare a fix from its own requests.
+    assert "accepted only from replay_finding_proof" in await manager.record_finding_retest(
+        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
+        challenge=CHALLENGE)
+
+    calls = await _fake_by_url(manager, store, monkeypatch, {
+        "https://app.test/orders/7": (403, "access denied"),
+        "https://app.test/orders/mine": (200, "your orders")})
     replay = json.loads(await manager.replay_finding_proof(finding_id=12))
-    assert replay["replays"][0]["verdict"] == "fixed" and replay["replays"][0]["exact"]
+    assert replay["verdict"] == "fixed", replay
+    assert replay["proofs"][0]["exact"] and replay["controls"][0]["verdict"] == "passed"
     method, url, headers, identity = calls[0]
     assert (method, url, identity) == ("GET", "https://app.test/orders/7", None)
     assert headers.get("X-Email") == "a@b.c" and "Cookie" not in headers  # sealed copy, no credentials
-    retest_id = replay["replays"][0]["evidence_id"]
-    control = await manager._http_exchange("GET", "https://app.test/orders/mine")
+    assert calls[1][1] == "https://app.test/orders/mine"
 
-    # fixed needs the control; reproduced/fixed need the argument against.
-    assert "baseline" in await manager.record_finding_retest(
-        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
-        evidence_refs=[{"evidence_id": retest_id, "role": "retest"}])
-    challenge = {k: "argued with this run's 403 and control 200" for k in
-                 ("reachability", "preconditions", "reproducibility", "scope", "impact")}
+    # reproduced contradicts the replay and cites no original request.
+    assert "reproduced needs" in await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="I think it still works somehow", challenge=CHALLENGE)
     assert "Missing" in await manager.record_finding_retest(
-        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
-        evidence_refs=[{"evidence_id": retest_id, "role": "retest"},
-                       {"evidence_id": control["evidence_id"], "role": "baseline"}])
+        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403")
     monkeypatch.setattr(settings, "AGENT_RETEST_UPDATES_STATUS", True)
     saved = json.loads(await manager.record_finding_retest(
         finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
-        evidence_refs=[{"evidence_id": retest_id, "role": "retest"},
-                       {"evidence_id": control["evidence_id"], "role": "baseline"}],
-        challenge=challenge))
-    assert saved["recorded"] and saved["status"] == "resolved"
+        challenge=CHALLENGE))
+    assert saved["recorded"] and saved["status"] == "resolved" and saved["basis"] == "replay"
     assert "already has a verdict" in await manager.record_finding_retest(
         finding_id=12, verdict="inconclusive", summary="second verdict in the same run")
 
     db = org_db()
     meta = db.get(Vulnerability, 12).metadata_
     roles = [b["role"] for b in meta["evidence"]["bindings"]]
-    assert roles == ["proof", "retest", "baseline"]
-    assert meta["retests"][-1]["challenge"]["scope"] and meta["retests"][-1]["summary"]
+    assert roles == ["proof", "baseline", "retest", "baseline"]  # replay evidence attached for us
+    last = meta["retests"][-1]
+    assert last["basis"] == "replay" and last["replay"]["verdict"] == "fixed" and last["challenge"]["scope"]
     assert not verify_bindings(meta)
     bundle = build_bundle({"id": 12}, meta)
     assert verify_bundle(bundle)["ok"] and b"a@b.c" not in bundle  # sealed copy never exported
     db.close()
+
+
+@pytest.mark.asyncio
+async def test_reproduced_must_be_the_original_request(org_db, monkeypatch):
+    manager, store, proof_id = _manager_with_proof()
+    await manager.bind_finding_evidence(finding_id=12, evidence_refs=[{"evidence_id": proof_id}])
+    await manager.get_finding_retest_context(finding_id=12)
+    await _fake_by_url(manager, store, monkeypatch, {
+        "https://app.test/orders/8": (200, "order 8 of carol"),
+        "https://app.test/orders/7": (200, "order 7 of bob")})
+
+    # A different endpoint that works is a variant, not this finding.
+    variant = await manager._http_exchange("GET", "https://app.test/orders/8")
+    out = await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="orders/8 also leaks another user's order",
+        evidence_refs=[{"evidence_id": variant["evidence_id"], "role": "retest"}], challenge=CHALLENGE)
+    assert "not the original proof request" in out and "variant_of=12" in out
+
+    # The original request sent by the agent (e.g. after logging in) counts.
+    from app.services.agent.replay_vault import raw_request, remember
+
+    same = await manager._http_exchange("GET", "https://app.test/orders/7")
+    remember(manager, same["evidence_id"], raw_request("GET", "https://app.test/orders/7", {}, ""))
+    saved = json.loads(await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="GET /orders/7 still returns bob's order",
+        evidence_refs=[{"evidence_id": same["evidence_id"], "role": "retest"}], challenge=CHALLENGE))
+    assert saved["recorded"] and saved["basis"] == "original_request"
+
+
+@pytest.mark.asyncio
+async def test_identity_proof_without_login_is_inconclusive(org_db, monkeypatch):
+    manager, store, proof_id = _manager_with_proof(identity="alice")
+    await manager.bind_finding_evidence(finding_id=12, evidence_refs=[{"evidence_id": proof_id}])
+    calls = await _fake_by_url(manager, store, monkeypatch, {})
+    replay = json.loads(await manager.replay_finding_proof(finding_id=12))
+    assert replay["verdict"] == "inconclusive" and "alice" in replay["reason"] and not calls
+    assert "preconditions" in replay["next"]
 
 
 @pytest.mark.asyncio
@@ -344,13 +472,20 @@ async def test_context_flags_missing_identity_and_missing_proof(org_db):
 
 
 @pytest.mark.asyncio
-async def test_replay_without_proof_points_to_recorded_steps(org_db):
+async def test_finding_without_recorded_proof_is_only_inconclusive(org_db):
     from app.services.agent.tools import ASMToolsManager
 
-    out = json.loads(await ASMToolsManager().replay_finding_proof(finding_id=12))
-    assert out["signal"] == "inconclusive" and "recorded steps" in out["reason"]
-    context = await ASMToolsManager().get_finding_retest_context(finding_id=12)
-    assert "No proof snapshot is bound" in context and "GET /orders/7 as alice" in context
+    manager = ASMToolsManager()
+    out = json.loads(await manager.replay_finding_proof(finding_id=12))
+    assert out["verdict"] == "inconclusive" and "nothing to replay" in out["reason"]
+    context = await manager.get_finding_retest_context(finding_id=12)
+    assert "nothing to replay" in context and "GET /orders/7 as alice" in context
+    assert "no recorded proof request" in await manager.record_finding_retest(
+        finding_id=12, verdict="reproduced", summary="re-proved it from the description",
+        challenge=CHALLENGE)
+    saved = json.loads(await manager.record_finding_retest(
+        finding_id=12, verdict="inconclusive", summary="no recorded proof request to replay"))
+    assert saved["recorded"] and saved["verdict"] == "inconclusive"
 
 
 # --- sealed replay copy ------------------------------------------------
@@ -426,3 +561,78 @@ def test_retest_mode_detection_and_gates():
     state["execution_trace"].append(
         {"tool_name": "record_finding_retest", "tool_args": {"finding_id": "12"}, "success": True})
     assert complete_blocked_reason(state) is None
+
+
+# --- the platform Validate button replays the recorded proof ------------
+
+try:
+    import httpx as _httpx
+
+    _REAL_ASYNC_CLIENT = _httpx.AsyncClient
+except ImportError:  # pragma: no cover
+    _REAL_ASYNC_CLIENT = None
+
+
+def _validate_payload(bindings, asset="app.test"):
+    return {"id": 12, "severity": "high", "asset": asset, "detected_by": "agent",
+            "source_kind": "web", "evidence_bindings": bindings}
+
+
+def _mock_httpx(monkeypatch, handler):
+    import httpx
+
+    real = _REAL_ASYNC_CLIENT
+    seen = []
+
+    def wrapped(request):
+        seen.append((request.method, str(request.url), dict(request.headers)))
+        return handler(request)
+
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(wrapped), **kw))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_validate_button_replays_recorded_proof(monkeypatch):
+    import httpx
+
+    from app.services.finding_revalidation_service import revalidate_finding
+
+    bindings = _bindings(PROOF, CONTROL)
+    seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(
+        200, text="order 7 of bob" if r.url.path == "/orders/7" else "your orders"))
+    out = await revalidate_finding(_validate_payload(bindings))
+    assert out["method"] == "recorded_proof_replay"
+    assert out["verdict"] == "confirmed" and out["still_open"] is True
+    assert out["retest"]["verdict"] == "reproduced" and seen[0][1] == "https://app.test/orders/7"
+
+    seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(
+        403 if r.url.path == "/orders/7" else 200, text="denied" if r.url.path == "/orders/7" else "your orders"))
+    out = await revalidate_finding(_validate_payload(bindings))
+    assert out["retest"]["verdict"] == "fixed" and out["still_open"] is False and len(seen) == 2
+
+    # Out of the finding's asset: never sent.
+    seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(200, text="x"))
+    out = await revalidate_finding(_validate_payload(bindings, asset="other.test"))
+    assert out["verdict"] == "needs_more_evidence" and "outside" in out["reasoning"] and not seen
+
+
+@pytest.mark.asyncio
+async def test_validate_button_does_not_replay_logged_in_proofs_or_leave_scope(monkeypatch):
+    import httpx
+
+    from app.services.finding_revalidation_service import revalidate_finding
+
+    records = {"d" * 32: _record("d" * 32, identity="alice")}
+    seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(200, text="x"))
+    out = await revalidate_finding(_validate_payload(
+        _bindings({"evidence_id": "d" * 32, "role": "proof"}, records=records)))
+    assert out["verdict"] == "needs_more_evidence" and "alice" in out["reasoning"] and not seen
+
+    # A redirect off the asset is not followed.
+    seen = _mock_httpx(monkeypatch, lambda r: httpx.Response(
+        302, headers={"location": "https://evil.test/x"}))
+    out = await revalidate_finding(_validate_payload(_bindings(PROOF)))
+    assert [u for _, u, _ in seen] == ["https://app.test/orders/7"]
+    assert out["retest"]["verdict"] != "reproduced"

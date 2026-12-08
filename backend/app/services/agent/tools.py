@@ -14,7 +14,7 @@ import re as _re
 import signal
 from collections import deque
 from copy import deepcopy
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from contextvars import ContextVar
 from sqlalchemy.orm import Session
 
@@ -5701,6 +5701,21 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             # Deterministic duplicate check (class + host + endpoint/param).
             fingerprint = ""
             regression_of = None
+            # A variant or bypass of a filed finding (typically found during a
+            # retest) is its own finding, linked to the original.
+            variant_of = None
+            if kwargs.get("variant_of") not in (None, "", 0, "0"):
+                try:
+                    variant_id = int(kwargs.get("variant_of"))
+                except (TypeError, ValueError):
+                    db.rollback()
+                    return "Error: variant_of must be the platform id of a filed finding."
+                parent = (db.query(Vulnerability).join(Asset, Asset.id == Vulnerability.asset_id)
+                          .filter(Vulnerability.id == variant_id, Asset.organization_id == org_id).first())
+                if parent is None:
+                    db.rollback()
+                    return f"Error: variant_of={variant_id} is not a finding in this organization."
+                variant_of = {"finding_id": parent.id, "title": (parent.title or "")[:200]}
             try:
                 from app.services.agent.finding_fingerprint import (
                     decide as _dedup_decide,
@@ -5733,7 +5748,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             .all()
                         )
                         decision = _dedup_decide(fingerprint, prior_rows)
-                        if decision.blocks:
+                        if decision.blocks and not (variant_of and decision.existing_id == variant_of["finding_id"]):
                             db.rollback()
                             logger.info(
                                 "create_finding dedup: %s matches #%s (%s)",
@@ -5771,6 +5786,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                            "trace": trace_metadata,
                            "fingerprint": fingerprint or None,
                            "regression_of": regression_of,
+                           "variant_of": variant_of,
                            **evidence_meta},
             )
             db.add(vuln)
@@ -6052,7 +6068,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
     async def get_finding_retest_context(self, finding_id: Any = None, notes: str = "",
                                          **kwargs: Any) -> str:
-        """Read everything needed to retest a filed finding, before re-proving it.
+        """Read everything needed to retest a filed finding, before replaying its proof.
 
         Returns the finding, its proof of concept and recorded steps, every bound
         evidence snapshot with its original request and response (target data,
@@ -6136,8 +6152,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 + ("intact." if not verify_bindings(meta) else "FAILED their check: treat as unreliable."),
             ]
             if not any(b.get("role") == "proof" for b in state["bindings"]):
-                lines.append("No proof snapshot is bound: re-prove from recorded_steps and "
-                             "proof_of_concept with the minimal scoped request tools.")
+                lines.append("No proof request is bound to this finding, so there is nothing to replay. "
+                             "The verdict is inconclusive: do not re-prove it from the description. If it "
+                             "should still be tracked, recommend a new assessment of this endpoint.")
             if missing_identities:
                 lines.append(
                     "The proof needs test identity " + ", ".join(missing_identities) + ", which is not "
@@ -6152,17 +6169,21 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
     async def replay_finding_proof(self, finding_id: Any = None, allow_state_change: bool = False,
                                    **kwargs: Any) -> str:
-        """Replay a finding's bound proof requests once and compare the responses.
+        """Replay a finding's recorded proof and baseline control; the verdict is decided in code.
 
-        Replays the sealed original request when one is stored (exact body,
-        no stored credentials; authenticates as the proof's named identity),
-        otherwise the redacted snapshot. Only GET/HEAD/OPTIONS unless
-        allow_state_change=true. Returns a per-replay signal and the fresh
-        evidence ids. It records nothing: judge the result yourself and call
-        record_finding_retest.
+        Resends the sealed original proof request (exact body, no stored
+        credentials; authenticates as the proof's named test identity),
+        otherwise the redacted snapshot, then the bound baseline control.
+        reproduced: the original request still shows the proof behavior.
+        fixed: it no longer does and the baseline control still works.
+        inconclusive: anything else, with the reason (missing identity, no
+        recorded proof, control failing, ambiguous response). Only
+        GET/HEAD/OPTIONS unless allow_state_change=true. Record the result with
+        record_finding_retest; fixed is accepted only from this replay.
         """
+        from app.services.agent.assessment_sessions import identity_registry
         from app.services.agent.finding_evidence import evidence_state
-        from app.services.agent.finding_retest import ReplayResult, judge_replay, plan_replays
+        from app.services.agent.finding_retest import run_replay
         from app.services.agent.replay_vault import unseal
 
         allow = str(allow_state_change).strip().lower() in {"1", "true", "yes"}
@@ -6171,65 +6192,102 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             vuln, _asset, error = self._load_org_finding(db, finding_id or kwargs.get("id"))
             if error:
                 return error
-            plans = plan_replays(evidence_state(vuln.metadata_)["bindings"],
-                                 allow_state_change=allow, unseal=unseal)
+            fid = vuln.id
+            bindings = evidence_state(vuln.metadata_)["bindings"]
         finally:
             db.rollback()
             db.close()
-        if not plans:
-            return json.dumps({
-                "finding_id": finding_id, "signal": "inconclusive",
-                "reason": "no HTTP proof snapshot is bound; re-prove from the recorded steps "
-                          "with the scoped request tools instead",
+
+        async def send(plan):
+            identity = None if plan.identity in ("", "anonymous", "legacy") else plan.identity
+            if identity and identity not in identity_registry(self).identities:
+                return {"skip": f"needs test identity '{identity}', which is not registered in this run; "
+                                "ask_user for that login, register_test_identity, then replay again"}
+            exchange = await self._http_exchange(
+                plan.method, plan.url, headers=plan.headers, body=plan.body or None,
+                identity=identity, use_auth_session=plan.identity == "legacy",
+            )
+            if exchange.get("error") and not exchange.get("response"):
+                return {"status": None, "error": str(exchange.get("error"))[:200]}
+            return {"status": (exchange.get("response") or {}).get("status"),
+                    "body": exchange.get("_body_text") or "",
+                    "evidence_id": str(exchange.get("evidence_id") or "")}
+
+        report = await run_replay(bindings, send, allow_state_change=allow, unseal=unseal)
+        replays = dict(getattr(self, "_retest_replays", {}) or {})
+        replays[fid] = report.to_dict()
+        self._retest_replays = replays
+        next_step = {
+            "reproduced": "Argue the opposite case, then record_finding_retest(verdict=reproduced); "
+                          "the replay evidence is attached automatically.",
+            "fixed": "Argue the opposite case, then record_finding_retest(verdict=fixed); "
+                     "the replay and control evidence are attached automatically.",
+            "inconclusive": "Restore only the original preconditions (e.g. the proof's test identity) "
+                            "and replay again, or record_finding_retest(verdict=inconclusive) stating "
+                            "what blocked it. Do not change the payload or endpoint.",
+        }[report.verdict]
+        return json.dumps({"finding_id": fid, **report.to_dict(), "next": next_step},
+                          indent=2, default=str)[:8000]
+
+    def _retest_original_requests(self, bindings) -> List[Dict[str, Any]]:
+        """Each proof's original request in both forms (sealed exact, redacted snapshot)."""
+        from app.services.agent.finding_evidence import is_http
+        from app.services.agent.replay_vault import unseal
+
+        out = []
+        for binding in bindings:
+            snapshot = binding.get("snapshot") or {}
+            if binding.get("role") != "proof" or not is_http(snapshot):
+                continue
+            out.append({
+                "exact": unseal(binding.get("replay"), str(snapshot.get("sha256") or "")),
+                "redacted": snapshot["content"].get("request") or {},
             })
-        results = []
-        for plan in plans:
-            if plan.skip_reason:
-                results.append({**ReplayResult(plan.snapshot_sha256, "inconclusive",
-                                               plan.skip_reason).__dict__, "exact": plan.faithful})
-                continue
-            try:
-                exchange = await self._http_exchange(
-                    plan.method, plan.url, headers=plan.headers, body=plan.body or None,
-                    identity=None if plan.identity in ("", "anonymous", "legacy") else plan.identity,
-                    use_auth_session=plan.identity == "legacy",
-                )
-            except Exception as exc:
-                results.append({**ReplayResult(plan.snapshot_sha256, "inconclusive",
-                                               f"replay not sent: {str(exc)[:200]}").__dict__,
-                                "exact": plan.faithful})
-                continue
-            status = (exchange.get("response") or {}).get("status")
-            result = judge_replay(plan, status, exchange.get("_body_text") or "")
-            result.evidence_id = str(exchange.get("evidence_id") or "")
-            results.append({**result.__dict__, "exact": plan.faithful})
-        return json.dumps({
-            "finding_id": finding_id,
-            "replays": results,
-            "note": ("Signals are advisory. Send a normal control request too, argue the opposite "
-                     "case, then record_finding_retest citing these evidence ids (role retest) "
-                     "and the control (role baseline)."),
-        }, indent=2, default=str)[:8000]
+        return out
+
+    def _matches_original(self, evidence_id: str, originals) -> Tuple[bool, str]:
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.finding_retest import same_request
+        from app.services.agent.replay_vault import raw_requests
+
+        record = evidence_store(self).records.get(evidence_id) or {}
+        payload = record.get("payload") if isinstance(record, dict) else None
+        redacted = (payload or {}).get("request") if isinstance(payload, dict) else None
+        exact = raw_requests(self).get(evidence_id)
+        reason = "not an HTTP request from this run"
+        for original in originals:
+            for mine, theirs in ((exact, original["exact"]), (redacted, original["redacted"])):
+                if isinstance(mine, dict) and isinstance(theirs, dict):
+                    ok, reason = same_request(theirs, mine)
+                    if ok:
+                        return True, reason
+        return False, reason
 
     async def record_finding_retest(self, finding_id: Any = None, verdict: str = "",
                                     summary: str = "", evidence_refs: Any = None,
                                     challenge: Any = None, **kwargs: Any) -> str:
-        """Save one retest verdict for a finding, with this run's evidence.
+        """Save one retest verdict for a finding.
 
         verdict: reproduced | fixed | inconclusive. summary: what was checked
-        and observed. evidence_refs: this run's execution records,
-        [{evidence_id, role, note}], roles retest (the re-trigger attempt),
-        baseline (the normal control) or supporting. reproduced needs a retest
-        ref; fixed needs a retest ref and a baseline ref (the trigger fails while
-        a normal request still works). challenge (reproduced/fixed): one or two
+        and observed. A retest replays the recorded proof, so:
+        - fixed is accepted only when this run's latest replay_finding_proof
+          for the finding returned fixed (original request no longer triggers,
+          baseline control still works); its evidence is attached for you.
+        - reproduced is accepted when the latest replay returned reproduced, or
+          when evidence_refs cite a request from this run that is the original
+          proof request (same method, URL, query and body). A different payload
+          or endpoint is a new finding: create_finding(variant_of=<id>).
+        - inconclusive needs only the summary, stating what blocked the check
+          (also the only verdict for a finding with no recorded proof).
+        evidence_refs (optional): [{evidence_id, role, note}], roles retest,
+        baseline or supporting. challenge (reproduced/fixed): one or two
         sentences each on reachability, preconditions, reproducibility, scope
-        and impact, arguing against your verdict. inconclusive needs only the
-        summary, stating what blocked the check. One verdict per finding per run;
-        get_finding_retest_context must have been read first.
+        and impact, arguing against your verdict. One verdict per finding per
+        run; get_finding_retest_context must have been read first.
         """
         from app.models.vulnerability import VulnerabilityStatus
         from app.services.agent.evidence_store import evidence_store
-        from app.services.agent.finding_evidence import bind_evidence, normalize_refs
+        from app.services.agent.finding_evidence import bind_evidence, evidence_state, normalize_refs
         from app.services.agent.finding_retest import (
             RetestOutcome, record_outcome, retest_updates_status, status_change,
         )
@@ -6254,12 +6312,6 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                       default_role="retest")
         if errors:
             return "Error: " + "; ".join(errors[:5])
-        roles = {ref["role"] for ref in refs}
-        if verdict == "reproduced" and "retest" not in roles:
-            return "Error: reproduced needs this run's re-trigger evidence (an evidence ref with role retest)."
-        if verdict == "fixed" and not {"retest", "baseline"} <= roles:
-            return ("Error: fixed needs the failed re-trigger (role retest) and a normal control that "
-                    "still works (role baseline). One failed request does not prove a fix.")
         clean_challenge = {}
         if verdict != "inconclusive":
             raw = challenge
@@ -6280,6 +6332,51 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             vuln, _asset, error = self._load_org_finding(db, fid)
             if error:
                 return error
+            bindings = evidence_state(vuln.metadata_)["bindings"]
+            replay = (getattr(self, "_retest_replays", {}) or {}).get(fid) or {}
+            replay_verdict = replay.get("verdict") or ""
+            originals = self._retest_original_requests(bindings)
+            basis = "agent"
+            if verdict != "inconclusive" and not originals:
+                db.rollback()
+                return (f"Error: finding {fid} has no recorded proof request, so there is nothing to "
+                        "replay and it cannot be marked reproduced or fixed. Record inconclusive and say "
+                        "so; if it is still exploitable, file it again as a new finding with its proof.")
+            if verdict == "fixed":
+                if replay_verdict != "fixed":
+                    db.rollback()
+                    return ("Error: fixed is accepted only from replay_finding_proof (the original request "
+                            "no longer triggers and the baseline control still works). The latest replay "
+                            f"of finding {fid} in this run is '{replay_verdict or 'none'}'.")
+                basis = "replay"
+            elif verdict == "reproduced":
+                cited = [ref for ref in refs if ref["role"] == "retest"]
+                if replay_verdict == "reproduced":
+                    basis = "replay"
+                elif not cited:
+                    db.rollback()
+                    return ("Error: reproduced needs replay_finding_proof to return reproduced, or "
+                            "evidence_refs (role retest) citing this run's copy of the original proof request.")
+                else:
+                    for ref in cited:
+                        ok, why = self._matches_original(ref["evidence_id"], originals)
+                        if not ok:
+                            db.rollback()
+                            return (f"Error: evidence {ref['evidence_id']} is not the original proof request "
+                                    f"({why}). A retest replays the recorded proof; if a different payload or "
+                                    f"endpoint works, file it with create_finding(variant_of={fid}) and record "
+                                    "this retest as inconclusive.")
+                    basis = "original_request"
+            if basis == "replay":
+                known = {ref["evidence_id"] for ref in refs}
+                for kind, role in (("proofs", "retest"), ("controls", "baseline")):
+                    for item in replay.get(kind) or []:
+                        eid = str(item.get("evidence_id") or "")
+                        if eid and eid not in known:
+                            refs.append({"evidence_id": eid, "role": role,
+                                         "note": f"replay_finding_proof: {item.get('reason', '')}"[:200],
+                                         "indicator": ""})
+                            known.add(eid)
             meta, _added, errors = bind_evidence(
                 vuln.metadata_ or {}, evidence_store(self).records, refs, bound_by="retest",
                 raw_requests=raw_requests(self), sealer=seal,
@@ -6293,6 +6390,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "summary": summary[:4000],
                 "challenge": clean_challenge,
                 "evidence_ids": [ref["evidence_id"] for ref in refs],
+                "basis": basis,
+                "replay": {k: replay.get(k) for k in ("verdict", "reason")} if replay else None,
                 "session_id": current_session_id.get() or "",
             })
             current = str(getattr(vuln.status, "value", vuln.status) or "")
@@ -6306,7 +6405,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.commit()
             self._retest_recorded = set(getattr(self, "_retest_recorded", set())) | {fid}
             return json.dumps({
-                "finding_id": fid, "verdict": verdict, "recorded": True,
+                "finding_id": fid, "verdict": verdict, "recorded": True, "basis": basis,
                 "status": str(getattr(vuln.status, "value", vuln.status)),
                 "status_changed": bool(new_status),
             })

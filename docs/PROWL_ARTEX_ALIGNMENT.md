@@ -306,40 +306,73 @@ without failing its check.
   received through a trusted channel, shows it is the exact file the sender
   exported. A pass does not judge the finding.
 
-**Retests are agent-led** (`retest_mode.py`, `finding_retest.py`). As in
-ARTEX's retester, a retest is the agent re-proving the finding against its
-original evidence, not a blind replay. "Retest finding 12" (or "is vuln 12
-still exploitable?") puts the run in retest mode: no forced crawl, directory
-brute force or fireteam, hunt tools are refused, and the run cannot complete
-until every named finding has a recorded verdict.
+**Retests replay the recorded proof; they do not re-prove** (`finding_retest.py`,
+`retest_mode.py`). ARTEX's retester lets the agent re-prove the finding. We
+deliberately diverge: an agent that improvises a new attack can credit a
+different bug (a bypass) to the old finding, call it fixed because its own
+attempts failed, and give different answers on different days. A retest here
+answers one question: does the *original* request still produce the original
+behavior?
 
-1. `get_finding_retest_context(finding_id)` gives the agent the finding, its
-   PoC and recorded steps, every bound snapshot with the original request and
-   response (framed as target data), the test identity the proof needs and
-   whether it is registered in this run, earlier verdicts, and the verdict
-   rules. It registers the finding's host in the run's scope if the asset is
-   marked in scope. A finding with no proof bound (filed before snapshots
-   existed) can still be retested: the agent re-proves it from the recorded
-   steps and PoC.
-2. The agent re-proves with a minimal targeted check.
-   `replay_finding_proof` replays the exact original request (see below) as
-   the proof's named identity and returns an advisory signal; with an
-   `indicator` on the proof the signal is decisive. It records nothing.
-3. `record_finding_retest(finding_id, verdict, summary, evidence_refs,
-   challenge)` saves one verdict per finding per run, only after the context
-   was read:
-   - `reproduced` needs this run's re-trigger evidence (role `retest`);
-   - `fixed` needs the failed re-trigger *and* a normal control that still
-     works (role `baseline`): one failed request does not prove a fix;
-   - both need an argument against the verdict on reachability,
-     preconditions, reproducibility, scope and impact;
-   - `inconclusive` needs a summary of what blocked the check (missing login,
-     unreachable, WAF, changed environment).
+The engine (`run_replay`) is shared by the agent and the platform's Validate
+button:
 
-   The evidence is bound to the finding and the verdict appended to
-   `metadata_.retests`; the original proof is never changed. With
+- It resends every bound `proof` request (the sealed original when stored, see
+  below) and judges the response against the proof and baseline (decisively
+  with an `indicator`).
+- `reproduced`: the original request still shows the proof behavior.
+- `fixed`: every proof request stopped triggering *and* the bound `baseline`
+  control still works. With no control bound, or a failing control (expired
+  session, outage, block), the result is `inconclusive`: a refused request
+  alone is never a fix.
+- `inconclusive` otherwise, with the reason. A finding with no recorded proof
+  (filed before snapshots existed) is always `inconclusive`: there is nothing
+  to replay, and it is not re-proved from its description.
+- Only GET/HEAD/OPTIONS replay unless `allow_state_change`; controls never
+  change state.
+
+**Agent retests** ("retest finding 12", "is vuln 12 still exploitable?") run in
+retest mode: no crawl, brute force or fireteam, hunt tools refused, and the
+run cannot complete until every named finding has a verdict.
+
+1. `get_finding_retest_context(finding_id)` shows the finding, every bound
+   snapshot with the original request and response (framed as target data),
+   the test identity the proof needs and whether it is registered, earlier
+   verdicts and the rules; it registers the finding's in-scope host.
+2. `replay_finding_proof(finding_id)` runs the engine and returns its verdict.
+   When inconclusive, the agent may only restore the original preconditions
+   (register and log in as the proof's identity, wait out a rate limit) and
+   replay again. It may not change the payload, parameters or endpoint.
+3. `record_finding_retest` saves one verdict per finding per run, after the
+   context was read, with an argument against it (reachability,
+   preconditions, reproducibility, scope, impact) for reproduced/fixed:
+   - `fixed` only when this run's latest replay said fixed;
+   - `reproduced` when the latest replay said reproduced, or when the cited
+     evidence is the original proof request (`same_request`: same method,
+     URL, query and body; headers such as the session may differ);
+   - a different payload or endpoint that works is a new finding:
+     `create_finding(variant_of=12)` links it and skips the duplicate check
+     against the original;
+   - findings with no recorded proof accept only `inconclusive`.
+
+   Replay and control evidence is bound automatically (roles `retest`,
+   `baseline`), the verdict and its basis (`replay` or `original_request`)
+   appended to `metadata_.retests`; the original proof is never changed. With
    `AGENT_RETEST_UPDATES_STATUS=true` (default off) fixed resolves an open
    finding and reproduced reopens a resolved one.
+
+**The Validate button** (`POST /vulnerabilities/{id}/validate`,
+`finding_revalidation_service`) now replays the recorded proof first for any
+finding that has one, instead of scraping URLs from the write-up and checking
+they respond. It only sends requests to the finding's asset (and subdomains,
+redirects included) and only unauthenticated proofs; a proof sent as a test
+identity is inconclusive there and needs an agent retest with that login.
+Reproduced maps to `confirmed` + still open, fixed to `confirmed` + no longer
+open, inconclusive to `needs_more_evidence`, and the result is also appended
+to the finding's retest history. An inconclusive replay is not escalated to the
+Vanguard LLM validator (`AEGIS_VALIDATOR_MODE=auto`), because that would
+re-prove rather than replay. Findings without a recorded proof keep the old
+path and say that they cannot be re-checked exactly.
 
 **Exact original request, sealed** (`replay_vault.py`). Snapshots hold the
 redacted request, which cannot always be replayed (a test email in a body

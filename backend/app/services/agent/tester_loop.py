@@ -1441,7 +1441,7 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         from app.services.agent.retest_mode import is_retest_request
 
         if is_retest_request(state):
-            # A retest re-proves named findings; it never runs the pipeline.
+            # A retest replays the recorded proof of named findings; it never runs the pipeline.
             return None
     except Exception:
         logger.exception("Retest mode check failed")
