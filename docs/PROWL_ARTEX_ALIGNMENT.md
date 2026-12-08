@@ -306,26 +306,58 @@ without failing its check.
   received through a trusted channel, shows it is the exact file the sender
   exported. A pass does not judge the finding.
 
-**Retests** (`finding_retest.py`, tool `retest_finding`). Replays a filed
-finding's bound HTTP `proof` snapshots through the run's normal scoped HTTP
-path (scope, method rules, egress governor and the named identity all apply)
-and records `reproduced`, `fixed` or `inconclusive`:
+**Retests are agent-led** (`retest_mode.py`, `finding_retest.py`). As in
+ARTEX's retester, a retest is the agent re-proving the finding against its
+original evidence, not a blind replay. "Retest finding 12" (or "is vuln 12
+still exploitable?") puts the run in retest mode: no forced crawl, directory
+brute force or fireteam, hunt tools are refused, and the run cannot complete
+until every named finding has a recorded verdict.
 
-- with an `indicator`, its presence decides: present is reproduced, absent is
-  fixed;
-- without one, the fresh response is compared with the proof and the bound
-  `baseline`; now refused (401/403/404/405) or matching the baseline is fixed;
-- errors, 5xx, and requests that cannot be replayed faithfully (redacted body)
-  are inconclusive.
+1. `get_finding_retest_context(finding_id)` gives the agent the finding, its
+   PoC and recorded steps, every bound snapshot with the original request and
+   response (framed as target data), the test identity the proof needs and
+   whether it is registered in this run, earlier verdicts, and the verdict
+   rules. It registers the finding's host in the run's scope if the asset is
+   marked in scope. A finding with no proof bound (filed before snapshots
+   existed) can still be retested: the agent re-proves it from the recorded
+   steps and PoC.
+2. The agent re-proves with a minimal targeted check.
+   `replay_finding_proof` replays the exact original request (see below) as
+   the proof's named identity and returns an advisory signal; with an
+   `indicator` on the proof the signal is decisive. It records nothing.
+3. `record_finding_retest(finding_id, verdict, summary, evidence_refs,
+   challenge)` saves one verdict per finding per run, only after the context
+   was read:
+   - `reproduced` needs this run's re-trigger evidence (role `retest`);
+   - `fixed` needs the failed re-trigger *and* a normal control that still
+     works (role `baseline`): one failed request does not prove a fix;
+   - both need an argument against the verdict on reachability,
+     preconditions, reproducibility, scope and impact;
+   - `inconclusive` needs a summary of what blocked the check (missing login,
+     unreachable, WAF, changed environment).
 
-Only GET/HEAD/OPTIONS replay unless `allow_state_change=true`. Credentials
-are never replayed from the stored (redacted) headers; an authenticated proof
-replays as its named identity, which must be registered in the run. The
-original proof is never overwritten: the fresh responses are bound as
-`retest` snapshots and the outcome is appended to `metadata_.retests`
-(`metadata_.retest_status` holds the latest). With
-`AGENT_RETEST_UPDATES_STATUS=true` (default off) a fixed retest also moves an
-open finding to resolved and a reproduced one reopens a resolved finding.
+   The evidence is bound to the finding and the verdict appended to
+   `metadata_.retests`; the original proof is never changed. With
+   `AGENT_RETEST_UPDATES_STATUS=true` (default off) fixed resolves an open
+   finding and reproduced reopens a resolved one.
+
+**Exact original request, sealed** (`replay_vault.py`). Snapshots hold the
+redacted request, which cannot always be replayed (a test email in a body
+becomes `[redacted:email]`). Every scoped HTTP exchange now keeps its original
+request in memory (method, URL, body, headers minus credentials); when it is
+bound as `proof` or `baseline` it is stored on the finding encrypted with
+AES-GCM (key from `SECRET_KEY`, bound to the snapshot hash). Only the replay
+path decrypts it. It is never shown to the model, never in the evidence API or
+bundle, and outside the snapshot hash. Credentials are never kept; a replay
+authenticates as the run's named test identity, and the retest context tells
+the agent to `ask_user` for that login when it is not registered.
+
+**Proof required when filing.** `create_finding` refuses a web finding
+(http/https target) of medium severity or higher with no `proof` or
+`verification` snapshot (`AGENT_REQUIRE_FINDING_PROOF`, on). Verified
+candidates satisfy it automatically; otherwise the agent passes
+`evidence_refs`. Static `source_verified` findings and version-only CVE leads
+are exempt.
 
 **Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
 space may be called exhausted (wordlist run, nested paths, parameters, method

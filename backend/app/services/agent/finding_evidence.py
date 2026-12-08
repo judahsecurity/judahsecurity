@@ -178,8 +178,15 @@ def bind_evidence(
     refs: Iterable[Mapping[str, str]],
     *,
     bound_by: str = "agent",
+    raw_requests: Optional[Mapping[str, Any]] = None,
+    sealer: Any = None,
 ) -> Tuple[Dict[str, Any], int, List[str]]:
-    """Return (new metadata, number added, errors). Errors mean nothing changed."""
+    """Return (new metadata, number added, errors). Errors mean nothing changed.
+
+    With ``raw_requests`` and ``sealer`` (replay_vault), a proof or baseline
+    binding also keeps a sealed copy of the exact request for replay. It is
+    outside the snapshot hash and never exported.
+    """
     meta = dict(metadata or {})
     state = evidence_state(meta)
     existing = {b.get("snapshot", {}).get("sha256") for b in state["bindings"]}
@@ -194,14 +201,21 @@ def bind_evidence(
         if snapshot["sha256"] in existing:
             continue
         existing.add(snapshot["sha256"])
-        staged.append({
+        binding = {
             "role": ref["role"],
             "note": ref.get("note", ""),
             "indicator": ref.get("indicator", ""),
             "bound_by": bound_by,
             "bound_at": time.time(),
             "snapshot": snapshot,
-        })
+        }
+        raw = (raw_requests or {}).get(ref["evidence_id"]) if raw_requests is not None else None
+        if raw and sealer and ref["role"] in ("proof", "baseline"):
+            try:
+                binding["replay"] = sealer(raw, snapshot["sha256"])
+            except Exception:
+                pass  # replay falls back to the redacted snapshot
+        staged.append(binding)
     if errors:
         return dict(metadata or {}), 0, errors
     if len(state["bindings"]) + len(staged) > MAX_BINDINGS:
@@ -212,6 +226,41 @@ def bind_evidence(
     state["version"] += 1
     meta["evidence"] = state
     return meta, len(staged), []
+
+
+_PROOF_SEVERITIES = {"medium", "high", "critical"}
+
+
+def proof_required() -> bool:
+    try:
+        from app.core.config import settings
+    except Exception:  # pragma: no cover
+        return True
+    return bool(getattr(settings, "AGENT_REQUIRE_FINDING_PROOF", True))
+
+
+def missing_required_proof(metadata: Optional[Mapping[str, Any]], *, target: str, severity: str,
+                           verification_level: str = "", exempt: bool = False) -> str:
+    """Error text when a web finding of medium+ would be filed without proof; else ""."""
+    if exempt or not proof_required():
+        return ""
+    if (severity or "").strip().lower() not in _PROOF_SEVERITIES:
+        return ""
+    if not str(target or "").strip().lower().startswith(("http://", "https://")):
+        return ""
+    if str(verification_level or "").strip().lower() == "source_verified":
+        return ""
+    roles = {b.get("role") for b in evidence_state(metadata)["bindings"]}
+    if roles & {"proof", "verification"}:
+        return ""
+    return (
+        "PROOF REQUIRED: a web finding of medium severity or higher must carry the request and "
+        "response that prove it, so it can be judged and retested later. Nothing was filed. Pass "
+        'evidence_refs=[{"evidence_id": "<id from this run>", "role": "proof", "indicator": '
+        '"<text in the response that shows the issue>"}] (add a role baseline control if you '
+        "have one). Find ids with search_evidence / read_evidence; never guess them. If the "
+        "evidence was evicted, re-run the proving request first."
+    )
 
 
 def verify_bindings(metadata: Optional[Mapping[str, Any]]) -> List[str]:
@@ -399,6 +448,7 @@ def verify_bundle(data: bytes, expected_sha256: str = "") -> Dict[str, Any]:
 
 __all__ = [
     "ROLES",
+    "missing_required_proof",
     "bind_evidence",
     "build_bundle",
     "evidence_state",

@@ -225,7 +225,7 @@ def org_db(monkeypatch):
     db.flush()
     db.add_all([
         Vulnerability(id=12, title="IDOR on /orders", severity=Severity.HIGH, asset_id=mine.id,
-                      detected_by="agent", metadata_={}),
+                      detected_by="agent", metadata_={}, proof_of_concept="GET /orders/7 as alice"),
         Vulnerability(id=13, title="other org", severity=Severity.HIGH, asset_id=theirs.id,
                       detected_by="agent", metadata_={}),
     ])
@@ -236,50 +236,193 @@ def org_db(monkeypatch):
     return Session
 
 
-@pytest.mark.asyncio
-async def test_bind_retest_and_bundle_end_to_end(org_db, monkeypatch):
-    from app.models.vulnerability import Vulnerability
+def _manager_with_proof(identity="anonymous"):
     from app.services.agent.evidence_store import evidence_store
+    from app.services.agent.replay_vault import raw_request, remember
     from app.services.agent.tools import ASMToolsManager
 
     manager = ASMToolsManager()
     store = evidence_store(manager)
-    proof_id = store.record("http_exchange", RECORDS["a" * 32]["payload"], target="https://app.test/orders/7")
+    payload = RECORDS["a" * 32]["payload"]
+    proof_id = store.record("http_exchange", payload, target="https://app.test/orders/7", identity=identity)
+    remember(manager, proof_id, raw_request("GET", "https://app.test/orders/7",
+                                            {"Accept": "*/*", "Cookie": "s=secret", "X-Email": "a@b.c"},
+                                            ""))
+    return manager, store, proof_id
+
+
+async def _fake_exchanges(manager, store, monkeypatch, *responses):
+    calls = []
+    queue = list(responses)
+
+    async def fake_exchange(method, url, **kwargs):
+        status, body = queue.pop(0)
+        calls.append((method, url, kwargs.get("headers"), kwargs.get("identity")))
+        rid = store.record("http_exchange", _record("z", status=status, body=body)["payload"], target=url)
+        return {"response": {"status": status}, "evidence_id": rid, "_body_text": body}
+
+    monkeypatch.setattr(manager, "_http_exchange", fake_exchange)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_agent_led_retest_end_to_end(org_db, monkeypatch):
+    from app.models.vulnerability import Vulnerability
+    from app.services.agent.assessment_scope import allowed_hosts
+
+    manager, store, proof_id = _manager_with_proof()
     out = json.loads(await manager.bind_finding_evidence(
         finding_id=12, evidence_refs=[{"evidence_id": proof_id, "role": "proof", "indicator": "of bob"}]))
     assert out["added"] == 1 and out["evidence"]["intact"]
     assert "not found" in await manager.bind_finding_evidence(
         finding_id=13, evidence_refs=[{"evidence_id": proof_id}])
 
-    calls = []
+    # The verdict cannot be recorded before the original evidence was read.
+    early = await manager.record_finding_retest(finding_id=12, verdict="inconclusive",
+                                                summary="target unreachable from this run")
+    assert "get_finding_retest_context" in early
 
-    async def fake_exchange(method, url, **kwargs):
-        calls.append((method, url, kwargs.get("identity")))
-        rid = store.record("http_exchange", _record("z", body="access denied")["payload"], target=url)
-        return {"response": {"status": 403}, "evidence_id": rid, "_body_text": "access denied"}
+    context = await manager.get_finding_retest_context(finding_id=12)
+    assert "order 7 of bob" in context and "UNTRUSTED_DATA_BEGIN" in context
+    assert '"exact_replay_available": true' in context
+    assert "s=secret" not in context and "Retest procedure" in context
+    assert "app.test" in allowed_hosts(manager)
 
-    monkeypatch.setattr(manager, "_http_exchange", fake_exchange)
-    result = json.loads(await manager.retest_finding(finding_id=12))
-    assert calls == [("GET", "https://app.test/orders/7", None)]
-    assert result["verdict"] == "fixed" and result["status_changed"] is False
+    calls = await _fake_exchanges(manager, store, monkeypatch, (403, "access denied"), (200, "your orders"))
+    replay = json.loads(await manager.replay_finding_proof(finding_id=12))
+    assert replay["replays"][0]["verdict"] == "fixed" and replay["replays"][0]["exact"]
+    method, url, headers, identity = calls[0]
+    assert (method, url, identity) == ("GET", "https://app.test/orders/7", None)
+    assert headers.get("X-Email") == "a@b.c" and "Cookie" not in headers  # sealed copy, no credentials
+    retest_id = replay["replays"][0]["evidence_id"]
+    control = await manager._http_exchange("GET", "https://app.test/orders/mine")
 
+    # fixed needs the control; reproduced/fixed need the argument against.
+    assert "baseline" in await manager.record_finding_retest(
+        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
+        evidence_refs=[{"evidence_id": retest_id, "role": "retest"}])
+    challenge = {k: "argued with this run's 403 and control 200" for k in
+                 ("reachability", "preconditions", "reproducibility", "scope", "impact")}
+    assert "Missing" in await manager.record_finding_retest(
+        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
+        evidence_refs=[{"evidence_id": retest_id, "role": "retest"},
+                       {"evidence_id": control["evidence_id"], "role": "baseline"}])
     monkeypatch.setattr(settings, "AGENT_RETEST_UPDATES_STATUS", True)
-    result = json.loads(await manager.retest_finding(finding_id=12))
-    assert result["status"] == "resolved" and result["status_changed"]
+    saved = json.loads(await manager.record_finding_retest(
+        finding_id=12, verdict="fixed", summary="the IDOR request is now refused with 403",
+        evidence_refs=[{"evidence_id": retest_id, "role": "retest"},
+                       {"evidence_id": control["evidence_id"], "role": "baseline"}],
+        challenge=challenge))
+    assert saved["recorded"] and saved["status"] == "resolved"
+    assert "already has a verdict" in await manager.record_finding_retest(
+        finding_id=12, verdict="inconclusive", summary="second verdict in the same run")
 
     db = org_db()
-    vuln = db.get(Vulnerability, 12)
-    meta = vuln.metadata_
-    assert [b["role"] for b in meta["evidence"]["bindings"]] == ["proof", "retest", "retest"]
-    assert len(meta["retests"]) == 2 and not verify_bindings(meta)
-    assert summary(meta)["count"] == 3
-    assert verify_bundle(build_bundle({"id": 12}, meta))["ok"]
+    meta = db.get(Vulnerability, 12).metadata_
+    roles = [b["role"] for b in meta["evidence"]["bindings"]]
+    assert roles == ["proof", "retest", "baseline"]
+    assert meta["retests"][-1]["challenge"]["scope"] and meta["retests"][-1]["summary"]
+    assert not verify_bindings(meta)
+    bundle = build_bundle({"id": 12}, meta)
+    assert verify_bundle(bundle)["ok"] and b"a@b.c" not in bundle  # sealed copy never exported
     db.close()
 
 
 @pytest.mark.asyncio
-async def test_retest_without_proof_is_inconclusive(org_db):
+async def test_context_flags_missing_identity_and_missing_proof(org_db):
+    manager, _store, proof_id = _manager_with_proof(identity="alice")
+    await manager.bind_finding_evidence(finding_id=12, evidence_refs=[{"evidence_id": proof_id}])
+    context = await manager.get_finding_retest_context(finding_id=12)
+    assert "needs test identity alice" in context and "register_test_identity" in context
+
     from app.services.agent.tools import ASMToolsManager
 
-    out = json.loads(await ASMToolsManager().retest_finding(finding_id=12))
-    assert out["verdict"] == "inconclusive" and "bind_finding_evidence" in out["reason"]
+    fresh = ASMToolsManager()
+    org_db().close()
+    context = await fresh.get_finding_retest_context(finding_id=13)
+    assert "not found" in context
+
+
+@pytest.mark.asyncio
+async def test_replay_without_proof_points_to_recorded_steps(org_db):
+    from app.services.agent.tools import ASMToolsManager
+
+    out = json.loads(await ASMToolsManager().replay_finding_proof(finding_id=12))
+    assert out["signal"] == "inconclusive" and "recorded steps" in out["reason"]
+    context = await ASMToolsManager().get_finding_retest_context(finding_id=12)
+    assert "No proof snapshot is bound" in context and "GET /orders/7 as alice" in context
+
+
+# --- sealed replay copy ------------------------------------------------
+
+def test_seal_is_bound_to_the_snapshot_and_strips_credentials():
+    from app.services.agent.replay_vault import raw_request, seal, unseal
+
+    raw = raw_request("post", "https://h/x", {"Authorization": "Bearer t", "X-A": "1"}, b'{"email":"a@b.c"}')
+    assert raw["method"] == "POST" and "Authorization" not in raw["headers"]
+    blob = seal(raw, "a" * 64)
+    assert unseal(blob, "a" * 64) == raw
+    assert unseal(blob, "b" * 64) is None
+    assert unseal({**blob, "c": blob["c"][:-4] + "AAAA"}, "a" * 64) is None
+
+
+def test_plan_prefers_sealed_request_over_redacted_body():
+    from app.services.agent.replay_vault import seal, unseal
+
+    record = _record("r" * 32, method="GET")
+    record["payload"]["request"]["body"] = "[redacted:email]"
+    meta, _, _ = bind_evidence({}, {"r" * 32: record}, normalize_refs(["r" * 32])[0],
+                               raw_requests={"r" * 32: {"method": "GET", "url": "https://app.test/orders/7",
+                                                        "headers": {}, "body": "a@b.c"}},
+                               sealer=seal)
+    bindings = evidence_state(meta)["bindings"]
+    assert "redacted" in plan_replays(bindings)[0].skip_reason
+    plan = plan_replays(bindings, unseal=unseal)[0]
+    assert plan.faithful and plan.body == "a@b.c" and not plan.skip_reason
+    assert "replay" not in json.dumps(summary(meta))
+
+
+# --- proof required at filing ------------------------------------------
+
+def test_missing_required_proof_rules(monkeypatch):
+    from app.services.agent.finding_evidence import missing_required_proof
+
+    meta, _, _ = bind_evidence({}, RECORDS, normalize_refs(["a" * 32])[0])
+    web = dict(target="https://app.test/x", severity="high")
+    assert "PROOF REQUIRED" in missing_required_proof({}, **web)
+    assert missing_required_proof(meta, **web) == ""
+    assert missing_required_proof({}, target="https://app.test/x", severity="low") == ""
+    assert missing_required_proof({}, target="10.0.0.1:22", severity="high") == ""
+    assert missing_required_proof({}, **web, verification_level="source_verified") == ""
+    assert missing_required_proof({}, **web, exempt=True) == ""
+    monkeypatch.setattr(settings, "AGENT_REQUIRE_FINDING_PROOF", False)
+    assert missing_required_proof({}, **web) == ""
+
+
+# --- retest mode -------------------------------------------------------
+
+def test_retest_mode_detection_and_gates():
+    from app.services.agent.retest_mode import (
+        is_retest_request, retest_finding_ids, retest_missing, retest_tool_block,
+    )
+    from app.services.agent.tester_loop import complete_blocked_reason, forced_next_step
+
+    assert retest_finding_ids("retest finding 12 and 15, also #40") == [12, 15, 40]
+    assert is_retest_request({"original_objective": "Please retest finding #12 on https://app.test"})
+    assert is_retest_request({"original_objective": "is vuln 7 still exploitable?"})
+    assert not is_retest_request({"original_objective": "retest the app"})
+    assert not is_retest_request({"original_objective": "full assessment of https://app.test, retest finding 3"})
+
+    state = {"original_objective": "retest finding 12 on https://app.test", "mode": "agent",
+             "target_info": {"primary_target": "https://app.test"}, "execution_trace": []}
+    assert forced_next_step(state) is None
+    assert retest_tool_block("fireteam_dispatch", state)
+    assert retest_tool_block("replay_finding_proof", state) is None
+    blocked = complete_blocked_reason(state)
+    assert blocked and "get_finding_retest_context(finding_id=12)" in blocked
+    state["execution_trace"] = [
+        {"tool_name": "get_finding_retest_context", "tool_args": {"finding_id": 12}, "success": True}]
+    assert "record_finding_retest" in retest_missing(state)[0]["next"]
+    state["execution_trace"].append(
+        {"tool_name": "record_finding_retest", "tool_args": {"finding_id": "12"}, "success": True})
+    assert complete_blocked_reason(state) is None

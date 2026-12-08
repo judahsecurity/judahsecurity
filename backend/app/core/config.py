@@ -279,6 +279,9 @@ class Settings(BaseSettings):
     # inconclusive on the finding. When on, a fixed retest also moves an
     # open finding to resolved and a reproduced one reopens a resolved finding.
     AGENT_RETEST_UPDATES_STATUS: bool = False
+    # create_finding refuses a web finding of medium severity or higher with no
+    # bound proof snapshot (finding_evidence.missing_required_proof).
+    AGENT_REQUIRE_FINDING_PROOF: bool = True
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model

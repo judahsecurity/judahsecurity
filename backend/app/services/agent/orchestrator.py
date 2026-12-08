@@ -868,6 +868,12 @@ class AgentOrchestrator:
                     })
                 except Exception:
                     cve_only = False
+                try:
+                    from app.services.agent.retest_mode import is_retest_request
+
+                    cve_only = cve_only or is_retest_request({"original_objective": latest_message})
+                except Exception:
+                    pass
                 # Sign-in submits a form. Wait for the normal tool approval gate
                 # instead of starting it in the unattended early crawl queue.
                 if acr_seed or cve_only or auth_login:
@@ -1344,7 +1350,8 @@ class AgentOrchestrator:
             pass
         try:
             from app.services.agent.cve_applicability import is_cve_applicability_question
-            skip_hunt_hints = is_cve_applicability_question(state)
+            from app.services.agent.retest_mode import is_retest_request
+            skip_hunt_hints = is_cve_applicability_question(state) or is_retest_request(state)
         except Exception:
             skip_hunt_hints = False
         if not skip_hunt_hints and "wordpress" in tech and "execute_wpscan" not in ran:
@@ -2354,7 +2361,9 @@ class AgentOrchestrator:
                     from app.services.agent.cve_applicability import (
                         is_cve_applicability_question,
                     )
-                    if is_cve_applicability_question(state):
+                    from app.services.agent.retest_mode import is_retest_request
+
+                    if is_cve_applicability_question(state) or is_retest_request(state):
                         webby = False
                 except Exception:
                     pass
@@ -2546,8 +2555,9 @@ class AgentOrchestrator:
 
         try:
             from app.services.agent.cve_applicability import cve_only_tool_block
+            from app.services.agent.retest_mode import retest_tool_block
 
-            blocked = cve_only_tool_block(tool_name, state)
+            blocked = cve_only_tool_block(tool_name, state) or retest_tool_block(tool_name, state)
             if blocked:
                 step_data["tool_output"] = blocked
                 step_data["success"] = False

@@ -850,6 +850,28 @@ def tester_loop_progress(state: Optional[Dict[str, Any]] = None) -> Dict[str, An
 
     missing: List[Dict[str, str]] = []
     try:
+        from app.services.agent.retest_mode import is_retest_request, retest_missing
+
+        if is_retest_request(state):
+            missing = retest_missing(state)
+            return {
+                "is_web": web,
+                "surface_empty": empty,
+                "crawled": crawled,
+                "dir_brute": dir_brute,
+                "js_surface": js_surface,
+                "params": params or fireteam,
+                "fireteam": fireteam,
+                "brain": brain,
+                "missing": missing,
+                "ready_to_complete": not missing,
+                "next_action": missing[0]["next"] if missing else "complete: every named finding has a retest verdict",
+                "retest_only": True,
+                "summary": f"Retest of named findings: missing={len(missing)}",
+            }
+    except Exception:
+        logger.exception("Retest mode check failed")
+    try:
         from app.services.agent.cve_applicability import (
             create_finding_succeeded,
             cve_check_ran,
@@ -1164,6 +1186,15 @@ def complete_blocked_reason(
     if completion_override_allowed(state, completion_reason):
         return None
     progress = tester_loop_progress(state)
+    if progress.get("retest_only"):
+        if progress.get("ready_to_complete"):
+            return None
+        missing = progress.get("missing") or []
+        return (
+            "Cannot complete yet: retest verdicts missing.\n"
+            + "\n".join(f"- {m.get('title')}: {m.get('next')}" for m in missing[:5])
+            + "\nRecord inconclusive (with what blocked you) rather than skipping a finding."
+        )
     if progress.get("is_web") and not progress.get("ready_to_complete"):
         missing = progress.get("missing") or []
         blocker_txt = "; ".join(
@@ -1406,6 +1437,14 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         # The remaining choices must come from the pilot allowlist in the
         # dedicated planner prompt; never force the normal scanner pipeline.
         return None
+    try:
+        from app.services.agent.retest_mode import is_retest_request
+
+        if is_retest_request(state):
+            # A retest re-proves named findings; it never runs the pipeline.
+            return None
+    except Exception:
+        logger.exception("Retest mode check failed")
     try:
         from app.services.agent.registry_surface import (
             is_registry_primary,
