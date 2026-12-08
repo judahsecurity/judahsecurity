@@ -5,10 +5,12 @@ Tracking issue: judahsecurity/judahsecurity#226.
 
 Later simplification: the `AGENT_*` switches named below no longer exist. The
 worker pool, early attack wave, verifier severity, low-finding verification,
-final re-check and Postgres checkpoints (when the database is Postgres) are
-always on. Provider rotation, the egress governor, the run token/cost budgets,
-native decisions and folded output analysis were removed. Limits live in
-`backend/app/services/agent/limits.py`.
+final re-check, native decisions, folded output analysis and Postgres
+checkpoints (when the database is Postgres) are always on: the planner submits
+each decision through the `submit_decision` tool and reads the previous tool's
+output itself, so a tool step costs one model call. The separate analysis call
+is gone. Provider rotation, the egress governor and the run token/cost budgets
+were removed. Limits live in `backend/app/services/agent/limits.py`.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the

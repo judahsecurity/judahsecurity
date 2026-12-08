@@ -182,6 +182,25 @@ class LLMDecision(BaseModel):
     user_question: Optional[UserQuestion] = None
     completion_reason: Optional[str] = None
     updated_todo_list: List[TodoItem] = Field(default_factory=list)
+    # The planner reads the previous tool's output itself and returns its
+    # analysis with the next decision, instead of a separate analysis call.
+    last_output_analysis: Optional[OutputAnalysis] = None
+
+    @field_validator("last_output_analysis", mode="before")
+    @classmethod
+    def drop_malformed_analysis(cls, v: Any) -> Any:
+        """A malformed analysis must never cost the planner its decision."""
+        if not v:
+            return None
+        if isinstance(v, str):
+            return {"interpretation": v}
+        if not isinstance(v, dict):
+            return None
+        try:
+            return OutputAnalysis.model_validate(v)
+        except Exception:
+            text = v.get("interpretation")
+            return {"interpretation": text} if isinstance(text, str) else None
 
     @field_validator("thought", "reasoning", mode="before")
     @classmethod

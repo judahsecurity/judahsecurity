@@ -92,7 +92,3 @@ def test_parse_helpers_tolerate_none_and_list_content():
     orch = AgentOrchestrator.__new__(AgentOrchestrator)
     decision = orch._parse_llm_decision(None)
     assert decision.action in ("complete", "use_tool", "ask_user", "transition_phase")
-    analysis = orch._parse_analysis_response(None)
-    assert isinstance(analysis.interpretation, str)
-    analysis2 = orch._parse_analysis_response([{"text": '{"interpretation": "ok"}'}])
-    assert "ok" in analysis2.interpretation or analysis2.interpretation

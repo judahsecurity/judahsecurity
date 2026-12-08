@@ -172,54 +172,6 @@ Example: create_scan(scan_type="vulnerability") — scans all org assets
 Output ONLY the JSON object, no other text.
 """
 
-OUTPUT_ANALYSIS_PROMPT = """Analyze the following tool output and extract relevant security information.
-
-## Tool Executed
-- **Name**: {tool_name}
-- **Arguments**: {tool_args}
-
-## Tool Output
-{tool_output}
-
-## Current Target Information
-{current_target_info}
-
-## Your Task
-
-Analyze this output and extract:
-1. **Interpretation**: What does this output tell us?
-2. **Extracted Info**: Any new targets, ports, services, technologies, vulnerabilities, or credentials discovered
-3. **Actionable Findings**: Security issues that need attention
-4. **Recommended Next Steps**: What should be done next based on this output
-
-Output your analysis as a JSON object:
-
-```json
-{{
-  "interpretation": "Clear explanation of what this output means",
-  "extracted_info": {{
-    "primary_target": "main target if identified",
-    "ports": [22, 80, 443],
-    "services": ["ssh", "http", "https"],
-    "technologies": ["nginx", "php"],
-    "vulnerabilities": ["CVE-2021-xxxx"],
-    "credentials": [],
-    "sessions": []
-  }},
-  "actionable_findings": [
-    "Finding 1 that needs attention",
-    "Finding 2 that needs attention"
-  ],
-  "recommended_next_steps": [
-    "Next step 1",
-    "Next step 2"
-  ]
-}}
-```
-
-Output ONLY the JSON object, no other text.
-"""
-
 PHASE_TRANSITION_MESSAGE = """## Phase Transition Request
 
 I am requesting to transition from **{from_phase}** to **{to_phase}** phase.
