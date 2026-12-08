@@ -10,7 +10,8 @@ import logging
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Header, Request, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_admin
@@ -105,6 +106,73 @@ async def submit_findings(
     )
 
     return process_ingestion_batch(db, request, agent_key.organization_id)
+
+
+class SkillScanIngest(BaseModel):
+    """One agent-skill scan of one repository (tools/skill-scan GitHub Action)."""
+
+    repository: str = Field(
+        ..., min_length=3, max_length=400,
+        pattern=r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]{1,5})?(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$",
+        description="Host-qualified repo id, e.g. github.com/acme/app",
+    )
+    ref: Optional[str] = Field(None, max_length=255)
+    commit_sha: Optional[str] = Field(None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    run_url: Optional[str] = Field(None, max_length=1000, pattern=r"^https://")
+    full_scan: bool = Field(
+        False, description="Complete scan of the default branch: findings no longer "
+                           "reported by the same tool are auto-resolved.",
+    )
+    sarif: dict = Field(..., description="SARIF 2.1.0 document")
+
+
+@router.post("/skill-scan")
+async def submit_skill_scan(
+    payload: SkillScanIngest,
+    background_tasks: BackgroundTasks,
+    agent_key: AgentAPIKey = Depends(require_scope("ingest:findings")),
+    db: Session = Depends(get_db),
+):
+    """Ingest an agent-skill scan (SARIF) as repository findings.
+
+    New findings and reopened ones go through the org's Jira / ServiceNow
+    auto-ticket rules; reopen, accept and auto-resolve transitions sync linked
+    tickets, the same as an analyst status change.
+    """
+    from app.api.routes.vulnerabilities import (
+        _maybe_auto_create_jira_ticket,
+        _maybe_auto_push_servicenow,
+        _maybe_sync_jira_ticket,
+        _maybe_sync_servicenow,
+    )
+    from app.models.vulnerability import Vulnerability
+    from app.services.skill_scan_ingest import SOURCE, ingest_skill_scan
+
+    if payload.sarif.get("version") != "2.1.0" or not isinstance(payload.sarif.get("runs"), list):
+        raise HTTPException(status_code=400, detail="sarif must be a SARIF 2.1.0 document")
+
+    org_id = agent_key.organization_id
+    result = ingest_skill_scan(
+        db, org_id, repository=payload.repository.lower(), sarif=payload.sarif,
+        ref=payload.ref, commit_sha=payload.commit_sha, run_url=payload.run_url,
+        full_scan=payload.full_scan,
+    )
+
+    for vid in result.new_vulnerability_ids:
+        vuln = db.query(Vulnerability).get(vid)
+        if vuln:
+            _maybe_auto_create_jira_ticket(db, vuln, background_tasks, org_id)
+            _maybe_auto_push_servicenow(db, vuln, background_tasks, org_id)
+    for vid, old, new in result.transitions:
+        vuln = db.query(Vulnerability).get(vid)
+        if vuln:
+            changed_by = f"{SOURCE} ({agent_key.name})"
+            _maybe_sync_jira_ticket(db, vuln, old, new, changed_by, background_tasks)
+            _maybe_sync_servicenow(db, vuln, old, new, changed_by, background_tasks)
+
+    logger.info("skill-scan ingest via key %s (org=%s): %s", agent_key.key_prefix, org_id,
+                result.as_dict())
+    return result.as_dict()
 
 
 @router.post("/heartbeat", response_model=IngestionHeartbeatResponse)

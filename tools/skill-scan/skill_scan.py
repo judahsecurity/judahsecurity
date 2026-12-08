@@ -76,6 +76,7 @@ class Finding:
     snippet: str
     ignored_reason: Optional[str] = None
     sha256: str = ""
+    fingerprint: str = ""
 
 
 @dataclass
@@ -424,6 +425,14 @@ def scan_file(f: SkillFile) -> list[Finding]:
     return out
 
 
+def fingerprint(rule_id: str, path: str, snippet: str, occurrence: int) -> str:
+    """Stable id for a finding that survives line moves: rule + file + the
+    whitespace-normalised matched text + how many identical matches precede it
+    in the same file. Judah's ingest dedups on this."""
+    norm = " ".join(snippet.split())
+    return hashlib.sha256(f"{rule_id}|{path}|{norm}|{occurrence}".encode()).hexdigest()
+
+
 def scan(root: Path, extra_paths: list[str], ignores: list[Ignore],
          artifacts: Optional[dict] = None) -> tuple[list[Finding], int]:
     """Scan ROOT. If ``artifacts`` is given it is filled with rel path -> sha256
@@ -437,9 +446,13 @@ def scan(root: Path, extra_paths: list[str], ignores: list[Ignore],
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
         if artifacts is not None:
             artifacts[sf.rel] = digest
+        seen: dict = {}
         for fd in scan_file(sf):
             fd.ignored_reason = match_ignore(ignores, fd)
             fd.sha256 = digest
+            key = (fd.rule.id, " ".join(fd.snippet.split()))
+            fd.fingerprint = fingerprint(fd.rule.id, fd.path, fd.snippet, seen.get(key, 0))
+            seen[key] = seen.get(key, 0) + 1
             findings.append(fd)
     return findings, len(files)
 
@@ -492,7 +505,9 @@ def to_sarif(findings: list[Finding], artifacts: Optional[dict] = None) -> dict:
                     "artifactLocation": {"uri": f.path, "index": index[f.path]},
                     "region": {"startLine": max(1, f.line)},
                 }}],
-                "properties": {"layer": "content", **({"owasp-ast10": f.rule.ast} if f.rule.ast else {})},
+                "partialFingerprints": {"judahSkillScan/v1": f.fingerprint},
+                "properties": {"layer": "content", "snippet": f.snippet,
+                               **({"owasp-ast10": f.rule.ast} if f.rule.ast else {})},
                 **({"suppressions": [{"kind": "external", "justification": f.ignored_reason}]}
                    if f.ignored_reason else {}),
             } for f in findings],
@@ -546,6 +561,28 @@ def to_markdown(findings: list[Finding], n_files: int, fail_on: str, failed: boo
     return "\n".join(out) + "\n"
 
 
+def upload(url: str, api_key: str, sarif: dict, repository: str, *, ref: str = "",
+           commit_sha: str = "", run_url: str = "", full_scan: bool = False,
+           timeout: float = 60.0) -> dict:
+    """POST a SARIF report to Judah's /ingest/skill-scan endpoint, so findings
+    become platform vulnerabilities with the usual remediation workflow."""
+    import urllib.request
+
+    body = json.dumps({
+        "repository": repository, "ref": ref or None, "commit_sha": commit_sha or None,
+        "run_url": run_url or None, "full_scan": full_scan, "sarif": sarif,
+    }).encode()
+    endpoint = url.rstrip("/")
+    if not endpoint.endswith("/ingest/skill-scan"):
+        endpoint += "/ingest/skill-scan"
+    req = urllib.request.Request(endpoint, data=body, method="POST", headers={
+        "Content-Type": "application/json", "X-API-Key": api_key,
+        "User-Agent": f"judah-skill-scan/{VERSION}",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode() or "{}")
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("root", nargs="?", default=".")
@@ -555,6 +592,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--fail-on", default="high", choices=SEVERITIES + ["never"])
     ap.add_argument("--ignore-file", default=None, help="default: ROOT/.skill-scan-ignore")
     ap.add_argument("--path", action="append", default=[], help="extra glob(s) under ROOT to scan")
+    ap.add_argument("--report-to", metavar="URL",
+                    help="Judah API base URL; POST results there (key from $JUDAH_API_KEY)")
+    ap.add_argument("--repository", help="repo id for --report-to, e.g. github.com/acme/app")
+    ap.add_argument("--ref", default="")
+    ap.add_argument("--commit-sha", default="")
+    ap.add_argument("--run-url", default="")
+    ap.add_argument("--full-scan", action="store_true",
+                    help="with --report-to: this is a complete scan of the default branch, so "
+                         "Judah may auto-resolve findings that no longer appear")
     ap.add_argument("--list-roots", action="store_true", help="print skill directories and exit")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args(argv)
@@ -569,8 +615,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     active = [f for f in findings if not f.ignored_reason]
     failed = args.fail_on != "never" and any(SEV_RANK[f.rule.severity] >= SEV_RANK[args.fail_on] for f in active)
 
+    sarif_doc = to_sarif(findings, artifacts)
     if args.sarif:
-        Path(args.sarif).write_text(json.dumps(to_sarif(findings, artifacts), indent=2), encoding="utf-8")
+        Path(args.sarif).write_text(json.dumps(sarif_doc, indent=2), encoding="utf-8")
+    if args.report_to:
+        key = os.environ.get("JUDAH_API_KEY", "")
+        if not key or not args.repository:
+            print("error: --report-to needs $JUDAH_API_KEY and --repository", file=sys.stderr)
+            return 2
+        try:
+            res = upload(args.report_to, key, sarif_doc, args.repository, ref=args.ref,
+                         commit_sha=args.commit_sha, run_url=args.run_url, full_scan=args.full_scan)
+            print("judah: " + ", ".join(f"{k}={v}" for k, v in res.items() if isinstance(v, int)),
+                  file=sys.stderr)
+        except Exception as exc:  # reporting must never mask the scan result
+            print(f"warning: upload to Judah failed: {exc}", file=sys.stderr)
     md = to_markdown(findings, n_files, args.fail_on, failed)
     if args.markdown:
         Path(args.markdown).write_text(md, encoding="utf-8")

@@ -40,3 +40,6 @@ jobs:
           fail-on: medium
           # Second, report-only layer per the OWASP AST10 integration guide.
           skillspector: "true"
+          # Findings become Judah findings on this repo (no-op until both are set).
+          judah-url: ${{ vars.JUDAH_API_URL }}
+          judah-api-key: ${{ secrets.JUDAH_INGEST_KEY }}

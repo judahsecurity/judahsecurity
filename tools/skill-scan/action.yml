@@ -25,6 +25,15 @@ inputs:
     description: Upload SARIF to GitHub code scanning (needs security-events write; private repos need Advanced Security).
     default: "true"
 
+  judah-url:
+    description: >-
+      Judah platform API base URL (e.g. https://app.judahsecurity.com/api/v1).
+      With judah-api-key set, results become Judah findings on this repository
+      with the platform's remediation workflow (tickets, exceptions, auto-resolve).
+    default: ""
+  judah-api-key:
+    description: Judah agent API key with the ingest:findings scope. Pass from a secret.
+    default: ""
   skillspector:
     description: >-
       Also run NVIDIA SkillSpector (static, --no-llm) as a second, report-only
@@ -51,9 +60,22 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         IGNORE_FILE: ${{ inputs.ignore-file }}
         SARIF: ${{ inputs.sarif-file }}
+        JUDAH_URL: ${{ inputs.judah-url }}
+        JUDAH_API_KEY: ${{ inputs.judah-api-key }}
+        REPO_ID: ${{ github.server_url }}/${{ github.repository }}
+        REF: ${{ github.ref }}
+        COMMIT_SHA: ${{ github.sha }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # Only a scan of the default branch may auto-resolve platform findings.
+        FULL_SCAN: ${{ github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch }}
       run: |
         args=("$SCAN_PATH" --fail-on "$FAIL_ON" --sarif "$SARIF" --markdown "$RUNNER_TEMP/skill-scan.md")
         [ -n "$IGNORE_FILE" ] && args+=(--ignore-file "$IGNORE_FILE")
+        if [ -n "$JUDAH_URL" ] && [ -n "$JUDAH_API_KEY" ]; then
+          args+=(--report-to "$JUDAH_URL" --repository "${REPO_ID#*://}" --ref "$REF"
+                 --commit-sha "$COMMIT_SHA" --run-url "$RUN_URL")
+          [ "$FULL_SCAN" = "true" ] && args+=(--full-scan)
+        fi
         set +e
         python3 "$GITHUB_ACTION_PATH/skill_scan.py" "${args[@]}"
         rc=$?

@@ -96,6 +96,38 @@ Findings appear in the job summary and, where code scanning is available
 Security tab and as PR annotations. Without code scanning, the SARIF upload is
 skipped with a warning and the gate still works.
 
+## Sending findings to Judah (respond and remediate)
+
+Set two more inputs and every scan also posts its SARIF to the platform:
+
+```yaml
+      - uses: judahsecurity/skill-scan@v0
+        with:
+          judah-url: ${{ vars.JUDAH_API_URL }}          # e.g. https://<judah-host>/api/v1
+          judah-api-key: ${{ secrets.JUDAH_INGEST_KEY }} # agent key, scope ingest:findings
+```
+
+The key is a Judah agent API key (`POST /ingest/api-keys`, admin only) and
+decides which organization the findings belong to. `POST /ingest/skill-scan`
+then:
+
+* creates one asset per repository (`github.com/owner/repo`, type OTHER,
+  `metadata.kind = code_repository`) and one finding per result, `detected_by =
+  skill-scan`, with file, line, snippet, file SHA-256, commit permalink, CI run
+  link, OWASP AST id and the rule's remediation text;
+* dedups on the result fingerprint, so a moved line is the same finding;
+* sends new findings through the org's Jira / ServiceNow auto-ticket rules;
+* on a default-branch scan (`full_scan`), resolves findings that are gone, with
+  `metadata.auto_resolved`, and syncs linked tickets: the fix is verified by
+  the rescan; PR scans never resolve anything;
+* reopens a resolved finding that comes back, and leaves ACCEPTED /
+  FALSE_POSITIVE analyst decisions alone;
+* stores `.skill-scan-ignore` exceptions as ACCEPTED with the in-repo reason.
+
+From there it is an ordinary finding: assign, set a deadline, link an
+exception, push a ticket. Upload failures only warn; they never change the
+gate result.
+
 ## Pre-commit
 
 Once published as its own repo, `.pre-commit-hooks.yaml` makes it a pre-commit hook:

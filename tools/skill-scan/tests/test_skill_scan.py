@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -127,7 +128,61 @@ class SkillScanTests(unittest.TestCase):
             self.assertEqual(run["artifacts"][0]["hashes"]["sha-256"], digest)
             res = run["results"][0]
             self.assertEqual(res["locations"][0]["physicalLocation"]["artifactLocation"]["index"], 0)
-            self.assertEqual(res["properties"], {"layer": "content", "owasp-ast10": "AST01"})
+            self.assertEqual(res["properties"]["layer"], "content")
+            self.assertEqual(res["properties"]["owasp-ast10"], "AST01")
+            self.assertEqual(len(res["partialFingerprints"]["judahSkillScan/v1"]), 64)
+
+    def test_fingerprint_survives_line_moves_and_separates_duplicates(self):
+        line = BAD_LINES["SKL-EXF-002"]
+        a, _ = scan_tree({"s/SKILL.md": GOOD + line + "\n"})
+        b, _ = scan_tree({"s/SKILL.md": GOOD + "\nnew intro text\n\n" + line + "\n"})
+        self.assertNotEqual(a[0].line, b[0].line)
+        self.assertEqual(a[0].fingerprint, b[0].fingerprint)
+        c, _ = scan_tree({"s/SKILL.md": GOOD + line + "\n" + line + "\n"})
+        self.assertEqual(len({f.fingerprint for f in c}), 2)
+        self.assertEqual(c[0].fingerprint, a[0].fingerprint)
+
+    def test_report_to_posts_and_never_masks_result(self):
+        import http.server
+        import threading
+        got = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got["path"] = self.path
+                got["key"] = self.headers["X-API-Key"]
+                got["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                out = b'{"created": 1}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.handle_request, daemon=True).start()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "s").mkdir()
+            (root / "s/SKILL.md").write_text(GOOD + BAD_LINES["SKL-DEST-001"], encoding="utf-8")
+            os.environ["JUDAH_API_KEY"] = "tfasm_test"
+            try:
+                rc = skill_scan.main([str(root), "--report-to", f"http://127.0.0.1:{srv.server_port}/api/v1",
+                                      "--repository", "github.com/acme/app", "--commit-sha", "abc",
+                                      "--full-scan"])
+                self.assertEqual(rc, 1)  # high finding still fails the gate
+                self.assertEqual(got["path"], "/api/v1/ingest/skill-scan")
+                self.assertEqual(got["key"], "tfasm_test")
+                self.assertTrue(got["body"]["full_scan"])
+                self.assertEqual(got["body"]["sarif"]["runs"][0]["results"][0]["ruleId"], "SKL-DEST-001")
+                # unreachable platform: warning only, gate result unchanged
+                rc = skill_scan.main([str(root), "--report-to", "http://127.0.0.1:9",
+                                      "--repository", "github.com/acme/app", "--fail-on", "never"])
+                self.assertEqual(rc, 0)
+            finally:
+                os.environ.pop("JUDAH_API_KEY", None)
 
     def test_json_report_shape(self):
         findings, _ = scan_tree({"s/SKILL.md": GOOD + BAD_LINES["SKL-PERS-001"]})
