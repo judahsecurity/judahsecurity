@@ -277,14 +277,62 @@ so a reversed disposition withdraws its lesson with no separate state.
 framed data block. Move to `inject` after the shadow logs show the lessons are
 relevant.
 
-Not yet borrowed (larger pieces of work):
+**Evidence snapshots on findings** (`finding_evidence.py`). The run's
+evidence store is short-lived (512 records, pruned after a day), so a finding
+that only cited evidence ids lost its proof. `create_finding` now copies the
+cited execution records into `metadata_.evidence` as immutable snapshots:
+the redacted request and response (bodies capped at 256 KiB, marked when
+truncated), target, identity, capture time and the source record's hash,
+identified by the SHA-256 of their canonical JSON. A verified candidate's
+hunter proof (`proof`) and verifier replay (`verification`) are bound
+automatically; the agent can add its own with `evidence_refs` on
+`create_finding` or later with `bind_finding_evidence`, each with a role
+(`baseline`, `proof`, `verification`, `retest`, `supporting`), a note and an
+optional `indicator` (text the proof response contains that demonstrates the
+issue). Explicit refs are all-or-nothing: one unknown id files or binds
+nothing. Role and note sit outside the hash; the snapshot cannot change
+without failing its check.
 
-- a retester workflow that re-runs a filed finding and records
-  reproducible / fixed / cannot confirm;
-- HTTP evidence bound to findings as hashed, role-labelled snapshots
-  (baseline / proof / verification) with an offline-verifiable export;
-- a coverage checklist before a route space may be called exhausted
-  (wordlist run, nested paths, parameters, method matrix, static/JS review).
+- `GET /vulnerabilities/{id}/evidence`: bindings, roles, whether every hash
+  still verifies, and the last retests.
+- `GET /vulnerabilities/{id}/evidence-bundle`: a ZIP with `finding.json`,
+  `evidence/NN-role/{snapshot.json,request.http,response.http}` and a
+  `manifest.json` of SHA-256 digests. The archive digest is returned in the
+  `X-Bundle-SHA256` header; refused with 409 if stored evidence fails its hash.
+- `python backend/scripts/verify_evidence_bundle.py [--sha256 DIGEST] bundle.zip`
+  checks a received bundle with no database, server or network: every file
+  against the manifest, every snapshot against its own hash, and the `.http`
+  files against the snapshot they render from. Only `--sha256`, with a digest
+  received through a trusted channel, shows it is the exact file the sender
+  exported. A pass does not judge the finding.
+
+**Retests** (`finding_retest.py`, tool `retest_finding`). Replays a filed
+finding's bound HTTP `proof` snapshots through the run's normal scoped HTTP
+path (scope, method rules, egress governor and the named identity all apply)
+and records `reproduced`, `fixed` or `inconclusive`:
+
+- with an `indicator`, its presence decides: present is reproduced, absent is
+  fixed;
+- without one, the fresh response is compared with the proof and the bound
+  `baseline`; now refused (401/403/404/405) or matching the baseline is fixed;
+- errors, 5xx, and requests that cannot be replayed faithfully (redacted body)
+  are inconclusive.
+
+Only GET/HEAD/OPTIONS replay unless `allow_state_change=true`. Credentials
+are never replayed from the stored (redacted) headers; an authenticated proof
+replays as its named identity, which must be registered in the run. The
+original proof is never overwritten: the fresh responses are bound as
+`retest` snapshots and the outcome is appended to `metadata_.retests`
+(`metadata_.retest_status` holds the latest). With
+`AGENT_RETEST_UPDATES_STATUS=true` (default off) a fixed retest also moves an
+open finding to resolved and a reproduced one reopens a resolved finding.
+
+**Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
+space may be called exhausted (wordlist run, nested paths, parameters, method
+matrix, static/JS review) are already enforced by Prowl's completion gate
+(`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
+only successful runs, JS surface, parameter mining, fireteam, first-pass class
+coverage). Adding a second checklist would duplicate it.
 
 ### Later: Go, only where it measurably helps
 

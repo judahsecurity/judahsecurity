@@ -613,6 +613,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "save_note": self.save_note,
             "get_notes": self.get_notes,
             "create_finding": self.create_finding,
+            "bind_finding_evidence": self.bind_finding_evidence,
+            "retest_finding": self.retest_finding,
             "assess_finding_risk": self.assess_finding_risk,
             "sanitize_evidence": self.sanitize_evidence,
             # LLM Red Team Scanner
@@ -5581,6 +5583,35 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             severity, verification_level
         )
 
+        # Evidence snapshots: copy the cited execution records into the finding
+        # so its proof outlives the run's short-lived evidence store. Explicit
+        # refs are all-or-nothing; receipt evidence is bound best-effort.
+        from app.services.agent.evidence_store import evidence_store as _evidence_store
+        from app.services.agent.finding_evidence import (
+            bind_evidence as _bind_evidence,
+            normalize_refs as _normalize_refs,
+        )
+
+        _records = _evidence_store(self).records
+        explicit_refs, ref_errors = _normalize_refs(kwargs.get("evidence_refs") or [])
+        if not ref_errors:
+            _, _, ref_errors = _bind_evidence({}, _records, explicit_refs)
+        if ref_errors:
+            return ("Error: evidence_refs rejected, nothing was filed: " + "; ".join(ref_errors[:5])
+                    + ". Cite execution-owned evidence ids from this run (read_evidence / "
+                    "search_evidence), with role baseline|proof|verification|supporting.")
+        auto_refs, _ = _normalize_refs(kwargs.get("evidence_ids") or [])
+        if verified is not None:
+            auto_refs += [{"evidence_id": eid, "role": "proof", "note": "hunter proof", "indicator": ""}
+                          for eid in (getattr(verified, "evidence_ids", None) or [])]
+            auto_refs += [{"evidence_id": eid, "role": "verification",
+                           "note": "independent verifier replay", "indicator": ""}
+                          for eid in (receipt.get("evidence_ids") or [])]
+        evidence_meta: Dict[str, Any] = {}
+        evidence_meta, _, _ = _bind_evidence(evidence_meta, _records, explicit_refs)
+        for ref in auto_refs:
+            evidence_meta, _, _ = _bind_evidence(evidence_meta, _records, [ref])
+
         # Normalize target for asset lookup: strip scheme and path
         target_clean = (target or "").strip()
         if target_clean.startswith(("http://", "https://")):
@@ -5716,7 +5747,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                            if severity_capped else None,
                            "trace": trace_metadata,
                            "fingerprint": fingerprint or None,
-                           "regression_of": regression_of},
+                           "regression_of": regression_of,
+                           **evidence_meta},
             )
             db.add(vuln)
             db.commit()
@@ -5930,6 +5962,153 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.rollback()
             logger.exception("create_finding failed")
             return f"Error creating finding: {e}"
+        finally:
+            db.close()
+
+    def _load_org_finding(self, db, finding_id: Any):
+        """Return (vulnerability, asset, error) for a finding in this org."""
+        from app.models.asset import Asset
+        from app.models.vulnerability import Vulnerability
+
+        _, org_id = get_tenant_context()
+        if not org_id:
+            return None, None, "Error: no organization context."
+        try:
+            fid = int(finding_id)
+        except (TypeError, ValueError):
+            return None, None, "Error: finding_id must be the platform finding id."
+        vuln = (db.query(Vulnerability).filter(Vulnerability.id == fid)
+                .with_for_update().first())
+        asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first() if vuln else None
+        if not vuln or not asset or asset.organization_id != org_id:
+            return None, None, f"Error: finding id={finding_id} not found in this organization."
+        return vuln, asset, ""
+
+    async def bind_finding_evidence(self, finding_id: Any = None, evidence_refs: Any = None,
+                                    **kwargs: Any) -> str:
+        """Attach this run's execution records to a filed finding as immutable snapshots.
+
+        evidence_refs: list of {evidence_id, role, note, indicator}. role is
+        baseline (normal control), proof, verification, retest or supporting.
+        indicator (proof only, optional) is text the proof response contains that
+        demonstrates the issue; retest_finding uses it for a decisive verdict.
+        All-or-nothing: one unknown id binds nothing. Never guess ids; cite ids
+        from read_evidence / search_evidence.
+        """
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.finding_evidence import bind_evidence, normalize_refs, summary
+
+        refs, errors = normalize_refs(evidence_refs if evidence_refs is not None
+                                      else kwargs.get("evidence_ids"))
+        if errors or not refs:
+            return json.dumps({"error": "invalid evidence_refs", "details": errors or ["none given"]})
+        db = SessionLocal()
+        try:
+            vuln, _asset, error = self._load_org_finding(db, finding_id or kwargs.get("id"))
+            if error:
+                return error
+            meta, added, errors = bind_evidence(
+                vuln.metadata_ or {}, evidence_store(self).records, refs,
+            )
+            if errors:
+                db.rollback()
+                return json.dumps({"error": "nothing was bound", "details": errors[:5]})
+            vuln.metadata_ = meta
+            db.commit()
+            return json.dumps({"finding_id": vuln.id, "added": added,
+                               "evidence": summary(meta)}, indent=2, default=str)[:6000]
+        except Exception as exc:
+            db.rollback()
+            logger.exception("bind_finding_evidence failed")
+            return f"Error binding evidence: {exc}"
+        finally:
+            db.close()
+
+    async def retest_finding(self, finding_id: Any = None, allow_state_change: bool = False,
+                             **kwargs: Any) -> str:
+        """Replay a filed finding's bound proof requests and record the verdict.
+
+        Verdict: reproduced, fixed or inconclusive, per proof replay and overall.
+        Only GET/HEAD/OPTIONS replay unless allow_state_change=true (use it only
+        when the proof acts on your own test objects). An authenticated proof
+        replays as the same named identity, which must be registered in this
+        run. The original evidence is kept; fresh responses are bound as
+        retest snapshots. Run it when the operator asks for a retest.
+        """
+        from app.services.agent.evidence_store import evidence_store
+        from app.services.agent.finding_evidence import bind_evidence, evidence_state
+        from app.services.agent.finding_retest import (
+            RetestOutcome, ReplayResult, judge_replay, overall_verdict, plan_replays,
+            record_outcome, retest_updates_status, status_change,
+        )
+        from app.models.vulnerability import VulnerabilityStatus
+
+        allow = str(allow_state_change).strip().lower() in {"1", "true", "yes"}
+        db = SessionLocal()
+        try:
+            vuln, _asset, error = self._load_org_finding(db, finding_id or kwargs.get("id"))
+            if error:
+                return error
+            bindings = evidence_state(vuln.metadata_)["bindings"]
+            plans = plan_replays(bindings, allow_state_change=allow)
+            db.rollback()  # release the row lock while requests are in flight
+            if not plans:
+                return json.dumps({
+                    "finding_id": finding_id, "verdict": "inconclusive",
+                    "reason": "no HTTP proof snapshot is bound to this finding; "
+                              "bind one with bind_finding_evidence (role=proof) first",
+                })
+            results = []
+            fresh_refs = []
+            for plan in plans:
+                if plan.skip_reason:
+                    results.append(ReplayResult(plan.snapshot_sha256, "inconclusive", plan.skip_reason))
+                    continue
+                try:
+                    exchange = await self._http_exchange(
+                        plan.method, plan.url, headers=plan.headers, body=plan.body or None,
+                        identity=None if plan.identity in ("", "anonymous", "legacy") else plan.identity,
+                        use_auth_session=plan.identity == "legacy",
+                    )
+                except Exception as exc:
+                    results.append(ReplayResult(plan.snapshot_sha256, "inconclusive",
+                                                f"replay not sent: {str(exc)[:200]}"))
+                    continue
+                status = (exchange.get("response") or {}).get("status")
+                result = judge_replay(plan, status, exchange.get("_body_text") or "")
+                result.evidence_id = str(exchange.get("evidence_id") or "")
+                results.append(result)
+                if result.evidence_id:
+                    fresh_refs.append({"evidence_id": result.evidence_id, "role": "retest",
+                                       "note": f"retest: {result.verdict} ({result.reason})"[:500],
+                                       "indicator": ""})
+            outcome = RetestOutcome(verdict=overall_verdict(results), results=results)
+            vuln, _asset, error = self._load_org_finding(db, vuln.id)
+            if error:
+                return error
+            meta = record_outcome(vuln.metadata_ or {}, outcome)
+            if fresh_refs:
+                meta, _, _ = bind_evidence(meta, evidence_store(self).records, fresh_refs,
+                                           bound_by="retest")
+            current = str(getattr(vuln.status, "value", vuln.status) or "")
+            new_status = status_change(current, outcome.verdict) if retest_updates_status() else None
+            if new_status:
+                from datetime import datetime as _dt
+
+                vuln.status = VulnerabilityStatus(new_status)
+                vuln.resolved_at = _dt.utcnow() if new_status == "resolved" else None
+            vuln.metadata_ = meta
+            db.commit()
+            return json.dumps({
+                "finding_id": vuln.id,
+                **outcome.to_dict(),
+                "status": str(getattr(vuln.status, "value", vuln.status)),
+                "status_changed": bool(new_status),
+            }, indent=2, default=str)[:6000]
+        except Exception as exc:
+            db.rollback()
+            logger.exception("retest_finding failed")
+            return f"Error retesting finding: {exc}"
         finally:
             db.close()
 
