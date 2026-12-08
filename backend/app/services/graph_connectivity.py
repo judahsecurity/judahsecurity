@@ -347,7 +347,9 @@ WHERE $target_id IS NOT NULL OR toLower(coalesce(v.severity, '')) IN ['critical'
 WITH path, collect(v) AS vulns
 WITH path, vulns,
      head([x IN vulns WHERE toLower(coalesce(x.severity, '')) = 'critical'] + vulns) AS top
-RETURN path, top.cve_id AS target_cve, top.severity AS severity,
+OPTIONAL MATCH (top)-[:REFERENCES]->(cve:CVE)
+WITH path, vulns, top, head(collect(cve.cve_id)) AS linked_cve
+RETURN path, coalesce(top.cve_id, linked_cve) AS target_cve, top.severity AS severity,
        top.vuln_id AS vuln_id, size(vulns) AS vuln_count
 ORDER BY length(path) ASC
 LIMIT $limit
