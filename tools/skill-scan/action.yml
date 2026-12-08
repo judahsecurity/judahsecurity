@@ -1,0 +1,67 @@
+name: Judah agent skill scan
+description: >-
+  Static security scan of agent skills (SKILL.md packs and .claude/skills,
+  commands, agents): prompt injection, hidden Unicode, pipe-to-shell, reverse
+  shells, persistence, credential access, secrets, over-broad tool grants.
+  Writes SARIF and a job summary; fails the job at the chosen severity.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  path:
+    description: Directory to scan (repo root by default).
+    default: "."
+  fail-on:
+    description: Lowest severity that fails the job (info|low|medium|high|critical|never).
+    default: high
+  ignore-file:
+    description: Exceptions file. Defaults to <path>/.skill-scan-ignore.
+    default: ""
+  sarif-file:
+    description: Where to write SARIF.
+    default: skill-scan.sarif
+  upload-sarif:
+    description: Upload SARIF to GitHub code scanning (needs security-events write; private repos need Advanced Security).
+    default: "true"
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Scan skills
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+        SARIF: ${{ inputs.sarif-file }}
+      run: |
+        args=("$SCAN_PATH" --fail-on "$FAIL_ON" --sarif "$SARIF" --markdown "$RUNNER_TEMP/skill-scan.md")
+        [ -n "$IGNORE_FILE" ] && args+=(--ignore-file "$IGNORE_FILE")
+        set +e
+        python3 "$GITHUB_ACTION_PATH/skill_scan.py" "${args[@]}"
+        rc=$?
+        set -e
+        cat "$RUNNER_TEMP/skill-scan.md" >> "$GITHUB_STEP_SUMMARY"
+        echo "exit-code=$rc" >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF
+      if: always() && inputs.upload-sarif == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: judah-skill-scan
+
+    - name: Gate
+      if: steps.scan.outputs.exit-code != '0'
+      shell: bash
+      run: |
+        echo "::error::Agent skill scan found ${{ inputs.fail-on }}+ findings. See the job summary."
+        exit 1

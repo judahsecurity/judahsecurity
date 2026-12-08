@@ -1,0 +1,39 @@
+name: agent skill scan
+
+# Static scan of every agent skill the platform and the Vanguard harness load
+# (backend skill_packs/ SKILL.md files and aegis-vanguard/.claude/skills).
+# Fails on medium+ findings that aren't explained in .skill-scan-ignore.
+# `make skill-scan` runs the same check locally.
+
+on:
+  push:
+    branches: [main]
+    paths: &skill_paths
+      - '**/SKILL.md'
+      - '**/.claude/**'
+      - 'backend/app/services/agent/skill_packs/**'
+      - 'tools/skill-scan/**'
+      - '.skill-scan-ignore'
+      - '.github/workflows/skill-scan.yml'
+  pull_request:
+    paths: *skill_paths
+  schedule:
+    - cron: '23 6 * * 1'  # weekly, so new rules re-check existing skills
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scanner self-tests
+        run: python3 -m unittest discover -s tools/skill-scan/tests -v
+
+      - uses: ./tools/skill-scan
+        with:
+          fail-on: medium

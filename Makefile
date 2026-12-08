@@ -2,7 +2,7 @@
 .PHONY: help build up down restart logs shell db-shell init-db clean dev dev-graph deploy \
 	harness-install harness-test harness-batch harness-benchmark \
 	agent-run agent-playbooks agent-status agent-benchmark agent-benchmark-baseline \
-	agent-subscription backend-lock deps-audit
+	agent-subscription backend-lock deps-audit skill-scan
 
 # Default target
 help:
@@ -131,6 +131,11 @@ deps-audit:
 	pip-audit --no-deps --disable-pip --progress-spinner off -r backend/requirements.txt
 	for f in aegis-vanguard/requirements.txt aegis-claude-sdk/requirements.txt; do pip-audit --progress-spinner off -r $$f || exit 1; done
 	cd aegis-oracle && govulncheck ./...
+
+# Same check as .github/workflows/skill-scan.yml.
+skill-scan:
+	python3 -m unittest discover -s tools/skill-scan/tests
+	python3 tools/skill-scan/skill_scan.py . --fail-on medium
 
 # --- Aegis Harness ---------------------------------------------------------
 # Batch scanning and detection-accuracy benchmarking for the Aegis Vanguard

@@ -1,0 +1,3 @@
+# Accepted exceptions for tools/skill-scan. Format: RULE_ID glob  # reason (required)
+SKL-PERM-001 aegis-vanguard/.claude/skills/pentest/SKILL.md  # curl is for leads against the in-scope target; scope.py gates hosts
+SKL-PERM-001 aegis-vanguard/.claude/skills/recon/SKILL.md    # recon needs raw HTTP probes; scope.py gates hosts
