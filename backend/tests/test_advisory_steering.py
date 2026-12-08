@@ -4,49 +4,41 @@ from app.services.agent import fireteam_service
 from app.services.agent.model_led import (
     always_forced,
     format_pipeline_suggestion,
-    model_turns_since_forced,
     pipeline_step_due,
-    steering_free_turns,
 )
 from app.services.agent.prompts import HUNT_DISCIPLINE_GUIDANCE, render_system_prompt
 
 from tests.test_agent_prompt_rendering import CONTEXT
 
 FINGERPRINT = {"tool_name": "fingerprint_api", "tool_args": {}, "thought": "fingerprint"}
+WAVE = {"tool_name": "fireteam_dispatch", "tool_args": {"specialists": ["sqli"]}, "thought": "wave"}
 
 
 def _trace(*sources):
     return [{"tool_name": f"t{i}", "decision_source": s} for i, s in enumerate(sources)]
 
 
-def test_advisory_defers_until_model_has_free_turns():
-    assert steering_free_turns() == 2
-    assert not pipeline_step_due({"execution_trace": _trace("forced")}, FINGERPRINT)
-    assert not pipeline_step_due({"execution_trace": _trace("forced", "model")}, FINGERPRINT)
-    assert pipeline_step_due({"execution_trace": _trace("forced", "model", "model")}, FINGERPRINT)
+def test_pipeline_steps_are_advice_for_the_planner():
+    assert not pipeline_step_due(FINGERPRINT)
+    assert not pipeline_step_due(WAVE)
+    assert not pipeline_step_due(None)
 
 
-def test_model_turns_reset_at_last_forced_step():
-    assert model_turns_since_forced(_trace("model", "model", "forced", "model")) == 1
-    assert model_turns_since_forced(_trace("model", None, "model")) == 2
-    assert model_turns_since_forced([]) == 0
-
-
-def test_advisory_never_defers_mapping_or_proof(monkeypatch):
-    state = {"execution_trace": _trace("forced")}
-    for name in ("execute_deep_crawl", "independent_verify", "submit_finding_candidate",
-                 "create_finding", "check_cve_applicability"):
-        assert pipeline_step_due(state, {"tool_name": name}), name
+def test_map_and_proof_bookkeeping_are_always_forced():
+    for name in ("execute_deep_crawl", "execute_interceptor", "independent_verify",
+                 "submit_finding_candidate", "create_finding", "check_cve_applicability"):
+        assert pipeline_step_due({"tool_name": name}), name
     crawl = {"tool_name": "scoped_browser_assessment", "tool_args": {"operation": "crawl"}}
-    assert always_forced(crawl) and pipeline_step_due(state, crawl)
+    assert always_forced(crawl) and pipeline_step_due(crawl)
     xss = {"tool_name": "scoped_browser_assessment", "tool_args": {"operation": "check_xss"}}
     assert not always_forced(xss)
 
 
-def test_suggestion_names_the_step_and_the_deadline():
-    text = format_pipeline_suggestion(FINGERPRINT, 1)
-    assert "fingerprint_api" in text and "after 1 more" in text
-    assert "completion stays blocked" in text
+def test_suggestion_names_the_step_and_leaves_the_choice_to_the_planner():
+    text = format_pipeline_suggestion(FINGERPRINT)
+    assert "fingerprint_api" in text and "You decide" in text
+    assert "completion stays blocked" in text.lower()
+    assert "runs automatically" not in text
 
 
 def test_hunt_discipline_prompt_is_always_on():
@@ -67,7 +59,7 @@ def test_specialist_finish_rule_is_hunt_rule():
     assert "Do not exceed 5 iterations. Before finishing" in rendered
 
 
-def _think(monkeypatch, *, trace):
+def _think(monkeypatch, *, trace, step=None):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -84,7 +76,7 @@ def _think(monkeypatch, *, trace):
         raise ModelCalled
 
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
-    monkeypatch.setattr(tester_loop, "forced_next_step", lambda _state: dict(FINGERPRINT))
+    monkeypatch.setattr(tester_loop, "forced_next_step", lambda _state: dict(step or FINGERPRINT))
     orch = AgentOrchestrator()
     orch._emit_status = AsyncMock()
     orch._resolve_llm = resolve_llm
@@ -101,7 +93,7 @@ def _think(monkeypatch, *, trace):
         return None, True
 
 
-def test_think_node_advisory_hands_turn_to_model(monkeypatch):
+def test_think_node_hands_pipeline_steps_to_the_planner(monkeypatch):
     from app.services.agent import orchestrator
 
     prompts = []
@@ -109,17 +101,18 @@ def test_think_node_advisory_hands_turn_to_model(monkeypatch):
 
     def capture(**kwargs):
         prompts.append(kwargs.get("tool_recommendations", ""))
-        assert "Suggested pipeline step" not in str(kwargs.get("available_tools", ""))
         return real_render(**kwargs)
 
     monkeypatch.setattr(orchestrator, "render_system_prompt_parts", capture)
-    _, model_called = _think(monkeypatch, trace=_trace("forced"))
+    # However many of its own turns the planner has taken, the step stays advice.
+    _, model_called = _think(monkeypatch, trace=_trace("forced", "model", "model", "model"))
     assert model_called
-    assert "Suggested pipeline step (advisory)" in prompts[-1]
-    assert "fingerprint_api" in prompts[-1] and "after 2 more" in prompts[-1]
+    assert "Suggested next step (advisory)" in prompts[-1]
+    assert "fingerprint_api" in prompts[-1]
 
 
-def test_think_node_advisory_forces_after_free_turns(monkeypatch):
-    result, model_called = _think(monkeypatch, trace=_trace("forced", "model", "model"))
+def test_think_node_still_forces_the_initial_map(monkeypatch):
+    crawl = {"tool_name": "execute_deep_crawl", "tool_args": {}, "thought": "map"}
+    result, model_called = _think(monkeypatch, trace=[], step=crawl)
     assert not model_called
-    assert result["_decision"]["tool_name"] == "fingerprint_api"
+    assert result["_decision"]["tool_name"] == "execute_deep_crawl"

@@ -82,19 +82,13 @@ def registry_step_due(state: Optional[Dict[str, Any]]) -> bool:
     )
 
 
-# --- advisory steering for the deterministic assessment pipeline ------------
+# --- the assessment pipeline is advice; Joshua decides ------------------------
 #
-# A step tester_loop.forced_next_step returns is first shown to the model as a
-# suggestion; the model gets ``STEERING_FREE_TURNS`` of its own decisions after
-# the last forced step, and only then is the pipeline step forced. The pipeline
-# still runs to completion, but the model can chase a live lead between steps
-# instead of being driven straight through the checklist.
+# A step tester_loop.forced_next_step returns is shown to the planner as a
+# suggestion. Only the initial application map (nothing can be hunted without
+# it) and proof bookkeeping (a confirmed candidate must not wait behind the
+# model's curiosity) are forced. Completion stays blocked until coverage is met.
 
-STEERING_FREE_TURNS = 2
-
-# Steps that are always forced: the initial application map (nothing
-# can be hunted without it) and proof bookkeeping (a confirmed candidate must
-# not wait behind the model's curiosity).
 ALWAYS_FORCED_TOOLS = frozenset({
     "execute_interceptor",
     "execute_deep_crawl",
@@ -107,12 +101,8 @@ ALWAYS_FORCED_TOOLS = frozenset({
 _ALWAYS_FORCED_BROWSER_OPERATIONS = frozenset({"map", "crawl", "inspect_js"})
 
 
-def steering_free_turns() -> int:
-    return STEERING_FREE_TURNS
-
-
 def always_forced(step: Optional[Dict[str, Any]]) -> bool:
-    """True for pipeline steps advisory mode must never defer."""
+    """True for pipeline steps that run without waiting for the planner."""
     if not isinstance(step, dict):
         return False
     name = str(step.get("tool_name") or "")
@@ -125,48 +115,23 @@ def always_forced(step: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
-def model_turns_since_forced(trace: Optional[Iterable[Any]]) -> int:
-    """Count the model's own decisions after the most recent forced step."""
-    count = 0
-    for step in reversed([s for s in trace or [] if isinstance(s, dict)]):
-        source = step.get("decision_source")
-        if source == "forced":
-            break
-        if source == "model":
-            count += 1
-    return count
+def pipeline_step_due(step: Optional[Dict[str, Any]]) -> bool:
+    """Whether a pipeline step replaces the planner's decision (else it is advice)."""
+    return bool(step) and always_forced(step)
 
 
-def pipeline_step_due(
-    state: Optional[Dict[str, Any]],
-    step: Optional[Dict[str, Any]],
-    *,
-    free_turns: Optional[int] = None,
-) -> bool:
-    """Whether a forced pipeline step should replace the model's decision now."""
-    if not step:
-        return False
-    state = state or {}
-    if always_forced(step):
-        return True
-    free_turns = steering_free_turns() if free_turns is None else free_turns
-    return model_turns_since_forced(state.get("execution_trace")) >= free_turns
-
-
-def format_pipeline_suggestion(step: Dict[str, Any], free_turns_left: int) -> str:
-    """Prompt block that presents a deferred pipeline step to the model."""
+def format_pipeline_suggestion(step: Dict[str, Any]) -> str:
+    """Prompt block that presents the pipeline's next step as advice."""
     try:
         args = json.dumps(step.get("tool_args") or {}, default=str)[:600]
     except (TypeError, ValueError):
         args = str(step.get("tool_args") or {})[:600]
     return (
-        "## Suggested pipeline step (advisory)\n"
-        f"The assessment pipeline would run next: {step.get('tool_name')} {args}\n"
+        "## Suggested next step (advisory)\n"
+        f"The coverage checklist would run next: {step.get('tool_name')} {args}\n"
         f"Why: {step.get('thought') or 'next coverage step'}\n"
-        "If a concrete lead from the evidence so far is worth more (an error that "
-        "leaks a path, a parameter that behaved oddly, a chain step whose "
-        "prerequisite just landed), pursue it now and say why in reasoning. "
-        "Otherwise take the suggested step. "
-        f"The pipeline step runs automatically after {max(0, free_turns_left)} more "
-        "of your own decisions, and completion stays blocked until coverage is met."
+        "You decide. If a concrete lead from the evidence so far is worth more (an "
+        "error that leaks a path, a parameter that behaved oddly, a chain step whose "
+        "prerequisite just landed), pursue it and say why in reasoning; otherwise "
+        "take the suggested step. Completion stays blocked until coverage is met."
     )

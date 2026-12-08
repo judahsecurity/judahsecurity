@@ -52,18 +52,16 @@ evidence of completed negative tests; zero findings alone does not establish
 coverage. Compare finding quality against ground truth before claiming that
 the new scheduler detects more vulnerabilities.
 
-## Steering and hunt discipline
+## Planner control and hunt discipline
 
 Both are always on; they were settings during rollout and are now fixed.
 
-- **Advisory steering.** After the application is mapped, post-map pipeline
-  steps (enrichment, JS mining, threat-model sync, fireteam waves) appear as a
-  suggestion in Joshua's prompt. The model gets two of its own decisions after
-  the last forced step before the suggested step is forced. The initial map
-  (crawl, map, inspect_js), proof bookkeeping (candidate handoff,
-  independent_verify, create_finding) and CVE-applicability steps are never
-  deferred, and the completion gate still requires coverage.
-  Each deferral is logged as `Advisory steering: deferring pipeline step`.
+- **Joshua decides.** The coverage checklist's next step (enrichment, JS
+  mining, threat-model sync, fireteam waves) appears in Joshua's prompt as a
+  suggestion, never forced. Only the initial map (crawl, map, inspect_js) and
+  proof bookkeeping (candidate handoff, independent_verify, create_finding,
+  CVE applicability) run without the planner. The completion gate still
+  requires coverage.
 - **Hunt discipline.** Joshua and every specialist get hunting rules: exhaust
   bypasses before recording a negative, depth over breadth, keep 2-3 routes
   open, re-examine weak negatives once, hand off side clues.

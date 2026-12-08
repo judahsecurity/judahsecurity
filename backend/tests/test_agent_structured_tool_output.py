@@ -46,16 +46,15 @@ async def test_saved_operator_note_does_not_disable_observed_input_scheduler(mon
 
     def next_step(state):
         seen.append(state)
+        # A mapping step is always forced, so no model call is needed.
         return {
-            "tool_name": "probe_observed_input_batch",
-            "tool_args": {"target": "https://example.test"},
-            "thought": "Test mapped inputs",
+            "tool_name": "execute_deep_crawl",
+            "tool_args": {"args": "https://example.test"},
+            "thought": "Map the app",
         }
 
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
     monkeypatch.setattr(tester_loop, "forced_next_step", next_step)
-    # Run the pipeline step now instead of giving the model its free turns.
-    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     orchestrator = AgentOrchestrator()
     orchestrator._emit_status = AsyncMock()
     orchestrator._resolve_llm = lambda *_args: pytest.fail("saved steer triggered a model call")
@@ -68,7 +67,7 @@ async def test_saved_operator_note_does_not_disable_observed_input_scheduler(mon
         "target_info": {"primary_target": "https://example.test"},
     })
 
-    assert result["_current_step"]["tool_name"] == "probe_observed_input_batch"
+    assert result["_current_step"]["tool_name"] == "execute_deep_crawl"
     assert seen[0]["skip_directory_enrichment"] is True
     assert result["operator_steers"] == [note]
 
@@ -216,8 +215,6 @@ async def test_planner_provider_timeout_reports_partial_coverage(monkeypatch, fa
     monkeypatch.setattr(orchestrator_module, "_ledger_llm_call", unavailable)
     monkeypatch.setattr(recon_workers, "drain_completed", no_recon)
     monkeypatch.setattr(tester_loop, "forced_next_step", lambda _state: None)
-    # Run the pipeline step now instead of giving the model its free turns.
-    monkeypatch.setattr("app.services.agent.model_led.STEERING_FREE_TURNS", 0)
     monkeypatch.setattr(action_ledger, "partial_report", lambda _run_id, reason: f"Partial: {reason}")
     orchestrator = AgentOrchestrator()
     orchestrator._resolve_llm = lambda *_args: object()

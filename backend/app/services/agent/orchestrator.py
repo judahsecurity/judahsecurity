@@ -1737,8 +1737,8 @@ class AgentOrchestrator:
         merged_trace = list(compacted_trace) + drain_trace_extra
         target_info_raw = state.get("target_info") or {}
 
-        # Production pipeline: crawl → dir brute → fireteam is not optional.
-        # Do not spend a reasoning turn asking Joshua whether to assess.
+        # The coverage checklist proposes the next step; only the initial map
+        # and proof bookkeeping run without the planner (see below).
         forced = None
         forced_complete = False
         # A fresh steer gets one planning turn so the model can apply it. Saved
@@ -1768,32 +1768,14 @@ class AgentOrchestrator:
                 except Exception:
                     forced_complete = False
 
-        # Advisory steering: once the app is mapped, a pipeline step becomes a
-        # suggestion until the model has had its free turns. Proof bookkeeping,
-        # mapping and CVE steps stay forced (see model_led.always_forced).
+        # The pipeline is advice: Joshua decides every step except the initial
+        # map and proof bookkeeping (see model_led.always_forced).
         pipeline_suggestion = None
         if forced:
-            try:
-                from app.services.agent.model_led import (
-                    model_turns_since_forced,
-                    pipeline_step_due,
-                    steering_free_turns,
-                )
-                if not pipeline_step_due(
-                    {**state, "execution_trace": merged_trace}, forced,
-                ):
-                    pipeline_suggestion = forced
-                    forced = None
-                    pipeline_suggestion["_free_turns_left"] = (
-                        steering_free_turns()
-                        - model_turns_since_forced(merged_trace)
-                    )
-                    logger.info(
-                        "[%s] Advisory steering: deferring pipeline step %s",
-                        user_id, pipeline_suggestion["tool_name"],
-                    )
-            except Exception:
-                logger.exception("advisory steering check failed")
+            from app.services.agent.model_led import pipeline_step_due
+
+            if not pipeline_step_due(forced):
+                pipeline_suggestion, forced = forced, None
 
         pending_output = None
         if forced:
@@ -2008,7 +1990,6 @@ class AgentOrchestrator:
                 from app.services.agent.model_led import format_pipeline_suggestion
                 tool_recommendations = format_pipeline_suggestion(
                     pipeline_suggestion,
-                    int(pipeline_suggestion.get("_free_turns_left") or 0),
                 ) + "\n\n" + (tool_recommendations or "")
 
             prompt_static, prompt_tools, prompt_dynamic = render_system_prompt_parts(
