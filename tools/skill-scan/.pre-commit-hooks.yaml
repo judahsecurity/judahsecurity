@@ -1,0 +1,8 @@
+- id: judah-skill-scan
+  name: Judah agent skill scan
+  description: Static security scan of SKILL.md packs and .claude skills, commands and agents.
+  entry: python3 skill_scan.py --fail-on high
+  language: script
+  pass_filenames: false
+  always_run: false
+  files: (^|/)(SKILL\.md$|\.claude/(skills|commands|agents)/|skills/)

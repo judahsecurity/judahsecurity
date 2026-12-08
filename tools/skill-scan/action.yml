@@ -25,6 +25,16 @@ inputs:
     description: Upload SARIF to GitHub code scanning (needs security-events write; private repos need Advanced Security).
     default: "true"
 
+  skillspector:
+    description: >-
+      Also run NVIDIA SkillSpector (static, --no-llm) as a second, report-only
+      layer, as the OWASP Agentic Skills Top 10 integration guide recommends.
+      Its SARIF is attached as a workflow artifact; it never fails the job.
+    default: "false"
+  skillspector-ref:
+    description: Git ref of NVIDIA/SkillSpector to install. Pin a commit SHA in production.
+    default: main
+
 outputs:
   sarif-file:
     description: Path of the SARIF report.
@@ -50,6 +60,41 @@ runs:
         set -e
         cat "$RUNNER_TEMP/skill-scan.md" >> "$GITHUB_STEP_SUMMARY"
         echo "exit-code=$rc" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Python for SkillSpector
+      if: inputs.skillspector == 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: SkillSpector (report-only)
+      if: inputs.skillspector == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SS_REF: ${{ inputs.skillspector-ref }}
+      run: |
+        python3 -m pip install --quiet "git+https://github.com/NVIDIA/SkillSpector@${SS_REF}"
+        out="$RUNNER_TEMP/skillspector"; mkdir -p "$out"
+        echo "### SkillSpector (report-only)" >> "$GITHUB_STEP_SUMMARY"
+        python3 "$GITHUB_ACTION_PATH/skill_scan.py" "$SCAN_PATH" --list-roots | while read -r dir; do
+          name=$(echo "$dir" | tr '/' '_')
+          if skillspector scan "$SCAN_PATH/$dir" --no-llm --format sarif --output "$out/$name.sarif"; then
+            echo "- \`$dir\`: scanned" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- \`$dir\`: exit $? (see artifact)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        done
+
+    - name: Attach SkillSpector reports
+      if: inputs.skillspector == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: skillspector-sarif
+        path: ${{ runner.temp }}/skillspector/
+        if-no-files-found: ignore
 
     - name: Upload SARIF
       if: always() && inputs.upload-sarif == 'true'

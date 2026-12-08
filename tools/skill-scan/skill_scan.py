@@ -13,8 +13,11 @@ What is scanned
   * every file under .claude/skills, .claude/commands and .claude/agents.
 
 Rule IDs follow SKL-<CATEGORY>-<NNN>. Each rule names the OWASP Agentic Skills
-Top 10 theme it maps to in ``owasp``; adjust the mapping if the published IDs
-differ.
+Top 10 theme it maps to in ``owasp`` and, where the OWASP integration guide
+assigns one, the AST01-AST10 id in ``ast`` (see AST_IDS). SARIF output carries
+run.artifacts[] with sha-256 hashes, artifactLocation.index and
+properties.layer="content", so it can be merged with other scanners' reports
+(e.g. SkillSpector) on the file digest.
 
 Ignore file (default ``.skill-scan-ignore`` at ROOT), one entry per line:
 
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -61,6 +65,7 @@ class Rule:
     check: Optional[Callable[["SkillFile"], Iterable[tuple[int, str]]]] = None
     prose_only: bool = False  # only fire in markdown prose, not code blocks
     help: str = ""
+    ast: str = ""  # OWASP Agentic Skills Top 10 id; "" where unmapped (see AST_IDS)
 
 
 @dataclass
@@ -70,6 +75,7 @@ class Finding:
     line: int
     snippet: str
     ignored_reason: Optional[str] = None
+    sha256: str = ""
 
 
 @dataclass
@@ -221,6 +227,19 @@ RULES: list[Rule] = [
 ]
 RULES_BY_ID = {r.id: r for r in RULES}
 
+# OWASP Agentic Skills Top 10 ids. Only ids the OWASP skill-scanner-integration
+# page itself assigns to these patterns: AST01 malicious instructions and
+# destructive commands, AST03 over-privilege, AST04 code injection. Rules left
+# out still report; fill them in from the Top 10's solutions page.
+AST_IDS = {
+    "SKL-INJ-001": "AST01", "SKL-INJ-002": "AST01", "SKL-INJ-003": "AST01",
+    "SKL-HID-001": "AST01", "SKL-HID-002": "AST01", "SKL-OBF-001": "AST01",
+    "SKL-EXEC-001": "AST04", "SKL-EXEC-002": "AST01", "SKL-EXEC-003": "AST04",
+    "SKL-DEST-001": "AST01", "SKL-PERS-001": "AST01", "SKL-PERM-001": "AST03",
+}
+for _r in RULES:
+    _r.ast = AST_IDS.get(_r.id, "")
+
 
 # --------------------------------------------------------------------------
 # Frontmatter (tiny YAML subset: scalars, block scalars, lists)
@@ -310,6 +329,22 @@ def discover(root: Path, extra_paths: list[str]) -> list[Path]:
     )
 
 
+def skill_roots(root: Path) -> list[str]:
+    """Directories holding skills: each SKILL.md folder (minus ones nested in
+    another root) and each .claude/{skills,commands,agents}. Used to point
+    other scanners (SkillSpector) at the same set we scan."""
+    roots: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [x for x in dirnames if x not in SKIP_DIRS]
+        p = Path(dirpath)
+        if p.name in ("skills", "commands", "agents") and p.parent.name == ".claude":
+            roots.add(p)
+        elif "SKILL.md" in filenames:
+            roots.add(p)
+    keep = [r for r in roots if not any(o != r and o in r.parents for o in roots)]
+    return sorted(r.relative_to(root).as_posix() for r in keep)
+
+
 def load(root: Path, path: Path) -> Optional[SkillFile]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -389,15 +424,22 @@ def scan_file(f: SkillFile) -> list[Finding]:
     return out
 
 
-def scan(root: Path, extra_paths: list[str], ignores: list[Ignore]) -> tuple[list[Finding], int]:
+def scan(root: Path, extra_paths: list[str], ignores: list[Ignore],
+         artifacts: Optional[dict] = None) -> tuple[list[Finding], int]:
+    """Scan ROOT. If ``artifacts`` is given it is filled with rel path -> sha256
+    for every scanned file (the SARIF artifacts[] join key)."""
     findings: list[Finding] = []
     files = discover(root, extra_paths)
     for p in files:
         sf = load(root, p)
         if sf is None:
             continue
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        if artifacts is not None:
+            artifacts[sf.rel] = digest
         for fd in scan_file(sf):
             fd.ignored_reason = match_ignore(ignores, fd)
+            fd.sha256 = digest
             findings.append(fd)
     return findings, len(files)
 
@@ -406,9 +448,18 @@ def scan(root: Path, extra_paths: list[str], ignores: list[Ignore]) -> tuple[lis
 # Output
 # --------------------------------------------------------------------------
 
-def to_sarif(findings: list[Finding]) -> dict:
+def to_sarif(findings: list[Finding], artifacts: Optional[dict] = None) -> dict:
+    """SARIF 2.1.0 with the OWASP multi-scanner interoperability fields:
+    run.artifacts[] with sha-256 hashes, artifactLocation.index on every result,
+    and properties.layer = "content"."""
+    artifacts = dict(artifacts or {})
+    for f in findings:
+        artifacts.setdefault(f.path, f.sha256)
+    uris = sorted(artifacts)
+    index = {u: i for i, u in enumerate(uris)}
+    sev_score = {"info": "0.0", "low": "3.0", "medium": "5.5", "high": "8.0", "critical": "9.5"}
     return {
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
         "version": "2.1.0",
         "runs": [{
             "tool": {"driver": {
@@ -421,22 +472,62 @@ def to_sarif(findings: list[Finding]) -> dict:
                     "shortDescription": {"text": r.description},
                     "help": {"text": r.help or r.description},
                     "defaultConfiguration": {"level": SARIF_LEVEL[r.severity]},
-                    "properties": {"tags": ["security", "agent-skills", r.owasp], "security-severity": {
-                        "info": "0.0", "low": "3.0", "medium": "5.5", "high": "8.0", "critical": "9.5"}[r.severity]},
+                    "properties": {
+                        "tags": ["security", "agent-skills"] + ([r.ast] if r.ast else []),
+                        "security-severity": sev_score[r.severity],
+                        **({"owasp-ast10": r.ast} if r.ast else {}),
+                    },
                 } for r in RULES],
             }},
+            "artifacts": [{
+                "location": {"uri": u},
+                **({"hashes": {"sha-256": artifacts[u]}} if artifacts[u] else {}),
+            } for u in uris],
             "results": [{
                 "ruleId": f.rule.id,
                 "level": SARIF_LEVEL[f.rule.severity],
-                "message": {"text": f"{f.rule.description} ({f.snippet})"},
+                "message": {"text": (f"[{f.rule.ast}] " if f.rule.ast else "")
+                            + f"{f.rule.description} ({f.snippet})"},
                 "locations": [{"physicalLocation": {
-                    "artifactLocation": {"uri": f.path},
+                    "artifactLocation": {"uri": f.path, "index": index[f.path]},
                     "region": {"startLine": max(1, f.line)},
                 }}],
+                "properties": {"layer": "content", **({"owasp-ast10": f.rule.ast} if f.rule.ast else {})},
                 **({"suppressions": [{"kind": "external", "justification": f.ignored_reason}]}
                    if f.ignored_reason else {}),
             } for f in findings],
         }],
+    }
+
+
+def to_json_report(findings: list[Finding], root: Path) -> dict:
+    """JSON report in the shape the OWASP integration page describes."""
+    from datetime import datetime, timezone
+
+    active = [f for f in findings if not f.ignored_reason]
+    summary = {"total_vulnerabilities": len(active)}
+    for sev in ("critical", "high", "medium", "low", "info"):
+        summary[sev] = sum(1 for f in active if f.rule.severity == sev)
+    return {
+        "scan_metadata": {
+            "scanner": "judah-skill-scan",
+            "scanner_version": VERSION,
+            "scan_timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "skill_path": str(root),
+        },
+        "vulnerabilities": [{
+            "id": f.rule.ast or f.rule.id,
+            "rule": f.rule.id,
+            "severity": f.rule.severity,
+            "description": f.rule.description,
+            "file": f.path,
+            "sha256": f.sha256,
+            "line_number": f.line,
+            "code_snippet": f.snippet,
+            "recommendation": f.rule.help or f.rule.description,
+            **({"ignored": f.ignored_reason} if f.ignored_reason else {}),
+        } for f in findings],
+        "summary": summary,
     }
 
 
@@ -450,7 +541,8 @@ def to_markdown(findings: list[Finding], n_files: int, fail_on: str, failed: boo
         out += ["| Severity | Rule | Location | Detail |", "|---|---|---|---|"]
         for f in sorted(active, key=lambda x: -SEV_RANK[x.rule.severity]):
             snip = f.snippet.replace("|", "\\|")[:90]
-            out.append(f"| {f.rule.severity} | `{f.rule.id}` {f.rule.name} | `{f.path}:{f.line}` | {snip} |")
+            ast = f" ({f.rule.ast})" if f.rule.ast else ""
+            out.append(f"| {f.rule.severity} | `{f.rule.id}`{ast} {f.rule.name} | `{f.path}:{f.line}` | {snip} |")
     return "\n".join(out) + "\n"
 
 
@@ -463,29 +555,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--fail-on", default="high", choices=SEVERITIES + ["never"])
     ap.add_argument("--ignore-file", default=None, help="default: ROOT/.skill-scan-ignore")
     ap.add_argument("--path", action="append", default=[], help="extra glob(s) under ROOT to scan")
+    ap.add_argument("--list-roots", action="store_true", help="print skill directories and exit")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args(argv)
 
     root = Path(args.root).resolve()
+    if args.list_roots:
+        print("\n".join(skill_roots(root)))
+        return 0
     ignores = load_ignores(Path(args.ignore_file) if args.ignore_file else root / ".skill-scan-ignore")
-    findings, n_files = scan(root, args.path, ignores)
+    artifacts: dict = {}
+    findings, n_files = scan(root, args.path, ignores, artifacts)
     active = [f for f in findings if not f.ignored_reason]
     failed = args.fail_on != "never" and any(SEV_RANK[f.rule.severity] >= SEV_RANK[args.fail_on] for f in active)
 
     if args.sarif:
-        Path(args.sarif).write_text(json.dumps(to_sarif(findings), indent=2), encoding="utf-8")
+        Path(args.sarif).write_text(json.dumps(to_sarif(findings, artifacts), indent=2), encoding="utf-8")
     md = to_markdown(findings, n_files, args.fail_on, failed)
     if args.markdown:
         Path(args.markdown).write_text(md, encoding="utf-8")
 
     if args.json:
-        print(json.dumps([{
-            "rule": f.rule.id, "severity": f.rule.severity, "path": f.path, "line": f.line,
-            "snippet": f.snippet, "ignored": f.ignored_reason,
-        } for f in findings], indent=2))
+        print(json.dumps(to_json_report(findings, root), indent=2))
     else:
         for f in sorted(active, key=lambda x: (-SEV_RANK[x.rule.severity], x.path, x.line)):
-            print(f"{f.rule.severity.upper():8} {f.rule.id:13} {f.path}:{f.line}  {f.snippet}")
+            print(f"{f.rule.severity.upper():8} {f.rule.id:13} {f.rule.ast or '-':5} {f.path}:{f.line}  {f.snippet}")
         stale = [ig for ig in ignores if not ig.used]
         for ig in stale:
             print(f"note: ignore entry matched nothing: {ig.rule} {ig.glob}", file=sys.stderr)

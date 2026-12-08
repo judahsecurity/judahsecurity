@@ -3,6 +3,7 @@ name: agent skill scan
 # Static scan of every agent skill the platform and the Vanguard harness load
 # (backend skill_packs/ SKILL.md files and aegis-vanguard/.claude/skills).
 # Fails on medium+ findings that aren't explained in .skill-scan-ignore.
+# NVIDIA SkillSpector runs alongside as a report-only layer (SARIF artifact).
 # `make skill-scan` runs the same check locally.
 
 on:
@@ -37,3 +38,5 @@ jobs:
       - uses: ./tools/skill-scan
         with:
           fail-on: medium
+          # Second, report-only layer per the OWASP AST10 integration guide.
+          skillspector: "true"

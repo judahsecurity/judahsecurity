@@ -110,6 +110,32 @@ class SkillScanTests(unittest.TestCase):
             doc = json.loads(sarif.read_text())
             self.assertEqual(doc["runs"][0]["results"][0]["ruleId"], "SKL-EXF-002")
 
+    def test_sarif_interop_fields(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "s").mkdir()
+            body = GOOD + BAD_LINES["SKL-DEST-001"] + "\n"
+            (root / "s/SKILL.md").write_text(body, encoding="utf-8")
+            (root / "s/clean.md").write_text("fine\n", encoding="utf-8")
+            arts = {}
+            findings, _ = skill_scan.scan(root, [], [], arts)
+            run = skill_scan.to_sarif(findings, arts)["runs"][0]
+            uris = [a["location"]["uri"] for a in run["artifacts"]]
+            self.assertEqual(uris, ["s/SKILL.md", "s/clean.md"])  # clean files listed too
+            digest = hashlib.sha256((root / "s/SKILL.md").read_bytes()).hexdigest()
+            self.assertEqual(run["artifacts"][0]["hashes"]["sha-256"], digest)
+            res = run["results"][0]
+            self.assertEqual(res["locations"][0]["physicalLocation"]["artifactLocation"]["index"], 0)
+            self.assertEqual(res["properties"], {"layer": "content", "owasp-ast10": "AST01"})
+
+    def test_json_report_shape(self):
+        findings, _ = scan_tree({"s/SKILL.md": GOOD + BAD_LINES["SKL-PERS-001"]})
+        rep = skill_scan.to_json_report(findings, Path("."))
+        self.assertEqual(set(rep), {"scan_metadata", "vulnerabilities", "summary"})
+        self.assertEqual(rep["vulnerabilities"][0]["id"], "AST01")
+        self.assertEqual(rep["summary"]["high"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
