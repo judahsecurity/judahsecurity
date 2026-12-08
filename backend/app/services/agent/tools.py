@@ -969,6 +969,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.close()
 
     async def scoped_assessment_observe(self, operation: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Observe the scoped target through the assessment service (no attack payloads).
+
+        operation: browser_map, browser_crawl, browser_inspect_js, http_get or
+        http_compare. body: that operation's arguments, e.g. {"url": "..."}."""
         from app.services.agent.prowl_service_bridge import OBSERVE_OPERATIONS
 
         if operation not in OBSERVE_OPERATIONS:
@@ -976,6 +980,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return await self._scoped_assessment_operation(operation, body)
 
     async def scoped_assessment_probe(self, operation: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Run one bounded proof probe through the assessment service.
+
+        operation: browser_check_xss, http_query_probe, http_body_probe,
+        http_sqli_boolean or http_authz_owner_only. body: that probe's arguments
+        (url, parameter, identities). Results are evidence for a candidate."""
         from app.services.agent.prowl_service_bridge import PROBE_OPERATIONS
 
         if operation not in PROBE_OPERATIONS:
@@ -2953,6 +2962,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         verification_identity: str = "anonymous",
         verification_page_url: str = "", verification_parameter: str = "",
     ) -> Dict[str, Any]:
+        """Submit a finding candidate to the assessment service, optionally re-proving it.
+
+        body: the candidate (title, target, severity, evidence_ids, ...). With
+        verification_recipe, a fresh proof run checks it before it can publish."""
         submitted = await self._scoped_assessment_operation("submit_candidate", body)
         if not submitted.get("success") or not verification_recipe:
             return submitted
@@ -2982,16 +2995,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return submitted
 
     async def scoped_assessment_status(self, operation: str = "assessment_summary") -> Dict[str, Any]:
+        """Read assessment state. operation: coverage, assessment_summary or threat_model_get."""
         if operation not in ("coverage", "assessment_summary", "threat_model_get"):
             return {"success": False, "error": "invalid_operation", "output": "Unknown status operation"}
         return await self._scoped_assessment_operation(operation, None)
 
     async def scoped_assessment_plan(self, operation: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Update the assessment plan.
+
+        operation: threat_model_set, coverage_create, coverage_update or
+        complete_assessment. body: that operation's fields."""
         if operation not in ("threat_model_set", "coverage_create", "coverage_update", "complete_assessment"):
             return {"success": False, "error": "invalid_operation", "output": "Unknown planning operation"}
         return await self._scoped_assessment_operation(operation, body)
 
     async def scoped_assessment_memory(self, target: Optional[str] = None) -> Dict[str, Any]:
+        """Recall what earlier assessments of this target found and tested."""
         return await self._scoped_assessment_operation("memory_recall", {"target": target} if target else {})
 
     async def scoped_assessment_publish(self, candidate_id: str) -> Dict[str, Any]:
@@ -10755,15 +10774,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             wanted = [str(n).strip() for n in (names or []) if str(n).strip()]
         if not wanted:
             return "Pass names=[...] with one or more tool names from the tool index."
+        import inspect
+
+        from app.services.agent.tool_contracts import tool_signature
+
         docs = all_tool_docs()
         lines, unknown = [], []
         for name in wanted[:15]:
-            if name in docs:
-                lines.append(docs[name])
-            elif name in self.tools:
-                lines.append(f"- **{name}**: {(getattr(self.tools[name], '__doc__', '') or '').strip()[:1500]}")
-            else:
+            fn = self.tools.get(name)
+            if name not in docs and fn is None:
                 unknown.append(name)
+                continue
+            # The signature comes from the code, so it always matches the call.
+            call = f"  Call: {tool_signature(name, fn)}" if fn is not None else ""
+            if name in docs:
+                lines.append(docs[name] + ("\n" + call if call else ""))
+            else:
+                doc = (inspect.getdoc(fn) or "").strip()[:1500]
+                lines.append(f"- **{name}**: {doc}\n{call}")
         if unknown:
             lines.append("Unknown tools: " + ", ".join(unknown))
         return "\n".join(lines)

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from app.services.agent import limits as agent_limits
 import asyncio
-import inspect
 import json
 import logging
 import re
@@ -1474,39 +1473,15 @@ INSTRUCTIONS:
 
 
 def _tool_contract(tools_manager: Any, tool_name: str) -> str:
-    """Show specialists the actual registered argument names for a tool."""
+    """Show specialists each tool's real argument names and what it is for."""
+    from app.services.agent.prompts import all_tool_docs
+    from app.services.agent.tool_contracts import tool_contract_line
+
     registry = getattr(tools_manager, "tools", None)
     tool = registry.get(tool_name) if isinstance(registry, dict) else None
     if not callable(tool):
         return f"  - {tool_name}"
-    if tool_name == "execute_browser":
-        # The adapter accepts an actions object and serializes it to the MCP
-        # string itself. Asking the model to hand-escape JSON caused invalid
-        # browser calls that never reached an assessment request.
-        return (
-            '  - execute_browser(actions=[{"action":"navigate","url":"..."},'
-            '{"action":"get_source"}])'
-        )
-    if tool_name == "execute_curl":
-        from aegis_praetorium.censor import curl_arg_contract
-
-        return f"  - execute_curl(args: {curl_arg_contract()})"
-    if getattr(tool, "__name__", "") == "execute_mcp_tool":
-        return f"  - {tool_name}(args?)"
-    try:
-        parameters = inspect.signature(tool).parameters.values()
-    except (TypeError, ValueError):
-        return f"  - {tool_name}"
-    names = []
-    for parameter in parameters:
-        if parameter.name == "self" or parameter.kind in (
-            inspect.Parameter.VAR_POSITIONAL,
-            inspect.Parameter.VAR_KEYWORD,
-        ):
-            continue
-        optional = "?" if parameter.default is not inspect.Parameter.empty else ""
-        names.append(f"{parameter.name}{optional}")
-    return f"  - {tool_name}({', '.join(names)})"
+    return "  - " + tool_contract_line(tool_name, tool, all_tool_docs().get(tool_name, ""))
 
 
 # Peer trace search: specialists in one session can read what other specialists'
