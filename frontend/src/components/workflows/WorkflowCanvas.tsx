@@ -177,6 +177,11 @@ export function fromFlowGraph(nodes: Node[], edges: Edge[]) {
           inputPorts: d.inputPorts,
           outputPorts: d.outputPorts,
           paramSchema: d.paramSchema,
+          // Agent-plan fields (manual steps and step notes)
+          description: d.description,
+          role: d.role,
+          tools: d.tools,
+          action: d.action,
         },
       };
     }),

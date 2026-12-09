@@ -71,6 +71,21 @@ export function NodeInspector({ node, onChange, onDelete }: Props) {
           ))}
         </div>
       )}
+      {(d.description || d.role) && (
+        <div className="space-y-1">
+          <div className="text-xs uppercase text-muted-foreground">
+            Agent plan{d.role ? ` · ${d.role}` : ''}
+          </div>
+          {d.description && <p className="text-xs text-muted-foreground leading-relaxed">{d.description}</p>}
+        </div>
+      )}
+      {d.nodeKind === 'manual' && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200/90 space-y-1">
+          <div>Manual step: the runner records it and passes its inputs through, but does not perform it.</div>
+          {d.tools?.length > 0 && <div>Tools: {d.tools.join(', ')}</div>}
+          {d.action && <div>Action: {d.action}</div>}
+        </div>
+      )}
       {d.nodeKind === 'module' && (
         <div className="text-xs text-muted-foreground">Module workflow #{d.workflow_id}</div>
       )}
