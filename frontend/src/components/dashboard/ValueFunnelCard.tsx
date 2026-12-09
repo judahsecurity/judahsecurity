@@ -286,6 +286,62 @@ function ShareBar({ parts, total, height = 'h-4' }: { parts: BarPart[]; total: n
   );
 }
 
+function StackedLegend({ parts }: { parts: BarPart[] }) {
+  return (
+    <ul className="mt-1.5 space-y-0.5 text-xs">
+      {parts.map((p) => (
+        <li key={p.key} className="flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-sm" style={{ background: p.color }} />
+          <span className="text-muted-foreground">{p.label}</span>
+          <span className="ml-auto tabular-nums font-medium text-foreground">{fmt(p.value)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Scanner severity vs Judah priority: the scanner bar narrows through a wedge
+ * into the share Judah keeps as Critical/High, so the cut reads visually.
+ */
+export function ReductionView({ summary }: { summary: FunnelSummary }) {
+  const total = Math.max(0, summary.input_total);
+  const kept = summary.output_critical + summary.output_high;
+  const removed = Math.max(0, total - kept);
+  const keptPct = total ? Math.max(0.6, Math.min(100, (kept / total) * 100)) : 100;
+  const before: BarPart[] = [
+    { key: 'sc', label: 'Critical', value: summary.input_critical, color: '#ef4444' },
+    { key: 'sh', label: 'High', value: summary.input_high, color: '#f97316' },
+  ];
+  const after: BarPart[] = [
+    { key: 'jc', label: 'Critical', value: summary.output_critical, color: '#ef4444' },
+    { key: 'jh', label: 'High', value: summary.output_high, color: '#f97316' },
+    { key: 'jd', label: "Don't need urgent work", value: removed, color: '#334155' },
+  ];
+  return (
+    <div className="flex flex-col">
+      <p className="text-3xl font-semibold tabular-nums text-emerald-400">−{pct(removed, total)}</p>
+      <p className="mb-4 text-xs text-muted-foreground">
+        {fmt(removed)} of {fmt(total)} scanner Critical & High re-scored below priority
+      </p>
+      <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Scanner says</p>
+      <ShareBar parts={before} total={total} height="h-6" />
+      <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-full" aria-hidden>
+        <defs>
+          <linearGradient id="reduction-wedge-r" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#f97316" stopOpacity={0.22} />
+            <stop offset="100%" stopColor="#ef4444" stopOpacity={0.45} />
+          </linearGradient>
+        </defs>
+        <path d={`M0,0 L100,0 C100,20 ${keptPct},20 ${keptPct},40 L0,40 Z`} fill="url(#reduction-wedge-r)" />
+      </svg>
+      <ShareBar parts={after} total={total} height="h-6" />
+      <p className="mt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Judah says</p>
+      <StackedLegend parts={after} />
+    </div>
+  );
+}
+
 export function ValidationCoverageView({ funnel }: { funnel: ValueFunnel }) {
   const target = funnel.prioritized;
   const tested = funnel.agent_tested;
@@ -296,15 +352,15 @@ export function ValidationCoverageView({ funnel }: { funnel: ValueFunnel }) {
     { key: 'untested', label: 'Not yet tested', value: untested, color: '#f59e0b' },
   ];
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <div>
-        <p className="text-4xl font-semibold tabular-nums">{pct(tested, target)}</p>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-3xl font-semibold tabular-nums">{pct(tested, target)}</p>
+        <p className="text-xs text-muted-foreground">
           of findings that need attention have been validated by the agent ({fmt(tested)} of {fmt(target)})
         </p>
       </div>
       <ShareBar parts={parts} total={target} height="h-3" />
-      <ul className="space-y-1.5 text-sm">
+      <ul className="space-y-1 text-xs">
         {parts.map((p) => (
           <li key={p.key} className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-sm" style={{ background: p.color }} />
@@ -316,7 +372,7 @@ export function ValidationCoverageView({ funnel }: { funnel: ValueFunnel }) {
       {untested ? (
         <Link
           href="/agent"
-          className="mt-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300 hover:bg-amber-500/15"
+          className="inline-flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-500/15"
         >
           Validate findings that need attention <ArrowRight className="h-3.5 w-3.5" />
         </Link>
@@ -327,7 +383,7 @@ export function ValidationCoverageView({ funnel }: { funnel: ValueFunnel }) {
 
 // ── Section ──────────────────────────────────────────────────────────────────
 
-/** Alert triage (2/3) beside validation coverage (1/3), from one request. */
+/** Exploit funnel (2/3) beside the severity reduction and validation coverage (1/3), from one request. */
 export function ValueFunnelSection({ className }: { className?: string }) {
   const [data, setData] = useState<{ value_funnel?: ValueFunnel; summary?: FunnelSummary } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -372,18 +428,30 @@ export function ValueFunnelSection({ className }: { className?: string }) {
           <ExploitFunnelView funnel={funnel} />
         )}
       </section>
-      <section className="rounded-lg border border-border bg-card p-5">
-        <h2 className="mb-4 text-base font-semibold">Validation coverage</h2>
-        {funnel && funnel.prioritized ? (
-          <ValidationCoverageView funnel={funnel} />
-        ) : funnel ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">Nothing needs attention right now.</p>
-        ) : error ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">—</p>
-        ) : (
-          loading
-        )}
-      </section>
+      <div className="flex flex-col gap-6">
+        <section className="rounded-lg border border-border bg-card p-5">
+          <h2 className="mb-3 text-base font-semibold">Scanner severity vs Judah priority</h2>
+          {data?.summary && data.summary.input_total ? (
+            <ReductionView summary={data.summary} />
+          ) : error ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">—</p>
+          ) : (
+            loading
+          )}
+        </section>
+        <section className="flex-1 rounded-lg border border-border bg-card p-5">
+          <h2 className="mb-3 text-base font-semibold">Validation coverage</h2>
+          {funnel && funnel.prioritized ? (
+            <ValidationCoverageView funnel={funnel} />
+          ) : funnel ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Nothing needs attention right now.</p>
+          ) : error ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">—</p>
+          ) : (
+            loading
+          )}
+        </section>
+      </div>
     </div>
   );
 }
