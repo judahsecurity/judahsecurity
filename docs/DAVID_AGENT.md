@@ -108,11 +108,32 @@ bend.
 | `AGENT_DAVID_MAX_ROUNDS` | `40` | Planner-round cap |
 | `AGENT_DAVID_MAX_CONCURRENCY` | `3` | Workers per wave |
 
-## Not yet built (Phase 2+)
+## Graph view (Phase 2, read-only)
 
-- A frontend graph view of the exploration graph and operator controls
-  (`ask_operator` pause/answer, steer, deepen a finding). The picker entry and
-  mode wiring are in place; the rich view is follow-up work.
+- `GET /agent/david/{session_id}/graph` returns `{run, nodes, edges, legend}`
+  for the latest David run of a session, org-scoped. `legend` is the full
+  node/edge vocabulary from `david.state.legend()`, so the client renders
+  whatever the backend declares instead of hardcoding kinds. Before the first
+  run it returns a `not_started` placeholder (not 404) so the panel can poll.
+- The `/agent` run panel's **Graph & findings** tab shows
+  `DavidExplorationGraph` in `david` mode: a React Flow / dagre view of
+  goals → intents → facts → findings, laid out left-to-right, polled every 3s
+  while the run is live. Node and edge styling is keyed off the API `legend`
+  with an explicit fallback for any unknown kind/state, so a kind added on the
+  backend still appears. Components live under
+  `frontend/src/components/agent/david/`.
+
+Ensuring every kind is covered: the vocabulary has one source of truth
+(`david/state.py`); the graph store validates writes against it; the read API
+publishes it as `legend`; the renderer builds its style map from that legend
+with a visible fallback; and `test_david.py::test_legend_matches_state_vocabulary`
+fails if the API legend ever drifts from `state.py`.
+
+## Not yet built (Phase 2 controls, Phase 3)
+
+- Operator controls: `ask_operator` (worker pauses for an answer), steer a
+  running worker, deepen a finding. These need engine + resume plumbing and are
+  the next slice.
 - Hypothesis ledger with a reopen rule, the gate-constant/poll-loop detectors,
   and per-host mutation leases (ARTEX ideas noted for a later phase).
 
@@ -132,4 +153,11 @@ backend/app/services/agent/david/
 backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
 backend/tests/test_david.py                tests
+
+frontend/src/components/agent/david/
+  davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)
+  DavidExplorationGraph.tsx     polling React Flow panel
 ```
+
+Read API: `GET /agent/david/{session_id}/graph` in
+`backend/app/api/routes/agent.py`.

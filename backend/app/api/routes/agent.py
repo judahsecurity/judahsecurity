@@ -1323,6 +1323,54 @@ async def get_conversation_ledger(
     return result
 
 
+@router.get("/david/{session_id}/graph")
+async def get_david_graph(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return the exploration graph of a session's latest David run.
+
+    Shape: {run, nodes, edges, legend}. ``legend`` is the full node/edge
+    vocabulary from david.state, so the client renders whatever the backend
+    declares instead of hardcoding kinds. Returns a not_started placeholder
+    (not 404) when the session has no David run yet, so the panel can poll
+    before the first run is created.
+    """
+    from app.services.agent.david import graph_store as david_graph
+    from app.services.agent.david import state as david_state
+
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.user_id == current_user.id,
+    ).first()
+    org_id = conv.organization_id if conv else _resolve_agent_organization_id(current_user, db)
+    legend = david_state.legend()
+    if not org_id:
+        return {"run": None, "status": "not_started", "nodes": [], "edges": [], "legend": legend}
+
+    run = david_graph.latest_run_for_session(db, session_id, organization_id=org_id)
+    if run is None:
+        return {"run": None, "status": "not_started", "nodes": [], "edges": [], "legend": legend}
+
+    snapshot = david_graph.graph_snapshot(db, run.id)
+    return {
+        "run": {
+            "id": run.id,
+            "status": run.status,
+            "reason": run.reason,
+            "round_no": run.round_no,
+            "objective": run.objective,
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "ended_at": run.ended_at.isoformat() if run.ended_at else None,
+        },
+        "status": run.status,
+        "nodes": snapshot["nodes"],
+        "edges": snapshot["edges"],
+        "legend": legend,
+    }
+
+
 @router.delete("/conversations/{session_id}")
 async def delete_conversation(
     session_id: str,

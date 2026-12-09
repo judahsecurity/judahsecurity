@@ -99,6 +99,21 @@ PROVENANCE_UNVERIFIED = "unverified"
 # --- payload shapes ---------------------------------------------------------
 
 
+def legend() -> Dict[str, Any]:
+    """The full vocabulary, for the read API and the frontend renderer.
+
+    The client builds its style map from this rather than hardcoding kinds, so
+    a kind or state added here shows up without a frontend change — and the
+    exhaustiveness test keys off the same tuples.
+    """
+    return {
+        "node_kinds": list(NODE_KINDS),
+        "node_states": {kind: list(states) for kind, states in NODE_STATES.items()},
+        "edge_types": list(EDGE_TYPES),
+        "intent_terminal": list(INTENT_TERMINAL),
+    }
+
+
 @dataclass
 class GoalPayload:
     """A goal is a final deliverable, never a recon step."""

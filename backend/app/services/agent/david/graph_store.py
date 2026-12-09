@@ -73,13 +73,13 @@ def get_run(db: Session, run_id: str) -> Optional[DavidRun]:
     return db.query(DavidRun).filter(DavidRun.id == run_id).one_or_none()
 
 
-def latest_run_for_session(db: Session, session_id: str) -> Optional[DavidRun]:
-    return (
-        db.query(DavidRun)
-        .filter(DavidRun.session_id == session_id)
-        .order_by(DavidRun.started_at.desc())
-        .first()
-    )
+def latest_run_for_session(
+    db: Session, session_id: str, organization_id: Optional[int] = None
+) -> Optional[DavidRun]:
+    q = db.query(DavidRun).filter(DavidRun.session_id == session_id)
+    if organization_id is not None:
+        q = q.filter(DavidRun.organization_id == organization_id)
+    return q.order_by(DavidRun.started_at.desc()).first()
 
 
 def set_run_status(

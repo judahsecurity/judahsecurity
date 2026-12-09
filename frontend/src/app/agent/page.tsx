@@ -31,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { AppGraphView } from '@/components/assets/AppGraphView';
+import { DavidExplorationGraph } from '@/components/agent/david/DavidExplorationGraph';
 import { AttackScenarioPanel, ChainData } from '@/components/agent/AttackScenarioPanel';
 import { EngagementReplay, ReplayStep, TokenUsage } from '@/components/agent/EngagementReplay';
 import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPanel';
@@ -2565,7 +2566,13 @@ function AgentPageContent() {
                     </TabsList>
                   </div>
                   <TabsContent value="graph" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
-                    {runAsset ? (
+                    {mode === 'david' && sessionId ? (
+                      <DavidExplorationGraph
+                        sessionId={sessionId}
+                        active={runStatus === 'running' || runStatus === ''}
+                        refreshKey={`${runLedger?.status || ''}`}
+                      />
+                    ) : runAsset ? (
                       <AppGraphView assetId={runAsset.asset_id} sessionId={sessionId || undefined} compact
                         refreshKey={`${runLedger?.status || ''}:${runLedger?.coverage?.published_findings ?? 0}:${runLedger?.coverage?.actions ?? 0}`} />
                     ) : (

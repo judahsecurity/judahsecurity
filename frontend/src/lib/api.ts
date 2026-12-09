@@ -3027,6 +3027,11 @@ class ApiClient {
     return response.data;
   }
 
+  async getDavidGraph(sessionId: string) {
+    const response = await this.client.get(`/agent/david/${sessionId}/graph`);
+    return response.data;
+  }
+
   async deleteAgentConversation(sessionId: string) {
     const response = await this.client.delete(`/agent/conversations/${sessionId}`);
     return response.data;

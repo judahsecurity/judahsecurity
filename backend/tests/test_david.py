@@ -282,6 +282,41 @@ async def test_engine_proves_goal_from_verified_finding(Session):
     db.close()
 
 
+# --- read API / legend completeness -----------------------------------------
+
+
+def test_legend_matches_state_vocabulary():
+    leg = S.legend()
+    assert leg["node_kinds"] == list(S.NODE_KINDS)
+    assert leg["edge_types"] == list(S.EDGE_TYPES)
+    # Every kind has its state list, and they match exactly.
+    assert set(leg["node_states"]) == set(S.NODE_KINDS)
+    for kind in S.NODE_KINDS:
+        assert leg["node_states"][kind] == list(S.NODE_STATES[kind])
+
+
+def test_graph_snapshot_exposes_every_live_kind(db):
+    """A snapshot must carry one entry per node, whatever its kind — so the
+    read API never silently drops a kind the agent can produce."""
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x")
+    goal = gs.add_node(db, run.id, kind=S.KIND_GOAL, payload={"statement": "g"})
+    intent = gs.add_node(db, run.id, kind=S.KIND_INTENT, payload={"summary": "i"},
+                         parents=[goal.id], parent_edge=S.EDGE_SPAWNS)
+    gs.add_node(db, run.id, kind=S.KIND_FACT, state="confirmed", payload={"summary": "f"},
+                parents=[intent.id], parent_edge=S.EDGE_YIELDS)
+    gs.add_node(db, run.id, kind=S.KIND_FINDING, state="confirmed",
+                payload={"title": "x", "verified": True},
+                parents=[intent.id], parent_edge=S.EDGE_YIELDS)
+    gs.add_node(db, run.id, kind=S.KIND_HINT, state="active", payload={"text": "h"})
+    snap = gs.graph_snapshot(db, run.id)
+    kinds = {n["kind"] for n in snap["nodes"]}
+    # begin (from create_run) + the five added kinds.
+    assert kinds == {S.KIND_BEGIN, S.KIND_GOAL, S.KIND_INTENT, S.KIND_FACT,
+                     S.KIND_FINDING, S.KIND_HINT}
+    for n in snap["nodes"]:
+        assert set(n) >= {"id", "kind", "state", "payload"}
+
+
 @pytest.mark.asyncio
 async def test_engine_needs_attention_when_no_proof(Session):
     from app.services.agent.david.budget import Budget, RunBudget
