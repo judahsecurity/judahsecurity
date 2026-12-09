@@ -79,9 +79,40 @@ export interface AttackCapability {
   updated_at?: string | null;
 }
 
+export type RemediationActionKind = 'network' | 'compensating' | 'patch';
+
+export interface RemediationAction {
+  id: string;
+  kind: RemediationActionKind;
+  title: string;
+  detail: string;
+  effort: string;
+  hosts: string[];
+  finding_ids: number[];
+  /** Open paths this action contributes to breaking. */
+  path_ids: string[];
+  playbook_id?: string | null;
+}
+
+export interface RemediationPlan {
+  id: string;
+  label: string;
+  strategy: 'fastest' | 'contain' | 'root_cause';
+  title: string;
+  recommended: boolean;
+  paths_broken: number;
+  broken_path_ids: string[];
+  remaining_path_ids: string[];
+  findings_covered: number;
+  effort_cost: number;
+  effort_label: string;
+  actions: RemediationAction[];
+}
+
 export interface AttackWorkspace {
   organization: { id: number; name: string; domain?: string | null } | null;
   paths: AttackPath[];
+  remediation?: { paths_total: number; plans: RemediationPlan[] };
   capabilities: AttackCapability[];
   signatures: { template_id: string; count: number; hosts: string[]; severity: string }[];
   red_team: {

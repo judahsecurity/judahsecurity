@@ -103,6 +103,7 @@ class FindingView:
     known_exploited: bool = False  # CISA/VulnCheck KEV or other exploitation sources
     detected_at: Optional[datetime] = None
     assigned_to: Optional[str] = None
+    port: Optional[int] = None
 
     @property
     def host_key(self) -> str:
@@ -642,6 +643,14 @@ def path_priority(group: Sequence[FindingView]) -> Dict[str, Any]:
     return {"score": score, "tier": tier, "reasons": reasons}
 
 
+def _port(meta: Dict[str, Any]) -> Optional[int]:
+    try:
+        port = int(meta.get("port"))
+    except (TypeError, ValueError):
+        return None
+    return port if 0 < port < 65536 else None
+
+
 def _finding_view(vuln: Vulnerability) -> FindingView:
     asset = vuln.asset
     meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
@@ -685,6 +694,7 @@ def _finding_view(vuln: Vulnerability) -> FindingView:
         known_exploited=_known_exploited(meta),
         detected_at=vuln.first_detected or vuln.created_at,
         assigned_to=vuln.assigned_to,
+        port=_port(meta),
     )
 
 
@@ -875,6 +885,7 @@ def build_workspace(db: Session, organization_id: int) -> Dict[str, Any]:
             "red_team": [],
             "phishing": [],
             "juicy_fruit": [],
+            "remediation": {"paths_total": 0, "plans": []},
         }
 
     vulns = (
@@ -888,13 +899,17 @@ def build_workspace(db: Session, organization_id: int) -> Dict[str, Any]:
         .limit(400)
         .all()
     )
+    from app.services.attack_path_remediation import remediation_plans
+
     rows = [_finding_view(v) for v in vulns]
+    paths = sorted(
+        campaigns_from_views(rows),
+        key=lambda c: (-c["priority"]["score"], c["id"]),
+    )
     return {
         "organization": {"id": org.id, "name": org.name, "domain": org.domain},
-        "paths": sorted(
-            campaigns_from_views(rows),
-            key=lambda c: (-c["priority"]["score"], c["id"]),
-        ),
+        "paths": paths,
+        "remediation": remediation_plans(paths, rows),
         "capabilities": _capabilities(db, organization_id),
         "signatures": _signatures(rows),
         "red_team": _red_team(db, organization_id),

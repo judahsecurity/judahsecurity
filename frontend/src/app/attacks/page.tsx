@@ -38,6 +38,7 @@ import type { AttackPath, AttackWorkspace } from '@/components/attacks/types';
 import { AgentAttackGraph } from '@/components/attacks/AgentAttackGraph';
 import type { AgentAttackGraphData } from '@/components/attacks/agentGraph';
 import { PriorityPathList, TierBadge } from '@/components/attacks/PriorityPathList';
+import { RemediationPlans } from '@/components/attacks/RemediationPlans';
 
 type Org = { id: number; name: string };
 
@@ -199,6 +200,7 @@ function AttacksPageInner() {
             <TabsList className="h-11 w-full justify-start gap-1 rounded-none bg-transparent p-0">
               {[
                 ['paths', 'Attack Paths'],
+                ['remediation', 'Remediation Plans'],
                 ['capabilities', 'Capabilities'],
                 ['signatures', 'Signatures'],
                 ['red-team', 'Red Team'],
@@ -216,7 +218,7 @@ function AttacksPageInner() {
             </TabsList>
           </div>
 
-          <TabsContent value="paths" className="mt-0 flex min-h-0 flex-1 overflow-hidden">
+          <TabsContent value="paths" className="mt-0 flex min-h-0 flex-1 overflow-hidden data-[state=inactive]:hidden">
             {loading && !workspace ? (
               <div className="flex flex-1 items-center justify-center text-muted-foreground">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -326,6 +328,24 @@ function AttacksPageInner() {
                   </div>
                 </div>
               </>
+            )}
+          </TabsContent>
+
+          <TabsContent value="remediation" className="mt-0 flex min-h-0 flex-1 overflow-hidden data-[state=inactive]:hidden">
+            {loading && !workspace ? (
+              <div className="flex flex-1 items-center justify-center text-muted-foreground">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+            ) : (
+              <RemediationPlans
+                plans={workspace?.remediation?.plans || []}
+                pathsTotal={workspace?.remediation?.paths_total || 0}
+                paths={workspace?.paths || []}
+                onOpenPath={(id) => {
+                  setPathId(id);
+                  setTab('paths');
+                }}
+              />
             )}
           </TabsContent>
 
