@@ -868,6 +868,12 @@ class AgentOrchestrator:
                     })
                 except Exception:
                     cve_only = False
+                try:
+                    from app.services.agent.retest_mode import is_retest_request
+
+                    cve_only = cve_only or is_retest_request({"original_objective": latest_message})
+                except Exception:
+                    pass
                 # Sign-in submits a form. Wait for the normal tool approval gate
                 # instead of starting it in the unattended early crawl queue.
                 if acr_seed or cve_only or auth_login:
@@ -1114,6 +1120,20 @@ class AgentOrchestrator:
 
         from app.services.agent.assessment_depth import assessment_depth
         depth = assessment_depth()
+        # Lessons from earlier findings on this target that a reviewer or the
+        # independent verifier settled (finding_lessons.py; shadow by default).
+        lessons_brief = ""
+        if mode != "pilot":
+            try:
+                from app.services.agent.finding_lessons import lessons_brief_for_run
+
+                lessons_brief = await asyncio.to_thread(
+                    lessons_brief_for_run,
+                    state.get("organization_id"),
+                    (target_info or {}).get("primary_target") or seed or "",
+                )
+            except Exception:
+                logger.debug("finding lessons skipped", exc_info=True)
         out = {
             "current_iteration": 0,
             # Deep mode raises the floor; an explicit lower cap from a caller
@@ -1156,7 +1176,7 @@ class AgentOrchestrator:
                 "calls": [],
             },
             "operator_steers": initial_constraints,
-            "prior_hunt_brief": None,
+            "prior_hunt_brief": lessons_brief or None,
             "compacted_brief": None,
             "price_limit_usd": getattr(settings, "AGENT_PRICE_LIMIT_USD", 0) or 0,
         }
@@ -1330,7 +1350,8 @@ class AgentOrchestrator:
             pass
         try:
             from app.services.agent.cve_applicability import is_cve_applicability_question
-            skip_hunt_hints = is_cve_applicability_question(state)
+            from app.services.agent.retest_mode import is_retest_request
+            skip_hunt_hints = is_cve_applicability_question(state) or is_retest_request(state)
         except Exception:
             skip_hunt_hints = False
         if not skip_hunt_hints and "wordpress" in tech and "execute_wpscan" not in ran:
@@ -2340,7 +2361,9 @@ class AgentOrchestrator:
                     from app.services.agent.cve_applicability import (
                         is_cve_applicability_question,
                     )
-                    if is_cve_applicability_question(state):
+                    from app.services.agent.retest_mode import is_retest_request
+
+                    if is_cve_applicability_question(state) or is_retest_request(state):
                         webby = False
                 except Exception:
                     pass
@@ -2532,8 +2555,9 @@ class AgentOrchestrator:
 
         try:
             from app.services.agent.cve_applicability import cve_only_tool_block
+            from app.services.agent.retest_mode import retest_tool_block
 
-            blocked = cve_only_tool_block(tool_name, state)
+            blocked = cve_only_tool_block(tool_name, state) or retest_tool_block(tool_name, state)
             if blocked:
                 step_data["tool_output"] = blocked
                 step_data["success"] = False
@@ -2626,6 +2650,37 @@ class AgentOrchestrator:
                     "iteration": iteration,
                 })
                 return {"_current_step": step_data}
+
+        # Loop guard: the same model-chosen call failing the same way (or
+        # answering the same way) several times in a row is not sent again.
+        # Forced pipeline steps are code-owned and keep their own retry rules.
+        loop = None
+        if step_data.get("decision_source") != "forced":
+            try:
+                from app.services.agent.loop_guard import attempts_from_trace, check_before_call
+
+                loop = check_before_call(
+                    tool_name, safe_args, attempts_from_trace(state.get("execution_trace") or []),
+                )
+            except Exception:
+                logger.debug("loop guard check failed", exc_info=True)
+        if loop is not None:
+            step_data["tool_args"] = safe_args
+            step_data["tool_output"] = loop.message()
+            step_data["success"] = False
+            step_data["error_message"] = f"loop_guard:{loop.kind}"
+            record_skip(f"loop_guard:{loop.kind}")
+            logger.warning(
+                "[%s] Loop guard refused %s (%s x%d)", user_id, tool_name, loop.kind, loop.count,
+            )
+            await self._emit_status({
+                "type": "tool_complete",
+                "tool_name": tool_name,
+                "success": False,
+                "output_summary": step_data["tool_output"][:300],
+                "iteration": iteration,
+            })
+            return {"_current_step": step_data}
 
         logger.info(f"[{user_id}] Executing tool: {tool_name} args={safe_args}")
 
@@ -3115,9 +3170,11 @@ class AgentOrchestrator:
         try:
             from app.services.agent.content_shield import shield_tool_output
 
-            shielded, shield = shield_tool_output(tool_name, step_data.get("tool_output") or "")
-            if shield.injection or shield.redactions:
+            raw_output = step_data.get("tool_output") or ""
+            shielded, shield = shield_tool_output(tool_name, raw_output)
+            if shielded != raw_output:
                 step_data["tool_output"] = shielded
+            if shield.injection or shield.redactions:
                 step_data["content_shield"] = shield.to_dict()
                 if shield.injection:
                     logger.warning(

@@ -219,6 +219,186 @@ passing `rotation_scope` to `get_llm_for_task` once per run.
   This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
   run budgets, whether rotation is on or off.
 
+### Phase 5: guards and memory borrowed from ARTEX's agent
+
+These follow ideas in ARTEX's `agent/` package and `docs/rsi-lessons.md`.
+ARTEX is AGPL-3.0, so only the ideas are borrowed: every module below is an
+independent Python implementation.
+
+| ARTEX idea | Prowl | Default |
+|---|---|---|
+| Adversarial gate before `report_finding` | `AGENT_SELF_CHALLENGE` (already built: reachability, preconditions, downstream controls, scope, benign explanation, strongest objection, disproof test) | **now on** |
+| Fail-loop and poll-loop guards (`failloop.go`, `antipoll.go`) | `loop_guard.py`, in Joshua's tool node and the specialist loop | on (`AGENT_LOOP_GUARD`, threshold 3) |
+| Nonce-framed untrusted-output boundary (`data_envelope.go`) | `content_shield.frame_untrusted`, applied to every non-JSON target-content tool output | on (`AGENT_UNTRUSTED_BOUNDARY`) |
+| Deterministic finding fingerprint (`finding_fingerprint.go`) | `finding_fingerprint.py`, checked in `create_finding` | on (`AGENT_FINDING_DEDUP`) |
+| Evidence-gated lessons from closed tasks (RSI shadow mode) | `finding_lessons.py`, read at run start | shadow (`AGENT_FINDING_LESSONS`) |
+
+**Loop guard.** A call with the same tool and (redacted) arguments that fails
+with the same error three times in a row is not sent a fourth time; the agent
+gets a message telling it to change approach or ask the operator. A call that
+returns the identical successful result three times is refused the same way,
+except polling tools (`get_tool_execution`, evidence reads). A success, or a
+different error, resets the count, and calls to other tools in between do not
+hide a loop. The guard reads the run's own history (Joshua's
+`execution_trace`, a specialist's tool calls), so it holds no extra state and
+survives resume. A specialist whose every requested call is refused for two
+turns stops with verdict `blocked` and a rewrite hint naming the tool.
+
+**Untrusted boundary.** Regex injection detection is easy to evade, so target
+text is now framed whether or not anything was detected:
+`[[UNTRUSTED_DATA_BEGIN nonce=…]]` … `[[UNTRUSTED_DATA_END nonce=…]]`, with a
+fresh random nonce per frame and any marker text inside the data rewritten so
+it can neither close the frame nor open a fake one. JSON objects are left
+unframed so downstream parsers keep working; an injection detected inside them
+is still flagged by the `_untrusted_content` key. The frame is advisory: it
+tells the model what is data, it cannot force it to comply.
+
+**Finding fingerprint.** `create_finding` reduces a finding to vulnerability
+class (explicit, CVE id, or an unambiguous claim), host, and endpoint path
+(numeric/UUID/hex segments collapsed) plus parameter, and stores the SHA-256
+in `metadata_.fingerprint`. Against the asset's earlier agent findings:
+
+- an `open` / `in_progress` match is not filed ("extend that finding");
+- a `false_positive` / `accepted` match is not filed ("do not re-report
+  without new mechanics");
+- a `resolved` / `mitigated` match is filed with `metadata_.regression_of`.
+
+If any axis is unclear the fingerprint is empty and the finding is filed as
+before, so there are no false collisions. A different entry point, parameter or
+class is a different fingerprint.
+
+**Finding lessons.** At run start, settled agent findings on the target host
+and its subdomains become lessons: verifier-confirmed open findings
+(positive), reviewer `false_positive` / `accepted` (negative), and `resolved` /
+`mitigated` (caution). Each lesson needs a cue, an action and at least one
+finding id as evidence. They are recomputed from the findings table every run,
+so a reversed disposition withdraws its lesson with no separate state.
+`shadow` logs what would be shown; `inject` adds them to Joshua's context as a
+framed data block. Move to `inject` after the shadow logs show the lessons are
+relevant.
+
+**Evidence snapshots on findings** (`finding_evidence.py`). The run's
+evidence store is short-lived (512 records, pruned after a day), so a finding
+that only cited evidence ids lost its proof. `create_finding` now copies the
+cited execution records into `metadata_.evidence` as immutable snapshots:
+the redacted request and response (bodies capped at 256 KiB, marked when
+truncated), target, identity, capture time and the source record's hash,
+identified by the SHA-256 of their canonical JSON. A verified candidate's
+hunter proof (`proof`) and verifier replay (`verification`) are bound
+automatically; the agent can add its own with `evidence_refs` on
+`create_finding` or later with `bind_finding_evidence`, each with a role
+(`baseline`, `proof`, `verification`, `retest`, `supporting`), a note and an
+optional `indicator` (text the proof response contains that demonstrates the
+issue). Explicit refs are all-or-nothing: one unknown id files or binds
+nothing. Role and note sit outside the hash; the snapshot cannot change
+without failing its check.
+
+- `GET /vulnerabilities/{id}/evidence`: bindings, roles, whether every hash
+  still verifies, and the last retests.
+- `GET /vulnerabilities/{id}/evidence-bundle`: a ZIP with `finding.json`,
+  `evidence/NN-role/{snapshot.json,request.http,response.http}` and a
+  `manifest.json` of SHA-256 digests. The archive digest is returned in the
+  `X-Bundle-SHA256` header; refused with 409 if stored evidence fails its hash.
+- `python backend/scripts/verify_evidence_bundle.py [--sha256 DIGEST] bundle.zip`
+  checks a received bundle with no database, server or network: every file
+  against the manifest, every snapshot against its own hash, and the `.http`
+  files against the snapshot they render from. Only `--sha256`, with a digest
+  received through a trusted channel, shows it is the exact file the sender
+  exported. A pass does not judge the finding.
+
+**Retests replay the recorded proof; they do not re-prove** (`finding_retest.py`,
+`retest_mode.py`). ARTEX's retester lets the agent re-prove the finding. We
+deliberately diverge: an agent that improvises a new attack can credit a
+different bug (a bypass) to the old finding, call it fixed because its own
+attempts failed, and give different answers on different days. A retest here
+answers one question: does the *original* request still produce the original
+behavior?
+
+The engine (`run_replay`) is shared by the agent and the platform's Validate
+button:
+
+- It resends every bound `proof` request (the sealed original when stored, see
+  below) and judges the response against the proof and baseline (decisively
+  with an `indicator`).
+- `reproduced`: the original request still shows the proof behavior.
+- `fixed`: every proof request stopped triggering *and* the bound `baseline`
+  control still works. With no control bound, or a failing control (expired
+  session, outage, block), the result is `inconclusive`: a refused request
+  alone is never a fix.
+- `inconclusive` otherwise, with the reason. A finding with no recorded proof
+  (filed before snapshots existed) is always `inconclusive`: there is nothing
+  to replay, and it is not re-proved from its description.
+- Only GET/HEAD/OPTIONS replay unless `allow_state_change`; controls never
+  change state.
+
+**Agent retests** ("retest finding 12", "is vuln 12 still exploitable?") run in
+retest mode: no crawl, brute force or fireteam, hunt tools refused, and the
+run cannot complete until every named finding has a verdict.
+
+1. `get_finding_retest_context(finding_id)` shows the finding, every bound
+   snapshot with the original request and response (framed as target data),
+   the test identity the proof needs and whether it is registered, earlier
+   verdicts and the rules; it registers the finding's in-scope host.
+2. `replay_finding_proof(finding_id)` runs the engine and returns its verdict.
+   When inconclusive, the agent may only restore the original preconditions
+   (register and log in as the proof's identity, wait out a rate limit) and
+   replay again. It may not change the payload, parameters or endpoint.
+3. `record_finding_retest` saves one verdict per finding per run, after the
+   context was read, with an argument against it (reachability,
+   preconditions, reproducibility, scope, impact) for reproduced/fixed:
+   - `fixed` only when this run's latest replay said fixed;
+   - `reproduced` when the latest replay said reproduced, or when the cited
+     evidence is the original proof request (`same_request`: same method,
+     URL, query and body; headers such as the session may differ);
+   - a different payload or endpoint that works is a new finding:
+     `create_finding(variant_of=12)` links it and skips the duplicate check
+     against the original;
+   - findings with no recorded proof accept only `inconclusive`.
+
+   Replay and control evidence is bound automatically (roles `retest`,
+   `baseline`), the verdict and its basis (`replay` or `original_request`)
+   appended to `metadata_.retests`; the original proof is never changed. With
+   `AGENT_RETEST_UPDATES_STATUS=true` (default off) fixed resolves an open
+   finding and reproduced reopens a resolved one.
+
+**The Validate button** (`POST /vulnerabilities/{id}/validate`,
+`finding_revalidation_service`) now replays the recorded proof first for any
+finding that has one, instead of scraping URLs from the write-up and checking
+they respond. It only sends requests to the finding's asset (and subdomains,
+redirects included) and only unauthenticated proofs; a proof sent as a test
+identity is inconclusive there and needs an agent retest with that login.
+Reproduced maps to `confirmed` + still open, fixed to `confirmed` + no longer
+open, inconclusive to `needs_more_evidence`, and the result is also appended
+to the finding's retest history. An inconclusive replay is not escalated to the
+Vanguard LLM validator (`AEGIS_VALIDATOR_MODE=auto`), because that would
+re-prove rather than replay. Findings without a recorded proof keep the old
+path and say that they cannot be re-checked exactly.
+
+**Exact original request, sealed** (`replay_vault.py`). Snapshots hold the
+redacted request, which cannot always be replayed (a test email in a body
+becomes `[redacted:email]`). Every scoped HTTP exchange now keeps its original
+request in memory (method, URL, body, headers minus credentials); when it is
+bound as `proof` or `baseline` it is stored on the finding encrypted with
+AES-GCM (key from `SECRET_KEY`, bound to the snapshot hash). Only the replay
+path decrypts it. It is never shown to the model, never in the evidence API or
+bundle, and outside the snapshot hash. Credentials are never kept; a replay
+authenticates as the run's named test identity, and the retest context tells
+the agent to `ask_user` for that login when it is not registered.
+
+**Proof required when filing.** `create_finding` refuses a web finding
+(http/https target) of medium severity or higher with no `proof` or
+`verification` snapshot (`AGENT_REQUIRE_FINDING_PROOF`, on). Verified
+candidates satisfy it automatically; otherwise the agent passes
+`evidence_refs`. Static `source_verified` findings and version-only CVE leads
+are exempt.
+
+**Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
+space may be called exhausted (wordlist run, nested paths, parameters, method
+matrix, static/JS review) are already enforced by Prowl's completion gate
+(`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
+only successful runs, JS surface, parameter mining, fireteam, first-pass class
+coverage). Adding a second checklist would duplicate it.
+
 ### Later: Go, only where it measurably helps
 
 Prowl's heavy scanning already runs Go binaries (nuclei, katana, httpx, naabu,

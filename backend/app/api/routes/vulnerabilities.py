@@ -551,6 +551,65 @@ def _review_finding(db, current_user, vuln_id, *, lock=False):
     return vuln
 
 
+@router.get("/{vuln_id}/evidence")
+def get_finding_evidence(vuln_id: int, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_active_user)):
+    """Bound evidence snapshots, their roles, and whether every hash still verifies."""
+    from app.services.agent.finding_evidence import summary, verify_bindings
+
+    vuln = _review_finding(db, current_user, vuln_id)
+    meta = vuln.metadata_ or {}
+    return {
+        "finding_id": vuln.id,
+        **summary(meta),
+        "problems": verify_bindings(meta),
+        "retest_status": meta.get("retest_status"),
+        "retests": (meta.get("retests") or [])[-5:],
+    }
+
+
+@router.get("/{vuln_id}/evidence-bundle")
+def download_finding_evidence_bundle(vuln_id: int, db: Session = Depends(get_db),
+                                     current_user: User = Depends(get_current_active_user)):
+    """ZIP of the finding and its snapshots; check it offline with
+    backend/scripts/verify_evidence_bundle.py. The archive SHA-256 is in the
+    X-Bundle-SHA256 header: pass it on through a separate channel."""
+    import hashlib
+
+    from fastapi.responses import Response
+
+    from app.services.agent.finding_evidence import build_bundle, verify_bindings
+
+    vuln = _review_finding(db, current_user, vuln_id)
+    meta = vuln.metadata_ or {}
+    problems = verify_bindings(meta)
+    if problems:
+        raise HTTPException(status_code=409, detail={"error": "stored evidence failed its hash check",
+                                                     "problems": problems})
+    asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
+    finding = {
+        "id": vuln.id,
+        "title": vuln.title,
+        "severity": str(getattr(vuln.severity, "value", vuln.severity)),
+        "status": str(getattr(vuln.status, "value", vuln.status)),
+        "asset": asset.value if asset else None,
+        "verification_level": getattr(vuln, "verification_level", None),
+        "description": vuln.description,
+        "impact": getattr(vuln, "impact", None),
+        "retest_status": meta.get("retest_status"),
+    }
+    data = build_bundle(finding, meta)
+    digest = hashlib.sha256(data).hexdigest()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="finding-{vuln.id}-evidence.zip"',
+            "X-Bundle-SHA256": digest,
+        },
+    )
+
+
 @router.get("/{vuln_id}/triage")
 def get_finding_triage(vuln_id: int, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_active_user)):

@@ -957,6 +957,11 @@ async def test_candidate_handoff_recovers_uncited_exact_sql_proof(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_uncited_sql_proof_is_not_borrowed_for_generic_claim(monkeypatch):
+    # A generic claim with no receipts is not a pipeline handoff, so it would
+    # need a self-challenge; this test is about proof borrowing only.
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", False)
     manager = ASMToolsManager()
     brain = EngagementBrain(target="https://app.example.test")
     seed_parameter_coverage_cells(brain, [{
