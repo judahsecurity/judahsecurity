@@ -52,7 +52,9 @@ import {
   Square,
   Target,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, getApiErrorMessage } from '@/lib/api';
+import { useAuth } from '@/store/auth';
+import { domainInventoryContext } from './domain-inventory';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate, downloadCSV } from '@/lib/utils';
 
@@ -107,6 +109,14 @@ export default function NetblocksContent() {
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [ipVersionFilter, setIpVersionFilter] = useState<string>('all');
   const [discoverDialogOpen, setDiscoverDialogOpen] = useState(false);
+  const user = useAuth((state) => state.user);
+  const { organizationId, canWrite } = domainInventoryContext(
+    user, selectedOrg === 'all' ? undefined : Number(selectedOrg),
+  );
+  const [addCidrOpen, setAddCidrOpen] = useState(false);
+  const [cidrInput, setCidrInput] = useState('');
+  const [addingCidr, setAddingCidr] = useState(false);
+
   const [searchTerms, setSearchTerms] = useState('');
   const { toast } = useToast();
   
@@ -116,6 +126,22 @@ export default function NetblocksContent() {
   const [scanType, setScanType] = useState<string>('port_scan');
   const [scanName, setScanName] = useState('');
   const [submittingScan, setSubmittingScan] = useState(false);
+
+  const handleAddCidr = async () => {
+    if (!canWrite || !organizationId || !cidrInput.trim()) return;
+    setAddingCidr(true);
+    try {
+      await api.post('/netblocks/inventory', { organization_id: organizationId, cidr: cidrInput.trim() });
+      setAddCidrOpen(false);
+      setCidrInput('');
+      toast({ title: 'CIDR added to inventory' });
+      void fetchData();
+    } catch (error) {
+      toast({ title: 'Could not add CIDR', description: getApiErrorMessage(error, 'Try again.'), variant: 'destructive' });
+    } finally {
+      setAddingCidr(false);
+    }
+  };
 
   const fetchData = async () => {
     setLoading(true);
@@ -576,6 +602,9 @@ export default function NetblocksContent() {
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
+            {canWrite && (
+              <Button variant="outline" onClick={() => setAddCidrOpen(true)}>Add CIDR</Button>
+            )}
             <Button onClick={() => setDiscoverDialogOpen(true)}>
               <Network className="h-4 w-4 mr-2" />
               Discover CIDR Blocks
@@ -711,6 +740,27 @@ export default function NetblocksContent() {
             </TableBody>
           </Table>
         </Card>
+
+        <Dialog open={addCidrOpen} onOpenChange={(open) => { if (!addingCidr) setAddCidrOpen(open); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Add CIDR</DialogTitle>
+              <DialogDescription>Save a known IP range to inventory, out of scope and without starting discovery.</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={(event) => { event.preventDefault(); void handleAddCidr(); }} className="space-y-4">
+              <div>
+                <Label htmlFor="inventory-cidr">CIDR block</Label>
+                <Input id="inventory-cidr" placeholder="192.0.2.0/24" value={cidrInput}
+                       onChange={(event) => setCidrInput(event.target.value)} maxLength={60} required />
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={addingCidr}
+                        onClick={() => setAddCidrOpen(false)}>Cancel</Button>
+                <Button type="submit" disabled={addingCidr || !cidrInput.trim()}>Save CIDR</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
 
         {/* Discover Dialog */}
         <Dialog open={discoverDialogOpen} onOpenChange={setDiscoverDialogOpen}>

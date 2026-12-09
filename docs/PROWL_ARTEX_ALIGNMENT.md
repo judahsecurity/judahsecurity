@@ -1,0 +1,413 @@
+# Aligning Prowl with ARTEX's planner/worker model
+
+Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
+default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
+which are on. All five gaps are closed. Tracking issue:
+judahsecurity/judahsecurity#226.
+
+Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
+`docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
+loop's shape, not from the language: a planner fills a queue of small intents,
+N workers claim and run them concurrently, and the planner wakes only when the
+graph changes. This doc maps that shape onto what Prowl already has.
+
+## What Prowl already matches
+
+| ARTEX | Prowl today |
+|---|---|
+| Planner over a graph | Penetration Task Graph (`penetration_task_graph.py`): schedules ready nodes over methodology cards and hypotheses |
+| Short-lived workers with fresh context | Fireteam specialists (`fireteam_service.py`): scoped role, allowlist, brain slice, summary contract |
+| Per-intent budgets, no start if unaffordable | Per-specialist turn/tool/time/spend limits and `stop_reason`, with wrap-up turns (`docs/PROWL_AUTONOMY.md`) |
+| `search_all_worker_traces` | `search_peer_traces` |
+| Quiet mode: no new direction, no planning round | Autonomy worker queues another turn only when the saved hypothesis graph has new work |
+| Durable state in Postgres, resumes after restart | Autonomy work items and run snapshots in Postgres (scheduled `tester_process` only) |
+| Provider failover | Shared provider breakers (1 / 5 / 30 min) in `model_router.py` |
+
+## Gaps
+
+1. **Waves are batched.** The commander calls `fireteam_dispatch`, waits for
+   every specialist in the wave, then plans the next wave. One slow specialist
+   holds the others' free slots idle. ARTEX workers claim the next intent as
+   soon as they finish.
+2. **Attack waves wait for the browser walk.** Recon itself is already
+   parallel: at kickoff the orchestrator runs the early recon streams
+   (`recon_workers.py`: httpx, WAF, whatweb, archive parameters; subdomains and
+   CNAMEs for scheduled runs), queues the Interceptor crawl and runs the
+   kickoff checks concurrently (`orchestrator.py`), and spawns directory and
+   URL enrichment in the background. What is serial is the hand-off:
+   `tool_selector.py` recommends `fireteam_dispatch` only once the browser walk
+   is done, because most hunt cards are seeded from its capability map.
+3. **Interactive runs are not durable.** The LangGraph checkpointer is
+   `MemorySaver`. Only scheduled autonomy runs persist to Postgres.
+4. **No shared per-host egress limit.** Request-rate limits exist per specialist
+   contract, but nothing caps the total load all specialists put on one host.
+   ARTEX's `egress` package has a per-host token bucket, concurrency cap, 429/503
+   backoff and short GET caching.
+5. **No provider rotation.** Failover moves to another provider only after an
+   error. ARTEX assigns successive intents to providers A, B, A, B so parallel
+   workers don't share one rate limit.
+6. **Commander analysis ran on the flagship model.** Addressed by
+   judahsecurity/judahsecurity#219 (`AGENT_ANALYZE_TASK`, and
+   `AGENT_FOLD_OUTPUT_ANALYSIS` to drop the separate analysis call).
+
+## Phases
+
+### Phase 1: per-step cost and run ceilings
+
+- Per-step cost: judahsecurity/judahsecurity#219 moves tool-output analysis to
+  the cheaper `recon` model (`AGENT_ANALYZE_TASK`), trims the tool docs in each
+  planning prompt, and can fold analysis into the next planning call.
+- Run-level ceilings `AGENT_RUN_TOKEN_BUDGET` and `AGENT_RUN_COST_BUDGET_USD`
+  (0 = off) end the loop with a partial report, like the iteration cap.
+
+### Phase 2: continuous worker pool (gaps 1, 2) — shipped
+
+- **Claim queue** (judahsecurity/judahsecurity#227): `claim_next` leases the
+  single best ready node across all specialists; `release_unstarted_lease`
+  hands back a lease that never ran. Expired leases are still quarantined by
+  `recover_interrupted_leases`, never replayed.
+- **Worker pool** (`AGENT_WORKER_POOL`, judahsecurity/judahsecurity#232):
+  `run_fireteam` refills a freed slot from the claim queue while the wave has
+  time left, instead of idling until its slowest specialist ends. Attack waves
+  outside scheduled autonomy only, one run per specialist per dispatch.
+- **Results applied as they arrive** (judahsecurity/judahsecurity#233): with
+  the pool on, each finished specialist's summary is applied from its
+  completion callback, so its lease closes and its spawned cards are claimable
+  in the same wave. Skipping unchanged planning rounds already existed
+  (`hypothesis_signature` dedupe, and the autonomy worker's graph check).
+- **Early attack wave** (`AGENT_EARLY_ATTACK_WAVE`,
+  judahsecurity/judahsecurity#234): one wave on recon-seeded hypotheses while
+  the queued Interceptor walk runs; later waves use the full map.
+
+Every existing gate is unchanged: scope, Lictor/Censor checks, identity and
+action classes, proof policy and independent verification.
+
+Rollout: turn on `AGENT_WORKER_POOL` and `AGENT_EARLY_ATTACK_WAVE` on staging
+in `deep` mode and compare findings and run time with them off.
+
+### Phase 3: durability (gap 3)
+
+- Shipped (judahsecurity/judahsecurity#230): `AGENT_CHECKPOINTER=postgres`
+  replaces `MemorySaver` with LangGraph's `AsyncPostgresSaver`.
+- Shipped (3b): with `AGENT_CHECKPOINTER=postgres`, interactive run snapshots
+  (engagement brain with the task graph and its leases) are stored in the
+  `agent_run_snapshots` table that scheduled runs already use, instead of only
+  on the backend container's disk. Leases claimed mid-wave, inside a tool call
+  the LangGraph checkpoint does not see, are therefore on record for any
+  container that resumes the run, and loading the snapshot quarantines them
+  (`recovery_required`) rather than replaying them.
+
+### Phase 4: egress governor and provider rotation (gaps 4, 5)
+
+#### 4a: egress governor (shipped)
+
+`AGENT_EGRESS_PROFILE` selects a per-host governor
+(`backend/app/services/agent/egress_governor.py`) shared by every specialist
+in a run. The default, `passthrough`, adds nothing: clients and openers are
+built exactly as before.
+
+| Profile | Rate / host | Burst | Concurrent / host | Jitter | Backoff (no `Retry-After`) | GET cache TTL |
+|---|---|---|---|---|---|---|
+| `passthrough` | off | – | off | – | none | off |
+| `quiet` | 2/s | 2 | 2 | 0–250 ms | 2 s doubling, cap 120 s | 30 s |
+| `balanced` | 8/s | 8 | 4 | 0–100 ms | 1 s doubling, cap 60 s | 15 s |
+| `aggressive` | 25/s | 25 | 10 | none | 0.5 s doubling, cap 30 s | off |
+
+How it behaves:
+
+- **Keying.** Hosts are keyed by scheme + host + port. Governors are keyed by
+  (organization, session, run) from the existing context variables
+  (`current_organization_id`, `current_session_id`, `active_run_id`), which
+  every specialist task and `asyncio.to_thread` worker inherits. Nothing is
+  shared across tenants, sessions or runs; idle governors are dropped after
+  an hour.
+- **Order.** The governor is in the transport, so a request reaches it only
+  after the tool's scope, RoE, method and pilot checks. It never replaces them.
+- **429/503.** The response goes back to the caller unchanged (no automatic
+  retry: a probe may be measuring the limit). The host then cools down for
+  `Retry-After` (seconds or HTTP date, clamped to 300 s) or for the
+  profile's exponential backoff. A non-429/503 response resets the backoff.
+  Each cooldown is logged and written to the run's action ledger as a
+  `backoff` receipt from `egress_governor`, with host, status, delay and source.
+- **Timing.** Time spent queued in the governor is reported on the response
+  (`egress_wait_s`) and subtracted from `observe_get`'s `elapsed_ms` (used by
+  the time-based SQLi proof) and from `http_exchange`'s `elapsed_s`.
+- **GET cache.** Off unless the profile sets a TTL, and then only for
+  requests that opt in (`observe_get(cache=True)`, an httpx request with
+  `extensions={"egress_cache": True}`, or a urllib `Request` with
+  `egress_cache = True`). Only `scoped_http_get` opts in. The key covers the
+  URL and every request header, so identities never share an entry. Never
+  cached: non-GET, non-200, `Set-Cookie`, `Cache-Control: no-store/private`,
+  `Vary: *`, bodies over 512 KiB or without `Content-Length`, any request
+  carrying `X-Aegis-Verify`, and anything sent while an independent
+  verification run is active. Proof probes (`response_probe`, `query_probe`,
+  `authz_proof`, body/injection/JWT probes) do not opt in. A cached
+  `scoped_http_get` result carries `served_from_cache: true`.
+- **Concurrency** counts a request from send until its response headers
+  arrive; a caller still reading a streamed body no longer holds a slot.
+- **asyncio.** httpx waits use `asyncio.sleep`. urllib probes already run in
+  `asyncio.to_thread` workers and sleep there; a governed urllib call made on
+  the event loop thread is not paced (and logs a warning) instead of blocking it.
+
+What it covers (in-process traffic built from `assessment_proxy.py`):
+
+- httpx clients from `assessment_httpx_options()`: `_http_exchange` (and the
+  request tools built on it), the CSRF probe and the assessment-proxy preflight.
+- urllib openers wrapped by `assessment_governed_opener()`: `observe_get`
+  (`scoped_http_get`, `scoped_http_compare`, query/authz probes), body,
+  injection, response/CORS and JWT probes.
+
+What it does not cover:
+
+- **Race probe**: its bounded burst (at most 20) must leave together, so it
+  uses `assessment_httpx_options(governed=False)`.
+- **External CLIs** (nuclei, katana, httpx, naabu, ffuf, ...) open their own
+  connections. Their own rate flags and the specialist contracts still apply.
+  Routing them through the assessment proxy does not put them under the
+  governor, because the governor is in-process.
+- **The Playwright browser**: it uses the assessment proxy but not the
+  governor.
+- **Agent HTTP not built from the assessment helpers**: `bypass_403`,
+  `test_cache_poisoning`, `test_race_condition`, `test_saml_sso`,
+  `test_credential_spray`, `discover_parameters`, homepage fetch,
+  `js_endpoints`, `js_sinks`, `lazy_chunks`, `assessment_kickoff` and
+  `custom_probe`'s relay. Moving these onto `assessment_httpx_options()` would
+  bring them under the governor (and the proxy). That is follow-up work.
+- Model-provider, search and CVE-database calls, which are not target traffic.
+
+#### 4b: provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)
+
+Off by default. When it is off, every run resolves one model per task exactly
+as before. When it is on, each fireteam specialist run gets the next provider
+from the org's pool (A, B, A, B), so parallel specialists stop sharing one
+provider's rate limit. Claimed task-graph nodes can use the same mechanism by
+passing `rotation_scope` to `get_llm_for_task` once per run.
+
+- **Once per run.** `get_llm_for_task(..., rotation_scope=<session id>)` picks
+  the provider when a specialist starts. The specialist keeps that model for
+  its whole context. Calls without `rotation_scope` (the commander loop,
+  analysis, reports) never rotate.
+- **Pool.** The org's own keyed cloud providers. Keys are resolved the same
+  way the router resolves them (org key, then server setting) and are only
+  passed to the SDK client, never stored in agent state. Ollama and other
+  keyless providers are not in the pool. To choose the pool, set
+  `task_models["rotation"]` in the org's agent config:
+  - a list of provider names, e.g. `["anthropic", "openai"]`. Models follow
+    the task's tier.
+  - a dict of task to exact specs, e.g.
+    `{"offensive": ["anthropic:claude-sonnet-4-6", "openai:gpt-4o"]}`.
+    `"default"` covers tasks the dict does not name. A task with neither
+    uses the implicit pool.
+
+  Without the key, the pool is the task's own provider plus every other cloud
+  provider that has a key, in the router's fallback order.
+- **Tiers.** Rotation stays inside the task category. The task's own provider
+  keeps its resolved model. Other providers use their default model, except
+  for `recon`, which only rotates onto a known cheap model (Anthropic Haiku,
+  OpenAI gpt-4o-mini). Vision never rotates. Each task has its own cursor.
+- **Breakers.** A provider whose breaker is open (1 / 5 / 30 minutes) is
+  skipped. If every provider in the pool is open, or fewer than two have
+  keys, routing falls back to the normal per-task model. A rotated run keeps
+  the usual fallback chain behind its primary.
+- **State.** Cursors are kept in process memory, keyed by organization,
+  session and task, so organizations never share one. Bounded LRU (4096
+  scopes); picking never awaits, so concurrent specialists can't receive the
+  same slot.
+- **Accounting.** Each specialist report carries `model` (`provider:model`)
+  and its own `token_usage`. Every specialist model call is also added to the
+  session's `token_usage.calls` with its `model`, `task` and `agent` name.
+  This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
+  run budgets, whether rotation is on or off.
+
+### Phase 5: guards and memory borrowed from ARTEX's agent
+
+These follow ideas in ARTEX's `agent/` package and `docs/rsi-lessons.md`.
+ARTEX is AGPL-3.0, so only the ideas are borrowed: every module below is an
+independent Python implementation.
+
+| ARTEX idea | Prowl | Default |
+|---|---|---|
+| Adversarial gate before `report_finding` | `AGENT_SELF_CHALLENGE` (already built: reachability, preconditions, downstream controls, scope, benign explanation, strongest objection, disproof test) | **now on** |
+| Fail-loop and poll-loop guards (`failloop.go`, `antipoll.go`) | `loop_guard.py`, in Joshua's tool node and the specialist loop | on (`AGENT_LOOP_GUARD`, threshold 3) |
+| Nonce-framed untrusted-output boundary (`data_envelope.go`) | `content_shield.frame_untrusted`, applied to every non-JSON target-content tool output | on (`AGENT_UNTRUSTED_BOUNDARY`) |
+| Deterministic finding fingerprint (`finding_fingerprint.go`) | `finding_fingerprint.py`, checked in `create_finding` | on (`AGENT_FINDING_DEDUP`) |
+| Evidence-gated lessons from closed tasks (RSI shadow mode) | `finding_lessons.py`, read at run start | shadow (`AGENT_FINDING_LESSONS`) |
+
+**Loop guard.** A call with the same tool and (redacted) arguments that fails
+with the same error three times in a row is not sent a fourth time; the agent
+gets a message telling it to change approach or ask the operator. A call that
+returns the identical successful result three times is refused the same way,
+except polling tools (`get_tool_execution`, evidence reads). A success, or a
+different error, resets the count, and calls to other tools in between do not
+hide a loop. The guard reads the run's own history (Joshua's
+`execution_trace`, a specialist's tool calls), so it holds no extra state and
+survives resume. A specialist whose every requested call is refused for two
+turns stops with verdict `blocked` and a rewrite hint naming the tool.
+
+**Untrusted boundary.** Regex injection detection is easy to evade, so target
+text is now framed whether or not anything was detected:
+`[[UNTRUSTED_DATA_BEGIN nonce=…]]` … `[[UNTRUSTED_DATA_END nonce=…]]`, with a
+fresh random nonce per frame and any marker text inside the data rewritten so
+it can neither close the frame nor open a fake one. JSON objects are left
+unframed so downstream parsers keep working; an injection detected inside them
+is still flagged by the `_untrusted_content` key. The frame is advisory: it
+tells the model what is data, it cannot force it to comply.
+
+**Finding fingerprint.** `create_finding` reduces a finding to vulnerability
+class (explicit, CVE id, or an unambiguous claim), host, and endpoint path
+(numeric/UUID/hex segments collapsed) plus parameter, and stores the SHA-256
+in `metadata_.fingerprint`. Against the asset's earlier agent findings:
+
+- an `open` / `in_progress` match is not filed ("extend that finding");
+- a `false_positive` / `accepted` match is not filed ("do not re-report
+  without new mechanics");
+- a `resolved` / `mitigated` match is filed with `metadata_.regression_of`.
+
+If any axis is unclear the fingerprint is empty and the finding is filed as
+before, so there are no false collisions. A different entry point, parameter or
+class is a different fingerprint.
+
+**Finding lessons.** At run start, settled agent findings on the target host
+and its subdomains become lessons: verifier-confirmed open findings
+(positive), reviewer `false_positive` / `accepted` (negative), and `resolved` /
+`mitigated` (caution). Each lesson needs a cue, an action and at least one
+finding id as evidence. They are recomputed from the findings table every run,
+so a reversed disposition withdraws its lesson with no separate state.
+`shadow` logs what would be shown; `inject` adds them to Joshua's context as a
+framed data block. Move to `inject` after the shadow logs show the lessons are
+relevant.
+
+**Evidence snapshots on findings** (`finding_evidence.py`). The run's
+evidence store is short-lived (512 records, pruned after a day), so a finding
+that only cited evidence ids lost its proof. `create_finding` now copies the
+cited execution records into `metadata_.evidence` as immutable snapshots:
+the redacted request and response (bodies capped at 256 KiB, marked when
+truncated), target, identity, capture time and the source record's hash,
+identified by the SHA-256 of their canonical JSON. A verified candidate's
+hunter proof (`proof`) and verifier replay (`verification`) are bound
+automatically; the agent can add its own with `evidence_refs` on
+`create_finding` or later with `bind_finding_evidence`, each with a role
+(`baseline`, `proof`, `verification`, `retest`, `supporting`), a note and an
+optional `indicator` (text the proof response contains that demonstrates the
+issue). Explicit refs are all-or-nothing: one unknown id files or binds
+nothing. Role and note sit outside the hash; the snapshot cannot change
+without failing its check.
+
+- `GET /vulnerabilities/{id}/evidence`: bindings, roles, whether every hash
+  still verifies, and the last retests.
+- `GET /vulnerabilities/{id}/evidence-bundle`: a ZIP with `finding.json`,
+  `evidence/NN-role/{snapshot.json,request.http,response.http}` and a
+  `manifest.json` of SHA-256 digests. The archive digest is returned in the
+  `X-Bundle-SHA256` header; refused with 409 if stored evidence fails its hash.
+- `python backend/scripts/verify_evidence_bundle.py [--sha256 DIGEST] bundle.zip`
+  checks a received bundle with no database, server or network: every file
+  against the manifest, every snapshot against its own hash, and the `.http`
+  files against the snapshot they render from. Only `--sha256`, with a digest
+  received through a trusted channel, shows it is the exact file the sender
+  exported. A pass does not judge the finding.
+
+**Retests replay the recorded proof; they do not re-prove** (`finding_retest.py`,
+`retest_mode.py`). ARTEX's retester lets the agent re-prove the finding. We
+deliberately diverge: an agent that improvises a new attack can credit a
+different bug (a bypass) to the old finding, call it fixed because its own
+attempts failed, and give different answers on different days. A retest here
+answers one question: does the *original* request still produce the original
+behavior?
+
+The engine (`run_replay`) is shared by the agent and the platform's Validate
+button:
+
+- It resends every bound `proof` request (the sealed original when stored, see
+  below) and judges the response against the proof and baseline (decisively
+  with an `indicator`).
+- `reproduced`: the original request still shows the proof behavior.
+- `fixed`: every proof request stopped triggering *and* the bound `baseline`
+  control still works. With no control bound, or a failing control (expired
+  session, outage, block), the result is `inconclusive`: a refused request
+  alone is never a fix.
+- `inconclusive` otherwise, with the reason. A finding with no recorded proof
+  (filed before snapshots existed) is always `inconclusive`: there is nothing
+  to replay, and it is not re-proved from its description.
+- Only GET/HEAD/OPTIONS replay unless `allow_state_change`; controls never
+  change state.
+
+**Agent retests** ("retest finding 12", "is vuln 12 still exploitable?") run in
+retest mode: no crawl, brute force or fireteam, hunt tools refused, and the
+run cannot complete until every named finding has a verdict.
+
+1. `get_finding_retest_context(finding_id)` shows the finding, every bound
+   snapshot with the original request and response (framed as target data),
+   the test identity the proof needs and whether it is registered, earlier
+   verdicts and the rules; it registers the finding's in-scope host.
+2. `replay_finding_proof(finding_id)` runs the engine and returns its verdict.
+   When inconclusive, the agent may only restore the original preconditions
+   (register and log in as the proof's identity, wait out a rate limit) and
+   replay again. It may not change the payload, parameters or endpoint.
+3. `record_finding_retest` saves one verdict per finding per run, after the
+   context was read, with an argument against it (reachability,
+   preconditions, reproducibility, scope, impact) for reproduced/fixed:
+   - `fixed` only when this run's latest replay said fixed;
+   - `reproduced` when the latest replay said reproduced, or when the cited
+     evidence is the original proof request (`same_request`: same method,
+     URL, query and body; headers such as the session may differ);
+   - a different payload or endpoint that works is a new finding:
+     `create_finding(variant_of=12)` links it and skips the duplicate check
+     against the original;
+   - findings with no recorded proof accept only `inconclusive`.
+
+   Replay and control evidence is bound automatically (roles `retest`,
+   `baseline`), the verdict and its basis (`replay` or `original_request`)
+   appended to `metadata_.retests`; the original proof is never changed. With
+   `AGENT_RETEST_UPDATES_STATUS=true` (default off) fixed resolves an open
+   finding and reproduced reopens a resolved one.
+
+**The Validate button** (`POST /vulnerabilities/{id}/validate`,
+`finding_revalidation_service`) now replays the recorded proof first for any
+finding that has one, instead of scraping URLs from the write-up and checking
+they respond. It only sends requests to the finding's asset (and subdomains,
+redirects included) and only unauthenticated proofs; a proof sent as a test
+identity is inconclusive there and needs an agent retest with that login.
+Reproduced maps to `confirmed` + still open, fixed to `confirmed` + no longer
+open, inconclusive to `needs_more_evidence`, and the result is also appended
+to the finding's retest history. An inconclusive replay is not escalated to the
+Vanguard LLM validator (`AEGIS_VALIDATOR_MODE=auto`), because that would
+re-prove rather than replay. Findings without a recorded proof keep the old
+path and say that they cannot be re-checked exactly.
+
+**Exact original request, sealed** (`replay_vault.py`). Snapshots hold the
+redacted request, which cannot always be replayed (a test email in a body
+becomes `[redacted:email]`). Every scoped HTTP exchange now keeps its original
+request in memory (method, URL, body, headers minus credentials); when it is
+bound as `proof` or `baseline` it is stored on the finding encrypted with
+AES-GCM (key from `SECRET_KEY`, bound to the snapshot hash). Only the replay
+path decrypts it. It is never shown to the model, never in the evidence API or
+bundle, and outside the snapshot hash. Credentials are never kept; a replay
+authenticates as the run's named test identity, and the retest context tells
+the agent to `ask_user` for that login when it is not registered.
+
+**Proof required when filing.** `create_finding` refuses a web finding
+(http/https target) of medium severity or higher with no `proof` or
+`verification` snapshot (`AGENT_REQUIRE_FINDING_PROOF`, on). Verified
+candidates satisfy it automatically; otherwise the agent passes
+`evidence_refs`. Static `source_verified` findings and version-only CVE leads
+are exempt.
+
+**Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
+space may be called exhausted (wordlist run, nested paths, parameters, method
+matrix, static/JS review) are already enforced by Prowl's completion gate
+(`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
+only successful runs, JS surface, parameter mining, fireteam, first-pass class
+coverage). Adding a second checklist would duplicate it.
+
+### Later: Go, only where it measurably helps
+
+Prowl's heavy scanning already runs Go binaries (nuclei, katana, httpx, naabu,
+ffuf). Python is not where the time goes in an LLM loop. If a Python probe
+becomes CPU- or connection-bound (request fan-out, smuggling or mutation
+probes), port that probe to a standalone Go binary called like nuclei. Keep the
+agent in Python.
+
+## Not copying
+
+- ARTEX's single binary with an embedded UI. It is a packaging choice and
+  doesn't change run speed.

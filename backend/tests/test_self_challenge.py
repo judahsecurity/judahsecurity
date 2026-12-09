@@ -54,8 +54,12 @@ def test_normalize_challenge_reports_missing_fields():
     assert normalize_challenge(CHALLENGE) == (CHALLENGE, [])
 
 
-def test_challenge_not_required_by_default():
-    assert settings.AGENT_SELF_CHALLENGE is False
+def test_challenge_required_by_default():
+    assert settings.AGENT_SELF_CHALLENGE is True
+
+
+def test_challenge_not_required_when_disabled(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", False)
     out = _submit(_manager())
     assert "error" not in out
 
@@ -139,6 +143,7 @@ def test_candidate_summary_exposes_review_fields():
 
 
 def test_self_challenge_prompt_follows_flag(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", False)
     assert SELF_CHALLENGE_GUIDANCE not in render_system_prompt(mode="agent", **CONTEXT)
     monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True)
     assert SELF_CHALLENGE_GUIDANCE in render_system_prompt(mode="agent", **CONTEXT)

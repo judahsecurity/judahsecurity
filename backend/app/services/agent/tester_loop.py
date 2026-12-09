@@ -850,6 +850,28 @@ def tester_loop_progress(state: Optional[Dict[str, Any]] = None) -> Dict[str, An
 
     missing: List[Dict[str, str]] = []
     try:
+        from app.services.agent.retest_mode import is_retest_request, retest_missing
+
+        if is_retest_request(state):
+            missing = retest_missing(state)
+            return {
+                "is_web": web,
+                "surface_empty": empty,
+                "crawled": crawled,
+                "dir_brute": dir_brute,
+                "js_surface": js_surface,
+                "params": params or fireteam,
+                "fireteam": fireteam,
+                "brain": brain,
+                "missing": missing,
+                "ready_to_complete": not missing,
+                "next_action": missing[0]["next"] if missing else "complete: every named finding has a retest verdict",
+                "retest_only": True,
+                "summary": f"Retest of named findings: missing={len(missing)}",
+            }
+    except Exception:
+        logger.exception("Retest mode check failed")
+    try:
         from app.services.agent.cve_applicability import (
             create_finding_succeeded,
             cve_check_ran,
@@ -1164,6 +1186,15 @@ def complete_blocked_reason(
     if completion_override_allowed(state, completion_reason):
         return None
     progress = tester_loop_progress(state)
+    if progress.get("retest_only"):
+        if progress.get("ready_to_complete"):
+            return None
+        missing = progress.get("missing") or []
+        return (
+            "Cannot complete yet: retest verdicts missing.\n"
+            + "\n".join(f"- {m.get('title')}: {m.get('next')}" for m in missing[:5])
+            + "\nRecord inconclusive (with what blocked you) rather than skipping a finding."
+        )
     if progress.get("is_web") and not progress.get("ready_to_complete"):
         missing = progress.get("missing") or []
         blocker_txt = "; ".join(
@@ -1288,6 +1319,70 @@ def _ready_hypothesis_wave(
     }
 
 
+def _early_attack_wave(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """One attack wave on recon-seeded hypotheses while the browser walk runs.
+
+    Only when ``AGENT_EARLY_ATTACK_WAVE`` is on, in agent mode, and the
+    Interceptor crawl was queued at kickoff, so the walk keeps running on the
+    Interceptor workers while the wave runs. At most one early dispatch per
+    run; if recon streams are still running and nothing is ready yet, wait for
+    them once without collecting, so the next think step seeds the graph.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_EARLY_ATTACK_WAVE", False):
+        return None
+    if state.get("mode") != "agent" or not state.get("interceptor_job_id"):
+        return None
+    if any(step.get("tool_name") == "execute_interceptor" for step in trace):
+        return None
+    if any(step.get("tool_name") == "fireteam_dispatch" for step in trace):
+        return None
+    wave = _ready_hypothesis_wave(state, trace, target)
+    if wave:
+        return {
+            **wave,
+            "thought": ("Early wave: test recon-seeded hypotheses while the "
+                        "browser walk runs; later waves use the full map."),
+        }
+    waited = any(
+        step.get("tool_name") == "wait_recon_workers"
+        and (step.get("tool_args") or {}).get("collect") is False
+        for step in trace
+    )
+    if not waited:
+        from app.services.agent import recon_workers
+
+        if recon_workers.has_pending(str(state.get("session_id") or "")):
+            return {
+                "tool_name": "wait_recon_workers",
+                "tool_args": {"timeout_sec": 30, "collect": False},
+                "thought": ("Let early recon streams finish so their leads seed "
+                            "the task graph before the first wave."),
+            }
+    return None
+
+
+def _source_scan_step(state: Dict[str, Any], trace: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Source-aware run: turn the checkout's static-analysis hits into leads once.
+
+    Runs while the queued browser crawl proceeds, so the first hunt wave can
+    already carry file:line and route-backed hypotheses.
+    """
+    if not state.get("source_dir") or state.get("mode") not in ("agent", None):
+        return None
+    if any(step.get("tool_name") == "scan_source_leads" for step in trace):
+        return None
+    return {
+        "tool_name": "scan_source_leads",
+        "tool_args": {},
+        "thought": ("Source-aware run: scan the checkout and turn static-analysis hits "
+                    "into hypotheses the live specialists can prove."),
+    }
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1342,6 +1437,14 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         # The remaining choices must come from the pilot allowlist in the
         # dedicated planner prompt; never force the normal scanner pipeline.
         return None
+    try:
+        from app.services.agent.retest_mode import is_retest_request
+
+        if is_retest_request(state):
+            # A retest replays the recorded proof of named findings; it never runs the pipeline.
+            return None
+    except Exception:
+        logger.exception("Retest mode check failed")
     try:
         from app.services.agent.registry_surface import (
             is_registry_primary,
@@ -1412,9 +1515,20 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
     input_dispatched = _dispatched_input_signature(trace, input_signature)
     cms_product = cms_followup_product(state)
     cms_dispatched = _cms_followup_dispatched(trace)
-    waits = sum(1 for s in trace if s.get("tool_name") == "wait_recon_workers")
+    waits = sum(
+        1 for s in trace
+        if s.get("tool_name") == "wait_recon_workers"
+        and (s.get("tool_args") or {}).get("collect") is not False
+    )
+
+    source_step = _source_scan_step(state, trace)
+    if source_step:
+        return source_step
 
     if not crawled:
+        early = _early_attack_wave(state, trace, target)
+        if early:
+            return early
         auth_login = state.get("auth_login")
         interceptor_failed = any(
             step.get("tool_name") == "execute_interceptor"

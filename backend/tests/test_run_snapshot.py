@@ -104,7 +104,9 @@ def test_oversized_snapshot_retains_last_valid_checkpoint(tmp_path, monkeypatch)
     before = run_snapshot._path(42, "assessment").read_bytes()
 
     huge = {
-        "engagement_brain": {"task_graph": {"nodes": {}}, "notes": ["x" * 2_100_000]}
+        "engagement_brain": {
+            "task_graph": {"nodes": {}}, "notes": ["x" * (run_snapshot._MAX_SNAPSHOT_BYTES + 1)],
+        }
     }
     run_snapshot.save_run_snapshot(42, "assessment", huge)
 
@@ -132,3 +134,20 @@ def test_legacy_snapshot_credentials_do_not_regain_authority(tmp_path, monkeypat
     assert restored["engagement_brain"]["credentials"] == []
     assert "auth_session" not in restored
     assert restored["reauthentication_required"] is True
+
+
+def test_snapshot_keeps_a_brain_past_three_thousand_cells_without_mutating_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(run_snapshot, "_DIR", tmp_path / "sessions")
+    cells = [{
+        "id": f"cov-{i:06d}", "surface_key": f"GET app.test /p/{i}", "method": "GET",
+        "path": f"/p/{i}", "host": "app.test", "identity": "anonymous", "parameter": "q",
+        "test_type": "xss", "status": "untested", "specialist": "xss", "reason": "x" * 300,
+    } for i in range(4000)]
+    brain = {"coverage_cells": cells, "credentials": [{"name": "a"}], "notes": []}
+    state = {"engagement_brain": brain}
+    run_snapshot.save_run_snapshot(7, "sess-big", state)
+    saved = run_snapshot.load_run_snapshot(7, "sess-big")
+    assert len(saved["engagement_brain"]["coverage_cells"]) == 4000
+    assert saved["engagement_brain"]["credentials"] == []
+    assert state["engagement_brain"]["credentials"] == [{"name": "a"}]
+    assert state["engagement_brain"]["notes"] == []

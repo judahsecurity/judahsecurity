@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -1217,6 +1217,10 @@ class SpecialistReport:
     progress: str = ""
     # Out-of-lane endpoints a specialist saw but did not test (raw, unvalidated).
     leads: list[dict] = field(default_factory=list)
+    # provider:model the router assigned this run (fixed for its whole context).
+    model: str = ""
+    # This run's model calls, in the shape of the session token_usage record.
+    token_usage: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -1269,6 +1273,31 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
 
 
 _MAX_LEADS = 5
+
+
+def _record_specialist_usage(
+    report: SpecialistReport, response: Any, *, llm: Any, task: str, tools_manager: Any,
+) -> float:
+    """Account one specialist model call; returns its estimated cost.
+
+    The call lands on the report and on the manager's per-session queue, which
+    the orchestrator folds into the session's ``token_usage``.
+    """
+    from app.services.agent.model_router import resolved_model_label
+    from app.services.agent.observability import record_llm_usage
+
+    if not report.model:
+        report.model = resolved_model_label(llm)
+    bucket = {"token_usage": report.token_usage or None}
+    usage = record_llm_usage(bucket, response, task=task, model=report.model)
+    report.token_usage = bucket["token_usage"]
+    try:
+        pending = getattr(tools_manager, "_pending_llm_usage", None)
+        if isinstance(pending, list):
+            pending.append({**report.token_usage["calls"][-1], "agent": report.specialist})
+    except Exception:
+        logger.debug("specialist usage queue skipped", exc_info=True)
+    return float(usage.get("cost_usd") or 0.0)
 
 
 def _scaled_turns(turns: int) -> int:
@@ -1628,15 +1657,11 @@ async def _wrap_up_specialist(
         except Exception as exc:
             logger.warning("fireteam %s: wrap-up LLM failure: %s", profile.name, exc)
             break
+        cost = _record_specialist_usage(
+            report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
+        )
         if directive is not None and directive.max_spend_usd:
-            from app.services.agent.observability import estimate_cost_usd, usage_from_llm_response
-
-            usage = usage_from_llm_response(response)
-            model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
-            report.reported_spend_usd += estimate_cost_usd(
-                model, usage["input_tokens"], usage["output_tokens"],
-                usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
-            )
+            report.reported_spend_usd += cost
         text = getattr(response, "content", "") or ""
         messages.append(AIMessage(content=text))
         payload = _extract_json(text)
@@ -1694,11 +1719,14 @@ async def _run_specialist(
 ) -> SpecialistReport:
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
+    from app.services.agent.model_router import resolved_model_label
+
     report = SpecialistReport(
         specialist=profile.name,
         role=f"{profile.epithet}: {profile.role}",
         mission=mission,
         summary="",
+        model=resolved_model_label(llm),
     )
 
     from app.services.agent.operation_directive import (
@@ -1792,6 +1820,12 @@ async def _run_specialist(
         allowed_tools.extend(t for t in ("check_test_identity", "test_authorization_boundary", "run_assessment_workflow") if t not in allowed_tools)
     if "search_memory" not in allowed_tools:
         allowed_tools.append("search_memory")
+    if getattr(tools_manager, "_source_dir", ""):
+        # Source-aware run: every specialist can read the code behind the
+        # surface it is testing; code_sast also turns scans into live leads.
+        allowed_tools.extend(t for t in ("read_source_file", "grep_source") if t not in allowed_tools)
+        if profile.name == "code_sast" and "scan_source_leads" not in allowed_tools:
+            allowed_tools.append("scan_source_leads")
     from app.services.agent.custom_probe import custom_probe_mode
 
     if custom_probe_mode() == "off":
@@ -1888,6 +1922,7 @@ async def _run_specialist(
         seconds = float(directive.max_seconds)
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
+    looped_turns = 0
     while iteration < max_iter:
         if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
             report.verdict = "inconclusive"
@@ -1916,14 +1951,11 @@ async def _run_specialist(
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
+            cost = _record_specialist_usage(
+                report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
+            )
             if budget and directive.max_spend_usd:
-                from app.services.agent.observability import estimate_cost_usd, usage_from_llm_response
-                usage = usage_from_llm_response(response)
-                model = str(getattr(llm, "model_name", "") or getattr(llm, "model", "") or "")
-                report.reported_spend_usd += estimate_cost_usd(
-                    model, usage["input_tokens"], usage["output_tokens"],
-                usage.get("cache_read_tokens", 0), usage.get("cache_write_tokens", 0),
-                )
+                report.reported_spend_usd += cost
                 if report.reported_spend_usd >= directive.max_spend_usd:
                     report.verdict = "inconclusive"
                     report.rewrite_hint = "specialist reported spend budget exhausted"
@@ -1990,6 +2022,50 @@ async def _run_specialist(
             ))
             continue
 
+        # Loop guard: a call that keeps failing (or answering) identically is
+        # not sent again. Refusals are fed back but not added to the history,
+        # so they cannot reset the run they belong to.
+        loop_refusals = []
+        try:
+            from app.services.agent.loop_guard import Attempt, check_before_call
+
+            history = [
+                Attempt(tool=t.tool, args=t.args or {}, success=t.success,
+                        error=t.error or "", output=t.summary or "")
+                for t in report.tool_calls
+            ]
+            sendable = []
+            for tc in tool_calls:
+                verdict = check_before_call(tc.get("tool", ""), tc.get("args") or {}, history)
+                if verdict is None:
+                    sendable.append(tc)
+                else:
+                    loop_refusals.append({
+                        "tool": verdict.tool, "success": False,
+                        "summary": verdict.message(), "evidence_ids": [],
+                        "error": f"loop_guard:{verdict.kind}",
+                    })
+            tool_calls = sendable
+        except Exception:
+            logger.debug("fireteam %s: loop guard failed", profile.name, exc_info=True)
+        if loop_refusals and not tool_calls:
+            looped_turns += 1
+            if looped_turns >= 2:
+                report.verdict = "blocked"
+                report.stop_reason = "blocked"
+                report.rewrite_hint = (
+                    f"loop guard: {loop_refusals[0]['tool']} kept failing identically; "
+                    "needs a different technique or an operator fix"
+                )
+                report.summary = report.summary or loop_refusals[0]["summary"]
+                break
+            messages.append(HumanMessage(content=json.dumps({
+                "tool_results": loop_refusals,
+                **({"peer_results": peer_results} if peer_results else {}),
+            })))
+            continue
+        looped_turns = 0
+
         if execution_progress is not None:
             # Cancellation while a tool is in flight may leave an unknown
             # effect. Completed batches are safe to resume from the ledger.
@@ -2023,6 +2099,8 @@ async def _run_specialist(
                 for tr in tool_results
             ],
         }
+        if loop_refusals:
+            feedback["tool_results"].extend(loop_refusals)
         if peer_results:
             feedback["peer_results"] = peer_results
         messages.append(HumanMessage(content=json.dumps(feedback)))
@@ -2288,6 +2366,9 @@ async def run_fireteam(
     llm_for_specialist: Optional[Callable[[SpecialistProfile], Any]] = None,
     member_timeout_sec: float = 600.0,
     wave_timeout_sec: float = 1200.0,
+    refill: Optional[Callable[[], Awaitable[Optional[Tuple[SpecialistProfile, Any]]]]] = None,
+    refill_min_seconds: float = 120.0,
+    max_refills: int = 24,
 ) -> FireteamResult:
     """Run a bounded fireteam and return completed and interrupted receipts.
 
@@ -2295,6 +2376,14 @@ async def run_fireteam(
     or fully custom :class:`SpecialistProfile` instances (for ad-hoc missions).
     ``directives`` maps specialist name → OperationDirective (optional).
     ``report_callback`` receives each completed member before the whole wave ends.
+
+    ``refill`` turns the wave into a continuous worker pool. Whenever a member
+    finishes and fewer than ``max_parallel`` members remain, the pool awaits
+    ``refill()`` for the next ``(profile, directive)`` and starts it at once,
+    instead of leaving the slot idle until the slowest member ends. It stops
+    asking once ``refill`` returns ``None``, ``max_refills`` members were added,
+    or less than ``refill_min_seconds`` of the wave remains. Refilled members
+    share the wave deadline and return receipts exactly like initial members.
     """
     start = datetime.utcnow()
     directives = directives or {}
@@ -2436,10 +2525,39 @@ async def run_fireteam(
                           for _ in resolved]
     tasks = [asyncio.create_task(_run(p, progress))
              for p, progress in zip(resolved, execution_progress)]
+    loop = asyncio.get_running_loop()
+    wave_deadline = loop.time() + max(0.01, wave_timeout_sec)
+    refills_left = max(0, int(max_refills)) if refill is not None else 0
+    pending: set = set(tasks)
     try:
-        _, pending = await asyncio.wait(
-            tasks, timeout=max(0.01, wave_timeout_sec)
-        )
+        while pending:
+            remaining = wave_deadline - loop.time()
+            if remaining <= 0:
+                break
+            done, pending = await asyncio.wait(
+                pending, timeout=remaining,
+                return_when=(asyncio.FIRST_COMPLETED if refills_left
+                             else asyncio.ALL_COMPLETED),
+            )
+            if not done:
+                break
+            # Top up free slots from the queue while the wave has time left.
+            while (refills_left > 0
+                   and len(pending) < max(1, max_parallel)
+                   and wave_deadline - loop.time() >= refill_min_seconds):
+                nxt = await refill()
+                if not nxt:
+                    refills_left = 0
+                    break
+                profile, directive = nxt
+                directives[profile.name] = directive
+                progress = {"tool_inflight": False, "completed_calls": []}
+                resolved.append(profile)
+                execution_progress.append(progress)
+                task = asyncio.create_task(_run(profile, progress))
+                tasks.append(task)
+                pending.add(task)
+                refills_left -= 1
     except BaseException:
         for task in tasks:
             task.cancel()

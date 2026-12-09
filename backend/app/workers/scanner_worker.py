@@ -18,6 +18,7 @@ from typing import Optional
 
 import boto3
 from botocore.exceptions import ClientError
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, or_
 from sqlalchemy.orm import sessionmaker
 
@@ -110,6 +111,8 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
+if DATABASE_URL:
+    DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 SQS_QUEUE_URL = os.getenv("SQS_QUEUE_URL")
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "20"))
@@ -1082,6 +1085,8 @@ class ScannerWorker:
             # sources (nuclei, port_scanner, js_recon, trufflehog, manual, ...), each
             # storing the affected location differently — probe common keys, then fall
             # back to the asset value (and host:port for network findings).
+            from app.services.agent.finding_evidence import evidence_state
+
             meta = vuln.metadata_ or {}
             asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
             asset_value = asset.value if asset else None
@@ -1180,6 +1185,9 @@ class ScannerWorker:
                 "proof_of_concept": vuln.proof_of_concept,
                 # Full (trimmed) source metadata so the agent can read source-specific fields.
                 "metadata": trimmed_meta,
+                # Recorded proof/baseline requests (hashed snapshots, sealed
+                # originals) for an exact replay instead of re-proving.
+                "evidence_bindings": evidence_state(meta)["bindings"],
             }
             finding_json = json.dumps(finding_payload, default=str)
 
@@ -1269,10 +1277,15 @@ class ScannerWorker:
                     verdict_data = await _run_native()
                     # Escalate to Vanguard only when native is inconclusive and a
                     # Vanguard backend is explicitly available / requested via auto.
+                    # A finding with a recorded proof is judged by replaying that
+                    # proof; it is not handed to an LLM to re-prove from scratch
+                    # (an inconclusive replay needs an agent retest with the
+                    # proof's preconditions, not a new attack).
                     if (
                         mode == "auto"
                         and isinstance(verdict_data, dict)
                         and verdict_data.get("verdict") == "needs_more_evidence"
+                        and verdict_data.get("method") != "recorded_proof_replay"
                     ):
                         vanguard_mode = "docker" if docker_bin else (
                             "subprocess" if os.getenv("AEGIS_VANGUARD_PATH") else None
@@ -1381,6 +1394,33 @@ class ScannerWorker:
             vuln.validation_status = "completed"
             vuln.last_validation_verdict = verdict_enum.value
             vuln.last_validated_at = now
+
+            # A recorded-proof replay is also a retest: keep it in the finding's
+            # retest history, next to agent retests.
+            retest = verdict_data.get("retest") if isinstance(verdict_data, dict) else None
+            if isinstance(retest, dict) and retest.get("verdict"):
+                try:
+                    from app.services.agent.finding_retest import (
+                        RetestOutcome, record_outcome, retest_updates_status, status_change,
+                    )
+
+                    retest_meta = record_outcome(vuln.metadata_ or {}, RetestOutcome(
+                        verdict=retest["verdict"], by="validate_replay"))
+                    retest_meta["retests"][-1].update({
+                        "summary": str(retest.get("reason") or "")[:4000],
+                        "basis": "replay",
+                        "validation_id": validation.id,
+                        "replays": [{k: r.get(k) for k in ("method", "url", "status", "verdict", "reason")}
+                                    for r in (retest.get("proofs") or []) + (retest.get("controls") or [])][:10],
+                    })
+                    vuln.metadata_ = retest_meta
+                    current = vuln.status.value if vuln.status else ""
+                    new_status = status_change(current, retest["verdict"]) if retest_updates_status() else None
+                    if new_status:
+                        vuln.status = VulnerabilityStatus(new_status)
+                        vuln.resolved_at = now if new_status == "resolved" else None
+                except Exception as exc:
+                    logger.warning("VALIDATE_FINDING: could not record replay retest: %s", exc)
 
             # Leo's live port check is also a verification result. Keep the Ports
             # row and scanner-generated findings in sync with its Nmap verdict.

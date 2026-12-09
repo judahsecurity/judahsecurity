@@ -463,3 +463,25 @@ def test_manual_get_pair_counts_input_without_claiming_class_coverage():
         {"method": "GET", "url": "https://app.test/catalog?searchTerm=juice&other=1"},
         "base-id", "probe-id",
     )
+
+
+def test_coverage_progress_reuses_seeded_cells_and_migration_is_idempotent():
+    import copy
+
+    from app.services.agent.coverage_cells import migrate_coverage_cells
+    from app.services.agent.engagement_brain import (
+        EngagementBrain, coverage_progress, denominator_surfaces,
+    )
+
+    brain = EngagementBrain()
+    brain.application_operations = [{
+        "id": "op1", "method": "POST", "path": "/api/items", "host": "app.example.test",
+        "identities": ["anonymous", "user_a"], "parameters": ["q", "id"],
+    }]
+    brain.coverage = [{"method": "GET", "path": "/search", "host": "app.example.test",
+                       "checks": [{"test_type": "xss", "parameter": "q"}]}]
+    coverage_progress(brain)
+    once = copy.deepcopy(brain.coverage_cells)
+    assert once
+    again = migrate_coverage_cells(brain, denominator=denominator_surfaces(brain))
+    assert again == once

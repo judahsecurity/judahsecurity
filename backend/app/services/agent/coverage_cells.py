@@ -152,10 +152,24 @@ def _status(value: Any, default: str = "untested") -> str:
     return value if value in CELL_STATUSES else default
 
 
-def _specialist_for(test_type: str, hypothesis_id: str, brain: Any) -> str:
+def _hypothesis_specialists(brain: Any) -> dict[str, str]:
+    """Map hypothesis id to its specialist; the first hypothesis with an id wins."""
+    out: dict[str, str] = {}
     for hypothesis in getattr(brain, "hypotheses", None) or []:
-        if getattr(hypothesis, "id", "") == hypothesis_id:
-            return _text(getattr(hypothesis, "specialist", "")) or "app_mapper"
+        out.setdefault(getattr(hypothesis, "id", ""), _text(getattr(hypothesis, "specialist", "")))
+    return out
+
+
+def _specialist_for(
+    test_type: str,
+    hypothesis_id: str,
+    brain: Any,
+    specialists: dict[str, str] | None = None,
+) -> str:
+    if specialists is None:
+        specialists = _hypothesis_specialists(brain)
+    if hypothesis_id in specialists:
+        return specialists[hypothesis_id] or "app_mapper"
     from app.services.agent.vulnerability_catalog import specialist_for_class
 
     kind = _text(test_type).lower()
@@ -197,6 +211,7 @@ def _new_cell(
     source: str = "coverage",
     reason: str = "",
     evidence_ids: Iterable[str] | None = None,
+    specialists: dict[str, str] | None = None,
     **trace: Any,
 ) -> dict[str, Any]:
     method, path, host, surface_key = _surface_parts(method, path, host)
@@ -225,7 +240,7 @@ def _new_cell(
         "parameter": parameter,
         "test_type": test_type,
         "hypothesis_id": hypothesis_id,
-        "specialist": _specialist_for(test_type, hypothesis_id, brain),
+        "specialist": _specialist_for(test_type, hypothesis_id, brain, specialists),
         "status": _status(status),
         "source": _text(source) or "coverage",
         "reason": _text(reason)[:500],
@@ -295,19 +310,24 @@ def migrate_coverage_cells(
 ) -> list[dict[str, Any]]:
     """Idempotently adapt legacy rows, operations, and auth matrix rows to cells."""
     cells: dict[str, dict[str, Any]] = {}
+    surface_keys: set[str] = set()
+    specialists = _hypothesis_specialists(brain)
 
     def put(cell: dict[str, Any]) -> None:
         cell_id = cell["id"]
         if cell_id in cells:
             cells[cell_id] = _merge_cell(cells[cell_id], cell)
+            surface_keys.add(cells[cell_id].get("surface_key"))
         elif len(cells) < MAX_COVERAGE_CELLS:
             cells[cell_id] = cell
+            surface_keys.add(cell.get("surface_key"))
 
     for raw in getattr(brain, "coverage_cells", None) or []:
         if not isinstance(raw, dict):
             continue
         normalized = _new_cell(
             brain,
+            specialists=specialists,
             **{
                 "method": raw.get("method", "GET"),
                 "path": raw.get("path", "/"),
@@ -359,6 +379,7 @@ def migrate_coverage_cells(
             inventory_row = row.get("source") == "surface_inventory"
             cell = _new_cell(
                 brain,
+                specialists=specialists,
                 method=row.get("method", "GET"),
                 path=row.get("path", "/"),
                 host=row.get("host", ""),
@@ -407,6 +428,7 @@ def migrate_coverage_cells(
                 test_type = "input_boundary" if parameter else "operation_review"
                 cell = _new_cell(
                     brain,
+                    specialists=specialists,
                     method=operation.get("method", "GET"),
                     path=operation.get("path") or operation.get("url") or "/",
                     host=operation.get("host", ""),
@@ -443,6 +465,7 @@ def migrate_coverage_cells(
             status = "untested"
         cell = _new_cell(
             brain,
+            specialists=specialists,
             method=operation.get("method", "GET"),
             path=operation.get("path") or operation.get("url") or "/",
             host=operation.get("host", ""),
@@ -474,10 +497,11 @@ def migrate_coverage_cells(
             surface.get("path", "/"),
             surface.get("host", ""),
         )
-        if any(cell.get("surface_key") == key for cell in cells.values()):
+        if key in surface_keys:
             continue
         cell = _new_cell(
             brain,
+            specialists=specialists,
             method=surface.get("method", "GET"),
             path=surface.get("path", "/"),
             host=surface.get("host", ""),

@@ -4057,11 +4057,13 @@ def record_surface_coverage(
 def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[str, Any]:
     if isinstance(brain, dict) or brain is None:
         brain = engagement_brain_from_dict(brain)
+    # Seeding ends with migrate_coverage_cells over this same denominator, and
+    # the migration is idempotent, so its result is reused rather than rebuilt.
     seed_coverage_from_surfaces(brain)
     denom = denominator_surfaces(brain)
-    from app.services.agent.coverage_cells import CELL_TERMINAL, migrate_coverage_cells
+    from app.services.agent.coverage_cells import CELL_TERMINAL
 
-    cells = migrate_coverage_cells(brain, denominator=denom)
+    cells = brain.coverage_cells
     by_key = {
         r.get("key"): r
         for r in (brain.coverage or [])

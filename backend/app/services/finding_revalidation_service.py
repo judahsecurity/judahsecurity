@@ -461,6 +461,108 @@ async def _revalidate_nuclei(finding: dict) -> Optional[dict[str, Any]]:
     }
 
 
+_PROOF_REPLAY_MAX_BODY = 512 * 1024
+_PROOF_REPLAY_TIMEOUT = 20.0
+_PROOF_REPLAY_REDIRECTS = 5
+
+
+def _scope_host(value: str) -> str:
+    text = str(value or "").strip().lower()
+    host = urlparse(text if "://" in text else f"//{text}").hostname or ""
+    return host.rstrip(".")
+
+
+def _in_asset_scope(url: str, asset_host: str) -> bool:
+    host = _scope_host(url)
+    return bool(host and asset_host and (host == asset_host or host.endswith("." + asset_host)))
+
+
+async def _replay_recorded_proof(finding: dict) -> Optional[dict[str, Any]]:
+    """Replay the proof request bound to the finding; None when none is bound.
+
+    The verdict comes from finding_retest.run_replay: the original request
+    and a baseline control, compared with the recorded proof. Only requests to
+    the finding's asset (or its subdomains), only safe methods, and only
+    unauthenticated proofs: one that needs a test identity is inconclusive
+    here and needs an agent retest with that login.
+    """
+    bindings = finding.get("evidence_bindings") or []
+    if not any(isinstance(b, dict) and b.get("role") == "proof" for b in bindings):
+        return None
+    import httpx
+
+    from app.services.agent.finding_evidence import verify_bindings
+    from app.services.agent.finding_retest import run_replay
+    from app.services.agent.replay_vault import unseal
+
+    asset_host = _scope_host(finding.get("asset") or "")
+    tampered = verify_bindings({"evidence": {"bindings": bindings}})
+
+    async def send(plan):
+        if not _in_asset_scope(plan.url, asset_host):
+            return {"skip": f"{_scope_host(plan.url) or plan.url} is outside the finding's asset {asset_host}"}
+        if plan.identity not in ("", "anonymous"):
+            return {"skip": (f"the proof was sent as test identity '{plan.identity}'; the Validate "
+                             "button replays only unauthenticated proofs. Ask the agent to retest "
+                             f"finding {finding.get('id')} with that login.")}
+        url, method, body = plan.url, plan.method, plan.body or None
+        headers = {**plan.headers, "User-Agent": plan.headers.get("User-Agent") or "asm-finding-revalidator/1.0"}
+        async with httpx.AsyncClient(timeout=_PROOF_REPLAY_TIMEOUT, verify=False,  # noqa: S501
+                                     follow_redirects=False) as client:
+            for _ in range(_PROOF_REPLAY_REDIRECTS + 1):
+                async with client.stream(method, url, headers=headers, content=body) as resp:
+                    chunks, size = [], 0
+                    async for chunk in resp.aiter_bytes():
+                        chunks.append(chunk)
+                        size += len(chunk)
+                        if size >= _PROOF_REPLAY_MAX_BODY:
+                            break
+                    location = resp.headers.get("location")
+                    if resp.is_redirect and location:
+                        nxt = str(resp.url.join(location))
+                        if not _in_asset_scope(nxt, asset_host):
+                            return {"status": resp.status_code,
+                                    "body": b"".join(chunks).decode("utf-8", "replace")}
+                        url = nxt
+                        if resp.status_code == 303 or (resp.status_code in (301, 302) and method != "HEAD"):
+                            method, body = "GET", None
+                        continue
+                    return {"status": resp.status_code,
+                            "body": b"".join(chunks).decode("utf-8", "replace")}
+        return {"status": None, "error": "too many redirects"}
+
+    report = await run_replay(bindings, send, unseal=unseal)
+    lines = [f"{r['verdict']}: {r['method']} {r['url']} -> {r.get('status')} ({r['reason']})"
+             for r in report.proofs]
+    lines += [f"control {r['verdict']}: {r['method']} {r['url']} -> {r.get('status')} ({r['reason']})"
+              for r in report.controls]
+    if tampered:
+        lines.insert(0, "WARNING: bound evidence failed its integrity check: " + "; ".join(tampered[:3]))
+    base = {
+        "method": "recorded_proof_replay",
+        "is_false_positive": False,
+        "logical_mismatch": False,
+        "template_logic_issue": None,
+        "recommended_severity": finding.get("severity") or "medium",
+        "evidence": "\n".join(lines)[:4000],
+        "retest": {"verdict": report.verdict, "reason": report.reason,
+                   "proofs": report.proofs, "controls": report.controls},
+    }
+    if report.verdict == "reproduced" and not tampered:
+        return {**base, "verdict": "confirmed", "confidence": "high", "still_open": True,
+                "reasoning": "Replayed the recorded proof request: " + report.reason + "."}
+    if report.verdict == "fixed" and not tampered:
+        # The finding was real (its proof is recorded); the original request
+        # no longer works while a normal request does. Confirmed + not open.
+        return {**base, "verdict": "confirmed", "confidence": "high", "still_open": False,
+                "reasoning": ("Replayed the recorded proof request: " + report.reason
+                              + ". The issue appears fixed.")}
+    return {**base, "verdict": "needs_more_evidence", "confidence": "low", "still_open": None,
+            "reasoning": ("Replayed the recorded proof request, but the result is inconclusive: "
+                          + (report.reason if not tampered else "the bound evidence failed its integrity check")
+                          + ".")}
+
+
 # Agent and analyst findings are application-behavior claims (IDOR, injection,
 # logic flaws). Scanner exposure findings stay reachability-checkable.
 _APPLICATION_DETECTORS = frozenset({"agent", "llm_red_team", "manual"})
@@ -486,7 +588,15 @@ async def revalidate_finding(finding: dict) -> dict[str, Any]:
         if nuclei_verdict:
             return nuclei_verdict
 
-    # 2) Port / agent / manual / generic — probe reproduction endpoints from stored steps.
+    # 2) Findings with a recorded proof request: replay exactly that request
+    #    (and its baseline control) instead of guessing from the write-up.
+    proof_verdict = await _replay_recorded_proof(finding)
+    if proof_verdict:
+        proof_verdict["detected_by"] = detected_by
+        proof_verdict["source_kind"] = source_kind
+        return proof_verdict
+
+    # 3) Port / agent / manual / generic — probe reproduction endpoints from stored steps.
     port_verdict = await revalidate_port_exposure(finding)
     if port_verdict:
         return port_verdict
@@ -516,8 +626,10 @@ async def revalidate_finding(finding: dict) -> dict[str, Any]:
                 "The reproduction endpoints still respond, but reachability does not "
                 "re-prove an application-level vulnerability. "
                 + verdict.get("reasoning", "")
-                + " Re-test the exploit itself (AEGIS_VALIDATOR_MODE=auto escalates "
-                "to the Vanguard validator)."
+                + " This finding has no recorded proof request to replay, so it cannot "
+                "be re-checked exactly; file a fresh finding with its proof if it is "
+                "still exploitable (AEGIS_VALIDATOR_MODE=auto escalates to the Vanguard "
+                "validator)."
             ),
         )
     verdict["detected_by"] = detected_by

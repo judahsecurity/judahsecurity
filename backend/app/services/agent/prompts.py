@@ -421,7 +421,11 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **get_notes**: Get session notes (optional category filter)
 - **query_prior_sessions**: Pull prior session findings, failed attempts, and lessons learned for this organization from EvoGraph memory. Args: max_chains, max_findings, max_failures.
 - **sanitize_evidence**: Redact cookies, bearer tokens, API keys, private keys, passwords, emails, SSNs, payment cards, and common secret fields before create_finding/reporting. Args: evidence (required raw text), preserve_last (optional, default 4).
-- **create_finding**: Add a finding to the platform findings table. Args: title, description, severity (critical|high|medium|low|info), target (full URL with scheme + host + port — shown as Assets Affected), optional: evidence, impact, remediation, affected_component, steps_to_reproduce, cve_id, demonstrated_chain (JSON array of proof steps: [{summary, outcome, tool, args}]), not_demonstrated (what was NOT attempted), references (URLs), risk_assessment (Leo RA JSON). Medium+ after fireteam/candidates requires independent_verify CONFIRMED (legacy sessions still use validate_finding SUBMIT). **Writeup bar (Praetorian-style):** Vulnerability Description = how access was obtained, how the credential/pattern was found, rate-limit/lockout notes, privileged APIs used; Impact = what was retrieved with concrete counts (DBs, users, hashes, topology); Recommendation = rotate creds, network ACL, force resets, raise KDF cost; References = vendor + OWASP/CWE. Include a demonstrated_chain of successful live execute_* calls. Login success alone is not a finding. Elasticsearch :9200 banner alone is not a finding — prove indices + write via aegis_test_index. Unauth SaveSettings 200 void vs sibling write 401 is High — GET 500 is not a kill; one canary key, do not replace production settings. ACR anonymous pull + catalog names is High; live ghp_* in pullable images is Critical — do not pull the catalog or reuse recovered PATs. After publish, **assess_finding_risk** is required for medium+ (RA pending blocks complete). Pasted finding review: Verdict / proven / not proven / ticket / deny-only retest.
+- **create_finding**: Add a finding to the platform findings table. Args: title, description, severity (critical|high|medium|low|info), target (full URL with scheme + host + port — shown as Assets Affected), optional: evidence, impact, remediation, affected_component, steps_to_reproduce, cve_id, demonstrated_chain (JSON array of proof steps: [{summary, outcome, tool, args}]), not_demonstrated (what was NOT attempted), references (URLs), risk_assessment (Leo RA JSON), evidence_refs (JSON list of {evidence_id, role: baseline|proof|verification|supporting, note, indicator}: execution records copied into the finding as tamper-evident snapshots; one unknown id files nothing; a verified candidate's proof and verifier evidence are bound automatically), variant_of (id of a filed finding this one is a variant or bypass of, e.g. found during a retest; links them and is not treated as a duplicate). Medium+ after fireteam/candidates requires independent_verify CONFIRMED (legacy sessions still use validate_finding SUBMIT). **Writeup bar (Praetorian-style):** Vulnerability Description = how access was obtained, how the credential/pattern was found, rate-limit/lockout notes, privileged APIs used; Impact = what was retrieved with concrete counts (DBs, users, hashes, topology); Recommendation = rotate creds, network ACL, force resets, raise KDF cost; References = vendor + OWASP/CWE. Include a demonstrated_chain of successful live execute_* calls. Login success alone is not a finding. Elasticsearch :9200 banner alone is not a finding — prove indices + write via aegis_test_index. Unauth SaveSettings 200 void vs sibling write 401 is High — GET 500 is not a kill; one canary key, do not replace production settings. ACR anonymous pull + catalog names is High; live ghp_* in pullable images is Critical — do not pull the catalog or reuse recovered PATs. After publish, **assess_finding_risk** is required for medium+ (RA pending blocks complete). Pasted finding review: Verdict / proven / not proven / ticket / deny-only retest.
+- **bind_finding_evidence**: Attach this run's execution records to an already filed finding as immutable, hashed snapshots. Args: finding_id (required), evidence_refs (JSON list of {evidence_id, role: baseline|proof|verification|retest|supporting, note, indicator}). indicator = text in the proof response that demonstrates the issue (canary, error signature, other tenant's id); it makes retests decisive. All-or-nothing; never guess ids.
+- **get_finding_retest_context**: First step of any retest. Returns the filed finding, its PoC and recorded steps, every bound evidence snapshot with the original request and response, the test identity the proof needs (and whether it is registered), earlier retests and the verdict rules; registers the finding's in-scope host for this run. Args: finding_id (required), notes (optional operator notes).
+- **replay_finding_proof**: The core of a retest. Resends the recorded proof request (the exact sealed original, as the proof's named identity) and the bound baseline control, and returns a verdict decided in code: reproduced (the original request still shows the proof behavior), fixed (it no longer does and the control still works) or inconclusive with the reason. Args: finding_id, allow_state_change (default false: GET/HEAD/OPTIONS only). When inconclusive, restore only the original preconditions (e.g. register the proof's identity) and replay again; never change the payload or endpoint.
+- **record_finding_retest**: Save one retest verdict. Args: finding_id, verdict (reproduced|fixed|inconclusive), summary (what was checked and seen), challenge ({reachability, preconditions, reproducibility, scope, impact} arguing against the verdict; required for reproduced/fixed), evidence_refs (optional). fixed is accepted only from a replay_finding_proof verdict of fixed; reproduced from a replay verdict of reproduced or from evidence (role retest) that is the original proof request (same method, URL, query and body). A finding with no recorded proof can only be inconclusive. A different payload that works is a new finding: create_finding(variant_of=<id>). Replay evidence is attached automatically; original evidence is never changed.
 
 - **assess_finding_risk**: Leo RA on a published finding. Score the demonstrated packet only — do not live-retest, do not invent writes/IMDS/RCE. Args: **finding_id** (required to persist), **assessment** (JSON: verdict confirm|downgrade|upgrade|keep_open, confirmed_severity, why_this_severity, why_not_higher, why_not_lower, cvss_score, cvss_vector, demonstrated[{{asset,result}}], not_demonstrated[{{target,outcome}}], control_failures[{{control,failure}}], business_risk, remediation_sequence[{{when,action,done_when}}], retest_criteria[], ticket_title, ra_note, sla now|this_week|follow_up, cwes). Critical requires demonstrated write/RCE/cloud credential theft. Non-blind SSRF with IMDS blocked is High. If the tool returns RA IMPROVE, fix the gaps and retry once.
 
@@ -429,7 +433,10 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 
 - **independent_verify**: Spawn a fresh verifier agent (Deborah) per pending candidate. No hunter transcript. Optional candidate_id to verify one. Returns verdicts.
 
-- **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof. Requires fresh execution records from this verifier and a supported proof rule.
+- **scan_source_leads**: Source-aware runs only. Scans the run's source checkout (optional paths) and turns each static-analysis hit into an open hypothesis for the live specialist that can prove it, with file:line and the HTTP route that reaches the sink. Leads are not findings; prove them on the live target.
+- **read_source_file**: Source-aware runs only. Args: path (relative to the checkout), start_line, lines. Read the handler, guard or sink behind a lead before testing it live.
+- **grep_source**: Source-aware runs only. Args: pattern (regex), max_results. Find handlers, route declarations, authorization checks or sinks in the checkout.
+- **record_verify_verdict**: Verifier-only. Args: candidate_id, verdict, evidence, evidence_ids, proof, severity, severity_rationale. Requires fresh execution records from this verifier and a supported proof rule. When the mission hides the finder's severity, confirmed also needs your own severity from the impact you reproduced.
 - **run_assessment_workflow**: Run captured request steps with explicit identities, JSON field extraction, {{variable}} references, expected statuses, cleanup steps, and resumable workflow_id. Does not itself confirm findings.
 - **read_evidence**: Read full redacted artifacts by evidence_id, offset, limit.
 - **search_evidence**: Full-text search of this session's recorded, redacted HTTP exchanges (query: every term of 3+ characters must match; kind default http_exchange; limit ≤10). Use it before re-requesting a URL to find leaked paths, internal hosts, stack traces or key names; open a hit with read_evidence(evidence_id, offset).
@@ -732,6 +739,10 @@ TOOL_PHASE_MAP = {
     "sanitize_evidence": ["informational", "exploitation", "post_exploitation"],
     "create_finding": ["informational", "exploitation", "post_exploitation"],
     "assess_finding_risk": ["informational", "exploitation", "post_exploitation"],
+    "bind_finding_evidence": ["informational", "exploitation", "post_exploitation"],
+    "get_finding_retest_context": ["informational", "exploitation", "post_exploitation"],
+    "replay_finding_proof": ["informational", "exploitation", "post_exploitation"],
+    "record_finding_retest": ["informational", "exploitation", "post_exploitation"],
     "submit_finding_candidate": ["informational", "exploitation", "post_exploitation"],
     "independent_verify": ["informational", "exploitation", "post_exploitation"],
     "run_assessment_workflow": ["exploitation", "post_exploitation"],
@@ -742,6 +753,9 @@ TOOL_PHASE_MAP = {
     "check_test_identity": ["informational", "exploitation", "post_exploitation"],
     "test_authorization_boundary": ["exploitation", "post_exploitation"],
     "record_verify_verdict": ["informational", "exploitation", "post_exploitation"],
+    "scan_source_leads": ["informational", "exploitation", "post_exploitation"],
+    "read_source_file": ["informational", "exploitation", "post_exploitation"],
+    "grep_source": ["informational", "exploitation", "post_exploitation"],
     "record_surface_coverage": ["informational", "exploitation", "post_exploitation"],
     "get_coverage": ["informational", "exploitation", "post_exploitation"],
     
@@ -1251,29 +1265,77 @@ def _summary(text: str) -> str:
     return first
 
 
-def tool_doc_entries(tool_docs: str) -> dict:
-    """Map each tool name to its full doc line from a get_phase_tools block."""
-    entries = {}
-    for line in tool_docs.splitlines():
-        match = _TOOL_LINE.match(line.strip())
-        if not match:
-            continue
-        for name in _TOOL_NAME.findall(match.group(1)):
-            entries.setdefault(name, line.strip())
-    return entries
+# Tools whose full docs stay in the prompt in "core" mode: the ones nearly every
+# run calls, or whose argument rules are easy to get wrong. Everything else is a
+# one-line index entry, expanded on demand with describe_tools.
+CORE_TOOL_NAMES = frozenset({
+    "query_assets", "get_asset_details", "record_recon_inventory",
+    "execute_httpx", "execute_curl", "execute_browser", "replay_http_request",
+    "compare_requests", "update_hypothesis", "record_surface_coverage",
+    "submit_finding_candidate", "create_finding", "read_evidence",
+    "fireteam_dispatch", "wait_tool_execution",
+})
 
 
-def tool_index(tool_docs: str) -> str:
-    """Shorten a tool-doc block to one summary line per tool, keeping headings."""
-    out = [TOOL_INDEX_NOTE]
+def _tool_blocks(tool_docs: str):
+    """Yield (names, first_line, detail_lines) per tool, or (None, line, []) for other lines.
+
+    A tool doc is a ``- **name**: ...`` line plus any indented lines under it
+    (e.g. execute_browser's per-action examples)."""
+    current = None
     for line in tool_docs.splitlines():
         stripped = line.strip()
         match = _TOOL_LINE.match(stripped)
         if match:
+            if current:
+                yield current
+            current = (_TOOL_NAME.findall(match.group(1)), stripped, [])
+        elif current and stripped and line[:1] in (" ", "\t"):
+            current[2].append(line.rstrip())
+        else:
+            if current:
+                yield current
+                current = None
+            yield (None, stripped, [])
+    if current:
+        yield current
+
+
+def tool_doc_entries(tool_docs: str) -> dict:
+    """Map each tool name to its full doc (first line plus indented detail lines)."""
+    entries = {}
+    for names, first, detail in _tool_blocks(tool_docs):
+        for name in names or ():
+            entries.setdefault(name, "\n".join([first, *detail]))
+    return entries
+
+
+def tool_index(tool_docs: str, keep_full: frozenset = frozenset()) -> str:
+    """Shorten a tool-doc block to one summary line per tool, keeping headings.
+
+    Tools named in ``keep_full`` keep their whole doc ("core" mode)."""
+    out = [TOOL_INDEX_NOTE]
+    for names, first, detail in _tool_blocks(tool_docs):
+        if names is None:
+            if first.startswith("#") or first.startswith("**CRITICAL"):
+                out.append(first)
+        elif keep_full.intersection(names):
+            out.append(first)
+            out.extend(detail)
+        else:
+            match = _TOOL_LINE.match(first)
             out.append(f"- {match.group(1).strip()}: {_summary(match.group(2))}")
-        elif stripped.startswith("#") or stripped.startswith("**CRITICAL"):
-            out.append(stripped)
     return "\n".join(out)
+
+
+def render_tool_docs(tool_docs: str, mode: str = "core") -> str:
+    """Render a phase's tool docs for the prompt in "full", "core" or "index" mode."""
+    mode = (mode or "core").strip().lower()
+    if mode == "full":
+        return tool_docs
+    if mode == "index":
+        return tool_index(tool_docs)
+    return tool_index(tool_docs, keep_full=CORE_TOOL_NAMES)
 
 
 def all_tool_docs() -> dict:
@@ -1283,6 +1345,51 @@ def all_tool_docs() -> dict:
         for name, line in tool_doc_entries(get_phase_tools(phase)).items():
             docs.setdefault(name, line)
     return docs
+
+
+LOADED_TOOL_DOCS_MAX = 15
+LOADED_TOOL_DOCS_HEADING = "### Full docs for tools you loaded with describe_tools"
+
+
+def _described_names(tool_args: object) -> list:
+    names = tool_args.get("names") if isinstance(tool_args, dict) else None
+    if isinstance(names, str):
+        return [n for n in re.split(r"[\s,]+", names) if n]
+    if isinstance(names, list):
+        return [str(n).strip() for n in names if str(n).strip()]
+    return []
+
+
+def loaded_tool_docs(trace: list, skip: frozenset = frozenset()) -> str:
+    """Full docs for every tool the planner has read with describe_tools.
+
+    In index mode the planner sees one line per tool. Docs it loads stay in the
+    tools block for the rest of the run, so they are not lost once the step
+    that returned them scrolls out of the trace. The block changes only when a
+    new tool is described, which keeps the cached prompt prefix stable.
+    Tools in ``skip`` already have full docs in the prompt and are left out.
+    """
+    wanted: list = []
+    for step in trace or []:
+        if not isinstance(step, dict) or step.get("tool_name") != "describe_tools":
+            continue
+        if step.get("success") is False:
+            continue
+        for name in _described_names(step.get("tool_args")):
+            if name in skip:
+                continue
+            if name in wanted:
+                wanted.remove(name)
+            wanted.append(name)
+    if not wanted:
+        return ""
+    docs = all_tool_docs()
+    lines = list(dict.fromkeys(
+        docs[name] for name in sorted(wanted[-LOADED_TOOL_DOCS_MAX:]) if name in docs
+    ))
+    if not lines:
+        return ""
+    return "\n\n" + LOADED_TOOL_DOCS_HEADING + "\n" + "\n".join(lines)
 
 
 def _split_react_template() -> tuple:

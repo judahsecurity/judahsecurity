@@ -159,6 +159,8 @@ class AgentQueryRequest(BaseModel):
     # "deep" lets the model choose steps after recon with larger budgets.
     # Scope and publication gates are identical in both modes.
     assessment_mode: Optional[Literal["standard", "deep"]] = None
+    # Source checkout for a source-aware run, relative to AGENT_SOURCE_ROOT.
+    source_ref: Optional[str] = None
 
     @field_validator("question")
     @classmethod
@@ -587,6 +589,16 @@ async def query_agent(
     if pilot_config is not None:
         question = _pilot_question(question, pilot_config, request.playbook_id, request.load_session_id)
     assessment_policy = request.assessment_policy.model_dump() if request.assessment_policy else None
+    source_dir = None
+    if request.source_ref:
+        if mode != "agent":
+            raise HTTPException(status_code=400, detail="source_ref requires mode='agent'")
+        from app.services.agent.source_leads import SourceAccessError, resolve_source_dir
+
+        try:
+            source_dir = resolve_source_dir(request.source_ref)
+        except SourceAccessError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if mode == "agent":
         try:
             question = _agent_question_with_target(question, request.target)
@@ -626,6 +638,7 @@ async def query_agent(
                     assessment_policy=assessment_policy,
                     pilot_config=pilot_config,
                     assessment_mode=assessment_mode,
+                    source_dir=source_dir,
                 )
             )
             register_run(session_id, invoke_task)
@@ -1226,6 +1239,47 @@ async def get_conversation(
         "created_at": conv.created_at.isoformat() if conv.created_at else "",
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else "",
     }
+
+
+@router.get("/conversations/{session_id}/asset")
+async def get_conversation_asset(
+    session_id: str,
+    host: Optional[str] = Query(None, max_length=300),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The asset a run is assessing, for the agent page's application graph.
+
+    Uses the target in the run's saved capability map, else ``host`` (the
+    target the operator typed). Only assets in the caller's organization.
+    """
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.user_id == current_user.id,
+    ).first()
+    org_id = conv.organization_id if conv else _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    from app.services.agent.run_snapshot import load_run_snapshot
+    from app.services.sitemap_service import find_asset_for_host
+
+    candidates = []
+    if conv:
+        cmap = load_run_snapshot(org_id, session_id).get("capability_map") or {}
+        if isinstance(cmap, dict):
+            candidates += [cmap.get("target"), cmap.get("scope")]
+    candidates.append(host)
+    for value in candidates:
+        raw = str(value or "").strip()
+        if not raw:
+            continue
+        name = (urlsplit(raw if "://" in raw else f"//{raw}").hostname or "").lower().rstrip(".")
+        if not name:
+            continue
+        asset = find_asset_for_host(db, int(org_id), name)
+        if asset is not None:
+            return {"asset_id": asset.id, "host": name, "value": asset.value}
+    raise HTTPException(status_code=404, detail="Asset not found")
 
 
 @router.get("/conversations/{session_id}/ledger")

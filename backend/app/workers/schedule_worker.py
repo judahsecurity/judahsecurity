@@ -14,6 +14,7 @@ import sys
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker, Session
 
@@ -140,6 +141,8 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
+if DATABASE_URL:
+    DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 CHECK_INTERVAL = int(os.getenv("SCHEDULE_CHECK_INTERVAL", "60"))  # Check every minute
 
 # Global shutdown flag

@@ -3,7 +3,6 @@
 import { Suspense, useState, useRef, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { MainLayout } from '@/components/layout/MainLayout';
-import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -26,9 +25,12 @@ import {
   RefreshCw, BookOpen, Globe, BarChart2, Code2, ShieldCheck, Mail,
   ArrowRightLeft, Key, Package, MoveRight, Search, ChevronDown, ChevronUp,
   Terminal, Brain, Zap, ShieldQuestion, Square, DollarSign, Minimize2, FolderInput,
+  PanelLeft, PanelRight,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { AppGraphView } from '@/components/assets/AppGraphView';
 import { AttackScenarioPanel, ChainData } from '@/components/agent/AttackScenarioPanel';
 import { EngagementReplay, ReplayStep, TokenUsage } from '@/components/agent/EngagementReplay';
 import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPanel';
@@ -717,7 +719,7 @@ function AgentPageContent() {
   const stopRequestedRef = useRef(false);
   const handleWsMessageRef = useRef<(data: Record<string, unknown>, sid: string) => void>(() => {});
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showHistory, setShowHistory] = useState(true);
   const [chainData, setChainData] = useState<ChainData | null>(null);
   const [engagementReplay, setEngagementReplay] = useState<ReplayStep[]>([]);
   const [runLedger, setRunLedger] = useState<AgentRunLedger | null>(null);
@@ -727,7 +729,11 @@ function AgentPageContent() {
   const [replayUsage, setReplayUsage] = useState<TokenUsage | null>(null);
   const [replayCost, setReplayCost] = useState<number | null>(null);
   const [scenarioCollapsed, setScenarioCollapsed] = useState(false);
-  const [showScenario, setShowScenario] = useState(true);
+  // Right-hand run panel: application graph with findings, review queue, details.
+  const [showRunPanel, setShowRunPanel] = useState(true);
+  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'details'>('graph');
+  const [runAsset, setRunAsset] = useState<{ asset_id: number; host: string; value: string } | null>(null);
+  const [runAssetState, setRunAssetState] = useState<'idle' | 'loading' | 'missing'>('idle');
   const [capabilityMap, setCapabilityMap] = useState<CapabilityMapState | null>(null);
   const [mapCollapsed, setMapCollapsed] = useState(false);
   const [authSessionInfo, setAuthSessionInfo] = useState<{
@@ -828,6 +834,20 @@ function AgentPageContent() {
     const timer = setInterval(refresh, 5000);
     return () => { active = false; clearInterval(timer); };
   }, [sessionId, loading]);
+
+  // The asset this run assesses, for the application graph in the run panel.
+  const runHost = authSessionInfo?.target || target.trim() || runLedger?.actions?.[0]?.target || '';
+  const runStatus = runLedger?.status || '';
+  const hasMap = !!capabilityMap;
+  useEffect(() => {
+    if (!sessionId || !(runLedger?.run_id || hasMap)) { setRunAsset(null); setRunAssetState('idle'); return; }
+    let active = true;
+    setRunAssetState((prev) => (prev === 'idle' ? 'loading' : prev));
+    api.getAgentRunAsset(sessionId, runHost || undefined)
+      .then((value) => { if (active) { setRunAsset(value); setRunAssetState('idle'); } })
+      .catch(() => { if (active) { setRunAsset(null); setRunAssetState('missing'); } });
+    return () => { active = false; };
+  }, [sessionId, runLedger?.run_id, runStatus, hasMap, runHost]);
 
   // Poll the analyst queue even with WebSocket connected so approvals are
   // restored after a reconnect that missed the original event.
@@ -1520,7 +1540,7 @@ function AgentPageContent() {
         id: `${m.role}-${i}`, role: m.role as MessageRole, content: m.content,
         phase: m.role === 'agent' ? data.current_phase : undefined,
       }));
-      setMessages(restored); setShowHistory(false); setPendingAnswer(false);
+      setMessages(restored); setPendingAnswer(false);
       setEngagementReplay((data.engagement_replay as ReplayStep[]) || []);
       setReplayUsage((data.token_usage as TokenUsage) || null);
       setReplayCost(typeof data.cost_usd === 'number' ? data.cost_usd : null);
@@ -1542,7 +1562,7 @@ function AgentPageContent() {
   };
 
   const startNewConversation = () => {
-    setMessages([]); setPendingAnswer(false); setLiveSteps([]); setShowHistory(false); setChainData(null);
+    setMessages([]); setPendingAnswer(false); setLiveSteps([]); setChainData(null);
     setRunLedger(null);
     setEngagementReplay([]); setReplayUsage(null); setReplayCost(null);
     setShowModifyInput(false); setModifyInput('');
@@ -1788,810 +1808,816 @@ function AgentPageContent() {
     );
   };
 
+  // ── Agent picker (one header control, Open WebUI style) ─────
+  type AgentKey = 'prowl' | 'pilot' | 'assist' | 'cve' | 'opes';
+  const AGENTS: { key: AgentKey; label: string; hint: string }[] = [
+    { key: 'prowl', label: 'Prowl', hint: 'Autonomous assessment of a target' },
+    { key: 'pilot', label: 'Prowl · bounded pilot', hint: 'Anonymous, rate-limited first pass' },
+    { key: 'assist', label: 'Assist', hint: 'Questions about your attack surface' },
+    { key: 'cve', label: 'CVE lookup', hint: 'Exploitation evidence for one CVE' },
+    { key: 'opes', label: 'OPES', hint: 'Prioritised open CVE findings' },
+  ];
+  const agentKey: AgentKey = activeTab === 'cve' ? 'cve' : activeTab === 'opes' ? 'opes'
+    : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : 'prowl';
+  const selectAgent = (value: string) => {
+    const key = value as AgentKey;
+    if (key === 'cve' || key === 'opes') { handleTabChange(key); return; }
+    if (activeTab !== 'chat') handleTabChange('chat');
+    const nextMode = key === 'prowl' ? 'agent' : key;
+    if (nextMode === mode) return;
+    if ((messages.length || pendingLoadSessionId) && (nextMode === 'pilot' || mode === 'pilot')) {
+      startNewConversation();
+    }
+    setMode(nextMode);
+    if (nextMode === 'pilot') setSelectedPlaybookId('custom');
+  };
+  const hasRun = activeTab === 'chat' && !!(runLedger?.run_id || capabilityMap || engagementReplay.length);
+  const panelOpen = hasRun && showRunPanel;
+
   // ── Render ────────────────────────────────────────────────────
   return (
     <MainLayout>
-      <div className="flex flex-col h-full">
-        <Header
-          title="Agents"
-          subtitle="Work with Prowl on assessments and OPES on CVE findings"
-        />
-
-        <div className="flex-1 overflow-auto p-6">
-          <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col space-y-0">
-
-            {/* ── Tab bar ── */}
-            <div className="flex items-center justify-between gap-4 mb-5">
-              <TabsList className="grid grid-cols-[1fr_1.8fr_1fr] w-full max-w-lg">
-                <TabsTrigger value="chat" className="flex items-center gap-2">
-                  <MessageSquare className="h-4 w-4" />
-                  Prowl
-                </TabsTrigger>
-                <TabsTrigger value="cve" className="flex items-center gap-2">
-                  <Search className="h-4 w-4" />
-                  CVE Quick Lookup
-                </TabsTrigger>
-                <TabsTrigger value="opes" className="flex items-center gap-2">
-                  <Brain className="h-4 w-4" />
-                  OPES
-                </TabsTrigger>
-              </TabsList>
-
-              {activeTab === 'chat' && <div className="shrink-0">{connectionBadge()}</div>}
+      <div className="flex h-full min-h-0">
+        {/* ── Left sidebar: conversations ── */}
+        {showHistory && (
+          <aside className="hidden w-64 shrink-0 flex-col border-r bg-muted/20 md:flex" aria-label="Conversations">
+            <div className="p-3">
+              <Button variant="outline" className="w-full justify-start gap-2" onClick={() => { if (activeTab !== 'chat') handleTabChange('chat'); startNewConversation(); }}>
+                <Plus className="h-4 w-4" /> New chat
+              </Button>
             </div>
+            <div className="flex items-center gap-1.5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              <History className="h-3 w-3" /> History
+            </div>
+            <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+  {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
+  {conversations.map((c) => (
+    <div
+      key={c.session_id}
+      className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
+      onClick={() => { if (activeTab !== 'chat') handleTabChange('chat'); loadConversation(c.session_id); }}
+    >
+      <div className="flex-1 min-w-0">
+        <p className="truncate font-medium text-xs">{c.title || c.session_id.slice(0, 8)}</p>
+        <p className="text-[10px] text-muted-foreground">{new Date(c.updated_at).toLocaleDateString()} · {c.message_count} msgs</p>
+      </div>
+      <Badge variant="outline" className="text-[10px] shrink-0">{c.current_phase}</Badge>
+      <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
+        title="Use as context for this hunt"
+        onClick={(e) => { e.stopPropagation(); useHuntAsContext(c.session_id); }}>
+        <FolderInput className="h-3 w-3" />
+      </Button>
+      <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
+        onClick={(e) => { e.stopPropagation(); deleteConversation(c.session_id); }}>
+        <Trash2 className="h-3 w-3" />
+      </Button>
+    </div>
+  ))}
+            </div>
+          </aside>
+        )}
 
-            {/* ══════════════════════════════════════════════════
-                TAB 1 — CHAT
-            ══════════════════════════════════════════════════ */}
-            <TabsContent value="chat" className="flex-1 space-y-4 mt-0">
-
-              {/* Agent unavailable warning */}
-              {agentAvailable === false && (
-                <Card className="border-amber-500/50 bg-amber-500/5">
-                  <CardContent className="pt-4 flex flex-col gap-2">
-                    <p className="text-sm flex items-center gap-2">
-                      <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
-                      Agent is not available.
-                    </p>
-                    {agentStatusHint && <p className="text-sm text-muted-foreground pl-7">{agentStatusHint}</p>}
-                    {!agentStatusHint && (
-                      <p className="text-sm text-muted-foreground pl-7">
-                        Add an LLM key under Settings → API Keys (Anthropic, OpenAI, DeepSeek, Kimi, or Groq), run local Ollama as fallback, or set the matching env var in the backend .env and restart.
-                      </p>
-                    )}
-                  </CardContent>
-                </Card>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* ── Top bar: agent picker and run controls ── */}
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setShowHistory(!showHistory); if (!showHistory) loadConversations(); }}
+              title={showHistory ? 'Hide conversations' : 'Show conversations'} aria-pressed={showHistory}>
+              <PanelLeft className="h-4 w-4" />
+            </Button>
+            <Select value={agentKey} onValueChange={selectAgent}>
+              <SelectTrigger className="h-8 w-auto min-w-[150px] gap-2 border-0 bg-transparent text-sm font-semibold shadow-none focus:ring-0" aria-label="Agent">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {AGENTS.map((a) => (
+                  <SelectItem key={a.key} value={a.key}
+                    disabled={loading && a.key !== agentKey && a.key !== 'cve' && a.key !== 'opes'}>
+                    <span title={a.hint}>{a.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="ml-auto flex items-center gap-2">
+              {activeTab === 'chat' && (liveCost != null || (spendLimit != null && spendLimit > 0)) && (
+                <span className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <DollarSign className="h-3 w-3" />
+                  ${(liveCost ?? 0).toFixed(3)}
+                  {spendLimit != null && spendLimit > 0 ? ` / $${spendLimit.toFixed(2)}` : ''}
+                </span>
               )}
+              {activeTab === 'chat' && connectionBadge()}
+              {hasRun && (
+                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowRunPanel(!showRunPanel)}
+                  title={showRunPanel ? 'Hide run panel' : 'Show application graph and run details'} aria-pressed={showRunPanel}>
+                  <PanelRight className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
+          </div>
 
-              {/* Main chat area */}
-              <div className="flex gap-4">
-                {/* Conversation history sidebar */}
-                {showHistory && (
-                  <Card className="w-72 shrink-0">
-                    <CardHeader className="pb-2">
-                      <div className="flex items-center justify-between">
-                        <CardTitle className="text-sm flex items-center gap-1.5"><History className="h-4 w-4" /> History</CardTitle>
-                        <Button variant="ghost" size="sm" onClick={startNewConversation} className="h-7 px-2">
-                          <Plus className="h-3.5 w-3.5 mr-1" /> New
-                        </Button>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="p-2 max-h-[60vh] overflow-y-auto space-y-1">
-                      {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
-                      {conversations.map((c) => (
-                        <div
-                          key={c.session_id}
-                          className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
-                          onClick={() => loadConversation(c.session_id)}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <p className="truncate font-medium text-xs">{c.title || c.session_id.slice(0, 8)}</p>
-                            <p className="text-[10px] text-muted-foreground">{new Date(c.updated_at).toLocaleDateString()} · {c.message_count} msgs</p>
-                          </div>
-                          <Badge variant="outline" className="text-[10px] shrink-0">{c.current_phase}</Badge>
-                          <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
-                            title="Use as context for this hunt"
-                            onClick={(e) => { e.stopPropagation(); useHuntAsContext(c.session_id); }}>
-                            <FolderInput className="h-3 w-3" />
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
-                            onClick={(e) => { e.stopPropagation(); deleteConversation(c.session_id); }}>
-                            <Trash2 className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                )}
-
-                {/* Chat card */}
-                <Card className="flex-1 flex flex-col min-h-0">
-                  <CardHeader className="pb-2 shrink-0">
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="flex items-center gap-2 text-sm font-semibold text-foreground/80">
-                        <MessageSquare className="h-4 w-4 text-primary" />
-                        Prowl Agent
-                      </CardTitle>
-                      <div className="flex items-center gap-1">
-                        <Button variant="ghost" size="icon" onClick={() => setShowScenario(!showScenario)}
-                          className={cn('h-7 w-7', showScenario && 'bg-muted')} title="Attack scenario panel">
-                          <Crosshair className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button variant="ghost" size="icon"
-                          onClick={() => { setShowHistory(!showHistory); if (!showHistory) loadConversations(); }}
-                          className={cn('h-7 w-7', showHistory && 'bg-muted')} title="Conversation history">
-                          <Clock className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button variant="ghost" size="icon" onClick={startNewConversation} className="h-7 w-7" title="New conversation">
-                          <Plus className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                    <CardDescription className="text-xs">
-                      Autonomous security assessments, asset analysis, and vulnerability testing
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-3 flex-1 min-h-0 pb-4">
-                    {/* Message window */}
-                    <div className="rounded-lg border bg-muted/20 flex-1 overflow-y-auto min-h-[40vh] max-h-[58vh] p-4 space-y-3">
-                      {messages.length === 0 && (
-                        <div className="h-full flex flex-col items-center justify-center gap-4 py-6 text-center">
-                          <div className="rounded-full bg-primary/10 p-4">
-                            <MessageSquare className="h-7 w-7 text-primary/50" />
-                          </div>
-                          <div className="space-y-1">
-                            <p className="text-sm font-medium text-foreground/80">Ask anything about your attack surface</p>
-                            <p className="text-xs text-muted-foreground">Run scans, analyze CVEs, query assets, or chain attack scenarios</p>
-                          </div>
-                          <div className="flex flex-wrap gap-2 justify-center max-w-lg">
-                            {[
-                              'Run a full recon on our primary domain',
-                              'What are our highest risk open ports?',
-                              'Scan for critical vulnerabilities',
-                              'Show exposed subdomains',
-                            ].map((prompt) => (
-                              <button
-                                key={prompt}
-                                onClick={() => setQuestion(prompt)}
-                                disabled={loading || agentAvailable === false}
-                                className="text-xs rounded-full border border-border/60 px-3 py-1.5 hover:bg-muted/60 hover:border-primary/40 transition-colors text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
-                              >
-                                {prompt}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {messages.map((m) => (
-                        <div key={m.id} className={`flex flex-col gap-1 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                          <div className={`rounded-lg px-3 py-2 max-w-[85%] ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'}`}>
-                            {m.role === 'agent'
-                              ? <AgentMessageContent content={m.content} />
-                              : <p className="text-sm whitespace-pre-wrap">{m.content}</p>
-                            }
-                            {m.role === 'agent' && m.phase && <Badge variant="outline" className="mt-2 text-xs">{m.phase}</Badge>}
-                            {m.role === 'agent' && m.taskComplete && (
-                              <span className="ml-2 text-xs text-muted-foreground flex items-center gap-1">
-                                <CheckCircle className="h-3 w-3" /> Task complete
-                              </span>
-                            )}
-                            {m.role === 'agent' && m.traceSummary && (
-                              <details className="mt-2">
-                                <summary className="text-xs cursor-pointer text-muted-foreground">Execution trace</summary>
-                                <pre className="text-xs mt-1 p-2 rounded bg-background overflow-x-auto whitespace-pre-wrap">{m.traceSummary}</pre>
-                              </details>
-                            )}
-                          </div>
-                          {m.role === 'agent' && m.awaitingQuestion && m.questionRequest && (
-                            <p className="text-xs text-muted-foreground mt-1">Type your answer below and press Send.</p>
-                          )}
-                        </div>
-                      ))}
-                      {/* Per-tool confirmation (RoE / dangerous tools) */}
-                      {pendingConfirmation && (
-                        <div className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
-                          <div className="flex items-center gap-2">
-                            <ShieldAlert className="h-5 w-5 text-orange-400 shrink-0" />
-                            <div>
-                              <p className="text-sm font-semibold text-orange-300">Tool requires approval</p>
-                              <p className="text-xs text-muted-foreground">
-                                {pendingConfirmation.message
-                                  || `Approve before the agent runs ${pendingConfirmation.tool_name}.`}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
-                            <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">
-                              Tool
-                            </p>
-                            <p className="text-sm font-mono text-foreground/90">{pendingConfirmation.tool_name}</p>
-                            {pendingConfirmation.ai_review && (
-                              <p className="mt-1 text-xs text-orange-200/90">
-                                AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
-                              </p>
-                            )}
-                            {pendingConfirmation.tool_args && (
-                              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
-                                {JSON.stringify(pendingConfirmation.tool_args, null, 2).slice(0, 2500)}
-                              </pre>
-                            )}
-                          </div>
-                          <div className="flex gap-2 flex-wrap">
-                            <Button
-                              size="sm"
-                              disabled={confirmBusy}
-                              onClick={async () => {
-                                if (!pendingConfirmation.token) return;
-                                setConfirmBusy(true);
-                                try {
-                                  await api.decideAgentConfirmation(pendingConfirmation.token, true);
-                                  setPendingConfirmation(null);
-                                  toast({ title: 'Approved', description: `${pendingConfirmation.tool_name} will continue.` });
-                                } catch (e) {
-                                  toast({
-                                    variant: 'destructive',
-                                    title: 'Approval failed',
-                                    description: getApiErrorMessage(e),
-                                  });
-                                } finally {
-                                  setConfirmBusy(false);
-                                }
-                              }}
-                              className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0"
-                            >
-                              <CheckCircle className="h-3.5 w-3.5" /> Approve tool
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={confirmBusy}
-                              onClick={async () => {
-                                if (!pendingConfirmation.token) return;
-                                setConfirmBusy(true);
-                                try {
-                                  await api.decideAgentConfirmation(pendingConfirmation.token, false, 'Operator denied');
-                                  setPendingConfirmation(null);
-                                  toast({ title: 'Denied', description: `${pendingConfirmation.tool_name} blocked.` });
-                                } catch (e) {
-                                  toast({
-                                    variant: 'destructive',
-                                    title: 'Deny failed',
-                                    description: getApiErrorMessage(e),
-                                  });
-                                } finally {
-                                  setConfirmBusy(false);
-                                }
-                              }}
-                              className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10"
-                            >
-                              <XCircle className="h-3.5 w-3.5" /> Deny
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Approval gate — shown when agent is paused waiting for human sign-off */}
-                      {messages.some(m => m.awaitingApproval && m.approvalRequest) && !loading && (() => {
-                        const approvalMsg = [...messages].reverse().find(m => m.awaitingApproval && m.approvalRequest);
-                        if (!approvalMsg) return null;
-                        const req = approvalMsg.approvalRequest!;
-                        return (
-                          <div className="rounded-lg border border-amber-500/50 bg-amber-500/8 p-4 space-y-3">
-                            <div className="flex items-center gap-2">
-                              <ShieldQuestion className="h-5 w-5 text-amber-400 shrink-0" />
-                              <div>
-                                <p className="text-sm font-semibold text-amber-300">Agent awaiting your approval</p>
-                                <p className="text-xs text-muted-foreground">Review the proposed action before the agent continues.</p>
-                              </div>
-                            </div>
-                            {!!req.action && (
-                              <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
-                                <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">Proposed action</p>
-                                <p className="text-sm text-foreground/90">{String(req.action)}</p>
-                              </div>
-                            )}
-                            {!!req.description && (
-                              <p className="text-xs text-muted-foreground pl-1">{String(req.description)}</p>
-                            )}
-                            {showModifyInput && (
-                              <div className="space-y-1.5">
-                                <p className="text-xs text-muted-foreground">Describe what you&apos;d like changed:</p>
-                                <div className="flex gap-2">
-                                  <input
-                                    className="flex-1 rounded-md border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
-                                    placeholder="e.g. Only scan ports 80 and 443"
-                                    value={modifyInput}
-                                    onChange={e => setModifyInput(e.target.value)}
-                                    onKeyDown={e => { if (e.key === 'Enter') handleApprove('modify', modifyInput); }}
-                                    autoFocus
-                                  />
-                                  <Button size="sm" onClick={() => handleApprove('modify', modifyInput)} disabled={!modifyInput.trim() || loading}
-                                    className="h-8 shrink-0">
-                                    Submit
-                                  </Button>
-                                </div>
-                              </div>
-                            )}
-                            <div className="flex gap-2 flex-wrap">
-                              <Button size="sm" onClick={() => handleApprove('approve')} disabled={loading}
-                                className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0">
-                                <CheckCircle className="h-3.5 w-3.5" /> Approve &amp; continue
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={() => { setShowModifyInput(!showModifyInput); setModifyInput(''); }}
-                                disabled={loading}
-                                className="h-8 gap-1.5 border-amber-500/40 text-amber-400 hover:bg-amber-500/10">
-                                Modify
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={() => handleApprove('abort')} disabled={loading}
-                                className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10 ml-auto">
-                                <XCircle className="h-3.5 w-3.5" /> Abort
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      })()}
-
-                      {/* Live step timeline */}
-                      {renderLiveSteps()}
-
-                      <div ref={messagesEndRef} />
-                    </div>
-
-                    {/* Compact controls toolbar */}
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Select value={mode} onValueChange={(v) => {
-                        if ((messages.length || pendingLoadSessionId) && (v === 'pilot' || mode === 'pilot')) {
-                          startNewConversation();
-                        }
-                        setMode(v as 'assist' | 'agent' | 'pilot');
-                        if (v === 'pilot') {
-                          setSelectedPlaybookId('custom');
-                        }
-                      }} disabled={loading}>
-                        <SelectTrigger className="h-7 text-xs w-auto min-w-[110px] border-dashed bg-transparent">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="assist">Assist mode</SelectItem>
-                          <SelectItem value="agent">Prowl mode</SelectItem>
-                          <SelectItem value="pilot">Bounded pilot</SelectItem>
-                        </SelectContent>
-                      </Select>
-
-                      {mode === 'agent' && (
-                        <Select value={assessmentMode} onValueChange={(v) => setAssessmentMode(v as 'standard' | 'deep')} disabled={loading}>
-                          <SelectTrigger
-                            className="h-7 text-xs w-auto min-w-[95px] border-dashed bg-transparent"
-                            title="Deep: the model chooses steps after recon on larger budgets. Same scope and publication gates."
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="standard">Standard depth</SelectItem>
-                            <SelectItem value="deep">Deep depth</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-
-                      <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
-                        <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
-                          <SelectValue placeholder="Custom" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="custom">Custom</SelectItem>
-                          {playbooks.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-
-                      {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
-                        <Input
-          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
-                          value={target}
-                          onChange={(e) => setTarget(e.target.value)}
-                          disabled={loading || agentAvailable === false}
-                          className="h-7 text-xs w-40 border-dashed bg-transparent"
-                        />
-                      )}
-
-                      {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
-                        <summary className="cursor-pointer">Assessment policy</summary>
-                        <div className="mt-2 space-y-2 w-80">
-                          <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>
-                          <p>For an authenticated crawl, enter its login path. The backend must have TARGET_USER and TARGET_PASS configured. Login is approval-gated; those values stay out of the agent prompt.</p>
-                          <Input
-                            aria-label="Authenticated login path"
-                            placeholder="/login (leave blank for anonymous crawl)"
-                            value={authLoginPath}
-                            onChange={(event) => setAuthLoginPath(event.target.value)}
-                            disabled={loading}
-                            className="h-7 text-xs"
-                          />
-                          <Textarea
-                            aria-label="Approved POST replay paths"
-                            placeholder="Approved POST test paths, one per line (enables form XSS and captured body checks)"
-                            value={bodyReplayPathsText}
-                            onChange={(event) => setBodyReplayPathsText(event.target.value)}
-                            disabled={loading}
-                            className="text-xs min-h-16"
-                          />
-                          <Textarea
-                            aria-label="Owner-only resources"
-                            placeholder="Owner-only resource: URL | owner identity | other identity"
-                            value={ownerOnlyText}
-                            onChange={(event) => setOwnerOnlyText(event.target.value)}
-                            disabled={loading}
-                            className="text-xs min-h-16"
-                          />
-                          <Textarea
-                            aria-label="Stored XSS cleanup paths"
-                            placeholder="Approved DELETE cleanup paths for stored XSS canaries, one per line"
-                            value={storedXssCleanupPathsText}
-                            onChange={(event) => setStoredXssCleanupPathsText(event.target.value)}
-                            disabled={loading}
-                            className="text-xs min-h-16"
-                          />
-                        </div>
-                      </details>}
-
-                      {sessionId && (
-                        <span className="ml-auto text-[10px] text-muted-foreground/50 font-mono tabular-nums">
-                          {sessionId.slice(0, 8)}
-                        </span>
-                      )}
-                      {(liveCost != null || (spendLimit != null && spendLimit > 0)) && (
-                        <span className="flex items-center gap-1 text-[10px] font-mono tabular-nums text-muted-foreground">
-                          <DollarSign className="h-3 w-3" />
-                          ${(liveCost ?? 0).toFixed(3)}
-                          {spendLimit != null && spendLimit > 0 ? ` / $${spendLimit.toFixed(2)}` : ''}
-                        </span>
-                      )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                        onClick={handleCompact}
-                        disabled={!sessionId || agentAvailable === false}
-                        title="Compact older steps (CAI /compact)"
-                      >
-                        <Minimize2 className="h-3.5 w-3.5 mr-1" />
-                        Compact
-                      </Button>
-                    </div>
-
-                    {mode === 'pilot' && (
-                      <p className={`text-xs ${pilotStatus?.ready ? 'text-muted-foreground' : 'text-amber-400'}`}>
-        Anonymous first pass · exact host, prioritized TCP/UDP ports · HTTP GET/HEAD/OPTIONS only · 1 probe/second · 500 total · 2 hours.{' '}
-                        {pilotStatus === null ? 'Checking pilot controls…' : pilotStatus.ready
-                          ? 'Pilot controls ready.'
-                          : `Pilot unavailable: ${!pilotStatus.egress_ready ? 'worker egress IP' : 'Redis'} is not configured.`}
-                      </p>
-                    )}
-
-                    {urlPrefilled && <p className="text-xs text-muted-foreground">Pre-filled from link — press Send to start.</p>}
-                    {pendingLoadSessionId && (
-                      <p className="text-xs text-muted-foreground flex items-center gap-1.5">
-                        <FolderInput className="h-3 w-3" />
-                        Next send will load hunt {pendingLoadSessionId.slice(0, 8)} as context.
-                        <button
-                          type="button"
-                          className="underline"
-                          onClick={() => setPendingLoadSessionId(null)}
-                        >
-                          clear
-                        </button>
-                      </p>
-                    )}
-                    {loading && (
-                      <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
-                    )}
-
-                    {/* Input row */}
-                    <div className="flex gap-2">
-                      <Textarea
-                        placeholder={
-                          loading
-                            ? 'Steer this hunt — e.g. stop fuzzing /admin, the app is GraphQL…'
-                            : pendingAnswer
-                            ? 'Type your answer to the agent…'
-                            : selectedPlaybookId === 'custom'
-                            ? 'Ask a question or describe a task…'
-                            : 'Add a note or leave blank to run the preset'
-                        }
-                        value={question}
-                        onChange={(e) => setQuestion(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-                        rows={2}
-                        className="resize-none text-sm"
-                        disabled={agentAvailable === false}
-                      />
-                      {loading && (
-                        <Button
-                          onClick={handleStop}
-                          size="icon"
-                          variant="outline"
-                          className="shrink-0 h-auto py-3 border-red-500/40 text-red-400 hover:bg-red-500/10"
-                          title="Stop this run"
-                        >
-                          <Square className="h-4 w-4 fill-current" />
-                        </Button>
-                      )}
-                      <Button
-                        onClick={handleSend}
-                        disabled={
-                          agentAvailable === false
-                          || (mode === 'pilot' && pilotStatus?.ready !== true)
-                          || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
-                        }
-                        size="icon"
-                        className="shrink-0 h-auto py-3"
-                        title={loading ? 'Steer this hunt' : 'Send'}
-                      >
-                        <Send className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {runLedger?.run_id && (
-                  <div className="mt-4 w-full">
-                    <RunLedgerPanel run={runLedger} />
-                  </div>
-                )}
-                {sessionId && runLedger?.run_id && (
-                  <div className="mt-4 w-full">
-                    <ReviewQueuePanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
-                  </div>
-                )}
-                {sessionId && runLedger?.run_id && (
-                  <div className="mt-4 w-full">
-                    <CaptureSessionPanel sessionId={sessionId} />
-                  </div>
-                )}
-                {ledgerError && loading && (
-                  <p className="mt-3 text-xs text-amber-400" role="status">
-                    The work record is unavailable right now. The assessment may still be running; check the server and database logs.
-                  </p>
-                )}
-
-                {engagementReplay.length > 0 && (
-                  <div className="mt-4 w-full">
-                    <EngagementReplay
-                      steps={engagementReplay}
-                      tokenUsage={replayUsage}
-                      costUsd={replayCost}
-                    />
+          <div className="flex min-h-0 flex-1">
+            {activeTab === 'chat' && (
+              <div className="flex min-w-0 flex-1 flex-col">
+                {agentAvailable === false && (
+                  <div className="mx-auto w-full max-w-3xl px-4 pt-4">
+      {agentAvailable === false && (
+        <Card className="border-amber-500/50 bg-amber-500/5">
+          <CardContent className="pt-4 flex flex-col gap-2">
+            <p className="text-sm flex items-center gap-2">
+              <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
+              Agent is not available.
+            </p>
+            {agentStatusHint && <p className="text-sm text-muted-foreground pl-7">{agentStatusHint}</p>}
+            {!agentStatusHint && (
+              <p className="text-sm text-muted-foreground pl-7">
+                Add an LLM key under Settings → API Keys (Anthropic, OpenAI, DeepSeek, Kimi, or Groq), run local Ollama as fallback, or set the matching env var in the backend .env and restart.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
                   </div>
                 )}
 
-                {/* Capability map + hunt queue (browser walkthrough) */}
-                {capabilityMap && (
-                  <CapabilityMapPanel
-                    map={capabilityMap}
-                    authSession={authSessionInfo}
-                    collapsed={mapCollapsed}
-                    onToggleCollapse={() => setMapCollapsed(!mapCollapsed)}
-                  />
+                {/* Messages */}
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col space-y-3 px-4 py-6">
+          {messages.length === 0 && (
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
+              <div className="rounded-full bg-primary/10 p-4">
+                <MessageSquare className="h-7 w-7 text-primary/50" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground/80">Ask anything about your attack surface</p>
+                <p className="text-xs text-muted-foreground">Run scans, analyze CVEs, query assets, or chain attack scenarios</p>
+              </div>
+              <div className="flex flex-wrap gap-2 justify-center max-w-lg">
+                {[
+                  'Run a full recon on our primary domain',
+                  'What are our highest risk open ports?',
+                  'Scan for critical vulnerabilities',
+                  'Show exposed subdomains',
+                ].map((prompt) => (
+                  <button
+                    key={prompt}
+                    onClick={() => setQuestion(prompt)}
+                    disabled={loading || agentAvailable === false}
+                    className="text-xs rounded-full border border-border/60 px-3 py-1.5 hover:bg-muted/60 hover:border-primary/40 transition-colors text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {messages.map((m) => (
+            <div key={m.id} className={`flex flex-col gap-1 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+              <div className={`rounded-lg px-3 py-2 max-w-[85%] ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'}`}>
+                {m.role === 'agent'
+                  ? <AgentMessageContent content={m.content} />
+                  : <p className="text-sm whitespace-pre-wrap">{m.content}</p>
+                }
+                {m.role === 'agent' && m.phase && <Badge variant="outline" className="mt-2 text-xs">{m.phase}</Badge>}
+                {m.role === 'agent' && m.taskComplete && (
+                  <span className="ml-2 text-xs text-muted-foreground flex items-center gap-1">
+                    <CheckCircle className="h-3 w-3" /> Task complete
+                  </span>
                 )}
-
-                {/* Attack scenario panel */}
-                {showScenario && (
-                  <AttackScenarioPanel
-                    chainData={chainData} loading={loading}
-                    runLedger={runLedger}
-                    recordedActions={runLedger?.coverage?.actions || 0}
-                    collapsed={scenarioCollapsed}
-                    onToggleCollapse={() => setScenarioCollapsed(!scenarioCollapsed)}
-                  />
+                {m.role === 'agent' && m.traceSummary && (
+                  <details className="mt-2">
+                    <summary className="text-xs cursor-pointer text-muted-foreground">Execution trace</summary>
+                    <pre className="text-xs mt-1 p-2 rounded bg-background overflow-x-auto whitespace-pre-wrap">{m.traceSummary}</pre>
+                  </details>
                 )}
               </div>
-            </TabsContent>
+              {m.role === 'agent' && m.awaitingQuestion && m.questionRequest && (
+                <p className="text-xs text-muted-foreground mt-1">Type your answer below and press Send.</p>
+              )}
+            </div>
+          ))}
+          {/* Per-tool confirmation (RoE / dangerous tools) */}
+          {pendingConfirmation && (
+            <div className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-5 w-5 text-orange-400 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-orange-300">Tool requires approval</p>
+                  <p className="text-xs text-muted-foreground">
+                    {pendingConfirmation.message
+                      || `Approve before the agent runs ${pendingConfirmation.tool_name}.`}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
+                <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">
+                  Tool
+                </p>
+                <p className="text-sm font-mono text-foreground/90">{pendingConfirmation.tool_name}</p>
+                {pendingConfirmation.ai_review && (
+                  <p className="mt-1 text-xs text-orange-200/90">
+                    AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
+                  </p>
+                )}
+                {pendingConfirmation.tool_args && (
+                  <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                    {JSON.stringify(pendingConfirmation.tool_args, null, 2).slice(0, 2500)}
+                  </pre>
+                )}
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  disabled={confirmBusy}
+                  onClick={async () => {
+                    if (!pendingConfirmation.token) return;
+                    setConfirmBusy(true);
+                    try {
+                      await api.decideAgentConfirmation(pendingConfirmation.token, true);
+                      setPendingConfirmation(null);
+                      toast({ title: 'Approved', description: `${pendingConfirmation.tool_name} will continue.` });
+                    } catch (e) {
+                      toast({
+                        variant: 'destructive',
+                        title: 'Approval failed',
+                        description: getApiErrorMessage(e),
+                      });
+                    } finally {
+                      setConfirmBusy(false);
+                    }
+                  }}
+                  className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0"
+                >
+                  <CheckCircle className="h-3.5 w-3.5" /> Approve tool
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={confirmBusy}
+                  onClick={async () => {
+                    if (!pendingConfirmation.token) return;
+                    setConfirmBusy(true);
+                    try {
+                      await api.decideAgentConfirmation(pendingConfirmation.token, false, 'Operator denied');
+                      setPendingConfirmation(null);
+                      toast({ title: 'Denied', description: `${pendingConfirmation.tool_name} blocked.` });
+                    } catch (e) {
+                      toast({
+                        variant: 'destructive',
+                        title: 'Deny failed',
+                        description: getApiErrorMessage(e),
+                      });
+                    } finally {
+                      setConfirmBusy(false);
+                    }
+                  }}
+                  className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10"
+                >
+                  <XCircle className="h-3.5 w-3.5" /> Deny
+                </Button>
+              </div>
+            </div>
+          )}
 
-            {/* ══════════════════════════════════════════════════
-                TAB 2 — CVE LOOKUP
-            ══════════════════════════════════════════════════ */}
-            <TabsContent value="cve" className="flex-1 mt-0">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Search className="h-5 w-5 text-primary" />
-                    CVE Quick Lookup
-                  </CardTitle>
-                  <CardDescription>
-                    Get exploitability intelligence for any CVE — analyst brief, attack path classification, exploitation evidence, and preconditions.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex gap-2">
-                    <Input
-                      placeholder="CVE-2026-0300"
-                      value={cveLookupId}
-                      onChange={(e) => setCveLookupId(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCveLookup(); } }}
-                      disabled={cveLookupLoading}
-                      className="font-mono"
-                    />
-                    <Button onClick={handleCveLookup} disabled={cveLookupLoading || !cveLookupId.trim()} className="shrink-0">
-                      {cveLookupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                      <span className="ml-1.5">Analyze</span>
-                    </Button>
-                  </div>
-
-                  {cveLookupError && (
-                    <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-400 flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-                      <div><p className="font-medium">Lookup failed</p><p className="text-xs opacity-90">{cveLookupError}</p></div>
-                    </div>
-                  )}
-
-                  {cveLookupLoading && cveLookupStatus && (
-                    <div className="rounded-lg border bg-muted/30 p-3 text-sm flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                      <p className="text-muted-foreground">{cveLookupStatus}</p>
-                    </div>
-                  )}
-
-                  {cveLookup && <CveLookupResult data={cveLookup as Parameters<typeof CveLookupResult>[0]['data']} />}
-
-                  {!cveLookup && !cveLookupError && !cveLookupLoading && (
-                    <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
-                      <Search className="h-8 w-8 text-muted-foreground mx-auto" />
-                      <p className="text-sm font-medium text-muted-foreground">Enter a CVE ID above to get started</p>
-                      <p className="text-xs text-muted-foreground">
-                        Returns an analyst brief, attack path, exploitation evidence, and preconditions. First lookup for a new CVE may take 30–60 s.
-                      </p>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-
-            {/* ══════════════════════════════════════════════════
-                TAB 3 — OPES
-            ══════════════════════════════════════════════════ */}
-            <TabsContent value="opes" className="flex-1 mt-0 space-y-4">
-              <Card>
-                <CardHeader className="flex flex-row items-start justify-between gap-4">
+          {/* Approval gate — shown when agent is paused waiting for human sign-off */}
+          {messages.some(m => m.awaitingApproval && m.approvalRequest) && !loading && (() => {
+            const approvalMsg = [...messages].reverse().find(m => m.awaitingApproval && m.approvalRequest);
+            if (!approvalMsg) return null;
+            const req = approvalMsg.approvalRequest!;
+            return (
+              <div className="rounded-lg border border-amber-500/50 bg-amber-500/8 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <ShieldQuestion className="h-5 w-5 text-amber-400 shrink-0" />
                   <div>
-                    <CardTitle className="flex items-center gap-2 text-base">
-                      <Brain className="h-5 w-5 text-primary" /> Chat with OPES
-                    </CardTitle>
-                    <CardDescription className="mt-1">
-                      Ask about open findings, OPES scores, exploitability, and what to fix first.
-                    </CardDescription>
+                    <p className="text-sm font-semibold text-amber-300">Agent awaiting your approval</p>
+                    <p className="text-xs text-muted-foreground">Review the proposed action before the agent continues.</p>
                   </div>
-                  {opesMessages.length > 0 && (
-                    <Button variant="outline" size="sm" onClick={() => { setOpesMessages([]); setOpesQuestion(''); }} disabled={opesLoading}>
-                      <Plus className="h-4 w-4 mr-1" /> New conversation
-                    </Button>
-                  )}
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div role="log" aria-label="OPES conversation" aria-live="polite" className="min-h-[260px] max-h-[55vh] overflow-y-auto rounded-lg border bg-muted/10 p-4 space-y-4">
-                    {opesMessages.length === 0 && (
-                      <div className="flex min-h-[220px] flex-col items-center justify-center gap-4 text-center">
-                        <Brain className="h-8 w-8 text-primary" />
-                        <div>
-                          <p className="text-sm font-medium">Ask OPES about your findings</p>
-                          <p className="text-xs text-muted-foreground mt-1">Explore priorities, scores, and the evidence behind them.</p>
-                        </div>
-                        <div className="flex flex-wrap justify-center gap-2">
-                          {[
-                            'Which open findings should we prioritize first?',
-                            'Why are our highest OPES findings ranked that way?',
-                            'Which findings have unknown exploit preconditions?',
-                          ].map((prompt) => (
-                            <Button key={prompt} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-left" onClick={() => sendOpesQuestion(prompt)} disabled={opesLoading}>
-                              {prompt}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {opesMessages.map((message) => (
-                      <div key={message.id} className={cn('flex', message.role === 'user' && 'justify-end')}>
-                        <div className={cn(
-                          'max-w-[90%] rounded-lg px-4 py-3 text-sm whitespace-pre-wrap break-words',
-                          message.role === 'user' ? 'bg-primary text-primary-foreground' : 'border bg-background',
-                          message.error && 'border-destructive/50 text-destructive',
-                        )}>
-                          {message.role === 'assistant' && <p className="mb-1 text-xs font-semibold text-primary">OPES</p>}
-                          {message.content}
-                        </div>
-                      </div>
-                    ))}
-                    {opesLoading && (
-                      <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-                        <Loader2 className="h-4 w-4 animate-spin" /> OPES is checking the findings…
-                      </div>
-                    )}
-                    <div ref={opesEndRef} />
+                </div>
+                {!!req.action && (
+                  <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">Proposed action</p>
+                    <p className="text-sm text-foreground/90">{String(req.action)}</p>
                   </div>
-                  <form onSubmit={(event) => { event.preventDefault(); sendOpesQuestion(); }} className="flex items-end gap-2">
-                    <Textarea
-                      aria-label="Ask OPES"
-                      placeholder="Ask OPES about your findings…"
-                      value={opesQuestion}
-                      onChange={(event) => setOpesQuestion(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' && !event.shiftKey) {
-                          event.preventDefault();
-                          sendOpesQuestion();
-                        }
-                      }}
-                      rows={2}
-                      disabled={opesLoading}
-                    />
-                    <Button type="submit" disabled={opesLoading || !opesQuestion.trim()}>
-                      {opesLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                      <span className="ml-2">Send</span>
-                    </Button>
-                  </form>
-                </CardContent>
-              </Card>
+                )}
+                {!!req.description && (
+                  <p className="text-xs text-muted-foreground pl-1">{String(req.description)}</p>
+                )}
+                {showModifyInput && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs text-muted-foreground">Describe what you&apos;d like changed:</p>
+                    <div className="flex gap-2">
+                      <input
+                        className="flex-1 rounded-md border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+                        placeholder="e.g. Only scan ports 80 and 443"
+                        value={modifyInput}
+                        onChange={e => setModifyInput(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter') handleApprove('modify', modifyInput); }}
+                        autoFocus
+                      />
+                      <Button size="sm" onClick={() => handleApprove('modify', modifyInput)} disabled={!modifyInput.trim() || loading}
+                        className="h-8 shrink-0">
+                        Submit
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex gap-2 flex-wrap">
+                  <Button size="sm" onClick={() => handleApprove('approve')} disabled={loading}
+                    className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0">
+                    <CheckCircle className="h-3.5 w-3.5" /> Approve &amp; continue
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => { setShowModifyInput(!showModifyInput); setModifyInput(''); }}
+                    disabled={loading}
+                    className="h-8 gap-1.5 border-amber-500/40 text-amber-400 hover:bg-amber-500/10">
+                    Modify
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => handleApprove('abort')} disabled={loading}
+                    className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10 ml-auto">
+                    <XCircle className="h-3.5 w-3.5" /> Abort
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
 
-              <details className="group rounded-lg border bg-card p-4">
-                <summary className="cursor-pointer text-sm font-medium">Browse findings ({findings.length})</summary>
-                <Card className="mt-4">
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <CardTitle className="flex items-center gap-2 text-base">
-                          <ShieldAlert className="h-5 w-5 text-primary" />
-                          Browse Oracle findings
-                          {findings.length > 0 && (
-                            <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{findings.length}</Badge>
-                          )}
-                        </CardTitle>
-                        <CardDescription className="mt-1">
-                          Oracle-enriched CVE findings across your assets, ranked by OPES exploitability score.
-                        </CardDescription>
+          {/* Live step timeline */}
+          {renderLiveSteps()}
+
+          <div ref={messagesEndRef} />
+                  </div>
+                </div>
+
+                {/* Composer */}
+                <div className="shrink-0 px-4 pb-4">
+                  <div className="mx-auto w-full max-w-3xl space-y-2">
+      {mode === 'pilot' && (
+        <p className={`text-xs ${pilotStatus?.ready ? 'text-muted-foreground' : 'text-amber-400'}`}>
+        Anonymous first pass · exact host, prioritized TCP/UDP ports · HTTP GET/HEAD/OPTIONS only · 1 probe/second · 500 total · 2 hours.{' '}
+          {pilotStatus === null ? 'Checking pilot controls…' : pilotStatus.ready
+            ? 'Pilot controls ready.'
+            : `Pilot unavailable: ${!pilotStatus.egress_ready ? 'worker egress IP' : 'Redis'} is not configured.`}
+        </p>
+      )}
+
+      {urlPrefilled && <p className="text-xs text-muted-foreground">Pre-filled from link — press Send to start.</p>}
+      {pendingLoadSessionId && (
+        <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <FolderInput className="h-3 w-3" />
+          Next send will load hunt {pendingLoadSessionId.slice(0, 8)} as context.
+          <button
+            type="button"
+            className="underline"
+            onClick={() => setPendingLoadSessionId(null)}
+          >
+            clear
+          </button>
+        </p>
+      )}
+      {loading && (
+        <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
+      )}
+                    <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
+                      <div className="flex gap-2">
+      <Textarea
+        placeholder={
+          loading
+            ? 'Steer this hunt — e.g. stop fuzzing /admin, the app is GraphQL…'
+            : pendingAnswer
+            ? 'Type your answer to the agent…'
+            : selectedPlaybookId === 'custom'
+            ? 'Ask a question or describe a task…'
+            : 'Add a note or leave blank to run the preset'
+        }
+        value={question}
+        onChange={(e) => setQuestion(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+        rows={2}
+        className="min-h-[44px] resize-none border-0 bg-transparent text-sm shadow-none focus-visible:ring-0"
+        disabled={agentAvailable === false}
+      />
+      {loading && (
+        <Button
+          onClick={handleStop}
+          size="icon"
+          variant="outline"
+          className="shrink-0 h-auto py-3 border-red-500/40 text-red-400 hover:bg-red-500/10"
+          title="Stop this run"
+        >
+          <Square className="h-4 w-4 fill-current" />
+        </Button>
+      )}
+      <Button
+        onClick={handleSend}
+        disabled={
+          agentAvailable === false
+          || (mode === 'pilot' && pilotStatus?.ready !== true)
+          || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
+        }
+        size="icon"
+        className="shrink-0 h-auto py-3"
+        title={loading ? 'Steer this hunt' : 'Send'}
+      >
+        <Send className="h-4 w-4" />
+      </Button>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {/* Oracle OPES category strip */}
-                        {findings.length > 0 && (
-                          <div className="hidden sm:flex items-center gap-1.5">
-                            {(['urgent', 'critical', 'high', 'medium', 'low', 'informational'] as const).map((cat) => {
-                              const count = countByCategory(cat);
-                              if (count === 0) return null;
-                              return (
-                                <button
-                                  key={cat}
-                                  onClick={() => setFilterCat(cat)}
-                                  className="flex items-center gap-1 hover:opacity-80 transition-opacity"
-                                >
-                                  <CategoryBadge cat={cat} />
-                                  <span className="text-xs font-semibold">{count}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <Button
-                          variant="outline" size="sm" className="h-8 gap-1.5"
-                          onClick={loadFindings}
-                          disabled={findingsLoading}
-                        >
-                          <RefreshCw className={cn('h-3.5 w-3.5', findingsLoading && 'animate-spin')} />
-                          Refresh
-                        </Button>
+                      <div className="flex flex-wrap items-center gap-2 border-t px-1 pt-2">
+        {mode === 'agent' && (
+          <Select value={assessmentMode} onValueChange={(v) => setAssessmentMode(v as 'standard' | 'deep')} disabled={loading}>
+            <SelectTrigger
+              className="h-7 text-xs w-auto min-w-[95px] border-dashed bg-transparent"
+              title="Deep: the model chooses steps after recon on larger budgets. Same scope and publication gates."
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="standard">Standard depth</SelectItem>
+              <SelectItem value="deep">Deep depth</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+
+        <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
+          <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
+            <SelectValue placeholder="Custom" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="custom">Custom</SelectItem>
+            {playbooks.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+
+        {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
+          <Input
+          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            disabled={loading || agentAvailable === false}
+            className="h-7 text-xs w-40 border-dashed bg-transparent"
+          />
+        )}
+
+        {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Assessment policy</summary>
+          <div className="mt-2 space-y-2 w-80">
+            <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>
+            <p>For an authenticated crawl, enter its login path. The backend must have TARGET_USER and TARGET_PASS configured. Login is approval-gated; those values stay out of the agent prompt.</p>
+            <Input
+              aria-label="Authenticated login path"
+              placeholder="/login (leave blank for anonymous crawl)"
+              value={authLoginPath}
+              onChange={(event) => setAuthLoginPath(event.target.value)}
+              disabled={loading}
+              className="h-7 text-xs"
+            />
+            <Textarea
+              aria-label="Approved POST replay paths"
+              placeholder="Approved POST test paths, one per line (enables form XSS and captured body checks)"
+              value={bodyReplayPathsText}
+              onChange={(event) => setBodyReplayPathsText(event.target.value)}
+              disabled={loading}
+              className="text-xs min-h-16"
+            />
+            <Textarea
+              aria-label="Owner-only resources"
+              placeholder="Owner-only resource: URL | owner identity | other identity"
+              value={ownerOnlyText}
+              onChange={(event) => setOwnerOnlyText(event.target.value)}
+              disabled={loading}
+              className="text-xs min-h-16"
+            />
+            <Textarea
+              aria-label="Stored XSS cleanup paths"
+              placeholder="Approved DELETE cleanup paths for stored XSS canaries, one per line"
+              value={storedXssCleanupPathsText}
+              onChange={(event) => setStoredXssCleanupPathsText(event.target.value)}
+              disabled={loading}
+              className="text-xs min-h-16"
+            />
+          </div>
+        </details>}
+
+        {sessionId && (
+          <span className="ml-auto text-[10px] text-muted-foreground/50 font-mono tabular-nums">
+            {sessionId.slice(0, 8)}
+          </span>
+        )}
+        {(liveCost != null || (spendLimit != null && spendLimit > 0)) && (
+          <span className="flex items-center gap-1 text-[10px] font-mono tabular-nums text-muted-foreground">
+            <DollarSign className="h-3 w-3" />
+            ${(liveCost ?? 0).toFixed(3)}
+            {spendLimit != null && spendLimit > 0 ? ` / $${spendLimit.toFixed(2)}` : ''}
+          </span>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={handleCompact}
+          disabled={!sessionId || agentAvailable === false}
+          title="Compact older steps (CAI /compact)"
+        >
+          <Minimize2 className="h-3.5 w-3.5 mr-1" />
+          Compact
+        </Button>
                       </div>
                     </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    {/* Category filter buttons */}
-                    <div className="flex gap-2 flex-wrap">
-                      {['all', 'urgent', 'critical', 'high', 'medium', 'low', 'informational'].map((c) => (
-                        <Button key={c} size="sm" variant={filterCat === c ? 'default' : 'outline'}
-                          onClick={() => setFilterCat(c)} className="h-7 px-2.5 text-xs">
-                          {c === 'all' ? `All (${findings.length})` : <><CategoryBadge cat={c} /><span className="ml-1">{countByCategory(c)}</span></>}
-                        </Button>
-                      ))}
-                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
-                    {findingsLoading && findings.length === 0 ? (
-                      <div className="flex items-center justify-center py-12 gap-2 text-muted-foreground">
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                        <span className="text-sm">Loading findings…</span>
-                      </div>
-                    ) : findings.length === 0 ? (
-                      <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
-                        <ShieldAlert className="h-8 w-8 text-muted-foreground mx-auto" />
-                        <p className="text-sm font-medium text-muted-foreground">No findings yet</p>
-                        <p className="text-xs text-muted-foreground">Oracle enrichment runs automatically after scans complete.</p>
-                      </div>
+            {activeTab === 'cve' && (
+              <div className="min-w-0 flex-1 overflow-auto p-6">
+                <div className="mx-auto max-w-5xl space-y-4">
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Search className="h-5 w-5 text-primary" />
+          CVE Quick Lookup
+        </CardTitle>
+        <CardDescription>
+          Get exploitability intelligence for any CVE — analyst brief, attack path classification, exploitation evidence, and preconditions.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex gap-2">
+          <Input
+            placeholder="CVE-2026-0300"
+            value={cveLookupId}
+            onChange={(e) => setCveLookupId(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCveLookup(); } }}
+            disabled={cveLookupLoading}
+            className="font-mono"
+          />
+          <Button onClick={handleCveLookup} disabled={cveLookupLoading || !cveLookupId.trim()} className="shrink-0">
+            {cveLookupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+            <span className="ml-1.5">Analyze</span>
+          </Button>
+        </div>
+
+        {cveLookupError && (
+          <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-400 flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+            <div><p className="font-medium">Lookup failed</p><p className="text-xs opacity-90">{cveLookupError}</p></div>
+          </div>
+        )}
+
+        {cveLookupLoading && cveLookupStatus && (
+          <div className="rounded-lg border bg-muted/30 p-3 text-sm flex items-center gap-2">
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+            <p className="text-muted-foreground">{cveLookupStatus}</p>
+          </div>
+        )}
+
+        {cveLookup && <CveLookupResult data={cveLookup as Parameters<typeof CveLookupResult>[0]['data']} />}
+
+        {!cveLookup && !cveLookupError && !cveLookupLoading && (
+          <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
+            <Search className="h-8 w-8 text-muted-foreground mx-auto" />
+            <p className="text-sm font-medium text-muted-foreground">Enter a CVE ID above to get started</p>
+            <p className="text-xs text-muted-foreground">
+              Returns an analyst brief, attack path, exploitation evidence, and preconditions. First lookup for a new CVE may take 30–60 s.
+            </p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'opes' && (
+              <div className="min-w-0 flex-1 overflow-auto p-6">
+                <div className="mx-auto max-w-5xl space-y-4">
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-4">
+        <div>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Brain className="h-5 w-5 text-primary" /> Chat with OPES
+          </CardTitle>
+          <CardDescription className="mt-1">
+            Ask about open findings, OPES scores, exploitability, and what to fix first.
+          </CardDescription>
+        </div>
+        {opesMessages.length > 0 && (
+          <Button variant="outline" size="sm" onClick={() => { setOpesMessages([]); setOpesQuestion(''); }} disabled={opesLoading}>
+            <Plus className="h-4 w-4 mr-1" /> New conversation
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div role="log" aria-label="OPES conversation" aria-live="polite" className="min-h-[260px] max-h-[55vh] overflow-y-auto rounded-lg border bg-muted/10 p-4 space-y-4">
+          {opesMessages.length === 0 && (
+            <div className="flex min-h-[220px] flex-col items-center justify-center gap-4 text-center">
+              <Brain className="h-8 w-8 text-primary" />
+              <div>
+                <p className="text-sm font-medium">Ask OPES about your findings</p>
+                <p className="text-xs text-muted-foreground mt-1">Explore priorities, scores, and the evidence behind them.</p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                {[
+                  'Which open findings should we prioritize first?',
+                  'Why are our highest OPES findings ranked that way?',
+                  'Which findings have unknown exploit preconditions?',
+                ].map((prompt) => (
+                  <Button key={prompt} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-left" onClick={() => sendOpesQuestion(prompt)} disabled={opesLoading}>
+                    {prompt}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+          {opesMessages.map((message) => (
+            <div key={message.id} className={cn('flex', message.role === 'user' && 'justify-end')}>
+              <div className={cn(
+                'max-w-[90%] rounded-lg px-4 py-3 text-sm whitespace-pre-wrap break-words',
+                message.role === 'user' ? 'bg-primary text-primary-foreground' : 'border bg-background',
+                message.error && 'border-destructive/50 text-destructive',
+              )}>
+                {message.role === 'assistant' && <p className="mb-1 text-xs font-semibold text-primary">OPES</p>}
+                {message.content}
+              </div>
+            </div>
+          ))}
+          {opesLoading && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+              <Loader2 className="h-4 w-4 animate-spin" /> OPES is checking the findings…
+            </div>
+          )}
+          <div ref={opesEndRef} />
+        </div>
+        <form onSubmit={(event) => { event.preventDefault(); sendOpesQuestion(); }} className="flex items-end gap-2">
+          <Textarea
+            aria-label="Ask OPES"
+            placeholder="Ask OPES about your findings…"
+            value={opesQuestion}
+            onChange={(event) => setOpesQuestion(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                sendOpesQuestion();
+              }
+            }}
+            rows={2}
+            disabled={opesLoading}
+          />
+          <Button type="submit" disabled={opesLoading || !opesQuestion.trim()}>
+            {opesLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            <span className="ml-2">Send</span>
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+
+    <details className="group rounded-lg border bg-card p-4">
+      <summary className="cursor-pointer text-sm font-medium">Browse findings ({findings.length})</summary>
+      <Card className="mt-4">
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ShieldAlert className="h-5 w-5 text-primary" />
+                Browse Oracle findings
+                {findings.length > 0 && (
+                  <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{findings.length}</Badge>
+                )}
+              </CardTitle>
+              <CardDescription className="mt-1">
+                Oracle-enriched CVE findings across your assets, ranked by OPES exploitability score.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              {/* Oracle OPES category strip */}
+              {findings.length > 0 && (
+                <div className="hidden sm:flex items-center gap-1.5">
+                  {(['urgent', 'critical', 'high', 'medium', 'low', 'informational'] as const).map((cat) => {
+                    const count = countByCategory(cat);
+                    if (count === 0) return null;
+                    return (
+                      <button
+                        key={cat}
+                        onClick={() => setFilterCat(cat)}
+                        className="flex items-center gap-1 hover:opacity-80 transition-opacity"
+                      >
+                        <CategoryBadge cat={cat} />
+                        <span className="text-xs font-semibold">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <Button
+                variant="outline" size="sm" className="h-8 gap-1.5"
+                onClick={loadFindings}
+                disabled={findingsLoading}
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', findingsLoading && 'animate-spin')} />
+                Refresh
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Category filter buttons */}
+          <div className="flex gap-2 flex-wrap">
+            {['all', 'urgent', 'critical', 'high', 'medium', 'low', 'informational'].map((c) => (
+              <Button key={c} size="sm" variant={filterCat === c ? 'default' : 'outline'}
+                onClick={() => setFilterCat(c)} className="h-7 px-2.5 text-xs">
+                {c === 'all' ? `All (${findings.length})` : <><CategoryBadge cat={c} /><span className="ml-1">{countByCategory(c)}</span></>}
+              </Button>
+            ))}
+          </div>
+
+          {findingsLoading && findings.length === 0 ? (
+            <div className="flex items-center justify-center py-12 gap-2 text-muted-foreground">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              <span className="text-sm">Loading findings…</span>
+            </div>
+          ) : findings.length === 0 ? (
+            <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
+              <ShieldAlert className="h-8 w-8 text-muted-foreground mx-auto" />
+              <p className="text-sm font-medium text-muted-foreground">No findings yet</p>
+              <p className="text-xs text-muted-foreground">Oracle enrichment runs automatically after scans complete.</p>
+            </div>
+          ) : (
+            <OpenFindingsTable
+              findings={filteredFindings.sort((a, b) => b.opes.score - a.opes.score)}
+              onSelect={() => {}}
+            />
+          )}
+        </CardContent>
+      </Card>
+    </details>
+                </div>
+              </div>
+            )}
+
+            {/* ── Right panel: what this run found ── */}
+            {panelOpen && (
+              <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label="Run results">
+                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'details')} className="flex min-h-0 flex-1 flex-col">
+                  <div className="flex h-11 shrink-0 items-center border-b px-3">
+                    <TabsList className="h-8">
+                      <TabsTrigger value="graph" className="text-xs">Graph &amp; findings</TabsTrigger>
+                      <TabsTrigger value="review" className="text-xs">Review</TabsTrigger>
+                      <TabsTrigger value="details" className="text-xs">Details</TabsTrigger>
+                    </TabsList>
+                  </div>
+                  <TabsContent value="graph" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
+                    {runAsset ? (
+                      <AppGraphView assetId={runAsset.asset_id} sessionId={sessionId || undefined} compact
+                        refreshKey={`${runLedger?.status || ''}:${runLedger?.coverage?.published_findings ?? 0}:${runLedger?.coverage?.actions ?? 0}`} />
                     ) : (
-                      <OpenFindingsTable
-                        findings={filteredFindings.sort((a, b) => b.opes.score - a.opes.score)}
-                        onSelect={() => {}}
+                      <p className="p-4 text-sm text-muted-foreground">
+                        {runAssetState === 'loading'
+                          ? 'Finding the asset for this run…'
+                          : 'The graph appears once the run has a target that is in your inventory and the crawl has mapped it.'}
+                      </p>
+                    )}
+                  </TabsContent>
+                  <TabsContent value="review" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {sessionId && runLedger?.run_id ? (
+                      <ReviewQueuePanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
+                    ) : (
+                      <p className="p-4 text-sm text-muted-foreground">Candidates to review appear once the run starts.</p>
+                    )}
+                    {runAsset && (
+                      <Link href={`/assets/${runAsset.asset_id}`} className="block text-xs text-primary hover:underline">
+                        Open {runAsset.value} in inventory
+                      </Link>
+                    )}
+                  </TabsContent>
+                  <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {runLedger?.run_id && <RunLedgerPanel run={runLedger} />}
+                    {ledgerError && loading && (
+                      <p className="text-xs text-amber-400" role="status">
+                        The work record is unavailable right now. The assessment may still be running; check the server and database logs.
+                      </p>
+                    )}
+                    {sessionId && runLedger?.run_id && <CaptureSessionPanel sessionId={sessionId} />}
+                    {engagementReplay.length > 0 && (
+                      <EngagementReplay steps={engagementReplay} tokenUsage={replayUsage} costUsd={replayCost} />
+                    )}
+                    {capabilityMap && (
+                      <CapabilityMapPanel
+                        map={capabilityMap}
+                        authSession={authSessionInfo}
+                        collapsed={mapCollapsed}
+                        onToggleCollapse={() => setMapCollapsed(!mapCollapsed)}
                       />
                     )}
-                  </CardContent>
-                </Card>
-              </details>
-            </TabsContent>
-
-          </Tabs>
+                    <AttackScenarioPanel
+                      chainData={chainData} loading={loading}
+                      runLedger={runLedger}
+                      recordedActions={runLedger?.coverage?.actions || 0}
+                      collapsed={scenarioCollapsed}
+                      onToggleCollapse={() => setScenarioCollapsed(!scenarioCollapsed)}
+                    />
+                  </TabsContent>
+                </Tabs>
+              </aside>
+            )}
+          </div>
         </div>
       </div>
     </MainLayout>

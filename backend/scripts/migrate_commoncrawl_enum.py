@@ -13,6 +13,7 @@ import logging
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from app.db.url import sqlalchemy_database_url
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
@@ -26,7 +27,7 @@ if not DATABASE_URL:
     logger.error("DATABASE_URL not set")
     sys.exit(1)
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(sqlalchemy_database_url(DATABASE_URL))
 SessionLocal = sessionmaker(bind=engine)
 
 

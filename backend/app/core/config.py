@@ -5,6 +5,8 @@ from pydantic import field_validator
 from functools import lru_cache
 from typing import Optional
 
+from app.db.url import sqlalchemy_database_url
+
 
 def _strip_api_key(v: Optional[str]) -> Optional[str]:
     """Strip whitespace and optional surrounding quotes from API keys (avoids 401s)."""
@@ -123,6 +125,19 @@ class Settings(BaseSettings):
     # small app hosts use cloud APIs only.
     OLLAMA_FALLBACK_ENABLED: bool = False
 
+    @field_validator("AGENT_CHECKPOINTER")
+    @classmethod
+    def validate_agent_checkpointer(cls, v: str) -> str:
+        value = (v or "memory").strip().lower()
+        if value not in ("memory", "postgres"):
+            raise ValueError('AGENT_CHECKPOINTER must be "memory" or "postgres"')
+        return value
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def pin_database_driver(cls, v: str) -> str:
+        return sqlalchemy_database_url(v)
+
     @field_validator(
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
@@ -170,6 +185,16 @@ class Settings(BaseSettings):
     # Scales every specialist's turn limit (bounded 0.5-4). Use for equal-budget
     # benchmark runs of bigger budgets without editing specialist profiles.
     AGENT_SPECIALIST_TURN_MULTIPLIER: float = 1.0
+    # Continuous worker pool for attack waves: when a specialist finishes, its
+    # slot claims the next ready task-graph node at once instead of idling
+    # until the slowest specialist ends. Scheduled autonomy runs keep fixed
+    # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
+    AGENT_WORKER_POOL: bool = False
+    # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
+    # endpoints, fingerprinted products) while the queued Interceptor browser
+    # walk is still running, instead of waiting for the walk to finish. Later
+    # waves still use the full map. Agent mode only; off by default.
+    AGENT_EARLY_ATTACK_WAVE: bool = False
     # Default assessment depth when a request does not choose one: "standard"
     # (deterministic pipeline) or "deep" (model-led after recon, larger budgets;
     # same scope and publication gates). See services/agent/assessment_depth.py.
@@ -177,10 +202,26 @@ class Settings(BaseSettings):
     AGENT_MAX_OUTPUT_TOKENS: int = 4096  # Max tokens for LLM response (Claude/OpenAI); increase for long answers (e.g. 8192, 16384, 64000)
     AGENT_TOOL_OUTPUT_MAX_CHARS: int = 20000  # RedAmon-style default; truncation for LLM context
     AGENT_ANALYZE_TIMEOUT_SECONDS: int = 90  # Optional tool-output analysis must not stall an assessment.
+    # Per-step tool-output analysis: which model task runs it ("recon" = the
+    # cheaper model; set "offensive" for the flagship) and how much output it reads.
+    AGENT_ANALYZE_TASK: str = "recon"
+    AGENT_ANALYZE_MAX_CHARS: int = 8000
+    # Anthropic prompt-cache lifetime for the planner prefix: "5m" (default) or
+    # "1h" when tool steps often outlast five minutes between plan calls.
+    AGENT_PROMPT_CACHE_TTL: str = "5m"
+    # Assign each fireteam specialist the next provider from the org's keyed
+    # cloud providers (A, B, A, B) instead of sending every parallel specialist
+    # to one provider's rate limit. Off = one model per task, as before.
+    # Pool: agent config task_models["rotation"], else every keyed cloud provider.
+    AGENT_PROVIDER_ROTATION: bool = False
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 7200  # Hard timeout for a single agent REST/WS turn (2h).
+    # Per-run spend ceilings (0 disables). When reached the loop stops choosing
+    # new tools and writes a partial report, like the iteration cap.
+    AGENT_RUN_TOKEN_BUDGET: int = 0
+    AGENT_RUN_COST_BUDGET_USD: float = 0.0
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
     # loop stops picking new tools and wraps up with a partial report. Keep below
     # AGENT_REQUEST_TIMEOUT_SECONDS so the graceful path wins over the hard cutoff.
@@ -201,10 +242,46 @@ class Settings(BaseSettings):
     AGENT_MCP_QUEUE_TIMEOUT_SECONDS: float = 30.0
     AGENT_MCP_BREAKER_FAILURES: int = 5
     AGENT_MCP_BREAKER_COOLDOWN_SECONDS: float = 60.0
+    # LangGraph checkpointer for interactive agent runs. "memory" keeps
+    # checkpoints in-process (lost on restart). "postgres" stores them in the
+    # app database (DATABASE_URL) via AsyncPostgresSaver so a run paused for
+    # approval or a question, or interrupted mid-run, resumes after a backend
+    # restart. Checkpoint tables are created at startup.
+    AGENT_CHECKPOINTER: str = "memory"
     # Node-level ceiling for a single tool call. Bounds any one tool so a hung
     # tool can never block the turn, and guarantees a tool_complete event is
     # emitted (so the UI never dangles on a tool_start).
     AGENT_TOOL_HARD_TIMEOUT_SECONDS: int = 600
+    # Per-host egress governor shared by every specialist in a run
+    # (egress_governor.py): passthrough | quiet | balanced | aggressive.
+    # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
+    AGENT_EGRESS_PROFILE: str = "passthrough"
+    # Loop guard (loop_guard.py): a tool call with the same arguments that
+    # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
+    # returns the identical result that often, is not sent again. Applies to
+    # Joshua and to fireteam specialists (a specialist that only loops stops
+    # as blocked).
+    AGENT_LOOP_GUARD: bool = True
+    AGENT_LOOP_GUARD_THRESHOLD: int = 3
+    # Frame every target-content tool output (non-JSON) between nonce-tagged
+    # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
+    # Marker text inside the data is neutralised so it cannot close the frame.
+    AGENT_UNTRUSTED_BOUNDARY: bool = True
+    # Deterministic duplicate check in create_finding (finding_fingerprint.py):
+    # class + host + endpoint/parameter. An open match or a reviewer's
+    # false_positive/accepted match is not filed again; a resolved match is
+    # filed as a regression linked to it.
+    AGENT_FINDING_DEDUP: bool = True
+    # Lessons from settled findings on the target (finding_lessons.py):
+    # off | shadow (log only) | inject (add a framed block to Joshua's context).
+    AGENT_FINDING_LESSONS: str = "shadow"
+    # retest_finding (finding_retest.py) records reproduced / fixed /
+    # inconclusive on the finding. When on, a fixed retest also moves an
+    # open finding to resolved and a reproduced one reopens a resolved finding.
+    AGENT_RETEST_UPDATES_STATUS: bool = False
+    # create_finding refuses a web finding of medium severity or higher with no
+    # bound proof snapshot (finding_evidence.missing_required_proof).
+    AGENT_REQUIRE_FINDING_PROOF: bool = True
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model
@@ -221,10 +298,27 @@ class Settings(BaseSettings):
     # objection, disproof test) to submit_finding_candidate. The verifier gets
     # it as a checklist; inconclusive candidates with hunter evidence and a
     # challenge are flagged needs_analyst_review instead of disappearing.
-    AGENT_SELF_CHALLENGE: bool = False
+    AGENT_SELF_CHALLENGE: bool = True
     # A specialist "killed" verdict backed by one evidence receipt or one
     # testing tool goes back once for a different technique before closing.
     AGENT_RECHECK_WEAK_NEGATIVES: bool = False
+    # The independent verifier scores severity from the impact it reproduced,
+    # without seeing the hunter's severity. A confirmed candidate publishes at
+    # the lower of the two. The LLM verifier must send severity with confirmed.
+    AGENT_VERIFIER_SEVERITY: bool = False
+    # Low findings need a confirmed independent-verify receipt too (medium+
+    # always do). Version-only CVE leads capped at low stay exempt; they are
+    # filed with "not demonstrated" and cannot be confirmed.
+    AGENT_VERIFY_LOW_FINDINGS: bool = False
+    # A confirmed high or critical candidate is re-checked by
+    # a second fresh verifier, as it will be filed, before create_finding may
+    # publish it. A re-check that does not confirm leaves it unpublishable.
+    AGENT_PUBLISH_RECHECK: bool = False
+    # Source-aware runs. A run may name a checkout (source_ref) relative to this
+    # directory; specialists then read the code and static-analysis hits become
+    # live-test hypotheses. Empty disables source-aware runs.
+    AGENT_SOURCE_ROOT: str = ""
+    AGENT_SOURCE_SEMGREP_CONFIG: str = "p/default"
     # Where run_custom_probe / run_poc_python execute model-written Python.
     # "off": tool disabled. "isolated": sent to the probe-runner container
     # through the scope-enforcing probe-egress relay (AGENT_PROBE_RUNNER_URL).
@@ -241,9 +335,18 @@ class Settings(BaseSettings):
     # under the hard cap and the agent gets an execution_id. 0 disables.
     AGENT_TOOL_WAIT_SECONDS: int = 120
     # Tool docs in the planner prompt: "full" (every tool's full description,
-    # ~15k tokens) or "index" (one line per tool, ~3.6k tokens; the agent calls
-    # describe_tools for full docs). Benchmark "index" before making it default.
-    AGENT_TOOL_DOCS_MODE: str = "full"
+    # ~15k tokens), "core" (full docs for the core tools in
+    # prompts.CORE_TOOL_NAMES, one line for the rest) or "index" (one line per
+    # tool, ~3.6k tokens). The agent calls describe_tools for full docs.
+    AGENT_TOOL_DOCS_MODE: str = "core"
+    # Planner decisions through the provider's native tool calling (a forced
+    # submit_decision call validated against the decision schema) instead of
+    # pulling a JSON object out of free text. Providers that do not support
+    # tool binding fall back to the text format.
+    AGENT_NATIVE_DECISION: bool = False
+    # Read each tool's output in the planner's next decision instead of a
+    # separate analysis model call, so a tool step costs one call, not two.
+    AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are
@@ -283,6 +386,9 @@ class Settings(BaseSettings):
     AGENT_AUGUR_ENABLED: bool = True
     # Verbose mode keeps the raw scanner output in addition to Augur's reading.
     AGENT_AUGUR_VERBOSE: bool = False
+    # Application graph per asset (services/app_graph.py): page/endpoint
+    # edges, test status and linked findings; shown on the asset and agent pages.
+    AGENT_APP_GRAPH: bool = True
 
     # Optional: Tavily API for agent web search (CVE/exploit research). Get key at tavily.com
     TAVILY_API_KEY: Optional[str] = None

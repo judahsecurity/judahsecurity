@@ -1,5 +1,7 @@
 """Organization routes."""
 
+import ipaddress
+
 from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -8,7 +10,9 @@ from pydantic import BaseModel
 
 from app.db.database import get_db
 from app.models.organization import Organization
-from app.models.asset import Asset
+from app.models.asset import Asset, AssetType
+from app.models.netblock import Netblock
+from app.models.scan_schedule import ScanSchedule, CONTINUOUS_SCAN_TYPES
 from app.models.scan import Scan, ScanType, ScanStatus
 from app.models.vulnerability import Vulnerability, Severity
 from app.models.user import User, UserRole
@@ -21,9 +25,12 @@ from app.schemas.organization import (
     OrganizationResponse,
     DiscoverySettingsUpdate,
     DiscoverySettingsResponse,
+    OrganizationOnboard,
+    OrganizationOnboardResult,
 )
 from app.api.deps import get_current_active_user, require_admin
 from app.api.routes.scans import send_scan_to_sqs
+from app.api.routes.scan_schedules import config_for_new_schedule
 
 router = APIRouter(prefix="/organizations", tags=["Organizations"])
 
@@ -77,6 +84,73 @@ def list_organizations(
     return [build_org_response(db, org) for org in organizations]
 
 
+def queue_domain_discovery(
+    db: Session,
+    organization_id: int,
+    domain: str,
+    started_by: str,
+    triggered_by: str,
+    include_subdomain_enum: bool = False,
+) -> List[int]:
+    """Create and enqueue the discovery scans for a root domain; return scan ids.
+
+    TLD discovery finds sibling domains the organization owns; CommonCrawl CDX
+    enumeration (tuned per org in project settings) finds historical
+    subdomains. Subdomain enumeration is optional because creating a DOMAIN
+    asset through the assets API already queues one.
+    """
+    domain = domain.strip().lower()
+    cc_settings = ProjectSettings.get_config(db, organization_id, MODULE_COMMONCRAWL)
+    scans = [
+        Scan(
+            name=f"TLD discovery: {domain}",
+            scan_type=ScanType.TLDFINDER,
+            organization_id=organization_id,
+            targets=[domain],
+            config={
+                "discovery_mode": "domain",
+                "max_time_minutes": 10,
+                "triggered_by": triggered_by,
+            },
+            started_by=started_by,
+            status=ScanStatus.PENDING,
+        ),
+        Scan(
+            name=f"CommonCrawl subdomain discovery: {domain}",
+            scan_type=ScanType.COMMONCRAWL_ENUM,
+            organization_id=organization_id,
+            targets=[domain],
+            config={
+                "years": cc_settings.get("years", "last1"),
+                "max_per_year": cc_settings.get("max_per_year", 1),
+                "timeout": cc_settings.get("timeout", 120),
+                "max_results_per_release": cc_settings.get("max_results_per_release", 100000),
+                "triggered_by": triggered_by,
+            },
+            started_by=started_by,
+            status=ScanStatus.PENDING,
+        ),
+    ]
+    if include_subdomain_enum:
+        scans.append(Scan(
+            name=f"Subdomain enumeration: {domain}",
+            scan_type=ScanType.SUBDOMAIN_ENUM,
+            organization_id=organization_id,
+            targets=[domain],
+            config={"domain": domain, "triggered_by": triggered_by},
+            started_by=started_by,
+            status=ScanStatus.PENDING,
+        ))
+    ids = []
+    for scan in scans:
+        db.add(scan)
+        db.commit()
+        db.refresh(scan)
+        send_scan_to_sqs(scan)
+        ids.append(scan.id)
+    return ids
+
+
 @router.post("/", response_model=OrganizationResponse, status_code=status.HTTP_201_CREATED)
 def create_organization(
     org_data: OrganizationCreate,
@@ -106,50 +180,175 @@ def create_organization(
     # Kick off TLD/domain discovery for the org so we find all domains owned by the organization.
     # After this runs, subdomain enumeration and other processes can use the discovered domains.
     if new_org.domain and new_org.domain.strip():
-        domain = new_org.domain.strip().lower()
-
-        tld_scan = Scan(
-            name=f"TLD discovery: {domain}",
-            scan_type=ScanType.TLDFINDER,
-            organization_id=new_org.id,
-            targets=[domain],
-            config={
-                "discovery_mode": "domain",
-                "max_time_minutes": 10,
-                "triggered_by": "organization_created",
-            },
-            started_by=current_user.username,
-            status=ScanStatus.PENDING,
+        queue_domain_discovery(
+            db, new_org.id, new_org.domain, current_user.username,
+            triggered_by="organization_created",
         )
-        db.add(tld_scan)
-        db.commit()
-        db.refresh(tld_scan)
-        send_scan_to_sqs(tld_scan)
-
-        # CommonCrawl CDX enumeration — read per-org settings so operators can
-        # tune the year range and dataset count without touching code.
-        cc_settings = ProjectSettings.get_config(db, new_org.id, MODULE_COMMONCRAWL)
-        cc_scan = Scan(
-            name=f"CommonCrawl subdomain discovery: {domain}",
-            scan_type=ScanType.COMMONCRAWL_ENUM,
-            organization_id=new_org.id,
-            targets=[domain],
-            config={
-                "years": cc_settings.get("years", "last1"),
-                "max_per_year": cc_settings.get("max_per_year", 1),
-                "timeout": cc_settings.get("timeout", 120),
-                "max_results_per_release": cc_settings.get("max_results_per_release", 100000),
-                "triggered_by": "organization_created",
-            },
-            started_by=current_user.username,
-            status=ScanStatus.PENDING,
-        )
-        db.add(cc_scan)
-        db.commit()
-        db.refresh(cc_scan)
-        send_scan_to_sqs(cc_scan)
 
     return build_org_response(db, new_org)
+
+
+ONBOARDING_SOURCE = "onboarding_wizard"
+
+
+def _netblock_for(cidr: str, organization_id: int) -> Netblock:
+    net = ipaddress.ip_network(cidr, strict=False)
+    first, last = net.network_address, net.broadcast_address
+    return Netblock(
+        organization_id=organization_id,
+        inetnum=f"{first} - {last}",
+        start_ip=str(first),
+        end_ip=str(last),
+        cidr_notation=str(net),
+        # ip_count is a BIGINT; IPv6 ranges (a /48 is 2**80) must be capped.
+        ip_count=min(net.num_addresses, 2**63 - 1),
+        ip_version=f"ipv{net.version}",
+        is_owned=True,
+        in_scope=True,
+        ownership_confidence=100,
+        description="Added during organization setup",
+        discovery_source=ONBOARDING_SOURCE,
+    )
+
+
+@router.post("/onboard", response_model=OrganizationOnboardResult, status_code=status.HTTP_201_CREATED)
+def onboard_organization(
+    data: OrganizationOnboard,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Create an organization with its seed scope in one step (setup wizard).
+
+    Creates the organization, its root domains (DOMAIN assets), IP addresses
+    (IP_ADDRESS assets) and CIDR ranges (owned, in-scope netblocks), stores
+    the company search terms used by CommonCrawl and SNI discovery, and
+    optionally a recurring port discovery schedule. All rows are written in a
+    single transaction, so a failure leaves nothing half-created. Discovery
+    scans are queued only after the commit.
+    """
+    if not current_user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only platform superusers can create organizations."
+        )
+    if db.query(Organization).filter(func.lower(Organization.name) == data.name.lower()).first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Organization with this name already exists"
+        )
+
+    single_ips = [v for v in data.ip_ranges if "/" not in v]
+    cidrs = [v for v in data.ip_ranges if "/" in v]
+
+    try:
+        org = Organization(
+            name=data.name,
+            description=(data.description or "").strip() or None,
+            industry=(data.industry or "").strip() or None,
+            domain=data.domains[0] if data.domains else None,
+            commoncrawl_org_name=data.name if data.search_terms else None,
+            commoncrawl_keywords=list(data.search_terms),
+            sni_keywords=list(data.search_terms),
+        )
+        db.add(org)
+        db.flush()
+
+        for domain in data.domains:
+            db.add(Asset(
+                organization_id=org.id,
+                name=domain,
+                value=domain,
+                asset_type=AssetType.DOMAIN,
+                in_scope=True,
+                is_owned=True,
+                discovery_source=ONBOARDING_SOURCE,
+                association_reason="Root domain added during organization setup",
+            ))
+        for ip in single_ips:
+            db.add(Asset(
+                organization_id=org.id,
+                name=ip,
+                value=ip,
+                asset_type=AssetType.IP_ADDRESS,
+                ip_address=ip,
+                ip_addresses=[ip],
+                in_scope=True,
+                is_owned=True,
+                discovery_source=ONBOARDING_SOURCE,
+                association_reason="IP address added during organization setup",
+            ))
+        for cidr in cidrs:
+            db.add(_netblock_for(cidr, org.id))
+
+        schedule = None
+        if data.port_schedule is not None:
+            ps = data.port_schedule
+            # A brand-new organization has no Rules of Engagement yet (they are
+            # per-org and off by default), so there is nothing to check here;
+            # the schedule worker re-checks RoE on every run.
+            schedule = ScanSchedule(
+                name=f"{org.name} - {CONTINUOUS_SCAN_TYPES[ps.scan_type]['name']}",
+                description="Created by the organization setup wizard. "
+                            "Targets every in-scope domain, IP and netblock.",
+                organization_id=org.id,
+                scan_type=ps.scan_type,
+                targets=[],
+                label_ids=[],
+                config=config_for_new_schedule(ps.scan_type, None),
+                frequency=ps.frequency,
+                run_at_hour=ps.run_at_hour,
+                run_on_day=ps.run_on_day,
+                timezone=ps.timezone,
+                is_enabled=True,
+                notify_on_findings=True,
+                created_by=current_user.username,
+            )
+            schedule.next_run_at = schedule.calculate_next_run()
+            db.add(schedule)
+
+        db.flush()
+        # ensure_defaults commits, which also commits everything above.
+        ProjectSettings.ensure_defaults(db, org.id)
+    except HTTPException:
+        db.rollback()
+        raise
+    except (ValueError, ImportError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception:
+        db.rollback()
+        raise
+
+    db.refresh(org)
+
+    from app.services.platform_audit import record as audit
+    audit("organization.onboard", user=current_user, organization_id=org.id, target=org.name,
+          detail={
+              "domains": len(data.domains),
+              "ip_addresses": len(single_ips),
+              "netblocks": len(cidrs),
+              "search_terms": len(data.search_terms),
+              "port_schedule": data.port_schedule.model_dump(mode="json") if data.port_schedule else None,
+          })
+
+    scans_queued: List[int] = []
+    if data.run_initial_discovery:
+        for domain in data.domains:
+            scans_queued += queue_domain_discovery(
+                db, org.id, domain, current_user.username,
+                triggered_by="organization_onboarding",
+                include_subdomain_enum=True,
+            )
+
+    return {
+        "organization": build_org_response(db, org),
+        "domains_added": data.domains,
+        "ips_added": single_ips,
+        "netblocks_added": cidrs,
+        "search_terms": data.search_terms,
+        "schedule_id": schedule.id if schedule else None,
+        "scans_queued": scans_queued,
+    }
 
 
 @router.get("/{org_id}", response_model=OrganizationResponse)
