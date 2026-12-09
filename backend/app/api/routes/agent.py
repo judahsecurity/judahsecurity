@@ -151,7 +151,7 @@ class AgentQueryRequest(BaseModel):
     session_id: Optional[str] = None
     playbook_id: Optional[str] = None
     target: Optional[str] = None
-    mode: Optional[Literal["assist", "agent", "pilot"]] = "assist"
+    mode: Optional[Literal["assist", "agent", "pilot", "david"]] = "assist"
     pilot: Optional[dict] = None
     load_session_id: Optional[str] = None
     price_limit_usd: Optional[float] = None
@@ -582,6 +582,8 @@ async def query_agent(
             question = _preset_question_with_note(objective, question)
 
     mode = request.mode or "assist"
+    if mode == "david" and not settings.AGENT_DAVID_ENABLED:
+        raise HTTPException(status_code=400, detail="David mode is not enabled")
     _check_pilot_session(db, session_id, current_user.id, mode)
     if mode == "pilot" and request.assessment_policy is not None:
         raise HTTPException(status_code=400, detail="Bounded pilot does not accept an assessment policy")
@@ -599,7 +601,7 @@ async def query_agent(
             source_dir = resolve_source_dir(request.source_ref)
         except SourceAccessError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if mode == "agent":
+    if mode in ("agent", "david"):
         try:
             question = _agent_question_with_target(question, request.target)
         except ValueError as exc:
@@ -623,7 +625,9 @@ async def query_agent(
 
         timeout_s = _run_timeout_s()
         try:
-            orch = await get_agent_orchestrator(initialize=False)
+            from app.services.agent.agent_dispatch import get_runner_for_mode
+
+            orch = await get_runner_for_mode(mode)
             invoke_task = asyncio.create_task(
                 orch.invoke(
                     question=question,
@@ -1705,8 +1709,11 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 playbook_id = data.get("playbook_id")
                 target = data.get("target")
                 mode = data.get("mode", "assist")
-                if mode not in ("assist", "agent", "pilot"):
+                if mode not in ("assist", "agent", "pilot", "david"):
                     await websocket.send_json({"type": "error", "message": "Invalid agent mode"})
+                    continue
+                if mode == "david" and not settings.AGENT_DAVID_ENABLED:
+                    await websocket.send_json({"type": "error", "message": "David mode is not enabled"})
                     continue
                 db_check = SessionLocal()
                 try:
@@ -1771,7 +1778,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     if objective:
                         question = _preset_question_with_note(objective, question)
 
-                if mode == "agent":
+                if mode in ("agent", "david"):
                     try:
                         question = _agent_question_with_target(question, target)
                     except ValueError as exc:
@@ -1797,7 +1804,9 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     depth=assessment_mode,
                 ):
                     try:
-                        orchestrator = await get_agent_orchestrator(initialize=False)
+                        from app.services.agent.agent_dispatch import get_runner_for_mode
+
+                        orchestrator = await get_runner_for_mode(run_mode)
                         result = await asyncio.wait_for(
                             orchestrator.invoke(
                                 question=q,

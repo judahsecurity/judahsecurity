@@ -190,6 +190,18 @@ class Settings(BaseSettings):
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
     # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
     AGENT_WORKER_POOL: bool = False
+    # David: a goal-driven planner/worker agent, selectable as `david` mode on
+    # the /agent page. Off by default; it reuses the same tool chokepoint,
+    # model router, fireteam workers and finding pipeline as Prowl, but runs
+    # ARTEX's loop shape over a per-run exploration graph. See
+    # services/agent/david/ and docs/DAVID_AGENT.md.
+    AGENT_DAVID_ENABLED: bool = False
+    # Whole-run budgets (nested round/worker budgets are carved from these).
+    AGENT_DAVID_RUN_TOKEN_BUDGET: int = 1_500_000
+    AGENT_DAVID_RUN_TURN_BUDGET: int = 120
+    # Engine loop caps.
+    AGENT_DAVID_MAX_ROUNDS: int = 40
+    AGENT_DAVID_MAX_CONCURRENCY: int = 3
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later

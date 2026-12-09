@@ -1,0 +1,135 @@
+# David — a goal-driven planner/worker agent
+
+David is a custom autonomous pentest agent built in the shape of
+[ARTEX](https://github.com/BaaRai/ARTEX) — a planner fills a queue of small
+intents, workers claim and run them concurrently, results are written back
+into a per-run exploration graph, and a goal closes only on verified proof —
+while reusing the Prowl machinery worth keeping.
+
+ARTEX is AGPL-3.0 and written in Go. **Only its ideas are borrowed. No code is
+copied; every module is an independent Python implementation.** This mirrors
+the approach already recorded in `PROWL_ARTEX_ALIGNMENT.md`, which bent Prowl's
+single orchestrator toward ARTEX's shape through feature flags. David instead
+*is* that shape, as a separate, selectable agent.
+
+David is off by default. Turn it on with `AGENT_DAVID_ENABLED=true`; it then
+appears as the **David** entry in the `/agent` page's agent picker (mode
+`david`).
+
+## What David borrows from ARTEX
+
+| ARTEX idea | In David |
+|---|---|
+| Goals role: ambiguity gate, decomposition, constraint extraction | `goals.py` |
+| Two graphs — shared assets vs per-run exploration | `assets` table (existing) vs `david_*` tables (`david/graph_store.py`) |
+| Planner is the only intent-maker; workers claim one and stop | `planner.py`, `worker.py`, `engine.py` |
+| Heartbeat lease with an unclaim token | `graph_store.claim_next_intent` / `finish_intent` |
+| Strict, fail-closed goal proof; target text never proves | `goal_gate.py` |
+| Quiet mode; no-progress backoff to `needs_attention` | `engine.run_engine` |
+| Nested run/round/intent budgets with a reserve and a wrap-up round | `budget.py` |
+
+## What David reuses from Prowl (the parts that make it better)
+
+David does **not** reimplement the dangerous or hard-won parts. Every tool call
+a worker makes goes through the one guarded chokepoint, so all of this applies
+unchanged:
+
+- **`ASMToolsManager.execute`** — scope gate, tool guard, per-tool approval
+  (`confirmation_service`), the Praetorium Censor/Lictor/Augur chain, the
+  egress governor (ARTEX's "noise governor"), `content_shield` and
+  `loop_guard`, and the action ledger.
+- **`model_router.get_llm_for_task`** — planner on the `reasoning` model,
+  workers on `offensive`; provider fallback, rotation and circuit breakers.
+- **Fireteam specialists** (`fireteam_service._run_specialist`) are David's
+  workers.
+- **The finding pipeline** — a worker's candidate is confirmed by the existing
+  independent verifier before David records it as a verified `finding` node,
+  the same bar the platform uses before publishing.
+
+## The exploration graph
+
+Four tables, created by `Base.metadata.create_all` and by
+`db/migrations/add_david_exploration.sql`:
+
+- `david_runs` — one row per `david`-mode session: status, round counter, the
+  open-goal signature (quiet mode) and no-progress counter (backoff).
+- `david_nodes` — `begin | goal | intent | fact | finding | hint`, each with a
+  JSON payload (shapes in `david/state.py`), a state, a priority, and (for
+  intents) a heartbeat lease and unclaim token.
+- `david_edges` — `spawns | derived_from | yields | proves`.
+- `david_anchors` — join a node to a shared `assets` row (the two-graph link).
+
+Keeping this in its own tables (rather than inside a run snapshot) is the
+ARTEX-native choice: it is queryable, survives a restart, and can drive a graph
+view without replaying the run.
+
+## The loop
+
+1. **Goal intake** (`goals.derive_goals`). Reject a vague request; otherwise
+   split it into goals (each a deliverable, not a recon step) and pull
+   allow/deny constraints into every prompt.
+2. **Plan a round** (`planner.plan_round`). First, deterministically prove any
+   open goal some graph node already satisfies (`goal_gate`), linking a
+   `proves` edge. Then ask the model for a small batch of new intents for the
+   goals still open.
+3. **Run a wave** (`engine._run_wave`). Claim up to `AGENT_DAVID_MAX_CONCURRENCY`
+   intents and run each as a fireteam specialist, concurrently, each with its
+   own DB session.
+4. **Write back** (`worker.run_intent`). Narrative observations become
+   *inferred* facts (planner context only). A verifier-confirmed candidate
+   becomes a `verified` finding node.
+5. **Terminate.** Done when no goal is open and the intent frontier has
+   drained; `needs_attention` when the budget is spent or no round changes the
+   graph for `no_progress_limit` rounds.
+
+## How a goal is proved (the safety-critical gate)
+
+`goal_gate.py`, fail-closed:
+
+- A **finding** proves a goal only if it is verified, bound to proof evidence,
+  not dismissed (false_positive / duplicate / ignored / risk_accepted), and on
+  the goal's asset.
+- A **fact** proves a goal only if it was observed (not inferred), recorded
+  from activity or operator input (not merely asserted), its source is **not**
+  the attacker-reachable target response, and its one-line evidence quote
+  appears **verbatim** in the cited tool output.
+
+Target-controlled text can say anything, so it can never prove a goal on its
+own. This is the rule a compromised or deceptive target would most want to
+bend.
+
+## Configuration
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AGENT_DAVID_ENABLED` | `false` | Expose `david` mode on `/agent` |
+| `AGENT_DAVID_RUN_TOKEN_BUDGET` | `1500000` | Whole-run token allowance |
+| `AGENT_DAVID_RUN_TURN_BUDGET` | `120` | Whole-run turn allowance |
+| `AGENT_DAVID_MAX_ROUNDS` | `40` | Planner-round cap |
+| `AGENT_DAVID_MAX_CONCURRENCY` | `3` | Workers per wave |
+
+## Not yet built (Phase 2+)
+
+- A frontend graph view of the exploration graph and operator controls
+  (`ask_operator` pause/answer, steer, deepen a finding). The picker entry and
+  mode wiring are in place; the rich view is follow-up work.
+- Hypothesis ledger with a reopen rule, the gate-constant/poll-loop detectors,
+  and per-host mutation leases (ARTEX ideas noted for a later phase).
+
+## Code map
+
+```
+backend/app/services/agent/david/
+  state.py        node/edge vocabulary and payload shapes
+  graph_store.py  read/write + lease-based intent claiming
+  goals.py        ambiguity gate, decomposition, constraints
+  goal_gate.py    strict, fail-closed goal proof
+  budget.py       nested run/round/intent budgets
+  planner.py      prove goals, then propose intents
+  worker.py       run one intent, write results back
+  engine.py       the planner/worker loop
+  runner.py       DavidRunner.invoke (production wiring)
+backend/app/models/david_exploration.py   SQLAlchemy models
+db/migrations/add_david_exploration.sql    schema
+backend/tests/test_david.py                tests
+```

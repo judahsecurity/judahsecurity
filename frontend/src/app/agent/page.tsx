@@ -700,7 +700,7 @@ function AgentPageContent() {
   const [storedXssCleanupPathsText, setStoredXssCleanupPathsText] = useState('');
   const [ownerOnlyText, setOwnerOnlyText] = useState('');
   const [authLoginPath, setAuthLoginPath] = useState('');
-  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot'>('agent');
+  const [mode, setMode] = useState<'assist' | 'agent' | 'pilot' | 'david'>('agent');
   // Assessment depth for Prowl mode: 'standard' keeps the deterministic
   // pipeline; 'deep' lets the model choose steps after recon on larger
   // budgets (scope and publication gates unchanged).
@@ -1809,16 +1809,17 @@ function AgentPageContent() {
   };
 
   // ── Agent picker (one header control, Open WebUI style) ─────
-  type AgentKey = 'prowl' | 'pilot' | 'assist' | 'cve' | 'opes';
+  type AgentKey = 'prowl' | 'david' | 'pilot' | 'assist' | 'cve' | 'opes';
   const AGENTS: { key: AgentKey; label: string; hint: string }[] = [
     { key: 'prowl', label: 'Prowl', hint: 'Autonomous assessment of a target' },
+    { key: 'david', label: 'David', hint: 'Goal-driven planner/worker; proves each goal with bound evidence' },
     { key: 'pilot', label: 'Prowl · bounded pilot', hint: 'Anonymous, rate-limited first pass' },
     { key: 'assist', label: 'Assist', hint: 'Questions about your attack surface' },
     { key: 'cve', label: 'CVE lookup', hint: 'Exploitation evidence for one CVE' },
     { key: 'opes', label: 'OPES', hint: 'Prioritised open CVE findings' },
   ];
   const agentKey: AgentKey = activeTab === 'cve' ? 'cve' : activeTab === 'opes' ? 'opes'
-    : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : 'prowl';
+    : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : mode === 'david' ? 'david' : 'prowl';
   const selectAgent = (value: string) => {
     const key = value as AgentKey;
     if (key === 'cve' || key === 'opes') { handleTabChange(key); return; }

@@ -1,0 +1,384 @@
+"""Read/write layer over David's exploration-graph tables.
+
+Every method takes an explicit SQLAlchemy ``Session`` and commits its own
+unit of work, so callers (the engine, planner, workers) do not share a
+session across the ``await`` points of concurrent workers. Intent claiming
+uses a heartbeat lease with a random unclaim token: a worker whose lease has
+expired cannot write back over a node another worker has since taken.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session
+
+from app.models.david_exploration import (
+    DavidAnchor,
+    DavidEdge,
+    DavidNode,
+    DavidRun,
+)
+from app.services.agent.david import state as S
+
+# Lease defaults for an in-flight intent (mirrors ARTEX's 90s/15s shape).
+LEASE_TTL_SECONDS = 90
+HEARTBEAT_SECONDS = 15
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+# --- runs -------------------------------------------------------------------
+
+
+def create_run(
+    db: Session,
+    *,
+    session_id: str,
+    organization_id: int,
+    user_id: int,
+    objective: str,
+) -> DavidRun:
+    run = DavidRun(
+        id=_new_id("david"),
+        session_id=session_id,
+        organization_id=organization_id,
+        user_id=user_id,
+        objective=objective or "",
+        status="running",
+    )
+    db.add(run)
+    # The begin node is the root every intent ultimately hangs off.
+    db.add(
+        DavidNode(
+            id=_new_id("begin"),
+            run_id=run.id,
+            kind=S.KIND_BEGIN,
+            state="open",
+            origin="system",
+            payload={},
+        )
+    )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def get_run(db: Session, run_id: str) -> Optional[DavidRun]:
+    return db.query(DavidRun).filter(DavidRun.id == run_id).one_or_none()
+
+
+def latest_run_for_session(db: Session, session_id: str) -> Optional[DavidRun]:
+    return (
+        db.query(DavidRun)
+        .filter(DavidRun.session_id == session_id)
+        .order_by(DavidRun.started_at.desc())
+        .first()
+    )
+
+
+def set_run_status(
+    db: Session, run_id: str, status: str, reason: str = ""
+) -> None:
+    run = get_run(db, run_id)
+    if not run:
+        return
+    run.status = status
+    if reason:
+        run.reason = reason
+    if status in ("done", "needs_attention", "error", "stopped"):
+        run.ended_at = datetime.utcnow()
+    db.commit()
+
+
+def bump_round(db: Session, run_id: str) -> int:
+    run = get_run(db, run_id)
+    if not run:
+        return 0
+    run.round_no = (run.round_no or 0) + 1
+    db.commit()
+    return run.round_no
+
+
+# --- nodes ------------------------------------------------------------------
+
+
+def add_node(
+    db: Session,
+    run_id: str,
+    *,
+    kind: str,
+    payload: Dict[str, Any],
+    state: Optional[str] = None,
+    priority: int = 5,
+    origin: str = "system",
+    vuln_class: str = "",
+    parents: Optional[List[str]] = None,
+    parent_edge: str = S.EDGE_DERIVED_FROM,
+    round_no: int = 0,
+) -> DavidNode:
+    if kind not in S.NODE_KINDS:
+        raise ValueError(f"unknown node kind {kind!r}")
+    if state is None:
+        state = S.NODE_STATES[kind][0]
+    if state not in S.NODE_STATES[kind]:
+        raise ValueError(f"state {state!r} invalid for kind {kind!r}")
+    node = DavidNode(
+        id=_new_id(kind),
+        run_id=run_id,
+        kind=kind,
+        state=state,
+        payload=payload or {},
+        priority=int(priority),
+        origin=origin,
+        vuln_class=vuln_class or "",
+        created_round=int(round_no),
+    )
+    db.add(node)
+    db.flush()
+    for parent_id in parents or []:
+        _add_edge_nocommit(db, run_id, parent_id, node.id, parent_edge)
+    db.commit()
+    db.refresh(node)
+    return node
+
+
+def get_node(db: Session, run_id: str, node_id: str) -> Optional[DavidNode]:
+    return (
+        db.query(DavidNode)
+        .filter(DavidNode.run_id == run_id, DavidNode.id == node_id)
+        .one_or_none()
+    )
+
+
+def nodes_by_kind(
+    db: Session, run_id: str, kind: str, states: Optional[List[str]] = None
+) -> List[DavidNode]:
+    q = db.query(DavidNode).filter(
+        DavidNode.run_id == run_id, DavidNode.kind == kind
+    )
+    if states:
+        q = q.filter(DavidNode.state.in_(states))
+    return q.order_by(DavidNode.priority.desc(), DavidNode.created_at.asc()).all()
+
+
+def open_goals(db: Session, run_id: str) -> List[DavidNode]:
+    return nodes_by_kind(db, run_id, S.KIND_GOAL, [S.GOAL_OPEN])
+
+
+def update_node_state(
+    db: Session,
+    run_id: str,
+    node_id: str,
+    state: str,
+    *,
+    blocked_reason: str = "",
+    payload_updates: Optional[Dict[str, Any]] = None,
+) -> Optional[DavidNode]:
+    node = get_node(db, run_id, node_id)
+    if not node:
+        return None
+    if state not in S.NODE_STATES[node.kind]:
+        raise ValueError(f"state {state!r} invalid for kind {node.kind!r}")
+    node.state = state
+    if blocked_reason:
+        node.blocked_reason = blocked_reason[:300]
+    if payload_updates:
+        merged = dict(node.payload or {})
+        merged.update(payload_updates)
+        node.payload = merged
+    db.commit()
+    db.refresh(node)
+    return node
+
+
+# --- intent leasing ---------------------------------------------------------
+
+
+def claim_next_intent(
+    db: Session, run_id: str, owner: str
+) -> Optional[DavidNode]:
+    """Lease the single highest-priority claimable intent for ``owner``.
+
+    Claimable = an ``open`` intent, or a ``running`` intent whose lease has
+    expired (the previous owner died). The lease is a fresh unclaim token and
+    a heartbeat; a stale owner's later write is rejected by that token.
+    """
+    now = datetime.utcnow()
+    expiry = now - timedelta(seconds=LEASE_TTL_SECONDS)
+    candidate = (
+        db.query(DavidNode)
+        .filter(
+            DavidNode.run_id == run_id,
+            DavidNode.kind == S.KIND_INTENT,
+            or_(
+                DavidNode.state == S.INTENT_OPEN,
+                and_(
+                    DavidNode.state == S.INTENT_RUNNING,
+                    or_(DavidNode.heartbeat.is_(None), DavidNode.heartbeat < expiry),
+                ),
+            ),
+        )
+        .order_by(DavidNode.priority.desc(), DavidNode.created_at.asc())
+        .first()
+    )
+    if not candidate:
+        return None
+    # not_before defer: skip an intent the planner parked for later.
+    not_before = (candidate.payload or {}).get("not_before") or ""
+    if not_before:
+        try:
+            if datetime.fromisoformat(not_before) > now:
+                return None
+        except ValueError:
+            pass
+    token = uuid.uuid4().hex
+    candidate.state = S.INTENT_RUNNING
+    candidate.owner = owner
+    candidate.heartbeat = now
+    candidate.unclaim_token = token
+    db.commit()
+    db.refresh(candidate)
+    return candidate
+
+
+def heartbeat_intent(db: Session, run_id: str, node_id: str, token: str) -> bool:
+    node = get_node(db, run_id, node_id)
+    if not node or node.unclaim_token != token:
+        return False
+    node.heartbeat = datetime.utcnow()
+    db.commit()
+    return True
+
+
+def finish_intent(
+    db: Session,
+    run_id: str,
+    node_id: str,
+    token: str,
+    *,
+    state: str,
+    blocked_reason: str = "",
+) -> bool:
+    """Close a leased intent. Rejected if the lease token no longer matches."""
+    if state not in S.INTENT_TERMINAL and state != S.INTENT_PAUSED:
+        raise ValueError(f"{state!r} is not a terminal/paused intent state")
+    node = get_node(db, run_id, node_id)
+    if not node or node.unclaim_token != token:
+        return False
+    node.state = state
+    node.heartbeat = None
+    node.unclaim_token = ""
+    if blocked_reason:
+        node.blocked_reason = blocked_reason[:300]
+    db.commit()
+    return True
+
+
+# --- edges & anchors --------------------------------------------------------
+
+
+def _add_edge_nocommit(
+    db: Session, run_id: str, src_id: str, dst_id: str, type_: str
+) -> None:
+    if type_ not in S.EDGE_TYPES:
+        raise ValueError(f"unknown edge type {type_!r}")
+    exists = (
+        db.query(DavidEdge)
+        .filter(
+            DavidEdge.run_id == run_id,
+            DavidEdge.src_id == src_id,
+            DavidEdge.dst_id == dst_id,
+            DavidEdge.type == type_,
+        )
+        .first()
+    )
+    if exists:
+        return
+    db.add(DavidEdge(run_id=run_id, src_id=src_id, dst_id=dst_id, type=type_))
+
+
+def add_edge(db: Session, run_id: str, src_id: str, dst_id: str, type_: str) -> None:
+    _add_edge_nocommit(db, run_id, src_id, dst_id, type_)
+    db.commit()
+
+
+def edges_from(db: Session, run_id: str, src_id: str) -> List[DavidEdge]:
+    return (
+        db.query(DavidEdge)
+        .filter(DavidEdge.run_id == run_id, DavidEdge.src_id == src_id)
+        .all()
+    )
+
+
+def anchor_node(db: Session, run_id: str, node_id: str, asset_id: int) -> None:
+    exists = (
+        db.query(DavidAnchor)
+        .filter(
+            DavidAnchor.run_id == run_id,
+            DavidAnchor.node_id == node_id,
+            DavidAnchor.asset_id == asset_id,
+        )
+        .first()
+    )
+    if exists:
+        return
+    db.add(DavidAnchor(run_id=run_id, node_id=node_id, asset_id=asset_id))
+    db.commit()
+
+
+def anchored_asset_ids(db: Session, run_id: str) -> List[int]:
+    rows = (
+        db.query(DavidAnchor.asset_id)
+        .filter(DavidAnchor.run_id == run_id)
+        .distinct()
+        .all()
+    )
+    return [r[0] for r in rows]
+
+
+# --- views for the planner / UI ---------------------------------------------
+
+
+def graph_snapshot(db: Session, run_id: str) -> Dict[str, Any]:
+    """A compact, JSON-safe view of the whole exploration graph."""
+    nodes = db.query(DavidNode).filter(DavidNode.run_id == run_id).all()
+    edges = db.query(DavidEdge).filter(DavidEdge.run_id == run_id).all()
+    return {
+        "nodes": [
+            {
+                "id": n.id,
+                "kind": n.kind,
+                "state": n.state,
+                "priority": n.priority,
+                "origin": n.origin,
+                "owner": n.owner,
+                "vuln_class": n.vuln_class,
+                "blocked_reason": n.blocked_reason,
+                "payload": n.payload or {},
+            }
+            for n in nodes
+        ],
+        "edges": [
+            {"src": e.src_id, "dst": e.dst_id, "type": e.type} for e in edges
+        ],
+    }
+
+
+def work_in_flight(db: Session, run_id: str) -> bool:
+    """True while any intent is claimable or running (the frontier isn't drained)."""
+    n = (
+        db.query(DavidNode)
+        .filter(
+            DavidNode.run_id == run_id,
+            DavidNode.kind == S.KIND_INTENT,
+            DavidNode.state.in_([S.INTENT_OPEN, S.INTENT_RUNNING, S.INTENT_PAUSED]),
+        )
+        .count()
+    )
+    return n > 0

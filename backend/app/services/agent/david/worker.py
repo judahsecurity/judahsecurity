@@ -1,0 +1,195 @@
+"""David worker: run one leased intent, write results back into the graph.
+
+A worker claims a single intent (the engine does the claiming), runs it as a
+fireteam specialist through the shared ``ASMToolsManager`` — so every Prowl
+guard, the scope gate, the egress governor and the finding pipeline apply
+unchanged — then writes back what it learned as graph nodes and closes the
+intent. It never creates new directions; only the planner does.
+
+Write-back rules that keep proofs honest:
+
+* facts drawn from a worker's narrative are recorded as *inferred* context for
+  the planner, never as goal-proving observations;
+* a finding becomes a graph ``finding`` node marked ``verified`` only when the
+  independent verifier confirmed it with bound proof — the same bar the
+  platform uses before publishing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from app.services.agent.david import graph_store as gs
+from app.services.agent.david import state as S
+from app.services.agent.david.budget import Budget
+
+# A specialist runner: (profile, mission, targets, llm, tools_manager) -> report.
+SpecialistRunner = Callable[..., Awaitable[Any]]
+# A verifier: (tools_manager) -> list of confirmed finding dicts.
+Verifier = Callable[..., Awaitable[List[Dict[str, Any]]]]
+
+
+@dataclass
+class WorkerDeps:
+    llm: Any
+    tools_manager: Any
+    specialist_runner: SpecialistRunner
+    verify_candidates: Verifier
+    # Picks a specialist name for an intent that did not name one.
+    choose_specialist: Callable[[Dict[str, Any]], str] = lambda payload: "recon"
+
+
+@dataclass
+class IntentOutcome:
+    intent_id: str
+    state: str
+    facts_written: int = 0
+    findings_written: int = 0
+    summary: str = ""
+    blocked_reason: str = ""
+    graph_changed: bool = False
+    paused_question: str = ""
+    spent_tokens: int = 0
+    spent_turns: int = 0
+
+
+def _specialist_profile(name: str):
+    """Resolve a named fireteam specialist, falling back to a generic probe."""
+    from app.services.agent.fireteam_service import SpecialistProfile, get_specialist
+
+    prof = get_specialist(name)
+    if prof is not None:
+        return prof
+    return SpecialistProfile(
+        name=name or "recon",
+        role="probe one hypothesis and report with evidence",
+        allowed_tools=["scoped_http_get"],
+        max_iterations=6,
+        llm_task="offensive",
+    )
+
+
+def _report_verdict_to_state(report: Any) -> str:
+    stop = getattr(report, "stop_reason", "") or ""
+    verdict = getattr(report, "verdict", "") or ""
+    if verdict == "proven":
+        return S.INTENT_DONE
+    if stop == "exhausted":
+        return S.INTENT_EXHAUSTED
+    if stop == "blocked" or getattr(report, "error", None):
+        return S.INTENT_BLOCKED
+    return S.INTENT_DONE
+
+
+async def run_intent(
+    db: Session,
+    run_id: str,
+    intent: Any,
+    deps: WorkerDeps,
+    budget: Budget,
+    *,
+    targets: Optional[List[str]] = None,
+    constraints_block: str = "",
+) -> IntentOutcome:
+    """Run one leased intent and write its results back. ``intent`` is leased."""
+    token = intent.unclaim_token
+    payload = dict(intent.payload or {})
+    specialist = payload.get("specialist") or deps.choose_specialist(payload)
+    mission_parts = [payload.get("summary", "")]
+    if payload.get("hypothesis"):
+        mission_parts.append(f"Hypothesis: {payload['hypothesis']}")
+    if constraints_block:
+        mission_parts.append(constraints_block)
+    mission = "\n\n".join(p for p in mission_parts if p)
+
+    profile = _specialist_profile(specialist)
+    outcome = IntentOutcome(intent_id=intent.id, state=S.INTENT_DONE)
+
+    try:
+        report = await deps.specialist_runner(
+            profile=profile,
+            mission=mission,
+            targets=list(targets or []),
+            llm=deps.llm,
+            tools_manager=deps.tools_manager,
+        )
+    except Exception as exc:  # a crashed worker must free its lease, not hang
+        gs.finish_intent(
+            db, run_id, intent.id, token, state=S.INTENT_BLOCKED,
+            blocked_reason=f"worker raised {type(exc).__name__}: {exc}"[:300],
+        )
+        outcome.state = S.INTENT_BLOCKED
+        outcome.blocked_reason = str(exc)[:300]
+        return outcome
+
+    # Account spend for the nested budget (best-effort from the report).
+    tu = getattr(report, "token_usage", None) or {}
+    outcome.spent_tokens = int(tu.get("total_tokens") or 0)
+    outcome.spent_turns = len(getattr(report, "tool_calls", []) or []) or 1
+    budget.spend(tokens=outcome.spent_tokens, turns=outcome.spent_turns)
+
+    outcome.summary = (getattr(report, "summary", "") or "")[:2000]
+
+    # Record narrative key findings as *inferred* facts: planner context only,
+    # never enough to prove a goal (see goal_gate.fact_proves).
+    for kf in (getattr(report, "key_findings", []) or [])[:20]:
+        gs.add_node(
+            db, run_id,
+            kind=S.KIND_FACT,
+            state="confirmed",
+            payload=S.FactPayload(
+                summary=str(kf)[:500],
+                source=S.SOURCE_TOOL_OUTPUT,
+                confidence=S.CONFIDENCE_INFERRED,
+                provenance=S.PROVENANCE_UNVERIFIED,
+            ).to_dict(),
+            origin="worker",
+            parents=[intent.id],
+            parent_edge=S.EDGE_YIELDS,
+        )
+        outcome.facts_written += 1
+        outcome.graph_changed = True
+
+    # Verify any candidates this run produced and surface confirmed ones as
+    # finding nodes. This reuses the platform's independent verifier.
+    try:
+        confirmed = await deps.verify_candidates(deps.tools_manager)
+    except Exception:
+        confirmed = []
+    for f in confirmed or []:
+        gs.add_node(
+            db, run_id,
+            kind=S.KIND_FINDING,
+            state="confirmed",
+            payload=S.FindingPayload(
+                title=str(f.get("title", ""))[:300],
+                severity=str(f.get("severity", "medium")),
+                vuln_class=str(f.get("vuln_class", "")),
+                finding_id=str(f.get("finding_id", "")),
+                candidate_id=str(f.get("candidate_id", "")),
+                verified=bool(f.get("verified")),
+            ).to_dict(),
+            origin="worker",
+            vuln_class=str(f.get("vuln_class", "")),
+            priority=8,
+            parents=[intent.id],
+            parent_edge=S.EDGE_YIELDS,
+        )
+        outcome.findings_written += 1
+        outcome.graph_changed = True
+
+    if getattr(report, "key_findings", None) or confirmed:
+        outcome.graph_changed = True
+
+    final_state = _report_verdict_to_state(report)
+    gs.finish_intent(
+        db, run_id, intent.id, token,
+        state=final_state,
+        blocked_reason=(getattr(report, "rewrite_hint", "") or "")[:300]
+        if final_state == S.INTENT_BLOCKED else "",
+    )
+    outcome.state = final_state
+    return outcome
