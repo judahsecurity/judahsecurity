@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
+from app.models.asset import Asset
 from app.models.vulnerability import Vulnerability
 from app.models.user import User
 from app.api.deps import get_current_active_user
@@ -120,6 +121,37 @@ def refresh_cwe_cache(current_user: User = Depends(get_current_active_user)):
     return {"success": ok, "message": "CWE cache refreshed" if ok else "Refresh failed, using fallback"}
 
 
+def _scope_org_id(current_user: User, organization_id: Optional[int]) -> Optional[int]:
+    """Organization a remediation query is limited to.
+
+    Superusers may name any organization or none (``None`` = every organization).
+    Other users are always limited to their own organization.
+    """
+    if current_user.is_superuser:
+        return organization_id
+    org_id = current_user.organization_id
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+    if organization_id and organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return org_id
+
+
+def _get_finding_for_user(db: Session, finding_id: int, current_user: User) -> Vulnerability:
+    """Load a finding the caller may see; 404 for findings in other organizations."""
+    query = db.query(Vulnerability).filter(Vulnerability.id == finding_id)
+    if not current_user.is_superuser:
+        if not current_user.organization_id:
+            raise HTTPException(status_code=404, detail="Finding not found")
+        query = query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+            Asset.organization_id == current_user.organization_id
+        )
+    finding = query.first()
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    return finding
+
+
 @router.get("/for-finding/{finding_id}")
 def get_remediation_for_finding(
     finding_id: int,
@@ -132,11 +164,7 @@ def get_remediation_for_finding(
     Automatically matches the finding to the most relevant playbook based on
     title, template ID, port, or tags.
     """
-    # Get the finding
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    finding = _get_finding_for_user(db, finding_id, current_user)
     
     # Extract matching criteria from finding
     title = finding.title
@@ -200,9 +228,7 @@ def assign_playbook_to_finding(
     
     This copies the playbook's remediation guidance to the finding's remediation field.
     """
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    finding = _get_finding_for_user(db, finding_id, current_user)
     
     playbook = RemediationPlaybookService.get_playbook(playbook_id)
     if not playbook:
@@ -231,7 +257,7 @@ def assign_playbook_to_finding(
     finding.remediation = remediation_text
     
     # Store playbook reference in metadata
-    metadata = finding.metadata_ or {}
+    metadata = dict(finding.metadata_ or {})  # new object so the JSON column is marked dirty
     metadata["assigned_playbook"] = playbook_id
     finding.metadata_ = metadata
     
@@ -247,6 +273,7 @@ def assign_playbook_to_finding(
 
 @router.get("/stats")
 def get_remediation_stats(
+    organization_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
@@ -256,23 +283,30 @@ def get_remediation_stats(
     Returns counts by priority, effort, and status.
     """
     from sqlalchemy import func
-    from app.models.vulnerability import VulnerabilityStatus
-    
+    org_id = _scope_org_id(current_user, organization_id)
+
+    def scoped(query):
+        if org_id is None:
+            return query
+        return query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+            Asset.organization_id == org_id
+        )
+
     # Count findings by status
-    status_counts = db.query(
+    status_counts = scoped(db.query(
         Vulnerability.status,
         func.count(Vulnerability.id)
-    ).group_by(Vulnerability.status).all()
+    )).group_by(Vulnerability.status).all()
     
     status_dict = {str(s.value): c for s, c in status_counts}
     
     # Count findings with remediation
-    with_remediation = db.query(func.count(Vulnerability.id)).filter(
+    with_remediation = scoped(db.query(func.count(Vulnerability.id))).filter(
         Vulnerability.remediation.isnot(None),
         Vulnerability.remediation != ""
     ).scalar()
     
-    total_findings = db.query(func.count(Vulnerability.id)).scalar()
+    total_findings = scoped(db.query(func.count(Vulnerability.id))).scalar()
     
     return {
         "total_findings": total_findings,
@@ -309,6 +343,7 @@ def get_remediation_workload(
     from app.models.asset import Asset
     
     logger = logging.getLogger(__name__)
+    organization_id = _scope_org_id(current_user, organization_id)
     
     # Effort level to hours mapping
     EFFORT_HOURS = {
@@ -344,7 +379,9 @@ def get_remediation_workload(
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
         if organization_id:
-            query = query.join(Asset).filter(Asset.organization_id == organization_id)
+            query = query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+                Asset.organization_id == organization_id
+            )
         
         findings = query.all()
     except Exception as e:
@@ -506,6 +543,7 @@ def get_prioritized_remediation_list(
     
     import logging
     logger = logging.getLogger(__name__)
+    organization_id = _scope_org_id(current_user, organization_id)
     
     try:
         query = db.query(Vulnerability).options(
@@ -522,7 +560,9 @@ def get_prioritized_remediation_list(
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
         if organization_id:
-            query = query.join(Asset).filter(Asset.organization_id == organization_id)
+            query = query.join(Asset, Vulnerability.asset_id == Asset.id).filter(
+                Asset.organization_id == organization_id
+            )
         
         # Order by severity first
         findings = query.order_by(
