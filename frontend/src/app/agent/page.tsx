@@ -25,7 +25,7 @@ import {
   RefreshCw, BookOpen, Globe, BarChart2, Code2, ShieldCheck, Mail,
   ArrowRightLeft, Key, Package, MoveRight, Search, ChevronDown, ChevronUp,
   Terminal, Brain, Zap, ShieldQuestion, Square, DollarSign, Minimize2, FolderInput,
-  PanelLeft, PanelRight,
+  PanelLeft, PanelRight, Workflow,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRouter } from 'next/navigation';
@@ -41,6 +41,7 @@ import {
   CapabilityMapState,
 } from '@/components/agent/CapabilityMapPanel';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -164,6 +165,7 @@ interface Message {
   approvalRequest?: Record<string, unknown>;
   awaitingQuestion?: boolean;
   questionRequest?: Record<string, unknown>;
+  workflowPlan?: WorkflowPlanState;
 }
 
 interface OpesMessage {
@@ -1266,8 +1268,49 @@ function AgentPageContent() {
     throw new Error('The agent passed its configured run limit. Review Work performed for saved actions.');
   };
 
+  const [planning, setPlanning] = useState(false);
+  const planOrgRef = useRef<number | null>(null);
+
+  /** The agent drafts a step plan for a goal; it renders as step cards
+   *  the operator can trim and save as a workflow. Nothing runs. */
+  const draftWorkflowPlan = async (goal: string) => {
+    goal = goal.trim();
+    if (!goal || planning) return;
+    setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: 'user', content: `Plan a workflow: ${goal}` }]);
+    setQuestion('');
+    setPlanning(true);
+    try {
+      if (planOrgRef.current == null) {
+        const orgs = await api.getOrganizations();
+        planOrgRef.current = orgs?.[0]?.id ?? null;
+      }
+      const res = await api.draftWorkflowPlan(goal, planOrgRef.current ?? undefined);
+      setMessages((prev) => [...prev, {
+        id: `plan-${Date.now()}`, role: 'agent', content: '',
+        workflowPlan: { plan: res.plan, warnings: res.warnings || [], organizationId: res.organization_id },
+      }]);
+    } catch (err: unknown) {
+      setMessages((prev) => [...prev, {
+        id: `plan-err-${Date.now()}`, role: 'agent',
+        content: `Could not draft a workflow plan: ${getApiErrorMessage(err as Error)}`,
+      }]);
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const updateWorkflowPlan = (messageId: string, next: WorkflowPlanState) => {
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, workflowPlan: next } : m)));
+  };
+
   const handleSend = async () => {
     const q = question.trim();
+    const planGoal = q.match(/^\/workflow\b\s*([\s\S]*)$/i);
+    if (planGoal && !loading) {
+      if (planGoal[1].trim()) void draftWorkflowPlan(planGoal[1]);
+      else toast({ title: 'Describe the workflow', description: 'e.g. /workflow find exposed admin panels and open tickets for their owners' });
+      return;
+    }
     const usePreset = mode !== 'pilot' && selectedPlaybookId !== 'custom';
     if (!usePreset && !q) return;
     if (!loading && mode === 'pilot' && pilotStatus?.ready !== true) {
@@ -1972,8 +2015,10 @@ function AgentPageContent() {
           )}
           {messages.map((m) => (
             <div key={m.id} className={`flex flex-col gap-1 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-              <div className={`rounded-lg px-3 py-2 max-w-[85%] ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'}`}>
-                {m.role === 'agent'
+              <div className={`rounded-lg px-3 py-2 ${m.workflowPlan ? 'w-full max-w-[720px]' : 'max-w-[85%]'} ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'}`}>
+                {m.workflowPlan
+                  ? <WorkflowPlanCard state={m.workflowPlan} onChange={(next) => updateWorkflowPlan(m.id, next)} />
+                  : m.role === 'agent'
                   ? <AgentMessageContent content={m.content} />
                   : <p className="text-sm whitespace-pre-wrap">{m.content}</p>
                 }
@@ -1995,6 +2040,11 @@ function AgentPageContent() {
               )}
             </div>
           ))}
+          {planning && (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Drafting a workflow plan…
+            </div>
+          )}
           {/* Per-tool confirmation (RoE / dangerous tools) */}
           {pendingConfirmation && (
             <div className="rounded-lg border border-orange-500/50 bg-orange-500/8 p-4 space-y-3">
@@ -2244,6 +2294,19 @@ function AgentPageContent() {
             {playbooks.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
           </SelectContent>
         </Select>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 text-xs border-dashed bg-transparent"
+          disabled={loading || planning || !question.trim()}
+          onClick={() => draftWorkflowPlan(question.replace(/^\/workflow\b\s*/i, ''))}
+          title="Have the agent plan this as a reusable workflow (step cards you can save). Or type /workflow <goal>."
+        >
+          {planning ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Workflow className="mr-1 h-3 w-3" />}
+          Plan workflow
+        </Button>
 
         {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
           <Input

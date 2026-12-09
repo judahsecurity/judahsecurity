@@ -4062,6 +4062,26 @@ class ApiClient {
     return response.data;
   }
 
+  /** Agent drafts a step plan for a goal. Nothing is saved. */
+  async draftWorkflowPlan(goal: string, organizationId?: number) {
+    const response = await this.client.post(
+      '/workflows/plan',
+      { goal, organization_id: organizationId },
+      { timeout: 150000 }
+    );
+    return response.data as { plan: any; warnings: string[]; organization_id: number };
+  }
+
+  /** Save an agent plan as a workflow in the builder. */
+  async createWorkflowFromPlan(organizationId: number, plan: any, name?: string) {
+    const response = await this.client.post('/workflows/from-plan', {
+      organization_id: organizationId,
+      plan,
+      name,
+    });
+    return response.data as { workflow: { id: number; name: string }; warnings: string[] };
+  }
+
   async updateWorkflow(id: number, data: { name?: string; description?: string }) {
     const response = await this.client.patch(`/workflows/${id}`, data);
     return response.data;
