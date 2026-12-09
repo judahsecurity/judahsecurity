@@ -119,6 +119,9 @@ sudo docker exec -e PYTHONPATH=/app asm_backend python /app/scripts/apply_agent_
 sudo docker exec asm_backend python scripts/migrate_add_oracle_columns.py --backfill 2>/dev/null || true
 sudo docker exec asm_backend python scripts/migrate_agent_knowledge_embeddings.py
 sudo docker exec asm_backend python scripts/migrate_commoncrawl_enum.py
+# Strip NUL characters from finding metadata; a single \u0000 stalls every
+# JSON query on Postgres 15 (it blocked the severity worker). Idempotent.
+sudo docker exec asm_backend python scripts/scrub_nul_metadata.py
 sudo docker compose up -d autonomy-worker
 
 # A host Interceptor worker imports the checked-out backend package. Restart it
