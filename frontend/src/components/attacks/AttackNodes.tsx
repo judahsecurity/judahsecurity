@@ -4,7 +4,22 @@ import type { ReactNode } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Bug, Fingerprint, Server } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { STATUS_META, type AttackGraphNode } from './types';
+import { PORT_STATE_META, STATUS_META, type AttackGraphNode } from './types';
+
+function PortChip({ port, state }: { port?: number | null; state?: AttackGraphNode['port_state'] }) {
+  if (!port) return null;
+  const meta = state ? PORT_STATE_META[state] : null;
+  return (
+    <span
+      title={meta?.hint || 'Port state unknown'}
+      className="mt-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-mono text-[9px] leading-tight"
+      style={{ borderColor: `${meta?.color || '#64748b'}88`, color: meta?.color || '#94a3b8' }}
+    >
+      {port}
+      {meta ? <span className="font-sans">{meta.label}</span> : null}
+    </span>
+  );
+}
 
 function StatusFrame({
   status,
@@ -95,6 +110,7 @@ export function VulnerabilityNode({ data }: NodeProps) {
       <div className="min-w-0">
         <p className="line-clamp-2 text-[12px] font-semibold leading-snug">{d.title}</p>
         {d.subtitle ? <p className="mt-0.5 truncate text-[10px] opacity-70">{d.subtitle}</p> : null}
+        <PortChip port={d.port} state={d.port_state} />
       </div>
     </StatusFrame>
   );

@@ -95,7 +95,8 @@ def test_identical_plans_are_deduplicated():
 
 
 def test_no_open_paths_gives_no_plans():
-    assert remediation_plans([], [], _no_playbook) == {"paths_total": 0, "plans": []}
+    out = remediation_plans([], [], _no_playbook)
+    assert out["paths_total"] == 0 and out["plans"] == [] and out["existing_controls"] == []
 
 
 def test_works_on_real_campaigns():
@@ -106,3 +107,25 @@ def test_works_on_real_campaigns():
     out = remediation_plans(campaigns_from_views(rows), rows, _no_playbook)
     assert out["paths_total"] == 1
     assert out["plans"][0]["paths_broken"] == 1
+
+
+def test_filtered_port_is_an_existing_control_not_a_new_action():
+    es = _row(id=1, title="Exposed Elasticsearch", host="search.example.com", port=9200, port_state="filtered", port_verified=True)
+    sqli = _row(id=2, title="SQL injection", host="app.example.com", cwe_id="89")
+    out = remediation_plans(_paths([es], [sqli]), [es, sqli], _no_playbook)
+
+    assert out["paths_total"] == 1
+    assert out["paths_contained"] == 1 and out["contained_path_ids"] == ["p0"]
+    [ctl] = out["existing_controls"]
+    assert ctl["title"] == "Port 9200 filtered on search.example.com"
+    assert ctl["verified"] and ctl["path_ids"] == ["p0"]
+    titles = [a["title"] for p in out["plans"] for a in p["actions"]]
+    assert not any("9200" in t for t in titles)
+
+
+def test_partly_filtered_path_still_needs_the_rest_fixed():
+    es = _row(id=1, title="Exposed Elasticsearch", port=9200, port_state="filtered")
+    sqli = _row(id=2, title="SQL injection", cwe_id="89")
+    out = remediation_plans(_paths([es, sqli]), [es, sqli], _no_playbook)
+    assert out["paths_total"] == 1 and out["paths_contained"] == 0
+    assert out["plans"][0]["actions"][0]["finding_ids"] == [2]

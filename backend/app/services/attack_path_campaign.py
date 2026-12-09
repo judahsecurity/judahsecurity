@@ -71,6 +71,8 @@ _PREVENTED = {
     VulnerabilityStatus.ACCEPTED,
 }
 
+UNREACHABLE_PORT_STATES = {"filtered", "closed"}
+
 _SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 
 
@@ -104,6 +106,16 @@ class FindingView:
     detected_at: Optional[datetime] = None
     assigned_to: Optional[str] = None
     port: Optional[int] = None
+    # Current state of that port from the port inventory: open, filtered,
+    # closed, or "" when we have no reading. Not the state at detection time.
+    port_state: str = ""
+    port_verified: bool = False  # confirmed by an nmap re-check
+    port_checked_at: Optional[datetime] = None
+
+    @property
+    def unreachable(self) -> bool:
+        """The finding's port no longer answers from the internet."""
+        return self.port_state in UNREACHABLE_PORT_STATES
 
     @property
     def host_key(self) -> str:
@@ -332,8 +344,12 @@ def _node(
     asset_id: Optional[int] = None,
     host: str = "",
     env: str = "",
+    port: Optional[int] = None,
+    port_state: str = "",
 ) -> Dict[str, Any]:
     return {
+        "port": port,
+        "port_state": port_state,
         "id": nid,
         "kind": kind,
         "title": title,
@@ -467,6 +483,8 @@ def build_graph(group: Sequence[FindingView]) -> Tuple[List[Dict[str, Any]], Lis
                 asset_id=row.asset_id,
                 host=row.host,
                 env=env_label,
+                port=row.port,
+                port_state=row.port_state,
             )
             edges.append(_edge(prev, vuln_id))
             outlet_ids.append(vuln_id)
@@ -539,6 +557,8 @@ def build_graph(group: Sequence[FindingView]) -> Tuple[List[Dict[str, Any]], Lis
             asset_id=term.asset_id,
             host=term.host,
             env=term.env,
+            port=term.port,
+            port_state=term.port_state,
         )
         sources = last_ids or host_ids or [recon_id]
         for src in sources:
@@ -619,7 +639,14 @@ def path_priority(group: Sequence[FindingView]) -> Dict[str, Any]:
         score += pts
         reasons.append(why)
 
-    if any(r.exposed for r in rows):
+    reachable = [r for r in rows if not r.unreachable]
+    confirmed_open = [r for r in reachable if r.port_state == "open" and r.port_verified]
+    if confirmed_open:
+        score += 12
+        ports = sorted({r.port for r in confirmed_open if r.port})
+        label = ", ".join(str(p) for p in ports[:3])
+        reasons.append(f"Port {label} confirmed open from the internet" if label else "Confirmed open from the internet")
+    elif any(r.exposed for r in reachable):
         score += 12
         reasons.append("Internet-exposed")
     if any(r.known_exploited for r in rows):
@@ -638,17 +665,69 @@ def path_priority(group: Sequence[FindingView]) -> Dict[str, Any]:
     if not live:
         score = min(score, 20)
         reasons.insert(0, "All findings resolved")
+    elif not reachable:
+        # Every open finding sits on a port the internet can no longer reach.
+        # Filtered still leaves allowlisted or internal routes, so it can drop
+        # out of "fix now" but not vanish; closed means the service is gone.
+        if all(r.port_state == "closed" for r in rows):
+            score = min(score, 20)
+            reasons.insert(0, "Port closed: retest to close the findings")
+        else:
+            score = min(score, PRIORITY_TIERS[0][0] - 1)
+            reasons.insert(0, "Port filtered from the internet")
     score = min(score, 100)
     tier = next(name for floor, name in PRIORITY_TIERS if score >= floor)
     return {"score": score, "tier": tier, "reasons": reasons}
 
 
-def _port(meta: Dict[str, Any]) -> Optional[int]:
+_TITLE_PORT_RE = re.compile(r"^\[Port (\d{1,5})/")
+
+
+def _port(meta: Dict[str, Any], title: str = "") -> Optional[int]:
+    raw = meta.get("port")
+    if raw is None:
+        m = _TITLE_PORT_RE.match(title or "")
+        raw = m.group(1) if m else None
     try:
-        port = int(meta.get("port"))
+        port = int(raw)
     except (TypeError, ValueError):
         return None
     return port if 0 < port < 65536 else None
+
+
+def _normalize_port_state(state: Any) -> str:
+    value = _enum_val(state).lower()
+    if value == "open":
+        return "open"
+    if value in {"filtered", "closed|filtered"}:
+        return "filtered"
+    if value == "closed":
+        return "closed"
+    return ""  # open|filtered, unknown, missing: no claim either way
+
+
+def apply_port_states(rows: Sequence[FindingView], records: Iterable[Any]) -> None:
+    """Attach the current port inventory state to each finding with a port.
+
+    An nmap-verified state wins over the discovery scanner's state. TCP is
+    preferred when the same port exists over several protocols.
+    """
+    by_key: Dict[Tuple[int, int], Any] = {}
+    for rec in records:
+        key = (rec.asset_id, rec.port)
+        current = by_key.get(key)
+        if current is None or _enum_val(rec.protocol) == "tcp":
+            by_key[key] = rec
+    for row in rows:
+        if row.asset_id is None or not row.port:
+            continue
+        rec = by_key.get((row.asset_id, row.port))
+        if rec is None:
+            continue
+        verified = bool(getattr(rec, "verified", False) and getattr(rec, "verified_state", None))
+        row.port_state = _normalize_port_state(rec.verified_state if verified else rec.state)
+        row.port_verified = verified
+        row.port_checked_at = (rec.verified_at if verified else None) or getattr(rec, "last_seen", None)
 
 
 def _finding_view(vuln: Vulnerability) -> FindingView:
@@ -694,7 +773,7 @@ def _finding_view(vuln: Vulnerability) -> FindingView:
         known_exploited=_known_exploited(meta),
         detected_at=vuln.first_detected or vuln.created_at,
         assigned_to=vuln.assigned_to,
-        port=_port(meta),
+        port=_port(meta, vuln.title or ""),
     )
 
 
@@ -874,6 +953,22 @@ def _red_team(db: Session, organization_id: int) -> List[Dict[str, Any]]:
         return []
 
 
+def _load_port_states(db: Session, rows: Sequence[FindingView]) -> None:
+    asset_ids = {r.asset_id for r in rows if r.port and r.asset_id is not None}
+    if not asset_ids:
+        return
+    from app.models.port_service import PortService
+
+    ports = {r.port for r in rows if r.port}
+    records = (
+        db.query(PortService)
+        .filter(PortService.asset_id.in_(asset_ids))
+        .filter(PortService.port.in_(ports))
+        .all()
+    )
+    apply_port_states(rows, records)
+
+
 def build_workspace(db: Session, organization_id: int) -> Dict[str, Any]:
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     if not org:
@@ -902,6 +997,7 @@ def build_workspace(db: Session, organization_id: int) -> Dict[str, Any]:
     from app.services.attack_path_remediation import remediation_plans
 
     rows = [_finding_view(v) for v in vulns]
+    _load_port_states(db, rows)
     paths = sorted(
         campaigns_from_views(rows),
         key=lambda c: (-c["priority"]["score"], c["id"]),

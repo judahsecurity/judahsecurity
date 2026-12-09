@@ -338,8 +338,7 @@ function AttacksPageInner() {
               </div>
             ) : (
               <RemediationPlans
-                plans={workspace?.remediation?.plans || []}
-                pathsTotal={workspace?.remediation?.paths_total || 0}
+                summary={workspace?.remediation}
                 paths={workspace?.paths || []}
                 onOpenPath={(id) => {
                   setPathId(id);

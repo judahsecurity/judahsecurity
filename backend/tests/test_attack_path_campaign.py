@@ -1,7 +1,12 @@
 """Campaign attack-path graph composition."""
 
+from types import SimpleNamespace
+
 from app.services.attack_path_campaign import (
     FindingView,
+    _port,
+    apply_port_states,
+    path_priority,
     build_graph,
     campaigns_from_views,
     classify_env,
@@ -171,3 +176,105 @@ def test_exposed_leaked_secret_is_high_not_monitor():
     p = path_priority([_row(id=6, title="Public S3 bucket exposes JS bundle with secrets", severity="high", exposed=True)])
     assert p["tier"] == "high"
     assert p["reasons"] == ["Captures credentials", "Internet-exposed"]
+
+
+def _proven_rce(**kwargs):
+    base = dict(
+        id=50,
+        title="Remote code execution in admin service",
+        has_chain=True,
+        verification_level="exploit_verified",
+        severity="critical",
+        exposed=True,
+        port=8056,
+    )
+    base.update(kwargs)
+    return _row(**base)
+
+
+def test_port_parsed_from_metadata_or_port_scanner_title():
+    assert _port({"port": "9200"}) == 9200
+    assert _port({}, "[Port 6379/tcp] Redis exposed") == 6379
+    assert _port({}, "Redis exposed") is None
+    assert _port({"port": 70000}) is None
+
+
+def test_apply_port_states_prefers_nmap_verification():
+    row = _row(id=1, asset_id=7, port=9200)
+    rec = SimpleNamespace(asset_id=7, port=9200, protocol="tcp", state="open",
+                          verified=True, verified_state="filtered", verified_at=None, last_seen=None)
+    apply_port_states([row], [rec])
+    assert row.port_state == "filtered" and row.port_verified
+
+    unsure = _row(id=2, asset_id=7, port=9200)
+    rec2 = SimpleNamespace(asset_id=7, port=9200, protocol="tcp", state="open|filtered",
+                           verified=False, verified_state=None, verified_at=None, last_seen=None)
+    apply_port_states([unsure], [rec2])
+    assert unsure.port_state == ""
+
+
+def test_filtered_port_drops_out_of_fix_now_but_stays_visible():
+    open_ = path_priority([_proven_rce(port_state="open", port_verified=True)])
+    assert open_["tier"] == "fix_now"
+    assert "Port 8056 confirmed open from the internet" in open_["reasons"]
+
+    filtered = path_priority([_proven_rce(port_state="filtered", port_verified=True)])
+    assert filtered["tier"] == "high"
+    assert filtered["reasons"][0] == "Port filtered from the internet"
+    assert "Internet-exposed" not in filtered["reasons"]
+
+
+def test_closed_port_drops_to_monitor():
+    closed = path_priority([_proven_rce(port_state="closed")])
+    assert closed["tier"] == "monitor"
+    assert closed["reasons"][0].startswith("Port closed")
+
+
+def test_one_reachable_finding_keeps_the_path_hot():
+    rows = [_proven_rce(port_state="filtered"), _proven_rce(id=51, port=None)]
+    assert path_priority(rows)["tier"] == "fix_now"
+
+
+def test_graph_nodes_carry_port_state():
+    nodes, _, _ = build_graph([_proven_rce(port_state="filtered")])
+    vuln = next(n for n in nodes if n["kind"] == "vulnerability")
+    assert vuln["port"] == 8056 and vuln["port_state"] == "filtered"
+
+
+def test_workspace_reads_live_port_state_from_inventory():
+    import pytest
+
+    pytest.importorskip("sqlalchemy")
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    from app.db.database import Base
+    from app.models.asset import Asset, AssetType
+    from app.models.organization import Organization
+    from app.models.port_service import PortService, PortState
+    from app.models.vulnerability import Severity, Vulnerability
+    from app.services.attack_path_campaign import build_workspace
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[
+        Organization.__table__, Asset.__table__, Vulnerability.__table__, PortService.__table__,
+    ])
+    db = sessionmaker(bind=engine)()
+    org = Organization(name="Acme")
+    db.add(org)
+    db.flush()
+    asset = Asset(name="search.acme.com", value="search.acme.com", asset_type=AssetType.SUBDOMAIN,
+                  organization_id=org.id, in_scope=True)
+    db.add(asset)
+    db.flush()
+    db.add(Vulnerability(title="Exposed Elasticsearch", severity=Severity.CRITICAL, asset_id=asset.id,
+                         detected_by="nuclei", metadata_={"port": 9200}))
+    db.add(PortService(asset_id=asset.id, port=9200, state=PortState.FILTERED))
+    db.commit()
+
+    ws = build_workspace(db, org.id)
+    vuln = next(n for p in ws["paths"] for n in p["nodes"] if n["kind"] == "vulnerability")
+    assert vuln["port_state"] == "filtered"
+    assert ws["remediation"]["paths_contained"] == 1
+    assert ws["remediation"]["existing_controls"][0]["title"] == "Port 9200 filtered on search.acme.com"

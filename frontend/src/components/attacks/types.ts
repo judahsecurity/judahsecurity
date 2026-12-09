@@ -20,7 +20,18 @@ export interface AttackGraphNode {
   asset_id?: number | null;
   host?: string;
   env?: string;
+  port?: number | null;
+  /** Live port inventory state; '' when unknown. */
+  port_state?: PortState;
 }
+
+export type PortState = 'open' | 'filtered' | 'closed' | '';
+
+export const PORT_STATE_META: Record<Exclude<PortState, ''>, { label: string; color: string; hint: string }> = {
+  open: { label: 'open', color: '#f87171', hint: 'Answers from the internet' },
+  filtered: { label: 'filtered', color: '#4ade80', hint: 'Blocked from the internet; allowlisted networks may still reach it' },
+  closed: { label: 'closed', color: '#94a3b8', hint: 'No longer answers; retest to close the finding' },
+};
 
 export interface AttackGraphEdge {
   id: string;
@@ -109,10 +120,30 @@ export interface RemediationPlan {
   actions: RemediationAction[];
 }
 
+export interface ExistingControl {
+  id: string;
+  state: 'filtered' | 'closed';
+  title: string;
+  detail: string;
+  hosts: string[];
+  finding_ids: number[];
+  path_ids: string[];
+  verified: boolean;
+  checked_at?: string | null;
+}
+
+export interface RemediationSummary {
+  paths_total: number;
+  paths_contained?: number;
+  contained_path_ids?: string[];
+  existing_controls?: ExistingControl[];
+  plans: RemediationPlan[];
+}
+
 export interface AttackWorkspace {
   organization: { id: number; name: string; domain?: string | null } | null;
   paths: AttackPath[];
-  remediation?: { paths_total: number; plans: RemediationPlan[] };
+  remediation?: RemediationSummary;
   capabilities: AttackCapability[];
   signatures: { template_id: string; count: number; hosts: string[]; severity: string }[];
   red_team: {

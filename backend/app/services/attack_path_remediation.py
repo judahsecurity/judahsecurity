@@ -97,6 +97,8 @@ def _host(row: FindingView) -> str:
 
 def _port_label(ports: Sequence[int]) -> str:
     ports = sorted(set(ports))
+    if not ports:
+        return "port"
     spans: List[str] = []
     start = prev = ports[0]
     for p in ports[1:] + [None]:  # type: ignore[list-item]
@@ -279,15 +281,30 @@ def remediation_plans(
     """Alternative plans over the open paths, best first, labelled Plan A, B, C."""
     by_id = {r.id: r for r in rows}
     open_paths: List[Tuple[Dict[str, Any], Set[int]]] = []
+    contained_paths: List[str] = []
+    contained_ids: Set[int] = set()
     for p in paths:
         live = {
             fid for fid in p.get("finding_ids") or []
             if fid in by_id and by_id[fid].status not in _CLOSED_STATUSES
         }
-        if live:
-            open_paths.append((p, live))
+        # A filtered or closed port is a control that already exists:
+        # nothing to plan for those findings, but say so.
+        held = {fid for fid in live if by_id[fid].unreachable}
+        contained_ids |= held
+        if live - held:
+            open_paths.append((p, live - held))
+        elif live:
+            contained_paths.append(p["id"])
+    existing = existing_controls([by_id[f] for f in sorted(contained_ids)], paths)
     if not open_paths:
-        return {"paths_total": 0, "plans": []}
+        return {
+            "paths_total": 0,
+            "paths_contained": len(contained_paths),
+            "contained_path_ids": contained_paths,
+            "existing_controls": existing,
+            "plans": [],
+        }
 
     universe: Set[int] = set().union(*(live for _, live in open_paths))
     weight: Dict[int, float] = defaultdict(float)
@@ -341,4 +358,42 @@ def remediation_plans(
         plan["id"] = plan["strategy"]
         plan["label"] = f"Plan {chr(ord('A') + i)}"
         plan["recommended"] = i == 0
-    return {"paths_total": len(open_paths), "plans": plans}
+    return {
+        "paths_total": len(open_paths),
+        "paths_contained": len(contained_paths),
+        "contained_path_ids": contained_paths,
+        "existing_controls": existing,
+        "plans": plans,
+    }
+
+
+def existing_controls(rows: Sequence[FindingView], paths: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Ports the internet can no longer reach, one entry per host and state."""
+    groups: Dict[Tuple[str, str], List[FindingView]] = defaultdict(list)
+    for row in rows:
+        groups[(_host(row), row.port_state)].append(row)
+    out = []
+    for (host, state), group in sorted(groups.items()):
+        fids = {r.id for r in group}
+        label = _port_label([r.port for r in group if r.port])
+        checked = max((r.port_checked_at for r in group if r.port_checked_at), default=None)
+        verified = all(r.port_verified for r in group)
+        if state == "closed":
+            title = f"{label.capitalize()} closed on {host}"
+            detail = "The service no longer answers. Retest and close the findings."
+        else:
+            title = f"{label.capitalize()} filtered on {host}"
+            detail = ("Blocked from the internet. Allowlisted or internal networks may still reach it, "
+                      "so keep the findings open until the service itself is fixed.")
+        out.append({
+            "id": f"existing-{state}-{host}",
+            "state": state,
+            "title": title,
+            "detail": detail,
+            "hosts": [host],
+            "finding_ids": sorted(fids),
+            "path_ids": [p["id"] for p in paths if fids & set(p.get("finding_ids") or [])],
+            "verified": verified,
+            "checked_at": checked.isoformat() if checked else None,
+        })
+    return out

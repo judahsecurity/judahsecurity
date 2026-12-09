@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CircleDashed, GitFork, Network, ShieldPlus, Wrench } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import type { AttackPath, RemediationActionKind, RemediationPlan } from './types';
+import { CheckCircle2, CircleDashed, GitFork, Network, ShieldCheck, ShieldPlus, Wrench } from 'lucide-react';
+import { cn, formatDate } from '@/lib/utils';
+import type { AttackPath, ExistingControl, RemediationActionKind, RemediationSummary } from './types';
+import { PORT_STATE_META } from './types';
 import { TierBadge } from './PriorityPathList';
 
 const KIND_META: Record<RemediationActionKind, { label: string; icon: typeof Network; color: string }> = {
@@ -17,16 +18,18 @@ const KIND_META: Record<RemediationActionKind, { label: string; icon: typeof Net
  * A path counts as broken only once every open finding on it is covered.
  */
 export function RemediationPlans({
-  plans,
-  pathsTotal,
+  summary,
   paths,
   onOpenPath,
 }: {
-  plans: RemediationPlan[];
-  pathsTotal: number;
+  summary?: RemediationSummary;
   paths: AttackPath[];
   onOpenPath: (pathId: string) => void;
 }) {
+  const plans = useMemo(() => summary?.plans || [], [summary]);
+  const pathsTotal = summary?.paths_total || 0;
+  const existing = summary?.existing_controls || [];
+  const contained = summary?.paths_contained || 0;
   const [planId, setPlanId] = useState(plans[0]?.id || '');
   useEffect(() => {
     if (!plans.some((p) => p.id === planId)) setPlanId(plans[0]?.id || '');
@@ -36,10 +39,17 @@ export function RemediationPlans({
 
   if (!plan) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center text-muted-foreground">
-        <GitFork className="mb-2 h-8 w-8 opacity-40" />
-        <p className="text-sm font-medium text-foreground">No open attack paths</p>
-        <p className="max-w-md text-xs leading-relaxed">Every path is resolved, so there is nothing to break.</p>
+      <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-muted-foreground">
+          <GitFork className="mb-2 h-8 w-8 opacity-40" />
+          <p className="text-sm font-medium text-foreground">No open attack paths</p>
+          <p className="max-w-md text-xs leading-relaxed">
+            {contained
+              ? `The remaining ${contained === 1 ? 'path is' : `${contained} paths are`} held by existing controls below.`
+              : 'Every path is resolved, so there is nothing to break.'}
+          </p>
+        </div>
+        <ExistingControls controls={existing} />
       </div>
     );
   }
@@ -52,6 +62,7 @@ export function RemediationPlans({
       <aside className="w-[260px] shrink-0 space-y-2 border-r border-border px-4 py-4">
         <p className="mb-3 text-xs text-muted-foreground">
           Different ways to break the {pathsTotal} open path{pathsTotal === 1 ? '' : 's'}, best first.
+          {contained ? ` ${contained} more ${contained === 1 ? 'is' : 'are'} already held by filtered or closed ports.` : ''}
         </p>
         {plans.map((p) => (
           <button
@@ -128,6 +139,8 @@ export function RemediationPlans({
           })}
         </ol>
 
+        <ExistingControls controls={existing} />
+
         <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Paths</h3>
         <div className="space-y-1.5">
           {planPaths.map((id) => {
@@ -155,6 +168,45 @@ export function RemediationPlans({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Controls already in place: ports the internet can no longer reach. */
+function ExistingControls({ controls }: { controls: ExistingControl[] }) {
+  if (!controls.length) return null;
+  return (
+    <>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Already in place</h3>
+      <ul className="mb-6 space-y-2">
+        {controls.map((c) => {
+          const color = PORT_STATE_META[c.state].color;
+          return (
+            <li key={c.id} className="flex gap-3 rounded-md border border-dashed border-border/70 px-3 py-3">
+              <span
+                className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                style={{ background: `${color}22`, color }}
+              >
+                <ShieldCheck className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">{c.title}</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{c.detail}</p>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                  <span style={{ color }}>{c.verified ? 'Verified by nmap' : 'From port scan'}</span>
+                  {c.checked_at ? <span>Checked {formatDate(c.checked_at)}</span> : null}
+                  <span>
+                    {c.finding_ids.length} finding{c.finding_ids.length === 1 ? '' : 's'}
+                  </span>
+                  <span>
+                    On {c.path_ids.length} path{c.path_ids.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
