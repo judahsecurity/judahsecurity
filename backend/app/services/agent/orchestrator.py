@@ -2628,6 +2628,7 @@ class AgentOrchestrator:
             "record_surface_coverage",
             "get_coverage",
             "ingest_urls_into_map",
+            "ingest_source_routes",
             "record_recon_inventory",
         ):
             if state.get("capability_map") and not tool_args.get("capability_map"):

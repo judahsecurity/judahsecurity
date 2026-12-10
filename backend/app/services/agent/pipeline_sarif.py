@@ -55,7 +55,20 @@ def _result(record: dict[str, Any], platform_url: str) -> tuple[str, dict[str, A
         },
     }
     url = str(record.get("url") or "")
-    if url:
+    code = record.get("code_location") or {}
+    if code.get("file"):
+        # The handler that serves the vulnerable URL: lets code scanning
+        # annotate the file in the pull request.
+        result["locations"] = [{"physicalLocation": {
+            "artifactLocation": {"uri": str(code["file"]), "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": max(1, int(code.get("line") or 1))},
+        }}]
+        if url:
+            result["relatedLocations"] = [{
+                "id": 1, "physicalLocation": {"artifactLocation": {"uri": url}},
+                "message": {"text": f"{'Reproduced against' if verified else 'Reported at'} {url}"},
+            }]
+    elif url:
         result["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": url}}}]
     return rule_id, result
 

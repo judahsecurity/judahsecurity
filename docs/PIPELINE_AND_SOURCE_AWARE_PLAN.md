@@ -244,3 +244,55 @@ Still to check against a real deployment:
 - How GitHub code scanning displays results whose location is a URL rather
   than a repository file.
 - An end-to-end run on a worker with a real LLM key.
+
+## Phase 2 and 2b as built (source-aware Prowl, diff scoping)
+
+Usage: "Source-aware scans" in [`tools/aegis-scan/README.md`](../tools/aegis-scan/README.md).
+
+- **Route mapper** (`source_routes.py`, no LLM): FastAPI/Flask (AST, resolves
+  `include_router`/`register_blueprint` prefixes and constants such as
+  `settings.API_PREFIX`), Django `urls.py`, Express, Next.js (app and pages
+  routers), Spring `@*Mapping`, and OpenAPI files. Each route carries
+  `file:line`, handler, params, and auth hints from `Depends(...)`/decorators.
+  Test directories and files are skipped, since tests mount routers under
+  made-up prefixes. On this repo's backend: 607 routes, 27 with no auth hint,
+  all of them plausible public endpoints.
+- **Intake** (`source_store.py`): the CLI uploads a `.tar.gz` to
+  `POST /pipeline/scans/{id}/source` once; the job waits in `awaiting_source`
+  (30 minutes, then cancelled). Extraction keeps regular files only, rejects
+  absolute paths and `..`, has size and count caps, and writes read-only files
+  under `AEGIS_SOURCE_DIR` (default `AEGIS_EVIDENCE_DIR/sources`, shared by the
+  backend and the autonomy worker). Deleted when the scan ends, and swept after
+  24 hours. The CLI leaves out dependencies, tests, binaries and
+  secret-looking files before upload.
+- **Agent tools** (`source_tools.py`): `source_routes`, `source_read` (path
+  jail, 200 lines), `source_grep` (literal only), and `ingest_source_routes`.
+  All read-only. Code is presented as untrusted data. Specialists get the
+  first three when a source is attached. `ingest_source_routes` adds the routes
+  to the capability map as API endpoints (`source: source_route`) and reseeds
+  coverage cells, so routes nothing links to get tested.
+- **Leads** (`source_leads.py`): Semgrep, SARIF and `/code-scan` hits are
+  classified to a `PROOFS_BY_CLASS` key and joined to the route whose handler
+  contains the line. They become pending candidates (`specialist="source_lead"`,
+  max 25), so they go through the same proof gate and verifier as anything else.
+  Secrets, crypto and dependency findings are counted as untestable here.
+- **Results:** a finding whose URL matches a known route gets
+  `code_location {file, line, route}`. SARIF then puts it on that line
+  (`%SRCROOT%`), with the URL as a related location.
+
+Changes from the plan:
+- Source is uploaded by the pipeline, not fetched by the worker from a repo and
+  ref. No repository credentials on the platform.
+- Leads use `submit_candidate` with the external-candidate validation
+  (`_validated_payload`), not `submit_external_candidate`, because they come
+  from the job and not from an API caller.
+- Leads with no matching route are listed to the agent as unmapped, not stored
+  as `source_verified` findings. Nothing unproven is published.
+- Diff scoping orders work (changed routes first in `source_routes` and in
+  ingestion) rather than restricting coverage to changed routes. The `pr`
+  profile's time box already limits the run; a hard restriction would hide
+  regressions in routes the change calls into.
+
+Not done yet:
+- The class-lab benchmark with source copies (the exit criterion for A).
+- A run on a real worker with a real LLM key and a real repository.

@@ -515,9 +515,10 @@ from app.services.agent.session_runtime import SessionValue
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
+from app.services.agent.source_tools import SourceCodeTools
 
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, SourceCodeTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -619,6 +620,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "generate_injection_payloads": self.generate_injection_payloads,
             "discover_parameters": self.discover_parameters,
             "get_parameter_inventory": self.get_parameter_inventory,
+            "source_routes": self.source_routes,
+            "source_read": self.source_read,
+            "source_grep": self.source_grep,
+            "ingest_source_routes": self.ingest_source_routes,
             "get_api_operation_inventory": self.get_api_operation_inventory,
             # Auto tool selection
             "auto_select_tools": self.auto_select_tools,
@@ -4078,7 +4083,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "output": result,
                 "error": (result.get("error") if assigned_failure else semantic_error) or None,
             }
-            if ((tool_name == "scoped_browser_assessment" and self._capability_map) or
+            if ((tool_name in ("scoped_browser_assessment", "ingest_source_routes") and self._capability_map) or
                     (tool_name == "discover_parameters"
                      and self._capability_map != prior_parameter_map)):
                 payload["capability_map"] = self._capability_map

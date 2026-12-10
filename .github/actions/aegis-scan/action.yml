@@ -28,6 +28,20 @@ inputs:
   max-spend-usd:
     description: Lower the profile's spend cap
     default: ""
+  source:
+    description: >-
+      Directory of the app's source to upload (for example "." or "services/api"). Prowl maps routes
+      from it and reports findings at file:line. Read, never run; deleted when the scan ends.
+      Dependencies, tests, binaries and secret-looking files are left out.
+    default: ""
+  diff-base:
+    description: >-
+      Git ref to diff against so the files this change touched are tested first (for example
+      origin/${{ github.base_ref }}). Needs source and a checkout with that ref (fetch-depth 0).
+    default: ""
+  leads:
+    description: Static-analysis output for Prowl to verify against the running app, one path per line (Semgrep JSON, SARIF, or Aegis findings.json). Needs source.
+    default: ""
   output-dir:
     description: Where results.json, results.sarif and report.md are written
     default: aegis-results
@@ -58,6 +72,9 @@ runs:
         INPUT_FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
         INPUT_MAX_SPEND: ${{ inputs.max-spend-usd }}
         INPUT_OUT: ${{ inputs.output-dir }}
+        INPUT_SOURCE: ${{ inputs.source }}
+        INPUT_DIFF_BASE: ${{ inputs.diff-base }}
+        INPUT_LEADS: ${{ inputs.leads }}
         CLI: ${{ github.action_path }}/../../../tools/aegis-scan/aegis_scan.py
       run: |
         args=(run --target "$INPUT_TARGET" --profile "$INPUT_PROFILE" --fail-on "$INPUT_FAIL_ON" --out "$INPUT_OUT")
@@ -67,6 +84,12 @@ runs:
         done <<< "$INPUT_SCOPE"
         [ "$INPUT_FAIL_ON_INCOMPLETE" = "true" ] && args+=(--fail-on-incomplete)
         [ -n "$INPUT_MAX_SPEND" ] && args+=(--max-spend-usd "$INPUT_MAX_SPEND")
+        [ -n "$INPUT_SOURCE" ] && args+=(--source "$INPUT_SOURCE")
+        [ -n "$INPUT_DIFF_BASE" ] && args+=(--diff-base "$INPUT_DIFF_BASE")
+        while IFS= read -r leads; do
+          leads="${leads#"${leads%%[![:space:]]*}"}"; leads="${leads%"${leads##*[![:space:]]}"}"
+          [ -n "$leads" ] && args+=(--leads "$leads")
+        done <<< "$INPUT_LEADS"
         set +e
         python3 "$CLI" "${args[@]}"
         code=$?

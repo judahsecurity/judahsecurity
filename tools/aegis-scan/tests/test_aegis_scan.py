@@ -92,6 +92,8 @@ class FakePlatform:
         self.fail_first_post = fail_first_post
         self.requests = []
         self.cancelled = False
+        self.uploaded = None
+        self.upload_status = 200
 
     def status(self):
         done = self.polls_left <= 0
@@ -108,7 +110,13 @@ class FakePlatform:
             if self.fail_first_post:
                 self.fail_first_post = False
                 return 503, {"detail": "try again"}
-            return 202, {**self.status(), "status": "queued", "terminal": False, "created": True}
+            status = "awaiting_source" if body.get("with_source") else "queued"
+            return 202, {**self.status(), "status": status, "terminal": False, "created": True}
+        if method == "POST" and path == "/api/v1/pipeline/scans/job-1/source":
+            if self.upload_status != 200:
+                return self.upload_status, {"detail": "rejected"}
+            self.uploaded = body
+            return 200, {"status": "queued", "upload": {"files": 2}}
         if method == "GET" and path == "/api/v1/pipeline/scans/job-1":
             self.polls_left -= 1
             return 200, self.status()
@@ -130,7 +138,11 @@ def server():
         class Handler(BaseHTTPRequestHandler):
             def _do(self, method):
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length)) if length else None
+                raw_body = self.rfile.read(length) if length else b""
+                if self.headers.get("Content-Type") == "application/json" and raw_body:
+                    body = json.loads(raw_body)
+                else:
+                    body = raw_body or None
                 code, payload = platform.handle(method, self.path, body, self.headers)
                 raw = json.dumps(payload).encode()
                 self.send_response(code)
@@ -211,3 +223,157 @@ def test_missing_config_is_error(tmp_path, monkeypatch):
     monkeypatch.delenv("AEGIS_API_KEY", raising=False)
     monkeypatch.delenv("AEGIS_API_URL", raising=False)
     assert aegis_scan.main(["run", "--target", TARGET, "--out", str(tmp_path)]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Source, diff, and leads
+# ---------------------------------------------------------------------------
+
+def _tree(root: Path) -> Path:
+    files = {
+        "app/main.py": "from fastapi import FastAPI\n",
+        "app/routes/orders.py": "def orders(): pass\n",
+        "node_modules/lib/index.js": "x",
+        "tests/test_main.py": "def test(): pass\n",
+        ".env": "SECRET=1\n",
+        "config/prod.env": "SECRET=1\n",
+        "deploy/server.pem": "-----BEGIN-----\n",
+        "static/logo.png": "\x89PNG\x00\x00",
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (root / "big.js").write_bytes(b"a" * (aegis_scan.MAX_FILE_BYTES + 1))
+    (root / "link.py").symlink_to("/etc/passwd")
+    return root
+
+
+def _names(data: bytes) -> list:
+    import io
+    import tarfile
+
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        return sorted(tar.getnames())
+
+
+def test_source_archive_leaves_out_deps_tests_secrets_and_binaries(tmp_path):
+    data, stats = aegis_scan.build_source_archive(_tree(tmp_path / "repo"))
+    assert _names(data) == ["app/main.py", "app/routes/orders.py"]
+    assert stats["skipped_secrets"] == 3 and stats["skipped_large"] == 1 and stats["skipped_binary"] == 1
+    again, _ = aegis_scan.build_source_archive(tmp_path / "repo")
+    assert again == data  # deterministic, so retries upload identical bytes
+
+
+def test_source_archive_errors(tmp_path):
+    with pytest.raises(ValueError):
+        aegis_scan.build_source_archive(tmp_path / "missing")
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ValueError):
+        aegis_scan.build_source_archive(tmp_path / "empty")
+
+
+def _git(cwd, *args):
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.email=ci@example.com", "-c", "user.name=ci", *args],
+                   cwd=cwd, check=True, capture_output=True)
+
+
+def test_changed_files_relative_to_source(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "svc").mkdir(parents=True)
+    (repo / "svc" / "a.py").write_text("a\n")
+    (repo / "README.md").write_text("r\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "feature")
+    (repo / "svc" / "a.py").write_text("changed\n")
+    (repo / "svc" / "b.py").write_text("new\n")
+    (repo / "README.md").write_text("changed\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "change")
+    assert sorted(aegis_scan.changed_files(repo / "svc", "main")) == ["a.py", "b.py"]
+    assert sorted(aegis_scan.changed_files(repo, "main")) == ["README.md", "svc/a.py", "svc/b.py"]
+    assert aegis_scan.changed_files(repo, "no-such-ref") is None
+    assert aegis_scan.changed_files(repo, "--output=/tmp/x") is None
+
+
+SEMGREP = {"results": [
+    {"check_id": "python.sqli", "path": "app/routes/orders.py", "start": {"line": 12},
+     "extra": {"message": "SQL built from input", "severity": "ERROR",
+               "metadata": {"vulnerability_class": ["SQL Injection"]}}},
+    {"check_id": "python.no-line", "path": "app/x.py", "start": {}, "extra": {}},
+]}
+SARIF = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": [
+    {"ruleId": "py/path-injection", "message": {"text": "path from user"},
+     "properties": {"security-severity": "7.5"},
+     "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app/files.py"},
+                                         "region": {"startLine": 30}}}]},
+]}]}
+CODE_SCAN = [
+    {"id": "F-1", "title": "IDOR on orders", "severity": "high", "category": "authorization",
+     "location": "app/routes/orders.py:40 get_order", "exploit_scenario": "change the id"},
+    {"id": "F-2", "title": "weak hash", "severity": "low", "location": {"path": "app/crypto.py"}},
+]
+
+
+def test_parse_leads_formats():
+    (sqli, ) = aegis_scan.parse_leads(SEMGREP)
+    assert sqli == {"file": "app/routes/orders.py", "line": 12, "rule": "python.sqli",
+                    "category": "SQL Injection", "message": "SQL built from input",
+                    "severity": "ERROR", "tool": "semgrep"}
+    (path,) = aegis_scan.parse_leads(SARIF)
+    assert path["file"] == "app/files.py" and path["line"] == 30
+    assert path["severity"] == "high" and path["tool"] == "CodeQL"
+    idor, weak = aegis_scan.parse_leads(CODE_SCAN)
+    assert (idor["file"], idor["line"], idor["category"]) == ("app/routes/orders.py", 40, "authorization")
+    assert idor["message"] == "change the id" and idor["tool"] == "aegis-code-scan"
+    assert (weak["file"], weak["line"]) == ("app/crypto.py", 1)
+    assert aegis_scan.parse_leads({"findings": CODE_SCAN}) == [idor, weak]
+    with pytest.raises(ValueError):
+        aegis_scan.parse_leads({"something": "else"})
+
+
+def test_lead_paths_made_relative_to_source(tmp_path):
+    lead = {"results": [{"check_id": "r", "path": str(tmp_path / "app" / "x.py"), "start": {"line": 3}}]}
+    (tmp_path / "app").mkdir()
+    assert aegis_scan.parse_leads(lead, source=tmp_path)[0]["file"] == "app/x.py"
+
+
+def test_select_leads_dedupes_and_prioritises():
+    leads = [
+        {"file": "old.py", "line": 1, "rule": "a", "severity": "critical"},
+        {"file": "new.py", "line": 2, "rule": "b", "severity": "low"},
+        {"file": "old.py", "line": 3, "rule": "c", "severity": "info"},
+        {"file": "old.py", "line": 1, "rule": "a", "severity": "critical"},
+    ]
+    chosen = aegis_scan.select_leads(leads, ["new.py"], limit=2)
+    assert [(lead["file"], lead["line"]) for lead in chosen] == [("new.py", 2), ("old.py", 1)]
+
+
+def test_run_with_source_uploads_and_sends_leads(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_API_KEY", "tfasm_test")
+    repo = _tree(tmp_path / "repo")
+    leads = tmp_path / "semgrep.json"
+    leads.write_text(json.dumps(SEMGREP))
+    platform = FakePlatform([])
+    assert _run(server(platform), tmp_path, "--source", str(repo), "--leads", str(leads)) == 0
+    (post,) = [r for r in platform.requests if r[1].endswith("/scans")]
+    assert post[2]["with_source"] is True and post[2]["leads"][0]["rule"] == "python.sqli"
+    assert "changed_files" not in post[2]
+    assert _names(platform.uploaded) == ["app/main.py", "app/routes/orders.py"]
+
+
+def test_run_cancels_when_upload_is_rejected(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_API_KEY", "tfasm_test")
+    platform = FakePlatform([])
+    platform.upload_status = 413
+    assert _run(server(platform), tmp_path, "--source", str(_tree(tmp_path / "repo"))) == 1
+    assert platform.cancelled
+
+
+def test_leads_without_source_is_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_API_KEY", "tfasm_test")
+    assert _run("http://127.0.0.1:9", tmp_path, "--diff-base", "main") == 1

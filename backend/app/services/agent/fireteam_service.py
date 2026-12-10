@@ -1792,6 +1792,13 @@ async def _run_specialist(
         allowed_tools.extend(t for t in ("check_test_identity", "test_authorization_boundary", "run_assessment_workflow") if t not in allowed_tools)
     if "search_memory" not in allowed_tools:
         allowed_tools.append("search_memory")
+    from app.services.agent.source_tools import source_available
+
+    if source_available():
+        # Read-only views of the attached checkout: read the handler before probing it.
+        allowed_tools.extend(
+            t for t in ("source_routes", "source_read", "source_grep") if t not in allowed_tools
+        )
     from app.services.agent.custom_probe import custom_probe_mode
 
     if custom_probe_mode() == "off":

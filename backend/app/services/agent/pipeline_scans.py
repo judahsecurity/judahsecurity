@@ -22,6 +22,7 @@ The pass/fail decision is made by the client (``aegis-scan``), not here.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Optional
@@ -36,6 +37,11 @@ PIPELINE_SCOPE = "pipeline:scan"
 PIPELINE_ORIGIN = "pipeline"
 MAX_ACTIVE_JOBS_PER_KEY = 3
 MAX_EXTRA_SCOPE_HOSTS = 10
+MAX_CHANGED_FILES = 2000
+MAX_STORED_ROUTES = 1500
+SOURCE_UPLOAD_WINDOW_MINUTES = 30
+AWAITING_SOURCE = "awaiting_source"
+ACTIVE_STATUSES = ("queued", "running", AWAITING_SOURCE)
 TERMINAL_STATUSES = frozenset({"completed", "blocked", "cancelled"})
 VERIFIED_LEVEL = "exploit_verified"
 
@@ -63,6 +69,13 @@ PIPELINE_PROMPT_NOTE = (
     "questions or request approval. Skip any test that would need approval or a "
     "state-changing action and report it as blocked coverage. Publish only findings "
     "that pass the normal proof gates."
+)
+SOURCE_PROMPT_NOTE = (
+    "\n\nThe application's source code is attached. Call ingest_source_routes first so "
+    "routes declared in code (and any static-analysis leads) join coverage. Routes in "
+    "files this change touched come first: test them before anything else. Read a "
+    "handler with source_read before probing it. Source tells you where to look; only "
+    "a live, verified request proves a finding."
 )
 
 
@@ -219,6 +232,9 @@ def enqueue_pipeline_scan(
     max_spend_usd: Optional[float] = None,
     max_seconds: Optional[int] = None,
     context: Optional[dict[str, Any]] = None,
+    with_source: bool = False,
+    changed_files: Optional[list[str]] = None,
+    leads: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[AgentAutonomyWork, bool]:
     """Validate and queue one pipeline scan. Returns ``(row, created)``.
 
@@ -234,6 +250,14 @@ def enqueue_pipeline_scan(
     if chosen is None:
         raise PipelineError(422, f"profile must be one of {sorted(PROFILES)}")
     url, host = parse_target(target)
+    if (changed_files or leads) and not with_source:
+        raise PipelineError(422, "changed_files and leads need with_source: upload the source too")
+    clean_changed = _clean_changed_files(changed_files)
+    from app.services.agent.source_leads import MAX_LEADS, normalize_lead
+
+    if leads and len(leads) > MAX_LEADS:
+        raise PipelineError(422, f"at most {MAX_LEADS} leads per scan")
+    clean_leads = [lead for lead in (normalize_lead(raw) for raw in (leads or [])) if lead]
     extra_hosts = sorted({_host(item) for item in (scope or []) if _host(item)} - {host})
     if len(extra_hosts) > MAX_EXTRA_SCOPE_HOSTS:
         raise PipelineError(422, f"scope may list at most {MAX_EXTRA_SCOPE_HOSTS} extra hosts")
@@ -267,7 +291,7 @@ def enqueue_pipeline_scan(
 
     active = db.query(AgentAutonomyWork).filter(
         AgentAutonomyWork.api_key_id == key.id,
-        AgentAutonomyWork.status.in_(("queued", "running")),
+        AgentAutonomyWork.status.in_(ACTIVE_STATUSES),
     ).count()
     if active >= MAX_ACTIVE_JOBS_PER_KEY:
         raise PipelineError(429, f"This API key already has {active} scans queued or running")
@@ -293,8 +317,9 @@ def enqueue_pipeline_scan(
         user_id=user.id,
         target=url,
         session_id=session_id,
-        status="queued",
-        prompt=(objective or f"Run tester-process on {url}") + PIPELINE_PROMPT_NOTE,
+        status=AWAITING_SOURCE if with_source else "queued",
+        prompt=(objective or f"Run tester-process on {url}") + PIPELINE_PROMPT_NOTE
+        + (SOURCE_PROMPT_NOTE if with_source else ""),
         revisions=[],
         turns=0,
         max_turns=chosen.max_turns,
@@ -312,10 +337,96 @@ def enqueue_pipeline_scan(
             "max_iterations": chosen.max_iterations,
             "asset_id": primary.id,
             "context": _clean_context(context),
+            **({"source": {"expected": True, "ready": False, "changed_files": clean_changed,
+                           "leads": clean_leads}} if with_source else {}),
         },
     )
     db.add(row)
     return row, True
+
+
+def _clean_changed_files(files: Optional[list[str]]) -> list[str]:
+    from app.services.agent.source_routes import clean_relpath
+
+    if files and len(files) > MAX_CHANGED_FILES:
+        raise PipelineError(422, f"at most {MAX_CHANGED_FILES} changed files")
+    out = {clean_relpath(raw)[:400] for raw in files or [] if isinstance(raw, str)}
+    return sorted(out - {""})
+
+
+def attach_source(db: Any, row: AgentAutonomyWork, data: bytes) -> dict[str, Any]:
+    """Store an uploaded source archive and release the job to the workers.
+
+    Caller commits. Raises PipelineError for a job that is not waiting for
+    source or an archive that cannot be accepted.
+    """
+    from app.services.agent.source_store import SourceArchiveError, extract_archive, source_dir
+
+    config = dict(row.job_config or {})
+    source = dict(config.get("source") or {})
+    if row.status != AWAITING_SOURCE or not source.get("expected"):
+        raise PipelineError(409, "This scan is not waiting for a source upload")
+    try:
+        stats = extract_archive(data, source_dir(row.organization_id, row.id))
+    except SourceArchiveError as exc:
+        raise PipelineError(422, f"Source archive rejected: {exc}") from None
+    source.update({"ready": True, **stats})
+    config["source"] = source
+    row.job_config = config
+    row.status = "queued"
+    # The time budget starts when the scan can run, not when it was announced.
+    row.created_at = datetime.utcnow()
+    return stats
+
+
+def expire_unuploaded(db: Any, *, now: Optional[datetime] = None) -> int:
+    """Cancel scans whose source never arrived. Caller commits."""
+    from datetime import timedelta
+
+    now = now or datetime.utcnow()
+    rows = db.query(AgentAutonomyWork).filter(
+        AgentAutonomyWork.status == AWAITING_SOURCE,
+        AgentAutonomyWork.created_at < now - timedelta(minutes=SOURCE_UPLOAD_WINDOW_MINUTES),
+    ).all()
+    for row in rows:
+        row.status = "cancelled"
+        row.stop_reason = "The source upload never arrived"
+        row.finished_at = now
+        row.notification_sent = True
+    return len(rows)
+
+
+def source_context_for(row: AgentAutonomyWork):
+    """SourceContext for a claimed job whose source was uploaded, else None."""
+    from app.services.agent.source_context import SourceContext
+    from app.services.agent.source_store import source_dir
+
+    source = (row.job_config or {}).get("source") or {}
+    if not source.get("ready"):
+        return None
+    root = source_dir(row.organization_id, row.id)
+    if not root.is_dir():
+        return None
+    parsed = urlsplit(row.target)
+    return SourceContext(
+        root=str(root),
+        base_url=f"{parsed.scheme}://{parsed.netloc}",
+        changed_files=tuple(source.get("changed_files") or ()),
+        leads=tuple(source.get("leads") or ()),
+    )
+
+
+def remember_routes(row: AgentAutonomyWork, routes: list[Any]) -> None:
+    """Keep a compact route index on the job, so results can point at code
+    after the source itself is deleted. Caller commits."""
+    config = dict(row.job_config or {})
+    source = dict(config.get("source") or {})
+    if source.get("routes") is not None:
+        return
+    source["routes"] = [[r.method, r.path, r.file, r.line] for r in routes[:MAX_STORED_ROUTES]]
+    source["routes_total"] = len(routes)
+    config["source"] = source
+    row.job_config = config
 
 
 def request_cancel(db: Any, row: AgentAutonomyWork) -> str:
@@ -325,11 +436,14 @@ def request_cancel(db: Any, row: AgentAutonomyWork) -> str:
     config = dict(row.job_config or {})
     config["cancel_requested"] = True
     row.job_config = config
-    if row.status == "queued":
+    if row.status in ("queued", AWAITING_SOURCE):
         row.status = "cancelled"
         row.stop_reason = "Cancelled by the pipeline"
         row.finished_at = datetime.utcnow()
         row.notification_sent = True
+        from app.services.agent.source_store import delete_source
+
+        delete_source(row.organization_id, row.id)
     return row.status
 
 
@@ -493,15 +607,55 @@ def job_status(row: AgentAutonomyWork) -> dict[str, Any]:
         "stop_reason": row.stop_reason or None,
         "cancel_requested": bool(config.get("cancel_requested")),
         "context": config.get("context") or {},
+        "source": _source_summary(config),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "finished_at": row.finished_at.isoformat() if row.finished_at else None,
     }
+
+
+def _source_summary(config: dict[str, Any]) -> Optional[dict[str, Any]]:
+    source = config.get("source")
+    if not source:
+        return None
+    return {
+        "ready": bool(source.get("ready")),
+        "files": source.get("files"),
+        "changed_files": len(source.get("changed_files") or []),
+        "leads": len(source.get("leads") or []),
+        "routes": source.get("routes_total"),
+    }
+
+
+def _route_regex(path: str) -> "re.Pattern[str]":
+    parts = re.split(r"(\{[^}]+\})", path.rstrip("/") or "/")
+    body = "".join("[^/]+" if part.startswith("{") else re.escape(part) for part in parts)
+    return re.compile(f"^{body}/?$")
+
+
+def code_location(row: AgentAutonomyWork, url: str) -> Optional[dict[str, Any]]:
+    """The handler (file:line) whose route matches a finding's URL path."""
+    routes = ((row.job_config or {}).get("source") or {}).get("routes") or []
+    if not routes or not url:
+        return None
+    path = urlsplit(url).path or "/"
+    best = None
+    for method, template, file, line in routes:
+        if not _route_regex(template).match(path):
+            continue
+        literal = len(re.sub(r"\{[^}]+\}", "", template))
+        if best is None or literal > best[0]:
+            best = (literal, {"file": file, "line": line, "route": f"{method} {template}"})
+    return best[1] if best else None
 
 
 def job_results(db: Any, row: AgentAutonomyWork) -> dict[str, Any]:
     findings = session_findings(db, row)
     known = baseline_fingerprints(db, row, findings)
     records = [finding_record(v, baseline=finding_fingerprint(v) in known) for v in findings]
+    for record in records:
+        location = code_location(row, record["url"])
+        if location:
+            record["code_location"] = location
     records.sort(key=lambda r: (r["baseline"], not r["verified"], _SEVERITY_RANK.get(r["severity"], 9)))
     return {
         **job_status(row),

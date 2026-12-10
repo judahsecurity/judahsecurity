@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+import json
 import time
 
 import pytest
@@ -553,3 +554,150 @@ def test_admin_sets_key_assets_within_org_only(env, client):
     assert ok.status_code == 200 and ok.json()["allowed_asset_ids"] == [env.ids.prod]
     bad = client.put(f"/api/pipeline/keys/{env.ids.key_id}/assets", json={"asset_ids": [env.ids.foreign]})
     assert bad.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Source-aware pipeline scans
+# ---------------------------------------------------------------------------
+
+def _source_tar() -> bytes:
+    import io
+    import tarfile
+
+    body = (b"from fastapi import FastAPI\napp = FastAPI()\n\n"
+            b"@app.get('/api/orders/{order_id}')\ndef order(order_id: int):\n    return 1\n")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("svc/api.py")
+        info.size = len(body)
+        tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
+@pytest.fixture
+def source_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_SOURCE_DIR", str(tmp_path / "sources"))
+    from app.services.agent import source_tools
+
+    source_tools._ROUTE_CACHE.clear()
+    return tmp_path / "sources"
+
+
+def test_changed_files_and_leads_need_source(env):
+    with env.factory() as db:
+        with pytest.raises(pipeline_scans.PipelineError) as err:
+            pipeline_scans.enqueue_pipeline_scan(db, _key(db, env), target=PREVIEW, changed_files=["a.py"])
+    assert err.value.status == 422
+
+
+@pytest.mark.asyncio
+async def test_source_flow_upload_run_and_code_locations(env, client, source_dir, monkeypatch):
+    from app.services.agent import action_ledger, orchestrator
+    from app.services.agent.source_context import current_source
+
+    created = client.post("/api/pipeline/scans", headers=_headers(env), json={
+        "target": PREVIEW, "with_source": True,
+        "changed_files": ["./svc/api.py", "../../etc/passwd"],
+        "leads": [{"file": "svc/api.py", "line": 5, "rule": "sql-injection", "tool": "semgrep"},
+                  {"file": "../x", "line": 1}],
+    }).json()
+    job_id = created["job_id"]
+    assert created["status"] == "awaiting_source"
+    assert created["source"] == {"ready": False, "files": None, "changed_files": 1, "leads": 1, "routes": None}
+    with env.factory() as db:
+        assert durable_hunt.claim_next(db, owner="w1") is None  # waits for the upload
+        assert "source code is attached" in db.get(AgentAutonomyWork, job_id).prompt
+
+    bad = client.post(f"/api/pipeline/scans/{job_id}/source", headers=_headers(env), content=b"garbage")
+    assert bad.status_code == 422
+    up = client.post(f"/api/pipeline/scans/{job_id}/source", headers=_headers(env), content=_source_tar())
+    assert up.status_code == 200, up.text
+    assert up.json()["status"] == "queued" and up.json()["upload"]["files"] == 1
+    again = client.post(f"/api/pipeline/scans/{job_id}/source", headers=_headers(env), content=_source_tar())
+    assert again.status_code == 409
+
+    with env.factory() as db:
+        assert durable_hunt.claim_next(db, owner="w1") == job_id
+    seen = {}
+
+    class FakeOrchestrator:
+        async def invoke(self, **kwargs):
+            ctx = current_source.get()
+            seen["ctx"] = ctx
+            from app.services.agent.source_tools import SourceCodeTools
+
+            class M(SourceCodeTools):
+                _capability_map = None
+                _engagement_brain = {}
+
+            seen["routes"] = json.loads(await M().source_routes())["total"]
+            with env.factory() as db:
+                row = db.get(AgentAutonomyWork, job_id)
+                db.merge(AgentRunSnapshot(session_id=row.session_id, organization_id=env.ids.org,
+                                          payload={"saved_at": time.time()}))
+                _vuln(db, env, row.session_id, title="SQL injection in order lookup",
+                      level="exploit_verified", url=PREVIEW + "/api/orders/42")
+                db.commit()
+            return SimpleNamespace(error=None, awaiting_question=False, awaiting_approval=False,
+                                   task_complete=True, cost_usd=0.3, answer="done")
+
+    async def get_orchestrator():
+        return FakeOrchestrator()
+
+    monkeypatch.setattr(orchestrator, "get_agent_orchestrator", get_orchestrator)
+    monkeypatch.setattr(action_ledger, "latest_run", lambda db, **kw: {"status": "completed"})
+    result = await durable_hunt.process_claimed(job_id, "w1")
+    assert result["status"] == "completed"
+    ctx = seen["ctx"]
+    assert ctx.base_url == PREVIEW and ctx.changed_files == ("svc/api.py",)
+    assert [lead["file"] for lead in ctx.leads] == ["svc/api.py"]
+    assert seen["routes"] == 1
+    assert current_source.get() is None  # not leaked past the turn
+
+    results = client.get(f"/api/pipeline/scans/{job_id}/results", headers=_headers(env)).json()
+    (finding,) = results["findings"]
+    assert finding["code_location"] == {"file": "svc/api.py", "line": 4,
+                                        "route": "GET /api/orders/{order_id}"}
+    assert results["source"]["routes"] == 1
+    sarif = client.get(f"/api/pipeline/scans/{job_id}/results?format=sarif", headers=_headers(env)).json()
+    location = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert location == {"artifactLocation": {"uri": "svc/api.py", "uriBaseId": "%SRCROOT%"},
+                        "region": {"startLine": 4}}
+
+    from app.services.agent.source_store import source_dir as stored
+
+    assert stored(env.ids.org, job_id).exists()
+    durable_hunt.send_terminal_notification(job_id)
+    assert not stored(env.ids.org, job_id).exists()  # deleted once the scan ended
+
+
+def test_unuploaded_source_expires(env, source_dir):
+    with env.factory() as db:
+        row, _ = pipeline_scans.enqueue_pipeline_scan(db, _key(db, env), target=PREVIEW, with_source=True)
+        row.created_at = datetime.utcnow() - timedelta(hours=1)
+        db.commit()
+        assert pipeline_scans.expire_unuploaded(db) == 1
+        db.commit()
+        assert db.get(AgentAutonomyWork, row.id).status == "cancelled"
+
+
+def test_awaiting_source_counts_toward_key_limit(env, source_dir):
+    with env.factory() as db:
+        key = _key(db, env)
+        for n in range(pipeline_scans.MAX_ACTIVE_JOBS_PER_KEY):
+            pipeline_scans.enqueue_pipeline_scan(db, key, target=PREVIEW, with_source=True, idempotency_key=f"s{n}")
+            db.commit()
+        with pytest.raises(pipeline_scans.PipelineError) as err:
+            pipeline_scans.enqueue_pipeline_scan(db, key, target=PREVIEW, idempotency_key="more")
+    assert err.value.status == 429
+
+
+def test_upload_size_limit(env, client, source_dir, monkeypatch):
+    from app.services.agent import source_store
+
+    monkeypatch.setattr(source_store, "MAX_UPLOAD_BYTES", 10)
+    job = client.post("/api/pipeline/scans", headers=_headers(env),
+                      json={"target": PREVIEW, "with_source": True}).json()
+    response = client.post(f"/api/pipeline/scans/{job['job_id']}/source", headers=_headers(env),
+                           content=_source_tar())
+    assert response.status_code == 413

@@ -14,7 +14,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -51,6 +52,13 @@ class PipelineScanRequest(BaseModel):
     max_spend_usd: Optional[float] = Field(None, gt=0, description="Lower the profile's spend cap")
     max_seconds: Optional[int] = Field(None, gt=0, description="Lower the profile's time cap")
     context: Optional[PipelineContext] = None
+    with_source: bool = Field(False, description="The pipeline will upload the app's source next; "
+                                                 "the scan waits for it (POST .../source)")
+    changed_files: List[str] = Field(default_factory=list, max_length=2000,
+                                     description="Repo-relative files this change touched; tested first")
+    leads: List[Dict[str, Any]] = Field(default_factory=list, max_length=200,
+                                        description="Static-analysis hits: file, line, rule, category, "
+                                                    "title, message, severity, tool")
 
 
 class KeyAssetsRequest(BaseModel):
@@ -92,6 +100,9 @@ def create_pipeline_scan(
             max_spend_usd=request.max_spend_usd,
             max_seconds=request.max_seconds,
             context=request.context.model_dump() if request.context else None,
+            with_source=request.with_source,
+            changed_files=request.changed_files,
+            leads=request.leads,
         )
     except pipeline_scans.PipelineError as exc:
         db.rollback()
@@ -128,6 +139,44 @@ def get_pipeline_scan_results(
             tool_version=getattr(settings, "APP_VERSION", "") or "",
         )
     return results
+
+
+@router.post("/scans/{job_id}/source")
+async def upload_pipeline_scan_source(
+    job_id: str,
+    request: Request,
+    key: AgentAPIKey = Depends(pipeline_key),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Upload the app's source as a .tar.gz body. Accepted once, while the scan waits for it.
+
+    The archive is untrusted: only regular files are kept, paths cannot leave the
+    scan's directory, dependency directories are dropped, and sizes are capped.
+    The source is read, never run, and deleted when the scan ends.
+    """
+    from app.services.agent.source_store import MAX_UPLOAD_BYTES
+
+    row = _owned_job(db, key, job_id)
+    if row.status != pipeline_scans.AWAITING_SOURCE:
+        raise HTTPException(status_code=409, detail="This scan is not waiting for a source upload")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Source archive is too large")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Source archive is too large")
+        chunks.append(chunk)
+    try:
+        stats = await run_in_threadpool(pipeline_scans.attach_source, db, row, b"".join(chunks))
+    except pipeline_scans.PipelineError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    db.refresh(row)
+    logger.info("Pipeline scan %s source attached: %s", row.id, stats)
+    return {**pipeline_scans.job_status(row), "upload": stats}
 
 
 @router.post("/scans/{job_id}/cancel")

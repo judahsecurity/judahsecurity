@@ -17,14 +17,25 @@ Standard library only, so it runs on any CI image with Python 3.9+.
     export AEGIS_API_URL=https://asm.example.com     # platform URL
     export AEGIS_API_KEY=tfasm_...                   # key with pipeline:scan
     python aegis_scan.py run --target https://pr-42.preview.example.com --out aegis-results
+
+Source-aware scans (optional): --source . uploads the app's code so Prowl maps
+routes from it and reports findings at file:line; --diff-base origin/main tests
+the files this change touched first; --leads semgrep.json turns static-analysis
+hits into hypotheses Prowl must prove against the running app.
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import gzip
 import hashlib
+import io
 import json
 import os
+import re
+import subprocess
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +46,26 @@ EXIT_CLEAN, EXIT_ERROR, EXIT_FINDINGS = 0, 1, 2
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 API_PREFIX = "/api/v1"
 TERMINAL = {"completed", "blocked", "cancelled"}
+
+# Mirrors the server's limits (source_store, pipeline_scans) so problems show up here.
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_ARCHIVE_FILES = 50_000
+MAX_CHANGED_FILES = 2000
+MAX_LEADS = 200
+SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", "vendor", ".venv", "venv", "env", "__pycache__",
+    "dist", "build", ".next", "out", "target", ".tox", ".mypy_cache", ".pytest_cache",
+    "coverage", "site-packages", ".gradle", ".idea", ".vscode",
+    "tests", "test", "__tests__", "spec", "e2e", "cypress", "fixtures", "testdata",
+})
+# Never uploaded, even if committed: the scan needs routes and handlers, not secrets.
+SECRET_PATTERNS = (
+    ".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc",
+    "credentials", "credentials.*", "*.tfstate", "*.tfstate.*", "*.tfvars", "secrets.*",
+    "*.sqlite", "*.sqlite3", "*.db",
+)
 
 
 class ApiError(Exception):
@@ -51,15 +82,16 @@ class Client:
         self.api_key = api_key
         self.timeout = timeout
 
-    def request(self, method: str, path: str, body: Optional[dict] = None, *, retries: int = 4) -> Any:
-        data = json.dumps(body).encode() if body is not None else None
+    def request(self, method: str, path: str, body: Optional[dict] = None, *, retries: int = 4,
+                raw: Optional[bytes] = None, content_type: str = "application/json") -> Any:
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
         for attempt in range(retries + 1):
             req = urllib.request.Request(self.base + path, data=data, method=method)
             req.add_header("X-API-Key", self.api_key)
             req.add_header("Accept", "application/json")
             req.add_header("User-Agent", "aegis-scan/1")
             if data is not None:
-                req.add_header("Content-Type", "application/json")
+                req.add_header("Content-Type", content_type)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
@@ -193,6 +225,219 @@ def ci_context() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Source, diff, and leads (pure, unit-tested)
+# ---------------------------------------------------------------------------
+
+def _is_secret(name: str) -> bool:
+    lower = name.lower()
+    return any(fnmatch.fnmatch(lower, pattern) for pattern in SECRET_PATTERNS)
+
+
+def _looks_binary(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return b"\0" in fh.read(8192)
+    except OSError:
+        return True
+
+
+def build_source_archive(root: Path) -> tuple[bytes, dict]:
+    """Pack the app's source as .tar.gz: text files only, no dependencies, tests, or secrets."""
+    root = root.resolve()
+    if not root.is_dir():
+        raise ValueError(f"{root} is not a directory")
+    stats = {"files": 0, "skipped_secrets": 0, "skipped_large": 0, "skipped_binary": 0}
+    buf = io.BytesIO()
+    # Fixed mtime and ordering: the same tree gives the same archive.
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
+            for name in sorted(filenames):
+                path = Path(dirpath) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if _is_secret(name):
+                    stats["skipped_secrets"] += 1
+                    continue
+                size = path.stat().st_size
+                if size > MAX_FILE_BYTES:
+                    stats["skipped_large"] += 1
+                    continue
+                if _looks_binary(path):
+                    stats["skipped_binary"] += 1
+                    continue
+                if stats["files"] >= MAX_ARCHIVE_FILES:
+                    raise ValueError(f"more than {MAX_ARCHIVE_FILES} source files; point --source at the app")
+                info = tarfile.TarInfo(path.relative_to(root).as_posix())
+                info.size, info.mode, info.mtime = size, 0o644, 0
+                with open(path, "rb") as fh:
+                    tar.addfile(info, fh)
+                stats["files"] += 1
+    data = buf.getvalue()
+    if stats["files"] == 0:
+        raise ValueError(f"no source files found under {root}")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"source archive is {len(data) // (1024 * 1024)} MiB; the limit is "
+                         f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MiB. Point --source at the app's own directory")
+    stats["bytes"] = len(data)
+    return data, stats
+
+
+def _git(cwd: Path, *args: str) -> Optional[str]:
+    try:
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def changed_files(source: Path, base: str) -> Optional[list[str]]:
+    """Files this change touched, relative to --source. None if git can't tell."""
+    if base.startswith("-"):
+        return None
+    # --relative keeps paths relative to --source and drops files outside it.
+    for spec in (f"{base}...HEAD", base):
+        out = _git(source, "diff", "--name-only", "--relative", "--diff-filter=ACMR", spec, "--")
+        if out is not None:
+            return [line.strip() for line in out.splitlines() if line.strip()]
+    return None
+
+
+_SEVERITY_RANK = {"critical": 4, "high": 3, "error": 3, "medium": 2, "warning": 2, "moderate": 2,
+                  "low": 1, "note": 1, "info": 0, "informational": 0}
+_LOCATION = re.compile(r"^(?P<file>[^:\s]+?)(?::(?P<line>\d+))?(?:[:\s].*)?$")
+
+
+def _relative(file: str, source: Optional[Path]) -> str:
+    """Make a lead's path relative to --source (tools often report absolute or repo-root paths)."""
+    file = file.replace("\\", "/")
+    if file.startswith("file://"):
+        file = file[len("file://"):]
+    if source is not None:
+        root = source.resolve()
+        candidate = Path(file)
+        if candidate.is_absolute():
+            try:
+                return candidate.resolve().relative_to(root).as_posix()
+            except ValueError:
+                return file
+        # Repo-root relative path while --source is a subdirectory.
+        prefix = _git(root, "rev-parse", "--show-prefix")
+        if prefix and prefix.strip() and file.startswith(prefix.strip()):
+            return file[len(prefix.strip()):]
+    while file.startswith("./"):
+        file = file[2:]
+    return file
+
+
+def _semgrep_leads(doc: dict) -> list[dict]:
+    leads = []
+    for hit in doc.get("results") or []:
+        extra = hit.get("extra") or {}
+        meta = extra.get("metadata") or {}
+        category = meta.get("vulnerability_class") or meta.get("cwe") or meta.get("category") or ""
+        if isinstance(category, list):
+            category = category[0] if category else ""
+        leads.append({"file": hit.get("path"), "line": (hit.get("start") or {}).get("line"),
+                      "rule": hit.get("check_id"), "category": str(category),
+                      "message": extra.get("message"), "severity": extra.get("severity"), "tool": "semgrep"})
+    return leads
+
+
+def _sarif_leads(doc: dict) -> list[dict]:
+    leads = []
+    for run in doc.get("runs") or []:
+        tool = (((run.get("tool") or {}).get("driver") or {}).get("name") or "sarif")[:40]
+        for result in run.get("results") or []:
+            locations = result.get("locations") or []
+            physical = (locations[0].get("physicalLocation") or {}) if locations else {}
+            uri = (physical.get("artifactLocation") or {}).get("uri")
+            line = (physical.get("region") or {}).get("startLine")
+            props = result.get("properties") or {}
+            severity = props.get("security-severity") or result.get("level")
+            if isinstance(severity, (int, float)) or (isinstance(severity, str) and _is_number(severity)):
+                score = float(severity)
+                severity = "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low"
+            leads.append({"file": uri, "line": line, "rule": result.get("ruleId"),
+                          "message": (result.get("message") or {}).get("text"),
+                          "severity": severity, "tool": tool})
+    return leads
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _generic_leads(items: list) -> list[dict]:
+    """Aegis /code-scan findings.json, or any list of {file|path|location, line, ...}."""
+    leads = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        location = item.get("location")
+        file = item.get("file") or item.get("path")
+        line = item.get("line") or item.get("start_line")
+        if isinstance(location, dict):
+            file = file or location.get("path") or location.get("file")
+            line = line or location.get("line") or location.get("start_line")
+        elif isinstance(location, str) and not file:
+            match = _LOCATION.match(location.strip())
+            if match:
+                file, line = match.group("file"), line or match.group("line")
+        leads.append({"file": file, "line": line or 1, "rule": item.get("rule") or item.get("id"),
+                      "category": item.get("category"), "title": item.get("title"),
+                      "message": item.get("message") or item.get("exploit_scenario") or item.get("evidence"),
+                      "severity": item.get("severity"), "tool": item.get("tool") or "aegis-code-scan"})
+    return leads
+
+
+def parse_leads(doc: Any, *, source: Optional[Path] = None) -> list[dict]:
+    """Semgrep JSON, SARIF, or a findings list → the platform's lead shape."""
+    if isinstance(doc, dict) and "runs" in doc:
+        raw = _sarif_leads(doc)
+    elif isinstance(doc, dict) and isinstance(doc.get("results"), list):
+        raw = _semgrep_leads(doc)
+    elif isinstance(doc, dict) and isinstance(doc.get("findings"), list):
+        raw = _generic_leads(doc["findings"])
+    elif isinstance(doc, list):
+        raw = _generic_leads(doc)
+    else:
+        raise ValueError("unrecognised leads file: expected Semgrep JSON, SARIF, or a findings list")
+    leads = []
+    for lead in raw:
+        try:
+            line = int(lead.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        if not lead.get("file") or line < 1:
+            continue
+        lead = {k: str(v) for k, v in lead.items() if v not in (None, "") and k != "line"}
+        lead["file"] = _relative(lead["file"], source)
+        lead["line"] = line
+        leads.append(lead)
+    return leads
+
+
+def select_leads(leads: list[dict], changed: Optional[list[str]] = None, limit: int = MAX_LEADS) -> list[dict]:
+    """Dedupe, then keep the most useful: in changed files first, then by severity."""
+    seen, unique = set(), []
+    for lead in leads:
+        key = (lead["file"], lead["line"], lead.get("rule"))
+        if key not in seen:
+            seen.add(key)
+            unique.append(lead)
+    touched = set(changed or ())
+    unique.sort(key=lambda lead: (lead["file"] not in touched,
+                                  -_SEVERITY_RANK.get(str(lead.get("severity", "")).lower(), 1)))
+    return unique[:limit]
+
+
+# ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
@@ -248,6 +493,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     context = ci_context()
     if context:
         body["context"] = context
+    try:
+        archive = _source_inputs(args, body)
+    except (ValueError, OSError) as exc:
+        _log(f"Scan was not queued: {exc}")
+        return EXIT_ERROR
 
     try:
         job = client.request("POST", "/pipeline/scans", body, retries=2)
@@ -256,6 +506,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     job_id = job["job_id"]
     _log(f"{'Queued' if job.get('created', True) else 'Reusing'} scan {job_id} for {args.target}")
+    if archive is not None and job.get("status") == "awaiting_source":
+        try:
+            uploaded = client.request("POST", f"/pipeline/scans/{job_id}/source", raw=archive,
+                                      content_type="application/gzip", retries=2)
+            _log(f"Uploaded source: {(uploaded.get('upload') or {}).get('files')} file(s)")
+        except ApiError as exc:
+            if exc.status != 409:  # 409: a retried upload already landed
+                _log(f"Source upload failed: {exc.detail}; cancelling scan {job_id}")
+                try:
+                    client.request("POST", f"/pipeline/scans/{job_id}/cancel", retries=1)
+                except ApiError:
+                    pass
+                return EXIT_ERROR
     # Wait a little longer than the server's own cap so a finished scan is seen.
     wait = (args.wait_seconds if args.wait_seconds is not None
             else float(job.get("max_total_seconds") or 900) + 300)
@@ -288,6 +551,40 @@ def cmd_run(args: argparse.Namespace) -> int:
         _log(f"FAIL {finding.get('severity')}: {finding.get('title')} ({finding.get('url')})")
     _log(f"{verdict}. Results in {out}/")
     return code
+
+
+def _source_inputs(args: argparse.Namespace, body: dict) -> Optional[bytes]:
+    """Fill body with with_source, changed_files, and leads; return the archive to upload."""
+    if not args.source:
+        if args.diff_base or args.leads:
+            raise ValueError("--diff-base and --leads need --source")
+        return None
+    source = Path(args.source)
+    archive, stats = build_source_archive(source)
+    _log(f"Source: {stats['files']} file(s), {stats['bytes'] // 1024} KiB "
+         f"(skipped {stats['skipped_secrets']} secret-looking, {stats['skipped_large']} large, "
+         f"{stats['skipped_binary']} binary)")
+    body["with_source"] = True
+    changed: Optional[list[str]] = None
+    if args.diff_base:
+        changed = changed_files(source, args.diff_base)
+        if changed is None:
+            _log(f"Could not diff against {args.diff_base} (shallow clone? fetch it first); "
+                 "scanning without change scoping")
+        else:
+            if len(changed) > MAX_CHANGED_FILES:
+                _log(f"{len(changed)} changed files; sending the first {MAX_CHANGED_FILES}")
+            body["changed_files"] = changed[:MAX_CHANGED_FILES]
+            _log(f"Change touches {len(changed)} file(s) under {source}")
+    if args.leads:
+        leads: list[dict] = []
+        for path in args.leads:
+            leads += parse_leads(json.loads(Path(path).read_text()), source=source)
+        chosen = select_leads(leads, changed)
+        if len(chosen) < len(leads):
+            _log(f"{len(leads)} static-analysis lead(s); sending {len(chosen)} (changed files and severity first)")
+        body["leads"] = chosen
+    return archive
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -324,6 +621,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-seconds", type=int, help="Lower the profile's time cap")
     run.add_argument("--wait-seconds", type=float, help="Give up and cancel after this long")
     run.add_argument("--poll-seconds", type=float, default=15.0)
+    run.add_argument("--source", help="Upload the app's source from this directory (read, never run; "
+                                      "deleted when the scan ends). Dependencies, tests, binaries, and "
+                                      "secret-looking files are left out")
+    run.add_argument("--diff-base", help="Git ref to diff against (e.g. origin/main); the changed files "
+                                         "are tested first. Needs --source")
+    run.add_argument("--leads", action="append", help="Static-analysis output to verify dynamically: "
+                                                      "Semgrep JSON, SARIF, or Aegis findings.json "
+                                                      "(repeatable). Needs --source")
     _gate_flags(run)
     run.set_defaults(func=cmd_run)
     check = sub.add_parser("gate", help="Apply the gate to a saved results.json")

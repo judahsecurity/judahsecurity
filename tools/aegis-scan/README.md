@@ -84,6 +84,44 @@ dast:
 
 Set `AEGIS_API_URL` and `AEGIS_API_KEY` (masked) as CI variables.
 
+## Source-aware scans
+
+Give the scan your code as well as the running app. Everything here is optional.
+
+```yaml
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0              # so diff-base can be resolved
+      - run: semgrep scan --config auto --json --output semgrep.json || true
+      - uses: judahsecurity/judahsecurity/.github/actions/aegis-scan@main
+        with:
+          target: https://pr-${{ github.event.number }}.preview.example.com
+          api-url: ${{ vars.AEGIS_API_URL }}
+          api-key: ${{ secrets.AEGIS_API_KEY }}
+          source: .
+          diff-base: origin/${{ github.base_ref }}
+          leads: semgrep.json
+```
+
+| Flag (input) | What Prowl does with it |
+|---|---|
+| `--source DIR` (`source`) | Maps the app's routes from code (FastAPI, Flask, Django, Express, Next.js, Spring, OpenAPI), including ones nothing links to, and reads handlers when a test needs it. Findings that map to a route get a `file:line` location in SARIF, so they show up on the right line in code scanning. |
+| `--diff-base REF` (`diff-base`) | Tests the routes in files this change touched before anything else. |
+| `--leads FILE` (`leads`) | Turns Semgrep JSON, SARIF (CodeQL and others), or Aegis `/code-scan` `findings.json` into hypotheses. Each one still has to be proven against the running app; a lead on its own never becomes a finding or fails the build. Up to 200 are sent, changed files and higher severity first. |
+
+What is uploaded and what is not:
+
+- Only text files under `DIR`. Left out: dependency and build directories
+  (`node_modules`, `vendor`, `.venv`, `dist`, `build`, ...), tests, binaries,
+  files over 2 MB, symlinks, and secret-looking files (`.env`, `*.pem`,
+  `*.key`, `credentials*`, `*.tfvars`, `*.tfstate`, SQLite files, ...). Check
+  the CLI's "Source:" log line for the counts.
+- The archive must be under 50 MiB compressed. Point `--source` at the app's
+  directory in a monorepo.
+- The platform reads the code; it never runs or builds it. The code is
+  deleted when the scan ends, and within 24 hours at the latest.
+- The scan waits for the upload for up to 30 minutes, then is cancelled.
+
 ## Profiles
 
 | Profile | Turns | Spend cap | Time cap | Depth |
@@ -113,4 +151,10 @@ All calls use `X-API-Key: tfasm_...`.
 | `POST` | `/api/v1/pipeline/scans` | Queue a scan; returns `job_id` (202) |
 | `GET` | `/api/v1/pipeline/scans/{job_id}` | Status, turns, spend |
 | `GET` | `/api/v1/pipeline/scans/{job_id}/results?format=json\|sarif` | Findings so far |
+| `POST` | `/api/v1/pipeline/scans/{job_id}/source` | Upload the `.tar.gz` source (when queued with `with_source: true`); once only |
 | `POST` | `/api/v1/pipeline/scans/{job_id}/cancel` | Cancel |
+
+A scan queued with `"with_source": true` has status `awaiting_source` until
+the upload arrives. `changed_files` (paths relative to the uploaded root) and
+`leads` (`file`, `line`, `rule`, `category`, `title`, `message`, `severity`,
+`tool`) go in the same `POST /scans` body and need `with_source`.

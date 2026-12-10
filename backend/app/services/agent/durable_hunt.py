@@ -314,6 +314,11 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
         limits_config = dict(row.limits or {})
         pipeline = row.origin == "pipeline"
         job_config = dict(row.job_config or {})
+        source_ctx = None
+        if pipeline:
+            from app.services.agent.pipeline_scans import source_context_for
+
+            source_ctx = source_context_for(row)
     if not authorized:
         cancelled = pipeline and bool(job_config.get("cancel_requested"))
         return _finish(work_id, owner, status="cancelled" if cancelled else "blocked",
@@ -323,6 +328,20 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
             work_id, owner, status="blocked", reason="Assessment budget exhausted",
             count_turn=False,
         )
+
+    if source_ctx is not None:
+        try:
+            from app.services.agent.pipeline_scans import remember_routes
+            from app.services.agent.source_tools import cached_routes
+
+            routes = await asyncio.to_thread(cached_routes, source_ctx.root)
+            with SessionLocal() as db:
+                row = db.get(AgentAutonomyWork, work_id)
+                if row is not None:
+                    remember_routes(row, routes)
+                    db.commit()
+        except Exception:
+            logger.exception("Route mapping failed for %s; continuing without a route index", work_id)
 
     _, todos = build_initial_objective("tester_process", target)
     stop = asyncio.Event()
@@ -336,6 +355,9 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
 
         limits = limits_from_config(limits_config, target=target)
         token = current_autonomy_limits.set(limits)
+        from app.services.agent.source_context import current_source
+
+        source_token = current_source.set(source_ctx)
         gate_token = current_autonomy_recon_gate.set(AutonomyRequestGate(
             limits.max_recon_tool_starts, limits.specialist_interval_ms,
         ))
@@ -353,6 +375,7 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
                 **({"assessment_mode": job_config.get("assessment_mode") or "standard"} if pipeline else {}),
             ), timeout=max(1.0, remaining_seconds))
         finally:
+            current_source.reset(source_token)
             current_autonomy_recon_gate.reset(gate_token)
             current_autonomy_limits.reset(token)
         if pipeline:
@@ -428,12 +451,16 @@ def send_terminal_notification(work_id: str) -> None:
         row = db.query(AgentAutonomyWork).filter(
             AgentAutonomyWork.id == work_id,
         ).with_for_update(skip_locked=True).first()
-        if not row or row.status not in {"completed", "blocked"} or row.notification_sent:
+        if not row or row.status not in {"completed", "blocked", "cancelled"} or row.notification_sent:
             return
         if row.origin == "pipeline" or row.schedule_id is None:
             # The pipeline polls for its result; there is no schedule to email.
+            # Its source upload is no longer needed once the scan has ended.
             row.notification_sent = True
             db.commit()
+            from app.services.agent.source_store import delete_source
+
+            delete_source(row.organization_id, row.id)
             return
         schedule = db.get(ScanSchedule, row.schedule_id)
         if not schedule or not (schedule.notify_on_completion or schedule.notify_on_findings):
@@ -456,16 +483,30 @@ async def run_worker_once() -> dict[str, Any] | None:
     owner = uuid.uuid4().hex
     with SessionLocal() as db:
         recover_expired(db)
+        try:
+            from app.services.agent.pipeline_scans import expire_unuploaded
+
+            if expire_unuploaded(db):
+                db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Expiring pipeline scans without source failed")
         terminal_ids = [row.id for row in db.query(AgentAutonomyWork).filter(
-            AgentAutonomyWork.status.in_(("completed", "blocked")),
+            AgentAutonomyWork.status.in_(("completed", "blocked", "cancelled")),
             AgentAutonomyWork.notification_sent == False,
         ).limit(20).all()]
         work_id = claim_next(db, owner=owner)
     for terminal_id in terminal_ids:
         send_terminal_notification(terminal_id)
+    try:
+        from app.services.agent.source_store import sweep_expired
+
+        sweep_expired()
+    except Exception:
+        logger.exception("Sweeping expired pipeline source failed")
     if not work_id:
         return None
     result = await process_claimed(work_id, owner)
-    if result.get("status") in {"completed", "blocked"}:
+    if result.get("status") in {"completed", "blocked", "cancelled"}:
         send_terminal_notification(work_id)
     return result

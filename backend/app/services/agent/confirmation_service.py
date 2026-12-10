@@ -66,6 +66,8 @@ READONLY_TOOLS = {
     "lookup_component_vulns",
     "record_recon_inventory",
     "get_parameter_inventory",
+    # Local reads of the attached source checkout; they send nothing to the target.
+    "source_routes", "source_read", "source_grep", "ingest_source_routes",
     "get_api_operation_inventory",
     "scoped_assessment_status",
     "scoped_assessment_memory",
