@@ -101,6 +101,16 @@ view without replaying the run.
    drained; `needs_attention` when the budget is spent or no round changes the
    graph for `no_progress_limit` rounds.
 
+## Hostile target content
+
+Workers read tool output through `content_shield` (via `_run_specialist`).
+The planner never sees raw target text, but it does see worker summaries,
+and a page can plant instructions there (second-order injection). So
+`planner._planner_context` frames every fact in a nonce-tagged untrusted-data
+block and runs `scan_injection` over it. A suspected injection is labelled
+in the frame and recorded on the fact node (`payload.injection`). The goal
+gate below is the backstop: inferred facts never prove a goal.
+
 ## How a goal is proved (the safety-critical gate)
 
 `goal_gate.py`, fail-closed:

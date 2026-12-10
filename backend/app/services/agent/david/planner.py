@@ -146,9 +146,32 @@ def _planner_context(db: Session, run_id: str) -> str:
             {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state}
             for i in open_intents
         ],
-        "recent_facts": [(f.payload or {}).get("summary", "") for f in facts],
     }
-    return json.dumps(ctx, indent=2)
+    # Worker summaries and facts are paraphrases of target content, so a page
+    # can plant instructions in them (second-order injection). The planner
+    # reads them only inside a nonce-tagged untrusted-data frame, and a fact
+    # that looks like an injection is flagged in the frame and on its node.
+    facts_text = _untrusted_facts(db, run_id, facts)
+    return json.dumps(ctx, indent=2) + ("\n\nRecent facts:\n" + facts_text if facts_text else "")
+
+
+def _untrusted_facts(db: Session, run_id: str, facts: List[Any]) -> str:
+    from app.services.agent.content_shield import frame_untrusted, scan_injection
+
+    lines = []
+    for f in facts:
+        summary = str((f.payload or {}).get("summary", "") or "")
+        if not summary:
+            continue
+        report = scan_injection(summary)
+        if report.injection:
+            lines.append(f"- [SUSPECTED INJECTION: {','.join(report.categories)}] {summary}")
+            if not (f.payload or {}).get("injection"):
+                f.payload = {**(f.payload or {}), "injection": report.to_dict()}
+                db.commit()
+        else:
+            lines.append(f"- {summary}")
+    return frame_untrusted("\n".join(lines)) if lines else ""
 
 
 async def propose_intents(

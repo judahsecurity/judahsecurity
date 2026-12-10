@@ -2,18 +2,41 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 from app.services.agent.assessment_proxy import assessment_browser_proxy
+
+logger = logging.getLogger(__name__)
+
+_TRUE = ("1", "true", "yes")
+
+
+def chromium_sandbox_enabled() -> bool:
+    """Chromium's own sandbox, on by default: this browser renders hostile pages.
+
+    The scoped browser deliberately runs target JavaScript (that is how XSS is
+    proved). Origin routing stops that code reaching other hosts; the sandbox
+    is what contains a renderer exploit. Turn it off only with
+    ``AEGIS_BROWSER_DISABLE_SANDBOX=true`` for a runtime that cannot support it
+    (see docs/ASSESSMENT_RELIABILITY.md). Chromium refuses to sandbox as root,
+    so a root process (local dev) runs unsandboxed with a warning; the
+    production image drops to ``appuser`` before starting.
+    """
+    if os.getenv("AEGIS_BROWSER_DISABLE_SANDBOX", "0").lower() in _TRUE:
+        logger.warning("Chromium sandbox disabled by AEGIS_BROWSER_DISABLE_SANDBOX")
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        logger.warning("Chromium sandbox unavailable: process runs as root")
+        return False
+    return True
 
 
 def launch_options() -> dict:
     options = {
         "headless": True,
-        "chromium_sandbox": (
-            os.getenv("AEGIS_BROWSER_ENABLE_SANDBOX", "0").lower() in ("1", "true", "yes")
-            and os.getenv("AEGIS_BROWSER_DISABLE_SANDBOX", "0").lower() not in ("1", "true", "yes")
-        ),
+        "chromium_sandbox": chromium_sandbox_enabled(),
     }
     executable = os.getenv("AEGIS_CHROMIUM_PATH") or os.getenv("PROWL_CHROMIUM_PATH") or os.getenv("CHROME_BIN")
     if executable:

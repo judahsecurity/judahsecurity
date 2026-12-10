@@ -90,3 +90,19 @@ def test_urllib_scoped_probes_use_caido_and_its_ca(monkeypatch, tmp_path):
         "http": "http://caido-assessment:8082", "https": "http://caido-assessment:8082",
     }
     assert isinstance(handlers[1], HTTPSHandler)
+
+
+def test_chromium_sandbox_on_by_default_for_non_root(monkeypatch):
+    from app.services.agent.scoped_assessment import browser_runtime as br
+
+    monkeypatch.delenv("AEGIS_BROWSER_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("AEGIS_BROWSER_ENABLE_SANDBOX", raising=False)
+    monkeypatch.setattr(br.os, "geteuid", lambda: 1000, raising=False)
+    assert br.launch_options()["chromium_sandbox"] is True
+
+    monkeypatch.setenv("AEGIS_BROWSER_DISABLE_SANDBOX", "true")
+    assert br.launch_options()["chromium_sandbox"] is False
+
+    monkeypatch.delenv("AEGIS_BROWSER_DISABLE_SANDBOX")
+    monkeypatch.setattr(br.os, "geteuid", lambda: 0, raising=False)
+    assert br.launch_options()["chromium_sandbox"] is False  # Chromium cannot sandbox as root

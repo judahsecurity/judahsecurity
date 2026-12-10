@@ -185,7 +185,7 @@ An endpoint assigned to `cors` receives a no-`Origin` control and a probe carryi
 
 Observed GET query inputs assigned to `crlf` or `open_redirect` receive an inert control and one fixed canary request. The response probe does not follow redirects and returns only header-marker and Location-canary booleans, never raw headers or body content. JavaScript dependency cells cover all observed first-party scripts. Their assigned Retire.js scan rejects redirects, compares the fetched bytes with the captured script hash when available, and treats a component/CVE match as a reachability lead rather than exploit proof. Scanner failures and changed script hashes remain inconclusive.
 
-Chromium runs with its sandbox enabled by default. Containers that cannot support it must opt in with `AEGIS_BROWSER_DISABLE_SANDBOX=true`; prefer fixing the container runtime and seccomp/user-namespace configuration instead.
+Chromium runs with its sandbox enabled by default. This covers the scoped assessment browser (`scoped_assessment/browser_runtime.py`) as well as browser automation; a process running as root cannot use the sandbox, so it runs unsandboxed with a warning (the production image drops to `appuser`). Containers that cannot support it must opt in with `AEGIS_BROWSER_DISABLE_SANDBOX=true`; prefer fixing the container runtime and seccomp/user-namespace configuration instead.
 
 ## Evaluate the in-product execution path
 
