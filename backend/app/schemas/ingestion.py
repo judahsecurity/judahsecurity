@@ -9,9 +9,14 @@ findings back to the ASM platform.
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.unified_results import UnifiedFinding, Severity, ResultType, ConfidenceLevel
+
+
+# Every scope an agent API key can hold. Routes check membership strictly.
+AGENT_KEY_SCOPES = ("ingest:findings", "ingest:heartbeat", "pipeline:scan")
+DEFAULT_AGENT_KEY_SCOPES = ["ingest:findings", "ingest:heartbeat"]
 
 
 class AgentType(str, Enum):
@@ -100,6 +105,16 @@ class AgentAPIKeyCreate(BaseModel):
     agent_type: AgentType = Field(default=AgentType.AEGIS_VANGUARD)
     scopes: List[str] = Field(default=["ingest:findings", "ingest:heartbeat"], description="Permitted scopes")
     expires_in_days: Optional[int] = Field(None, ge=1, le=3650, description="Days until expiration (None = no expiry)")
+
+    @field_validator("scopes")
+    @classmethod
+    def _known_scopes(cls, value: List[str]) -> List[str]:
+        unknown = sorted(set(value) - set(AGENT_KEY_SCOPES))
+        if unknown:
+            raise ValueError(f"Unknown scopes {unknown}; allowed: {list(AGENT_KEY_SCOPES)}")
+        if not value:
+            raise ValueError("A key needs at least one scope")
+        return sorted(set(value))
 
 
 class AgentAPIKeyResponse(BaseModel):

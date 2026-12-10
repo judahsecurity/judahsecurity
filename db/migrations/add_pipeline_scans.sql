@@ -8,3 +8,9 @@ CREATE INDEX IF NOT EXISTS ix_agent_autonomy_work_api_key_id ON agent_autonomy_w
 
 -- Assets a pipeline:scan key may assess. NULL or empty means none.
 ALTER TABLE agent_api_keys ADD COLUMN IF NOT EXISTS allowed_asset_ids JSONB;
+
+-- Scope checks are strict: a key with no scopes now has no access. Keys that
+-- were saved with no scopes used to pass every check, and only the two ingest
+-- scopes were ever checked, so backfill exactly those.
+UPDATE agent_api_keys SET scopes = '["ingest:findings", "ingest:heartbeat"]'
+WHERE scopes IS NULL OR scopes::text IN ('[]', 'null');

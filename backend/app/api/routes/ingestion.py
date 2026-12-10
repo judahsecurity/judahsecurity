@@ -68,9 +68,13 @@ def get_agent_key(
 
 
 def require_scope(scope: str):
-    """Factory for scope-checking dependencies."""
+    """Factory for scope-checking dependencies.
+
+    The scope must be listed on the key. An empty or missing scope list grants
+    nothing (it used to grant every scope).
+    """
     def _check(agent_key: AgentAPIKey = Depends(get_agent_key)):
-        if agent_key.scopes and scope not in agent_key.scopes:
+        if scope not in (agent_key.scopes or []):
             raise HTTPException(
                 status_code=403,
                 detail=f"API key lacks required scope: {scope}",

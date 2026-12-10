@@ -804,6 +804,11 @@ def apply_pipeline_scan_migrations():
         "ALTER TABLE agent_autonomy_work ADD COLUMN IF NOT EXISTS job_config JSONB NOT NULL DEFAULT '{}'::jsonb",
         "CREATE INDEX IF NOT EXISTS ix_agent_autonomy_work_api_key_id ON agent_autonomy_work(api_key_id)",
         "ALTER TABLE agent_api_keys ADD COLUMN IF NOT EXISTS allowed_asset_ids JSONB",
+        # Scope checks are strict now. Keys saved with no scopes used to pass
+        # every check, and the only scopes checked were the two ingest ones, so
+        # give them exactly those: same access as before, nothing new later.
+        "UPDATE agent_api_keys SET scopes = '[\"ingest:findings\", \"ingest:heartbeat\"]' "
+        "WHERE scopes IS NULL OR scopes::text IN ('[]', 'null')",
     ]
     try:
         with engine.begin() as conn:
