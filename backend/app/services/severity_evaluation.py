@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import or_
+from sqlalchemy import Text, cast, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -708,12 +708,22 @@ def run_dirty_batch(session_factory, limit: int = 500) -> Dict[str, int]:
 
     db = session_factory()
     try:
-        version = Vulnerability.metadata_["severity_eval"]["version"].as_string()
+        # Do not parse metadata as JSON here: a single finding whose metadata
+        # holds a \u0000 escape (captured binary response bodies) makes any
+        # json -> / ->> extraction raise "unsupported Unicode escape sequence",
+        # failing the whole selection every tick so nothing is ever evaluated.
+        # A text cast never decodes escapes; the version string is unique.
+        stale_version = ~cast(Vulnerability.metadata_, Text).contains(f'"{EVALUATOR_VERSION}"')
         ids = [
             row[0]
             for row in db.query(Vulnerability.id)
             .filter(
-                or_(Vulnerability.sev_dirty.is_(True), version.is_(None), version != EVALUATOR_VERSION),
+                or_(
+                    Vulnerability.sev_dirty.is_(True),
+                    Vulnerability.sev_evaluated_at.is_(None),
+                    Vulnerability.metadata_.is_(None),
+                    stale_version,
+                ),
             )
             .order_by(Vulnerability.sev_dirty_at.asc().nullsfirst(), Vulnerability.id)
             .limit(limit)

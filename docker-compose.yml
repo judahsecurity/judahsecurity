@@ -465,6 +465,13 @@ services:
       - ORACLE_DB_DSN=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      # Fallbacks tried after Anthropic and OpenAI (credit/quota/rate-limit
+      # errors), the same ones the backend agent uses.
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - DEEPSEEK_MODEL=${DEEPSEEK_MODEL:-deepseek-chat}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
+      - OLLAMA_FALLBACK_ENABLED=${OLLAMA_FALLBACK_ENABLED:-true}
       # ProjectDiscovery Cloud Platform key — enables vulnx CVE enrichment
       # (higher rate limits; get free key at cloud.projectdiscovery.io)
       - PDCP_API_KEY=${PDCP_API_KEY:-}
