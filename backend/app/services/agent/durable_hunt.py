@@ -39,6 +39,15 @@ def _recovery_read_only(tool: str) -> bool:
     return tool in _RECOVERY_READ_ONLY
 
 
+def _with_origin_note(prompt: str, pipeline: bool) -> str:
+    """Pipeline turns keep their no-operator instruction on every continuation."""
+    if not pipeline:
+        return prompt
+    from app.services.agent.pipeline_scans import PIPELINE_PROMPT_NOTE
+
+    return prompt if PIPELINE_PROMPT_NOTE in prompt else prompt + PIPELINE_PROMPT_NOTE
+
+
 def work_identity(schedule_id: int, due_at: datetime, target: str, organization_id: int) -> tuple[str, str]:
     seed = f"{schedule_id}:{due_at.isoformat()}"
     digest = hashlib.sha256(f"{seed}:{target}".encode()).hexdigest()
@@ -137,7 +146,7 @@ def recover_expired(db: Any, *, now: datetime | None = None) -> int:
                   and row.spent_usd + cost < row.price_limit_usd
                   and (now - row.created_at).total_seconds() < row.max_total_seconds):
                 row.status = "queued"
-                row.prompt = plan[1]
+                row.prompt = _with_origin_note(plan[1], row.origin == "pipeline")
                 row.revisions = [*(row.revisions or []), plan[0]][-10:]
                 row.stop_reason = ""
             elif run.status == "completed" and not plan:
@@ -191,6 +200,12 @@ def claim_next(db: Any, *, owner: str, now: datetime | None = None) -> str | Non
 
 
 def _authorized(db: Any, row: AgentAutonomyWork) -> tuple[bool, str]:
+    if row.origin == "pipeline":
+        from app.services.agent.pipeline_scans import authorize_pipeline_work
+
+        return authorize_pipeline_work(db, row)
+    if row.schedule_id is None:
+        return False, "Work item has no schedule"
     schedule = db.get(ScanSchedule, row.schedule_id)
     user = db.get(User, row.user_id)
     if not schedule or not schedule.is_enabled or schedule.scan_type != "tester_process":
@@ -223,7 +238,8 @@ def _update_owned(work_id: str, owner: str, **values: Any) -> bool:
         return True
 
 
-async def _heartbeat(work_id: str, owner: str, stop: asyncio.Event) -> None:
+async def _heartbeat(work_id: str, owner: str, stop: asyncio.Event,
+                     session_id: str = "", pipeline: bool = False) -> None:
     while not stop.is_set():
         try:
             await asyncio.wait_for(stop.wait(), timeout=30)
@@ -238,6 +254,15 @@ async def _heartbeat(work_id: str, owner: str, stop: asyncio.Event) -> None:
                 return
             if not renewed:
                 return
+            if pipeline and session_id:
+                try:
+                    from app.services.agent.pipeline_scans import cancel_requested
+                    from app.services.agent.run_control import request_stop
+
+                    if cancel_requested(work_id):
+                        request_stop(session_id)
+                except Exception:
+                    logger.exception("Pipeline cancel check failed for %s", work_id)
 
 
 def _finish(work_id: str, owner: str, *, status: str, reason: str, answer: str = "",
@@ -287,8 +312,12 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
         organization_id, user_id, turns = row.organization_id, row.user_id, row.turns
         max_turns = row.max_turns
         limits_config = dict(row.limits or {})
+        pipeline = row.origin == "pipeline"
+        job_config = dict(row.job_config or {})
     if not authorized:
-        return _finish(work_id, owner, status="blocked", reason=reason, count_turn=False)
+        cancelled = pipeline and bool(job_config.get("cancel_requested"))
+        return _finish(work_id, owner, status="cancelled" if cancelled else "blocked",
+                       reason=reason, count_turn=False)
     if remaining_seconds <= 0 or remaining_usd <= 0 or turns >= max_turns:
         return _finish(
             work_id, owner, status="blocked", reason="Assessment budget exhausted",
@@ -297,7 +326,7 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
 
     _, todos = build_initial_objective("tester_process", target)
     stop = asyncio.Event()
-    heartbeat = asyncio.create_task(_heartbeat(work_id, owner, stop))
+    heartbeat = asyncio.create_task(_heartbeat(work_id, owner, stop, session_id, pipeline))
     try:
         orchestrator = await get_agent_orchestrator()
         from app.services.agent.autonomy_limits import (
@@ -319,12 +348,23 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
                 session_id=session_id,
                 initial_todos=todos if turns == 0 else None,
                 mode="agent",
-                max_iterations=30,
+                max_iterations=int(job_config.get("max_iterations") or 30) if pipeline else 30,
                 price_limit_usd=remaining_usd,
+                **({"assessment_mode": job_config.get("assessment_mode") or "standard"} if pipeline else {}),
             ), timeout=max(1.0, remaining_seconds))
         finally:
             current_autonomy_recon_gate.reset(gate_token)
             current_autonomy_limits.reset(token)
+        if pipeline:
+            from app.services.agent.pipeline_scans import cancel_requested
+
+            if cancel_requested(work_id):
+                raw = getattr(response, "cost_usd", None)
+                spent = float(raw) if isinstance(raw, (int, float)) and math.isfinite(raw) and raw >= 0 else 0.0
+                return _finish(
+                    work_id, owner, status="cancelled", reason="Cancelled by the pipeline",
+                    answer=str(getattr(response, "answer", "") or ""), cost_usd=spent,
+                )
         if response.error or getattr(response, "awaiting_question", False) or getattr(response, "awaiting_approval", False):
             return _finish(
                 work_id, owner, status="blocked", reason="Agent error or operator input required",
@@ -358,7 +398,7 @@ async def process_claimed(work_id: str, owner: str) -> dict[str, Any]:
             if revision not in prior_revisions:
                 return _finish(
                     work_id, owner, status="queued", reason="", answer=str(response.answer or ""),
-                    cost_usd=cost, revision=revision, prompt=next_prompt,
+                    cost_usd=cost, revision=revision, prompt=_with_origin_note(next_prompt, pipeline),
                 )
         complete = bool(response.task_complete and run and run.get("status") == "completed")
         reason = "" if complete else (
@@ -389,6 +429,11 @@ def send_terminal_notification(work_id: str) -> None:
             AgentAutonomyWork.id == work_id,
         ).with_for_update(skip_locked=True).first()
         if not row or row.status not in {"completed", "blocked"} or row.notification_sent:
+            return
+        if row.origin == "pipeline" or row.schedule_id is None:
+            # The pipeline polls for its result; there is no schedule to email.
+            row.notification_sent = True
+            db.commit()
             return
         schedule = db.get(ScanSchedule, row.schedule_id)
         if not schedule or not (schedule.notify_on_completion or schedule.notify_on_findings):

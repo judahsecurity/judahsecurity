@@ -54,6 +54,7 @@ from app.api.routes import pentest as pentest_router
 from app.api.routes import app_structure as app_structure_router
 from app.api.routes import mcp as mcp_router
 from app.api.routes import prowl as prowl_router
+from app.api.routes import pipeline as pipeline_router
 from app.api.routes import mitre as mitre_router
 from app.api.routes import llm_red_team as llm_red_team_router
 from app.api.routes import detection_feedback as detection_feedback_router
@@ -228,6 +229,7 @@ app.include_router(pentest_router.router, prefix=settings.API_PREFIX)
 app.include_router(app_structure_router.router, prefix=settings.API_PREFIX)
 app.include_router(mcp_router.router, prefix=settings.API_PREFIX)
 app.include_router(prowl_router.router, prefix=settings.API_PREFIX)
+app.include_router(pipeline_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import audit as audit_router
 app.include_router(audit_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import roles as roles_router
@@ -328,6 +330,7 @@ async def startup_event():
     apply_oracle_migrations()
     apply_scan_profile_migrations()
     apply_agent_ledger_migrations()
+    apply_pipeline_scan_migrations()
     apply_rbac_migrations()
     apply_integration_asset_migrations()
 
@@ -786,6 +789,28 @@ def apply_agent_ledger_migrations():
             "ALTER TABLE agent_action_receipts "
             "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)"
         ))
+
+
+def apply_pipeline_scan_migrations():
+    """Let the autonomy work queue hold CI pipeline scans (no schedule)."""
+    from sqlalchemy import text
+
+    if engine.dialect.name != "postgresql":
+        return
+    statements = [
+        "ALTER TABLE agent_autonomy_work ALTER COLUMN schedule_id DROP NOT NULL",
+        "ALTER TABLE agent_autonomy_work ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT 'schedule'",
+        "ALTER TABLE agent_autonomy_work ADD COLUMN IF NOT EXISTS api_key_id INTEGER",
+        "ALTER TABLE agent_autonomy_work ADD COLUMN IF NOT EXISTS job_config JSONB NOT NULL DEFAULT '{}'::jsonb",
+        "CREATE INDEX IF NOT EXISTS ix_agent_autonomy_work_api_key_id ON agent_autonomy_work(api_key_id)",
+        "ALTER TABLE agent_api_keys ADD COLUMN IF NOT EXISTS allowed_asset_ids JSONB",
+    ]
+    try:
+        with engine.begin() as conn:
+            for statement in statements:
+                conn.execute(text(statement))
+    except Exception as exc:
+        logger.error("Pipeline scan schema migration failed (non-fatal): %s", exc)
 
 
 def apply_rbac_migrations():

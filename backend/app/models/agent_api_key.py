@@ -24,6 +24,9 @@ class AgentAPIKey(Base):
     name = Column(String(100), nullable=False)
     agent_type = Column(String(50), nullable=False, default="aegis_vanguard")
     scopes = Column(JSON, default=list)
+    # Assets a key with the ``pipeline:scan`` scope may assess. Empty or null
+    # means none: a pipeline key never inherits the whole organization.
+    allowed_asset_ids = Column(JSON, nullable=True, default=list)
 
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
     organization = relationship("Organization")

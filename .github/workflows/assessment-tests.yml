@@ -6,6 +6,8 @@ on:
     paths:
       - 'backend/**'
       - 'harness/**'
+      - 'tools/aegis-scan/**'
+      - '.github/actions/aegis-scan/**'
       - 'docker-compose.yml'
       - 'scripts/push-to-ec2.sh'
       - '.github/workflows/assessment-tests.yml'
@@ -13,6 +15,8 @@ on:
     paths:
       - 'backend/**'
       - 'harness/**'
+      - 'tools/aegis-scan/**'
+      - '.github/actions/aegis-scan/**'
       - 'docker-compose.yml'
       - 'scripts/push-to-ec2.sh'
       - '.github/workflows/assessment-tests.yml'
@@ -39,7 +43,7 @@ jobs:
       - name: Check undefined names in assessment code
         run: ruff check --select F821,F822,F823 backend/app/services/agent backend/app/services/interactsh_service.py backend/app/workers/interactsh_worker.py harness/local_harness
       - name: Run backend and harness regression suites
-        run: python -m pytest backend/tests harness/tests -o addopts= -q
+        run: python -m pytest backend/tests harness/tests tools/aegis-scan/tests -o addopts= -q
       - name: Validate production Compose configuration
         run: docker compose config --quiet
 

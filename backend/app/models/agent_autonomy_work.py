@@ -1,4 +1,8 @@
-"""Persisted scheduled assessment continuation, one target per work item."""
+"""Persisted assessment continuation, one target per work item.
+
+Work comes from a scan schedule (``origin="schedule"``) or from a CI pipeline
+scan requested with an agent API key (``origin="pipeline"``, no schedule).
+"""
 
 from datetime import datetime
 
@@ -13,7 +17,13 @@ class AgentAutonomyWork(Base):
     __tablename__ = "agent_autonomy_work"
 
     id = Column(String(64), primary_key=True)
-    schedule_id = Column(Integer, ForeignKey("scan_schedules.id", ondelete="CASCADE"), nullable=False, index=True)
+    schedule_id = Column(Integer, ForeignKey("scan_schedules.id", ondelete="CASCADE"), nullable=True, index=True)
+    origin = Column(String(16), nullable=False, default="schedule", server_default="schedule")
+    # Agent API key that requested pipeline work. Not a foreign key, so this
+    # table loads without the ingestion models; the key is re-checked each turn.
+    api_key_id = Column(Integer, nullable=True, index=True)
+    # Pipeline request: profile, assessment mode, CI context, cancel flag.
+    job_config = Column(JSON, nullable=False, default=dict)
     organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     target = Column(String(512), nullable=False)

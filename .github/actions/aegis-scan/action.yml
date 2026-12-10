@@ -1,0 +1,86 @@
+name: Aegis Prowl dynamic scan
+description: >-
+  Run an Aegis Prowl assessment of a running app (preview or staging URL),
+  upload SARIF to code scanning, and fail the job on new verified findings.
+
+inputs:
+  target:
+    description: URL of the running app to assess
+    required: true
+  api-url:
+    description: Judah platform URL (for example https://asm.example.com)
+    required: true
+  api-key:
+    description: Agent API key with the pipeline:scan scope. Pass it from a secret.
+    required: true
+  profile:
+    description: "pr (short, standard depth) or nightly (longer, deep)"
+    default: pr
+  scope:
+    description: Extra hosts the app uses, one per line. Each must be covered by an asset allowed for the key.
+    default: ""
+  fail-on:
+    description: "Lowest severity of a new verified finding that fails the job: info, low, medium, high, critical, or none"
+    default: high
+  fail-on-incomplete:
+    description: Fail when the scan stops before finishing its assessment
+    default: "false"
+  max-spend-usd:
+    description: Lower the profile's spend cap
+    default: ""
+  output-dir:
+    description: Where results.json, results.sarif and report.md are written
+    default: aegis-results
+  upload-sarif:
+    description: Upload results.sarif to GitHub code scanning (needs security-events write)
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "0 clean, 1 error or incomplete, 2 new verified findings at or above fail-on"
+    value: ${{ steps.scan.outputs.exit-code }}
+  results-dir:
+    description: Directory holding the scan results
+    value: ${{ inputs.output-dir }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      env:
+        AEGIS_API_URL: ${{ inputs.api-url }}
+        AEGIS_API_KEY: ${{ inputs.api-key }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
+        INPUT_MAX_SPEND: ${{ inputs.max-spend-usd }}
+        INPUT_OUT: ${{ inputs.output-dir }}
+        CLI: ${{ github.action_path }}/../../../tools/aegis-scan/aegis_scan.py
+      run: |
+        args=(run --target "$INPUT_TARGET" --profile "$INPUT_PROFILE" --fail-on "$INPUT_FAIL_ON" --out "$INPUT_OUT")
+        while IFS= read -r host; do
+          host="${host//[[:space:]]/}"
+          [ -n "$host" ] && args+=(--scope "$host")
+        done <<< "$INPUT_SCOPE"
+        [ "$INPUT_FAIL_ON_INCOMPLETE" = "true" ] && args+=(--fail-on-incomplete)
+        [ -n "$INPUT_MAX_SPEND" ] && args+=(--max-spend-usd "$INPUT_MAX_SPEND")
+        set +e
+        python3 "$CLI" "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+
+    - if: always() && inputs.upload-sarif == 'true' && hashFiles(format('{0}/results.sarif', inputs.output-dir)) != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.output-dir }}/results.sarif
+        category: aegis-prowl-${{ inputs.profile }}
+
+    - if: always()
+      shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.exit-code }}
+      run: exit "${CODE:-1}"

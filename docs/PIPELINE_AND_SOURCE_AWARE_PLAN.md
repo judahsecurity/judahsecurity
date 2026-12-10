@@ -1,6 +1,6 @@
 # Pipeline scanning and source-aware Prowl — implementation plan
 
-Status: proposal. Prompted by a comparison with Strix (open-source AI pentester).
+Status: phase 1 built (see "Phase 1 as built" at the end). Prompted by a comparison with Strix (open-source AI pentester).
 Strix claims we lack: (1) one run that reads the source and attacks the live app,
 (2) PR scans in CI with SARIF output and merge-blocking exit codes. We also want
 dynamic (live-app) scanning callable from any pipeline.
@@ -198,3 +198,49 @@ capability gap against Strix.
 3. Source fetch for hosted runs: the CI job uploads a tarball (simple, but code
    leaves the customer's CI), or the worker clones through the existing GitHub
    integration?
+
+## Phase 1 as built
+
+Usage is documented in [`tools/aegis-scan/README.md`](../tools/aegis-scan/README.md).
+
+- **Queue:** pipeline scans are `AgentAutonomyWork` rows with
+  `origin="pipeline"`, `schedule_id` NULL, `api_key_id`, and `job_config`.
+  Migrations are in `main.apply_pipeline_scan_migrations` and
+  `db/migrations/add_pipeline_scans.sql`.
+- **Authorization:** see `app/services/agent/pipeline_scans.py`.
+  - The `pipeline:scan` scope must be listed explicitly. The ingestion
+    endpoints treat an empty scope list as "all scopes"; the pipeline does not.
+  - Allowed targets are set per key in `agent_api_keys.allowed_asset_ids`.
+    A domain asset covers its subdomains.
+  - Rules of Engagement are checked when the job is queued and before every turn.
+  - Scans run as the key's creator, who must still be an analyst or admin.
+- **Run profile:** `pr` and `nightly`. Read and probe actions only. The
+  objective tells the agent no operator is present. Caps can be lowered, never
+  raised. At most 3 active jobs per key. An idempotency key makes CI retries
+  reuse the same scan.
+- **Cancel:** a queued job is cancelled at once. For a running job, the worker's
+  lease heartbeat sees the flag within about 30 seconds and stops the session.
+- **Results:** a JSON or SARIF document of the findings the session published.
+  - Evidence and PoC are left out on purpose; each finding links to the platform.
+  - Fingerprints are title + path + parameter, without the host, so per-PR
+    preview hosts match each other.
+  - Baseline is limited to the allowed asset that covers the job. It excludes
+    resolved findings and findings from earlier scans of the same PR or ref,
+    so a re-run can't turn a failing scan green.
+- **Client:** `tools/aegis-scan/aegis_scan.py` (standard library only) and the
+  composite action `.github/actions/aegis-scan`. Exit codes 0, 1 and 2, as above.
+
+Changes from the plan:
+- Jobs run as the key's creator instead of a per-org service user. Same access
+  rule as scheduled hunts.
+- Identities (authenticated scans) are not wired in yet.
+- When the agent needs approval mid-run, the run stops as `blocked`. Approvals
+  are not auto-denied per policy, because `resume_after_approval("abort")` may
+  end the whole run. Reported as incomplete.
+- The harness `local_harness/sarif.py` was not merged with the new
+  `pipeline_sarif.py`. The harness has its own inputs.
+
+Still to check against a real deployment:
+- How GitHub code scanning displays results whose location is a URL rather
+  than a repository file.
+- An end-to-end run on a worker with a real LLM key.
