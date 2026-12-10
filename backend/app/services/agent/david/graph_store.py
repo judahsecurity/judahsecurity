@@ -316,6 +316,39 @@ def edges_from(db: Session, run_id: str, src_id: str) -> List[DavidEdge]:
     )
 
 
+def finding_node_for_candidate(
+    db: Session, run_id: str, candidate_id: str
+) -> Optional[DavidNode]:
+    """The finding node already written for an engagement-brain candidate."""
+    if not candidate_id:
+        return None
+    for node in nodes_by_kind(db, run_id, S.KIND_FINDING):
+        if (node.payload or {}).get("candidate_id") == candidate_id:
+            return node
+    return None
+
+
+def asset_id_for_finding(db: Session, run_id: str, finding_id: str) -> Optional[int]:
+    """The platform asset a filed finding belongs to, in the run's organization."""
+    from app.models.asset import Asset
+    from app.models.vulnerability import Vulnerability
+
+    try:
+        fid = int(str(finding_id).strip())
+    except (TypeError, ValueError):
+        return None
+    run = get_run(db, run_id)
+    if run is None:
+        return None
+    row = (
+        db.query(Vulnerability.asset_id)
+        .join(Asset, Asset.id == Vulnerability.asset_id)
+        .filter(Vulnerability.id == fid, Asset.organization_id == run.organization_id)
+        .first()
+    )
+    return int(row[0]) if row else None
+
+
 def anchor_node(db: Session, run_id: str, node_id: str, asset_id: int) -> None:
     exists = (
         db.query(DavidAnchor)

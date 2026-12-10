@@ -41,10 +41,25 @@ unchanged:
 - **`model_router.get_llm_for_task`** — planner on the `reasoning` model,
   workers on `offensive`; provider fallback, rotation and circuit breakers.
 - **Fireteam specialists** (`fireteam_service._run_specialist`) are David's
-  workers.
-- **The finding pipeline** — a worker's candidate is confirmed by the existing
-  independent verifier before David records it as a verified `finding` node,
-  the same bar the platform uses before publishing.
+  workers. `david/roster.py` is the menu the planner picks from, and each
+  name is a real Prowl specialist, so David gets Prowl's tooling with no
+  copies. That tooling includes: the deep crawler and katana (`app_mapper`,
+  `content_api`); lazy-chunk fetching and JS endpoint, sink and secret
+  extraction (`spa_client`, `js_secrets`); and OOB/interactsh blind detection
+  (`server_injection`, `sqli`, `ssrf`). A pick that is not on the roster falls
+  back by vuln class, never to a bare probe. The planner is told to map
+  (crawl, JS) before it probes.
+- **Run permissions** (`run_permissions`). OOB callbacks and credential
+  testing are off unless the operator's text or policy opts in, exactly as in
+  agent mode. With OOB off, `_run_specialist` strips `execute_interactsh` and
+  `run_oob_callback_workflow`.
+- **The finding pipeline.** After each intent, David verifies pending
+  candidates (`independent_verify`) and then files each confirmed one with
+  `create_finding`, using its exact title and target so the verifier receipt
+  matches. Both calls go through `execute`. A finding node is `verified` only
+  once `create_finding` has written a platform `vulnerabilities` row. Nodes
+  are deduplicated by candidate id and anchored to the finding's asset
+  (`david_anchors`).
 
 ## The exploration graph
 
@@ -68,6 +83,10 @@ view without replaying the run.
 1. **Goal intake** (`goals.derive_goals`). Reject a vague request; otherwise
    split it into goals (each a deliverable, not a recon step) and pull
    allow/deny constraints into every prompt.
+   **Scope** (`runner.operator_scope_targets` and `seed_scope`) is registered
+   before any worker runs. It contains the intake target, plus any host in a
+   goal statement that the operator also typed. A model-derived goal can
+   never widen scope.
 2. **Plan a round** (`planner.plan_round`). First, deterministically prove any
    open goal some graph node already satisfies (`goal_gate`), linking a
    `proves` edge. Then ask the model for a small batch of new intents for the
@@ -149,7 +168,8 @@ backend/app/services/agent/david/
   planner.py      prove goals, then propose intents
   worker.py       run one intent, write results back
   engine.py       the planner/worker loop
-  runner.py       DavidRunner.invoke (production wiring)
+  roster.py       which Prowl specialists David dispatches, and when
+  runner.py       DavidRunner.invoke: scope, permissions, verify+publish
 backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
 backend/tests/test_david.py                tests

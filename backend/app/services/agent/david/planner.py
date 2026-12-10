@@ -81,7 +81,7 @@ def prove_open_goals(db: Session, run_id: str) -> int:
                 verified=bool(fp.get("verified")),
                 has_bound_proof=bool(fp.get("verified")),
                 target_host=goal_host,
-                finding_host=_host(fp.get("title", "")) or goal_host,
+                finding_host=_host(fp.get("target", "")) or _host(fp.get("title", "")) or goal_host,
             )
             if verdict:
                 gs.add_edge(db, run_id, f.id, goal.id, S.EDGE_PROVES)
@@ -101,7 +101,7 @@ work for a single worker: a hypothesis to probe on a named asset. Do NOT
 restate a goal as an intent, and do NOT queue work already open or running.
 
 Reply with ONLY JSON:
-{"intents": [{"goal_id": "<id>", "summary": "...", "specialist": "<optional>",
+{"intents": [{"goal_id": "<id>", "summary": "...", "specialist": "<name from the list>",
               "hypothesis": "...", "vuln_class": "<optional>", "priority": 1-10}]}
 
 Keep the batch small and sharp. Prefer the cheapest probe that would move a
@@ -171,7 +171,9 @@ async def propose_intents(
 
     from app.services.agent.orchestrator import _ledger_llm_call
 
-    sys = _PLAN_SYSTEM
+    from app.services.agent.david.roster import planner_menu
+
+    sys = _PLAN_SYSTEM + "\n\n" + planner_menu()
     if constraints_block:
         sys = constraints_block + "\n\n" + sys
     messages = [

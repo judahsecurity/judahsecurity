@@ -13,7 +13,6 @@ to the engine loop.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any, List, Optional
 
@@ -29,26 +28,7 @@ from app.services.agent.state import InvokeResponse
 
 logger = logging.getLogger(__name__)
 
-# Minimal vuln_class → fireteam specialist routing for intents that do not
-# name one. Unknown classes fall back to a general recon probe.
-_CLASS_SPECIALIST = {
-    "authorization": "auth_logic",
-    "sql_injection": "injection",
-    "xss": "xss",
-    "ssrf": "ssrf",
-    "xxe": "api_logic",
-    "command_injection": "injection",
-    "path_traversal": "injection",
-    "csrf": "auth_logic",
-    "exposure": "recon",
-    "known_cve": "recon",
-    "account_enumeration": "auth_logic",
-}
-
-
-def _choose_specialist(payload: dict) -> str:
-    vc = (payload.get("vuln_class") or "").strip()
-    return _CLASS_SPECIALIST.get(vc, "recon")
+from app.services.agent.david.roster import choose_specialist as _choose_specialist
 
 
 async def _default_specialist_runner(*, profile, mission, targets, llm, tools_manager):
@@ -64,41 +44,143 @@ async def _default_specialist_runner(*, profile, mission, targets, llm, tools_ma
     )
 
 
-async def _default_verify(tools_manager: Any) -> List[dict]:
-    """Verify pending candidates and return the confirmed ones as finding dicts.
+def _host(value: str) -> str:
+    from urllib.parse import urlparse
 
-    Reuses the platform's independent verifier through the tool chokepoint.
-    Best-effort: with no pending candidates, or on any error, returns nothing
-    so the worker simply records no verified finding this round.
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if "://" not in v:
+        v = "https://" + v
+    return (urlparse(v).hostname or "").lower()
+
+
+def operator_scope_targets(question: str, intake: Any) -> List[str]:
+    """The hosts David may touch: only ones the operator actually named.
+
+    The intake target always counts. A host found in a derived goal statement
+    counts only if it also appears in the operator's own text, so an LLM goal
+    can never widen scope to a host nobody asked about.
     """
-    brain = getattr(tools_manager, "_engagement_brain", None) or {}
-    candidates = brain.get("candidates") if isinstance(brain, dict) else None
-    if not candidates or not any(
-        (c or {}).get("status") == "pending" for c in candidates
-    ):
-        return []
-    try:
-        raw = await tools_manager.independent_verify()
-        data = json.loads(raw)
-    except Exception:
-        logger.debug("david: independent_verify failed", exc_info=True)
-        return []
-    out: List[dict] = []
-    post = (data.get("engagement_brain") or {}).get("candidates") or []
-    for c in post:
-        if (c or {}).get("status") != "confirmed":
+    from app.services.agent.tools import extract_seed_target
+
+    out: List[str] = []
+    seen: set = set()
+    q = (question or "").lower()
+    candidates = [getattr(intake, "target", "") or ""]
+    for g in getattr(intake, "goals", []) or []:
+        candidates.append(extract_seed_target(getattr(g, "statement", "") or ""))
+    for i, t in enumerate(candidates):
+        h = _host(t)
+        if not h or h in seen:
             continue
-        out.append(
-            {
-                "title": c.get("title", ""),
-                "severity": c.get("severity", "medium"),
-                "vuln_class": c.get("vulnerability_class", ""),
-                "finding_id": c.get("finding_id", ""),
-                "candidate_id": c.get("id", ""),
-                "verified": True,
-            }
-        )
+        if i > 0 and h not in q:
+            continue
+        seen.add(h)
+        out.append(t)
     return out
+
+
+def seed_scope(tool_manager: Any, targets: List[str]) -> set:
+    """Register the run's targets so scoped tools may reach them.
+
+    Without this, ``assessment_scope.allowed_hosts`` is empty and every
+    worker request fails closed with "No assessment network scope".
+    """
+    from app.services.agent.assessment_scope import register_scope
+    from app.services.agent.tools import set_seed_target
+
+    if not targets:
+        return set()
+    set_seed_target(targets[0])
+    tool_manager._fallback_target = targets[0]
+    return register_scope(tool_manager, *targets)
+
+
+def _brain_candidates(tools_manager: Any) -> List[dict]:
+    brain = getattr(tools_manager, "_engagement_brain", None) or {}
+    cands = brain.get("candidates") if isinstance(brain, dict) else None
+    return [c for c in (cands or []) if isinstance(c, dict)]
+
+
+def _publish_severity(candidate: dict) -> str:
+    try:
+        from app.services.agent.independent_verify import (
+            candidate_from_dict,
+            publication_severity,
+        )
+
+        fc = candidate_from_dict(candidate)
+        if fc is not None:
+            return publication_severity(fc)
+    except Exception:
+        logger.debug("david: publication_severity failed", exc_info=True)
+    return str(candidate.get("severity") or "medium")
+
+
+def make_verify_and_publish():
+    """Build the worker's verify step: verify, then file confirmed findings.
+
+    1. ``independent_verify`` re-tests pending candidates in a fresh context.
+    2. Each confirmed candidate not yet filed goes to ``create_finding`` with
+       its exact title and target, so the verifier's receipt matches.
+    3. The brain is re-read: a candidate counts as verified only once
+       ``create_finding`` recorded a platform finding id for it. A gate
+       rejection leaves it unverified, so it can never prove a goal.
+
+    Both steps go through ``tools_manager.execute`` (scope, guards, ledger).
+    One lock per runner: parallel workers share a session's brain, and two
+    concurrent verify passes would race on the same candidates.
+    """
+    lock = asyncio.Lock()
+
+    async def verify_and_publish(tools_manager: Any) -> List[dict]:
+        async with lock:
+            if any(c.get("status") == "pending" for c in _brain_candidates(tools_manager)):
+                try:
+                    await tools_manager.execute("independent_verify", {})
+                except Exception:
+                    logger.debug("david: independent_verify failed", exc_info=True)
+
+            for c in _brain_candidates(tools_manager):
+                if c.get("status") != "confirmed" or c.get("finding_id"):
+                    continue
+                args = {
+                    "title": c.get("title", ""),
+                    "target": c.get("target", ""),
+                    "description": c.get("description") or c.get("verifier_summary") or c.get("title", ""),
+                    "severity": _publish_severity(c),
+                }
+                if c.get("vulnerability_class"):
+                    args["vulnerability_class"] = c["vulnerability_class"]
+                try:
+                    res = await tools_manager.execute("create_finding", args)
+                except Exception:
+                    logger.debug("david: create_finding failed", exc_info=True)
+                    continue
+                out = (res or {}).get("output", "") if isinstance(res, dict) else str(res)
+                if not str(out).startswith("Finding created"):
+                    logger.info("david: create_finding refused %r: %s", args["title"][:80], str(out)[:200])
+
+            confirmed: List[dict] = []
+            for c in _brain_candidates(tools_manager):
+                if c.get("status") != "confirmed":
+                    continue
+                fid = str(c.get("finding_id") or "")
+                confirmed.append(
+                    {
+                        "title": c.get("title", ""),
+                        "severity": c.get("severity", "medium"),
+                        "vuln_class": c.get("vulnerability_class", ""),
+                        "finding_id": fid,
+                        "candidate_id": c.get("id", ""),
+                        "target": c.get("target", ""),
+                        "verified": bool(fid),
+                    }
+                )
+            return confirmed
+
+    return verify_and_publish
 
 
 class DavidRunner:
@@ -155,6 +237,20 @@ class DavidRunner:
         register_run(session_id, this_task)
         set_tenant_context(int(user_id), organization_id, session_id)
         self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
+        # Same opt-ins as the orchestrator: OOB callbacks (blind CMDi / SSRF /
+        # SQLi via interactsh) and credential testing stay off unless the
+        # operator's text or policy grants them for this run.
+        from app.services.agent.run_permissions import (
+            credential_testing_allowed,
+            oob_callbacks_allowed,
+        )
+
+        self.tool_manager._credential_testing_allowed = credential_testing_allowed(
+            question, assessment_policy,
+        )
+        self.tool_manager._oob_callbacks_allowed = oob_callbacks_allowed(
+            question, assessment_policy,
+        )
         set_autonomous_mode(True)
 
         ledger_status, ledger_reason = "completed", ""
@@ -254,6 +350,10 @@ class DavidRunner:
 
         constraints_block = goals_mod.constraints_prompt_block(intake.constraints)
 
+        # Scope: only operator-named hosts. Must run before any worker call.
+        scope_targets = operator_scope_targets(question, intake)
+        seed_scope(self.tool_manager, scope_targets)
+
         run_budget = RunBudget(
             run=Budget(
                 tokens=int(getattr(settings, "AGENT_DAVID_RUN_TOKEN_BUDGET", 1_500_000)),
@@ -269,7 +369,7 @@ class DavidRunner:
             llm=worker_llm,
             tools_manager=self.tool_manager,
             specialist_runner=_default_specialist_runner,
-            verify_candidates=_default_verify,
+            verify_candidates=make_verify_and_publish(),
             choose_specialist=_choose_specialist,
         )
 
@@ -281,7 +381,7 @@ class DavidRunner:
             run_budget=run_budget,
             control=control,
             constraints_block=constraints_block,
-            targets=[intake.target] if intake.target else [],
+            targets=scope_targets,
         )
 
         return self._answer(run_id, result)

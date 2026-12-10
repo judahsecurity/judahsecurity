@@ -169,7 +169,8 @@ class FindingPayload:
     vuln_class: str = ""
     finding_id: str = ""          # vulnerabilities.id once filed
     candidate_id: str = ""        # engagement-brain candidate id while verifying
-    verified: bool = False
+    target: str = ""              # affected URL, as filed (proof host match)
+    verified: bool = False        # True only once a vulnerabilities row exists
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

@@ -356,3 +356,172 @@ async def test_engine_needs_attention_when_no_proof(Session):
     )
     assert result.status == "needs_attention"
     assert result.goals_met == 0
+
+
+# --- blockers: scope, publish, anchors, roster -------------------------------
+
+
+def test_scope_only_operator_named_hosts():
+    from app.services.agent.david.runner import operator_scope_targets
+
+    intake = SimpleNamespace(
+        target="https://shop.test",
+        goals=[
+            SimpleNamespace(statement="Prove IDOR on https://shop.test/api/orders"),
+            SimpleNamespace(statement="Also test https://evil.test/admin"),
+            SimpleNamespace(statement="Check https://api.shop.test/v1 authz"),
+        ],
+    )
+    q = "Prove IDOR on https://shop.test/api/orders and on api.shop.test"
+    hosts = operator_scope_targets(q, intake)
+    assert hosts[0] == "https://shop.test"
+    assert any("api.shop.test" in h for h in hosts)
+    assert not any("evil.test" in h for h in hosts)  # LLM cannot widen scope
+
+
+def test_seed_scope_makes_allowed_hosts_non_empty():
+    from app.services.agent.assessment_scope import register_scope  # noqa: F401
+    from app.services.agent.david.runner import seed_scope
+    from app.services.agent.tools import current_seed_target
+
+    mgr = SimpleNamespace(_assessment_scope=set(), _fallback_target="")
+    tok = current_seed_target.set(None)
+    try:
+        hosts = seed_scope(mgr, ["https://shop.test", "api.shop.test"])
+        assert {"shop.test", "api.shop.test"} <= hosts
+        assert mgr._fallback_target == "https://shop.test"
+        assert current_seed_target.get() == "https://shop.test"
+        assert seed_scope(SimpleNamespace(_assessment_scope=set()), []) == set()
+    finally:
+        current_seed_target.reset(tok)
+
+
+class FakeTools:
+    """Brain + execute stand-in: verify confirms, create_finding files or refuses."""
+
+    def __init__(self, refuse_titles=()):
+        self._engagement_brain = {"candidates": [
+            {"id": "c1", "title": "IDOR on orders", "target": "https://shop.test/api/orders",
+             "severity": "high", "status": "pending", "vulnerability_class": "authorization"},
+            {"id": "c2", "title": "XSS on search", "target": "https://shop.test/search",
+             "severity": "medium", "status": "pending", "vulnerability_class": "xss"},
+        ]}
+        self.refuse = set(refuse_titles)
+        self.calls = []
+
+    async def execute(self, name, args):
+        self.calls.append((name, dict(args)))
+        cands = self._engagement_brain["candidates"]
+        if name == "independent_verify":
+            for c in cands:
+                c["status"] = "confirmed"
+            return {"success": True, "output": "{}"}
+        if name == "create_finding":
+            if args["title"] in self.refuse:
+                return {"success": True, "output": "INDEPENDENT VERIFY GATE: refused"}
+            for c in cands:
+                if c["title"] == args["title"] and c["target"] == args["target"]:
+                    c["finding_id"] = "4%d" % len(self.calls)
+            return {"success": True, "output": "Finding created: id=42, ..."}
+        raise AssertionError(name)
+
+
+@pytest.mark.asyncio
+async def test_verify_and_publish_files_confirmed_candidates():
+    from app.services.agent.david.runner import make_verify_and_publish
+
+    tools = FakeTools(refuse_titles={"XSS on search"})
+    vp = make_verify_and_publish()
+    out = await vp(tools)
+
+    names = [n for n, _ in tools.calls]
+    assert names[0] == "independent_verify"
+    assert names.count("create_finding") == 2
+    cf = [a for n, a in tools.calls if n == "create_finding"]
+    # exact title/target so the verifier receipt matches
+    assert cf[0]["title"] == "IDOR on orders"
+    assert cf[0]["target"] == "https://shop.test/api/orders"
+
+    by_id = {f["candidate_id"]: f for f in out}
+    assert by_id["c1"]["verified"] is True and by_id["c1"]["finding_id"]
+    assert by_id["c1"]["target"] == "https://shop.test/api/orders"
+    assert by_id["c2"]["verified"] is False  # gate refused: never proves a goal
+
+    # Second pass: nothing pending, the filed one is not re-filed.
+    tools.calls.clear()
+    await vp(tools)
+    assert [n for n, _ in tools.calls] == ["create_finding"]  # only the refused one retried
+
+
+def test_record_finding_dedups_upgrades_and_anchors(db, monkeypatch):
+    from app.services.agent.david.worker import _record_finding
+
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x")
+    run_id = run.id
+    intent = gs.add_node(db, run_id, kind=S.KIND_INTENT, payload={"summary": "t"})
+    monkeypatch.setattr(gs, "asset_id_for_finding", lambda _db, _r, fid: 77 if fid else None)
+
+    pending = {"title": "IDOR", "candidate_id": "c1", "target": "https://shop.test/a",
+               "vuln_class": "authorization", "finding_id": "", "verified": False}
+    assert _record_finding(db, run_id, intent.id, pending) is True
+    assert _record_finding(db, run_id, intent.id, pending) is False  # dup ignored
+    assert gs.anchored_asset_ids(db, run_id) == []  # unpublished: no anchor
+
+    filed = dict(pending, finding_id="9", verified=True)
+    assert _record_finding(db, run_id, intent.id, filed) is True     # upgrade in place
+    assert _record_finding(db, run_id, intent.id, filed) is False
+
+    nodes = gs.nodes_by_kind(db, run_id, S.KIND_FINDING)
+    assert len(nodes) == 1
+    assert nodes[0].payload["verified"] is True
+    assert nodes[0].payload["target"] == "https://shop.test/a"
+    assert 77 in set(gs.anchored_asset_ids(db, run_id))
+
+
+def test_unpublished_finding_never_proves_goal(db):
+    from app.services.agent.david.planner import prove_open_goals
+
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x")
+    run_id = run.id
+    gs.add_node(db, run_id, kind=S.KIND_GOAL, vuln_class="authorization",
+                payload=S.GoalPayload(statement="Prove IDOR on https://shop.test/api",
+                                      vuln_class="authorization").to_dict())
+    gs.add_node(db, run_id, kind=S.KIND_FINDING, state="confirmed", vuln_class="authorization",
+                payload=S.FindingPayload(title="IDOR", vuln_class="authorization",
+                                         candidate_id="c1", target="https://shop.test/api",
+                                         verified=False).to_dict())
+    assert prove_open_goals(db, run_id) == 0
+    gs.add_node(db, run_id, kind=S.KIND_FINDING, state="confirmed", vuln_class="authorization",
+                payload=S.FindingPayload(title="IDOR", vuln_class="authorization",
+                                         candidate_id="c2", finding_id="5",
+                                         target="https://other.test/api",
+                                         verified=True).to_dict())
+    assert prove_open_goals(db, run_id) == 0  # wrong host
+    gs.add_node(db, run_id, kind=S.KIND_FINDING, state="confirmed", vuln_class="authorization",
+                payload=S.FindingPayload(title="IDOR", vuln_class="authorization",
+                                         candidate_id="c3", finding_id="6",
+                                         target="https://shop.test/api/orders",
+                                         verified=True).to_dict())
+    assert prove_open_goals(db, run_id) == 1
+
+
+def test_roster_names_are_real_fireteam_specialists():
+    from app.services.agent.david import roster
+    from app.services.agent.fireteam_service import get_specialist
+
+    missing = [n for n in roster.ROSTER if get_specialist(n) is None]
+    assert not missing, missing
+    for spec in set(roster.CLASS_SPECIALIST.values()) | {roster.DEFAULT_SPECIALIST}:
+        assert spec in roster.ROSTER
+    assert roster.choose_specialist({"specialist": "recon", "vuln_class": "sql_injection"}) == "sqli"
+    assert roster.choose_specialist({"specialist": "js_secrets"}) == "js_secrets"
+    assert roster.choose_specialist({}) == roster.DEFAULT_SPECIALIST
+    # The specialists Prowl's crawler / JS / OOB tooling lives on are dispatchable.
+    tools = set()
+    for n in roster.ROSTER:
+        tools |= set(get_specialist(n).allowed_tools)
+    # execute_interactsh is what makes _run_specialist add the OOB callback
+    # workflow, and only when the session's policy allows OOB callbacks.
+    for t in ("execute_deep_crawl", "extract_js_endpoints", "scan_js_sinks",
+              "execute_interactsh"):
+        assert t in tools, t

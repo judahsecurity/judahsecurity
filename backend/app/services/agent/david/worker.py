@@ -84,6 +84,53 @@ def _report_verdict_to_state(report: Any) -> str:
     return S.INTENT_DONE
 
 
+def _record_finding(db: Session, run_id: str, intent_id: str, f: dict) -> bool:
+    """Write (or upgrade) the finding node for one published candidate.
+
+    The same candidate is reported by every later verify pass, so nodes are
+    keyed by candidate id: a repeat only upgrades an unpublished node once a
+    platform finding exists. A published finding is anchored to its asset.
+    Returns True when the graph changed.
+    """
+    candidate_id = str(f.get("candidate_id", ""))
+    finding_id = str(f.get("finding_id", ""))
+    verified = bool(f.get("verified")) and bool(finding_id)
+    payload = S.FindingPayload(
+        title=str(f.get("title", ""))[:300],
+        severity=str(f.get("severity", "medium")),
+        vuln_class=str(f.get("vuln_class", "")),
+        finding_id=finding_id,
+        candidate_id=candidate_id,
+        target=str(f.get("target", ""))[:500],
+        verified=verified,
+    ).to_dict()
+
+    existing = gs.finding_node_for_candidate(db, run_id, candidate_id) if candidate_id else None
+    if existing is not None:
+        if (existing.payload or {}).get("verified") or not verified:
+            return False
+        existing.payload = payload
+        db.commit()
+        node = existing
+    else:
+        node = gs.add_node(
+            db, run_id,
+            kind=S.KIND_FINDING,
+            state="confirmed",
+            payload=payload,
+            origin="worker",
+            vuln_class=payload["vuln_class"],
+            priority=8,
+            parents=[intent_id],
+            parent_edge=S.EDGE_YIELDS,
+        )
+    if verified:
+        asset_id = gs.asset_id_for_finding(db, run_id, finding_id)
+        if asset_id is not None:
+            gs.anchor_node(db, run_id, node.id, asset_id)
+    return True
+
+
 async def run_intent(
     db: Session,
     run_id: str,
@@ -97,7 +144,8 @@ async def run_intent(
     """Run one leased intent and write its results back. ``intent`` is leased."""
     token = intent.unclaim_token
     payload = dict(intent.payload or {})
-    specialist = payload.get("specialist") or deps.choose_specialist(payload)
+    # choose_specialist validates the planner's pick against the roster.
+    specialist = deps.choose_specialist(payload)
     mission_parts = [payload.get("summary", "")]
     if payload.get("hypothesis"):
         mission_parts.append(f"Hypothesis: {payload['hypothesis']}")
@@ -160,26 +208,9 @@ async def run_intent(
     except Exception:
         confirmed = []
     for f in confirmed or []:
-        gs.add_node(
-            db, run_id,
-            kind=S.KIND_FINDING,
-            state="confirmed",
-            payload=S.FindingPayload(
-                title=str(f.get("title", ""))[:300],
-                severity=str(f.get("severity", "medium")),
-                vuln_class=str(f.get("vuln_class", "")),
-                finding_id=str(f.get("finding_id", "")),
-                candidate_id=str(f.get("candidate_id", "")),
-                verified=bool(f.get("verified")),
-            ).to_dict(),
-            origin="worker",
-            vuln_class=str(f.get("vuln_class", "")),
-            priority=8,
-            parents=[intent.id],
-            parent_edge=S.EDGE_YIELDS,
-        )
-        outcome.findings_written += 1
-        outcome.graph_changed = True
+        if _record_finding(db, run_id, intent.id, f):
+            outcome.findings_written += 1
+            outcome.graph_changed = True
 
     if getattr(report, "key_findings", None) or confirmed:
         outcome.graph_changed = True
