@@ -86,7 +86,7 @@ anthropic>=0.34.0
 neo4j==5.15.0
 
 # WebSocket support
-websockets>=14,<16
+websockets>=17.4,<18
 
 # GitHub API for secret scanning
 PyGithub==2.1.1
