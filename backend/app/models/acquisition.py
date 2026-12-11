@@ -85,7 +85,7 @@ class Acquisition(Base):
     
     def add_domain(self, domain: str):
         """Add a domain to the target_domains list."""
-        domains = self.target_domains or []
+        domains = list(self.target_domains or [])  # copy so SQLAlchemy sees the JSON change
         if domain not in domains:
             domains.append(domain)
             self.target_domains = domains
