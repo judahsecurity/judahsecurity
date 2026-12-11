@@ -109,6 +109,10 @@ def normalize_plan(raw: Any) -> Dict[str, Any]:
                 labels.insert(0, tool["name"])
             allowed = {p["name"]: p for p in tool.get("params") or []}
             params = {k: v for k, v in (s.get("params") or {}).items() if k in allowed}
+            if "dry_run" in allowed:
+                # Side-effecting tools start as a dry run; only a person turns it
+                # off, in the builder. Model output never does.
+                params["dry_run"] = True
         else:
             step_inputs = _names(s.get("inputs"))
             step_outputs = _names(s.get("outputs"))
@@ -262,7 +266,8 @@ Return one JSON object and nothing else:
 Rules:
 - Use catalog tools wherever one fits; their inputs/outputs are fixed by the catalog.
 - Name data so a step's input matches an earlier step's output or a workflow input.
-- Steps that need a person or an outside system (ticketing, approval, notification) get tool_id null.
+- Ticketing in Jira uses the jira_tickets tool fed by a scan's findings; leave its dry_run at true.
+- Steps that need a person or another outside system (approval, notification, other ticketing) get tool_id null.
 - 2 to 8 steps. No step may attack anything outside the organization's own assets.
 Catalog:
 """
@@ -310,3 +315,42 @@ def draft_plan(db, organization_id: Optional[int], goal: str, *, llm: Any = None
     if isinstance(content, list):  # content blocks
         content = "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
     return normalize_plan(_extract_json(str(content)))
+
+
+# ── Chat history ────────────────────────────────────────────────────────────
+
+def upsert_plan_message(
+    messages: List[Dict[str, Any]],
+    *,
+    plan_id: str,
+    goal: str,
+    plan: Dict[str, Any],
+    warnings: List[str],
+    organization_id: int,
+    saved_workflow_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Return a new message list with the plan card stored or updated.
+
+    The first save also records the operator's request before the card.
+    ``content`` stays readable text, since other readers of chat history
+    (hunt briefs, memory) only look at role and content.
+    """
+    entry = {
+        "role": "agent",
+        "content": f"Workflow plan: {plan['title']} ({len(plan['steps'])} steps)",
+        "plan_id": plan_id,
+        "workflow_plan": {
+            "plan": plan,
+            "warnings": list(warnings or [])[:20],
+            "organization_id": organization_id,
+            "saved_workflow_id": saved_workflow_id,
+        },
+    }
+    out = list(messages or [])
+    for i, m in enumerate(out):
+        if isinstance(m, dict) and m.get("plan_id") == plan_id:
+            out[i] = entry
+            return out
+    out.append({"role": "user", "content": f"Plan a workflow: {_clip(goal, 2000)}"})
+    out.append(entry)
+    return out

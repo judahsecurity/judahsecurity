@@ -159,6 +159,14 @@ export function WorkflowPlanCard({
                     {t}
                   </span>
                 ))}
+                {runnable && step.params?.dry_run === true && (
+                  <span
+                    className="inline-flex items-center rounded-md border border-sky-500/40 px-2 py-0.5 text-[11px] text-sky-300"
+                    title="Lists what it would do without doing it. Turn dry_run off on this step in the workflow builder."
+                  >
+                    Dry run
+                  </span>
+                )}
                 {!runnable && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 px-2 py-0.5 text-[11px] text-amber-300"
