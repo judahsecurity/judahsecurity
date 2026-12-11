@@ -24,6 +24,7 @@ from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
 from app.services.agent.david.budget import Budget, RunBudget
 from app.services.agent.david.engine import EngineControl, run_engine
+from app.services.agent.david.progress import Progress
 from app.services.agent.david.worker import WorkerDeps
 from app.services.agent.state import InvokeResponse
 
@@ -277,6 +278,7 @@ class DavidRunner:
                 session_id=session_id,
                 stop_requested=lambda: is_stop_requested(session_id),
                 price_limit_usd=limit,
+                status_callback=status_callback,
             )
         except Exception as exc:
             logger.exception("david run failed session=%s", session_id)
@@ -305,15 +307,19 @@ class DavidRunner:
         session_id: str,
         stop_requested,
         price_limit_usd: Optional[float] = None,
+        status_callback: Any = None,
     ) -> InvokeResponse:
         from app.services.agent.david.usage import UsageMeter, reset_current, set_current
 
         meter = UsageMeter(price_limit_usd=price_limit_usd)
+        # Per invoke, never on self: the runner is shared by every session.
+        progress = Progress(status_callback)
         token = set_current(meter)
         try:
             response = await self._run_metered(
                 question=question, user_id=user_id, organization_id=organization_id,
                 session_id=session_id, stop_requested=stop_requested, meter=meter,
+                progress=progress,
             )
         finally:
             reset_current(token)
@@ -331,6 +337,7 @@ class DavidRunner:
         session_id: str,
         stop_requested,
         meter,
+        progress: Optional[Progress] = None,
     ) -> InvokeResponse:
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
@@ -346,7 +353,7 @@ class DavidRunner:
             return await self._resume(
                 session_id=session_id, organization_id=organization_id,
                 planner_llm=planner_llm, worker_llm=worker_llm,
-                stop_requested=stop_requested, meter=meter,
+                stop_requested=stop_requested, meter=meter, progress=progress,
             )
 
         # Goal intake. A vague request is rejected before any run is created.
@@ -421,10 +428,12 @@ class DavidRunner:
             worker_llm=worker_llm,
             stop_requested=stop_requested,
             meter=meter,
+            progress=progress,
         )
 
     async def _resume(
         self, *, session_id, organization_id, planner_llm, worker_llm, stop_requested, meter,
+        progress: Optional[Progress] = None,
     ) -> InvokeResponse:
         """Continue an interrupted run from its graph: same goals, scope, spend."""
         db = SessionLocal()
@@ -454,6 +463,7 @@ class DavidRunner:
             stop_requested=stop_requested,
             meter=meter,
             already_spent=(int(ctx.get("spent_tokens") or 0), int(ctx.get("spent_turns") or 0)),
+            progress=progress,
         )
 
     async def _drive(
@@ -467,6 +477,7 @@ class DavidRunner:
         stop_requested,
         meter,
         already_spent: tuple = (0, 0),
+        progress: Optional[Progress] = None,
     ) -> InvokeResponse:
         seed_scope(self.tool_manager, scope_targets)
 
@@ -485,6 +496,7 @@ class DavidRunner:
             max_concurrency=int(getattr(settings, "AGENT_DAVID_MAX_CONCURRENCY", 3)),
             stop_requested=stop_requested,
             meter=meter,
+            progress=progress or Progress(),
         )
         worker_deps = WorkerDeps(
             llm=worker_llm,

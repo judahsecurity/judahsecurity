@@ -17,12 +17,15 @@ Write-back rules that keep proofs honest:
 
 from __future__ import annotations
 
+import logging
+
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.services.agent.david import graph_store as gs
+from app.services.agent.david import roster
 from app.services.agent.david import state as S
 from app.services.agent.david.budget import Budget
 
@@ -31,6 +34,8 @@ SpecialistRunner = Callable[..., Awaitable[Any]]
 # A verifier: (tools_manager) -> list of confirmed finding dicts.
 Verifier = Callable[..., Awaitable[List[Dict[str, Any]]]]
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class WorkerDeps:
@@ -38,8 +43,8 @@ class WorkerDeps:
     tools_manager: Any
     specialist_runner: SpecialistRunner
     verify_candidates: Verifier
-    # Picks a specialist name for an intent that did not name one.
-    choose_specialist: Callable[[Dict[str, Any]], str] = lambda payload: "recon"
+    # Validates the planner's specialist pick, else picks one by vuln class.
+    choose_specialist: Callable[[Dict[str, Any]], str] = roster.choose_specialist
 
 
 @dataclass
@@ -125,9 +130,15 @@ def _record_finding(db: Session, run_id: str, intent_id: str, f: dict) -> bool:
             parent_edge=S.EDGE_YIELDS,
         )
     if verified:
-        asset_id = gs.asset_id_for_finding(db, run_id, finding_id)
-        if asset_id is not None:
-            gs.anchor_node(db, run_id, node.id, asset_id)
+        # Anchoring is bookkeeping: a failed lookup must not fail the intent
+        # whose finding is already recorded.
+        try:
+            asset_id = gs.asset_id_for_finding(db, run_id, finding_id)
+            if asset_id is not None:
+                gs.anchor_node(db, run_id, node.id, asset_id)
+        except Exception:
+            db.rollback()
+            logger.warning("david: could not anchor finding %s", finding_id, exc_info=True)
     return True
 
 

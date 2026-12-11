@@ -127,6 +127,19 @@ Target-controlled text can say anything, so it can never prove a goal on its
 own. This is the rule a compromised or deceptive target would most want to
 bend.
 
+## Live progress
+
+`david/progress.py` sends events through the WebSocket `status_callback`, in
+the shapes the agent page already renders:
+- `thinking`: one per round, with open goals, goals proven and intents planned.
+- `tool_start` and `tool_complete`: one pair per intent, named
+  `david:<specialist>`, with the outcome and how many findings it produced.
+- `cost`: measured spend against the price limit.
+
+The emitter is created per invoke and passed down, never stored on the
+shared runner, so events cannot cross sessions. A failing callback never
+stops a run.
+
 ## Recovery after a restart
 
 - **Heartbeat.** While a wave of workers runs, the engine refreshes the

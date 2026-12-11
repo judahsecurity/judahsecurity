@@ -799,3 +799,70 @@ async def test_runner_resumes_interrupted_run_with_its_scope_and_spend(Session, 
     none = await runner._resume(session_id="other", organization_id=7, planner_llm=None,
                                 worker_llm=None, stop_requested=lambda: False, meter=UsageMeter())
     assert "no interrupted David run" in none.answer
+
+
+# --- live progress ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_engine_emits_chat_ui_events(Session):
+    from app.services.agent.david.budget import Budget, RunBudget
+    from app.services.agent.david.engine import EngineControl, run_engine
+    from app.services.agent.david.progress import Progress
+    from app.services.agent.david.usage import UsageMeter
+    from app.services.agent.david.worker import WorkerDeps
+
+    db = Session()
+    run_id = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x").id
+    gs.add_node(db, run_id, kind=S.KIND_GOAL, vuln_class="authorization",
+                payload=S.GoalPayload(statement="Prove IDOR on https://shop.test/api/orders",
+                                      vuln_class="authorization").to_dict())
+    db.close()
+
+    events = []
+
+    async def callback(msg):
+        events.append(msg)
+
+    async def specialist(*, profile, mission, targets, llm, tools_manager):
+        return SimpleNamespace(summary="read another tenant's order", key_findings=[],
+                               tool_calls=[1], verdict="proven", stop_reason="done",
+                               error=None, rewrite_hint="", token_usage={})
+
+    async def verify(_tm):
+        return [{"title": "IDOR", "severity": "high", "vuln_class": "authorization",
+                 "finding_id": "7", "candidate_id": "c1",
+                 "target": "https://shop.test/api/orders", "verified": True}]
+
+    deps = WorkerDeps(llm=None, tools_manager=SimpleNamespace(_pending_llm_usage=[]),
+                      specialist_runner=specialist, verify_candidates=verify)
+    control = EngineControl(max_rounds=5, max_concurrency=1, meter=UsageMeter(price_limit_usd=5.0),
+                            progress=Progress(callback))
+    llm = FakeLLM('{"intents":[{"summary":"swap orderId","specialist":"api_authz",'
+                  '"vuln_class":"authorization"}]}')
+    result = await run_engine(Session, run_id, planner_llm=llm, worker_deps=deps,
+                              run_budget=RunBudget(run=Budget(tokens=10**6, turns=100)),
+                              control=control)
+    assert result.status == "done", result.reason
+
+    types = [e["type"] for e in events]
+    assert {"thinking", "tool_start", "tool_complete", "cost"} <= set(types)
+    assert types.index("tool_start") < types.index("tool_complete")
+    start = next(e for e in events if e["type"] == "tool_start")
+    assert start["tool_name"] == "david:api_authz"
+    assert start["tool_args"]["intent"] == "swap orderId"
+    done = next(e for e in events if e["type"] == "tool_complete")
+    assert done["success"] is True and "1 finding" in done["output_summary"]
+    assert any(e["type"] == "thinking" and "proven" in e["thought"] for e in events)
+
+
+@pytest.mark.asyncio
+async def test_broken_status_callback_never_stops_a_run():
+    from app.services.agent.david.progress import Progress
+
+    async def boom(_msg):
+        raise RuntimeError("socket closed")
+
+    p = Progress(boom)
+    await p.round(1, open_goals=1, planned=1, proven=0)  # must not raise
+    await Progress(None).cost(cost_usd=1.0, limit_usd=None, capped=False)

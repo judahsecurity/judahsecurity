@@ -29,6 +29,7 @@ from typing import Any, Callable, List, Optional
 
 from app.services.agent.david import goal_gate, graph_store as gs, planner as planner_mod, state as S
 from app.services.agent.david.budget import RunBudget
+from app.services.agent.david.progress import Progress
 from app.services.agent.david.usage import UsageMeter
 from app.services.agent.david.worker import IntentOutcome, WorkerDeps, run_intent
 
@@ -47,6 +48,8 @@ class EngineControl:
     # (not report estimates) and the run stops at its price limit.
     meter: Optional[UsageMeter] = None
     heartbeat_seconds: float = gs.HEARTBEAT_SECONDS
+    # Live events for the chat UI (no-op without a status callback).
+    progress: Progress = field(default_factory=Progress)
 
 
 @dataclass
@@ -112,14 +115,24 @@ async def _run_wave(
     )
 
     async def _one(intent: Any) -> IntentOutcome:
+        payload = dict(intent.payload or {})
+        specialist = worker_deps.choose_specialist(payload)
+        await control.progress.intent_started(
+            intent_id=intent.id, specialist=specialist, summary=payload.get("summary", ""),
+        )
         db = db_factory()
         try:
-            return await run_intent(
+            outcome = await run_intent(
                 db, run_id, intent, worker_deps, run_budget.worker_budget(),
                 targets=targets, constraints_block=constraints_block,
             )
         finally:
             db.close()
+        await control.progress.intent_finished(
+            specialist=specialist, state=outcome.state, summary=outcome.summary,
+            findings=outcome.findings_written,
+        )
+        return outcome
 
     try:
         outcomes = await asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
@@ -248,6 +261,12 @@ async def run_engine(
                 turns=round_budget.spent_turns,
             )
             _store_signature(db_factory, run_id, _goal_signature(db_factory, run_id))
+        await control.progress.round(
+            round_no,
+            open_goals=_open_goal_count(db_factory, run_id),
+            planned=plan.intents_created,
+            proven=plan.goals_proven,
+        )
 
         wave = await _run_wave(
             db_factory, run_id, worker_deps, run_budget, control,
@@ -256,6 +275,12 @@ async def run_engine(
         worker_changed = any(o.graph_changed for o in wave)
         _sync_spend(run_budget, control, worker_deps.tools_manager)
         _checkpoint_spend(db_factory, run_id, run_budget)
+        if control.meter is not None:
+            await control.progress.cost(
+                cost_usd=control.meter.cost_usd,
+                limit_usd=control.meter.price_limit_usd,
+                capped=control.meter.over_price_limit(),
+            )
 
         progressed = plan.graph_changed or worker_changed
         no_progress = 0 if progressed else no_progress + 1
