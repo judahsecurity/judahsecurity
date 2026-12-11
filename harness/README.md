@@ -304,6 +304,12 @@ Notes:
   written, never token values.
 - Keep `AEGIS_PROWL_*` identical across a suite and across the runs you
   compare; they are recorded in `product_assessment.json`.
+- To compare agent flag sets on XBEN, run the suite once per preset with
+  `AEGIS_PROWL_PRESET` set to an `ab_matrix` preset, for example `model_led`
+  and then `model_led_lessons`, `model_led_egress` or `model_led_rotation`
+  (each turns on one feature that is off by default). Each target's
+  `agent_ledger.json` holds the run outcome: findings filed and refused, tool
+  failures, tokens, capability misses and the flags the run actually used.
 
 Every benchmark scan writes three primary artifacts to `benchmark_dir`, so a result is
 reproducible and interoperable:

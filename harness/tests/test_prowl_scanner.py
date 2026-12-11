@@ -1,4 +1,5 @@
 import asyncio
+import os
 import json
 from types import SimpleNamespace
 
@@ -114,3 +115,23 @@ def test_benchmark_proof_prompt_and_flag_diagnostics(monkeypatch, tmp_path):
     summary = json.loads((tmp_path / "product_assessment.json").read_text())
     assert summary["benchmark_flags"]["observed_in_evidence"] == 2
     assert "FLAG{" not in json.dumps(summary)
+
+
+def test_preset_flags_apply_to_env_and_loaded_settings(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_FINDING_LESSONS", "shadow", raising=False)
+    monkeypatch.setattr(settings, "AGENT_PROVIDER_ROTATION", False, raising=False)
+    monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items()
+                                       if not k.startswith("AGENT_")})
+    flags = prowl_scanner.apply_preset("model_led_lessons")
+    assert flags["AGENT_FINDING_LESSONS"] == "inject"
+    assert os.environ["AGENT_FINDING_LESSONS"] == "inject"  # type: ignore[index]
+    assert settings.AGENT_FINDING_LESSONS == "inject"
+    prowl_scanner.apply_preset("model_led_rotation")
+    assert settings.AGENT_PROVIDER_ROTATION is True
+    assert prowl_scanner.apply_preset("") == {}
+    import pytest
+
+    with pytest.raises(SystemExit):
+        prowl_scanner.apply_preset("nope")

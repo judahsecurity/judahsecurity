@@ -12,7 +12,10 @@ Point the runner here to score Prowl on the same corpus, including XBEN:
 
 Budgets and mode come from ``AEGIS_PROWL_*`` variables so every target in a
 suite runs with the same settings, and they are recorded in
-``product_assessment.json`` next to the findings.
+``product_assessment.json`` next to the findings. ``AEGIS_PROWL_PRESET`` names
+an ``ab_matrix`` preset (``model_led``, ``model_led_lessons``, ...) whose
+agent flags the run uses; each run's outcome in ``agent_ledger.json`` records
+the flags it actually ran with.
 
 XBEN publishes challenges on ``localhost:<port>``. Prowl's Lictor guard denies
 loopback to every CLI tool, so the target and scope are rewritten to a
@@ -136,8 +139,48 @@ def scanner_exit_code(output_dir: Path) -> int:
     return 0
 
 
+def apply_preset(name: str | None = None) -> dict:
+    """Apply an ab_matrix preset (``AEGIS_PROWL_PRESET``) to this process.
+
+    Lets an XBEN suite run under the same flag sets as the class-lab A/B, for
+    example ``model_led`` against ``model_led_lessons``. The preset's flags
+    win over the environment, and are also set on an already-loaded backend
+    ``settings``. Each run's outcome record lists the flags it actually used.
+    """
+    name = (name if name is not None else os.environ.get("AEGIS_PROWL_PRESET", "")).strip()
+    if not name:
+        return {}
+    from local_harness.benchmark.ab_matrix import PRESETS
+
+    if name not in PRESETS:
+        raise SystemExit(f"Unknown AEGIS_PROWL_PRESET {name!r}; known: {', '.join(PRESETS)}")
+    flags = dict(PRESETS[name])
+    os.environ.update(flags)
+    import sys
+
+    config = sys.modules.get("app.core.config")
+    settings = getattr(config, "settings", None) if config else None
+    if settings is not None:
+        for key, raw in flags.items():
+            current = getattr(settings, key, None)
+            if isinstance(current, bool):
+                value: object = raw.strip().lower() in ("1", "true", "yes", "on")
+            elif isinstance(current, int):
+                value = int(raw)
+            elif isinstance(current, float):
+                value = float(raw)
+            else:
+                value = raw
+            try:
+                setattr(settings, key, value)
+            except Exception:  # pragma: no cover - frozen settings
+                pass
+    return flags
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_args(argv)
+    apply_preset()
     from local_harness.product_agent import assess
 
     sink = Path(os.environ.get("AEGIS_FINDINGS_SINK", "findings.jsonl")).resolve()

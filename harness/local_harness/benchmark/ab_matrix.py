@@ -111,6 +111,21 @@ PRESETS["efficient"] = {
     "AGENT_FOLD_OUTPUT_ANALYSIS": "true",
     "AGENT_TOOL_DOCS_MODE": "index",
 }
+# Features built but off by default. Each preset is model_led plus one of
+# them, so a run against model_led isolates that feature. The run outcome
+# record (agent_ledger.json -> outcome) shows what each one cost.
+_DEFAULT_OFF = {
+    "AGENT_FINDING_LESSONS": "shadow",
+    "AGENT_EGRESS_PROFILE": "passthrough",
+    "AGENT_PROVIDER_ROTATION": "false",
+    "AGENT_REFUSAL_FAILOVER": "true",
+}
+for _name in list(PRESETS):
+    PRESETS[_name] = {**_DEFAULT_OFF, **PRESETS[_name]}
+PRESETS["model_led_lessons"] = {**PRESETS["model_led"], "AGENT_FINDING_LESSONS": "inject"}
+PRESETS["model_led_egress"] = {**PRESETS["model_led"], "AGENT_EGRESS_PROFILE": "balanced"}
+PRESETS["model_led_rotation"] = {**PRESETS["model_led"], "AGENT_PROVIDER_ROTATION": "true"}
+
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
 
 COMPARE_FIELDS = ("passed", "true_positives", "verified_true_positives", "false_positives",
@@ -222,6 +237,44 @@ def run_step(args: argparse.Namespace, step: dict) -> dict:
             "seconds": round(time.monotonic() - started, 1)}
 
 
+def outcome_totals(config_dir: Path) -> dict:
+    """Sum the run outcome records under one configuration's run dirs.
+
+    Reads every ``agent_ledger.json`` that product_agent wrote; runs from a
+    backend without outcome records are counted in ``runs_without_outcome``.
+    """
+    totals = {"runs": 0, "runs_without_outcome": 0, "tool_calls": 0, "tool_failures": 0,
+              "tool_interrupted": 0, "findings_filed": 0, "findings_refused": 0,
+              "skill_misses": 0, "wall_seconds": 0.0}
+    misses: Dict[str, int] = {}
+    for ledger in sorted(Path(config_dir).rglob("agent_ledger.json")):
+        try:
+            runs = json.loads(ledger.read_text())
+        except (OSError, ValueError):
+            continue
+        for run in runs if isinstance(runs, list) else []:
+            totals["runs"] += 1
+            outcome = run.get("outcome") if isinstance(run, dict) else None
+            if not isinstance(outcome, dict):
+                totals["runs_without_outcome"] += 1
+                continue
+            events = (outcome.get("tool_calls") or {}).get("by_event") or {}
+            totals["tool_calls"] += int((outcome.get("tool_calls") or {}).get("total") or 0)
+            totals["tool_failures"] += int(events.get("failed") or 0)
+            totals["tool_interrupted"] += int(events.get("interrupted") or 0)
+            findings = outcome.get("findings") or {}
+            totals["findings_filed"] += int(findings.get("filed") or 0)
+            totals["findings_refused"] += sum(int(v or 0) for v in (findings.get("refused") or {}).values())
+            totals["wall_seconds"] += float(outcome.get("wall_seconds") or 0)
+            for miss in outcome.get("skill_misses") or []:
+                key = f"{miss.get('kind')}:{miss.get('name')}"
+                misses[key] = misses.get(key, 0) + int(miss.get("count") or 1)
+                totals["skill_misses"] += int(miss.get("count") or 1)
+    totals["wall_seconds"] = round(totals["wall_seconds"], 1)
+    totals["top_misses"] = sorted(misses.items(), key=lambda kv: -kv[1])[:10]
+    return totals
+
+
 def compare(reports: Dict[str, dict]) -> dict:
     """Per-class deltas of each configuration against the first one."""
     names = list(reports)
@@ -273,6 +326,15 @@ def render(comparison: dict) -> str:
             cells.append(f"{r.get('verified_true_positives') or 0}/{r.get('false_positives') or 0}/"
                          f"{'Y' if r.get('pass') else 'n'}".rjust(14))
         lines.append(f"{cls:<22}" + "  ".join(cells))
+    outcomes = comparison.get("outcomes") or {}
+    if outcomes:
+        lines.append("")
+        lines.append("config".ljust(20) + "  runs  tool calls  failed  filed  refused  misses")
+        for name in names:
+            o = outcomes.get(name) or {}
+            lines.append(f"{name:<20}{o.get('runs', 0):>6}{o.get('tool_calls', 0):>12}"
+                         f"{o.get('tool_failures', 0):>8}{o.get('findings_filed', 0):>7}"
+                         f"{o.get('findings_refused', 0):>9}{o.get('skill_misses', 0):>8}")
     return "\n".join(lines)
 
 
@@ -320,6 +382,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         reports[config] = score_corpus(corpus)
         (args.out_dir / config / "report.json").write_text(json.dumps(reports[config], indent=2) + "\n")
     comparison = compare(reports)
+    comparison["outcomes"] = {config: outcome_totals(args.out_dir / config)
+                              for config in args.configs}
     (args.out_dir / "comparison.json").write_text(
         json.dumps({"runs": results, **comparison}, indent=2) + "\n")
     print(render(comparison))

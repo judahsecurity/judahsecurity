@@ -106,3 +106,46 @@ def test_efficient_preset_changes_only_the_planner_efficiency_flags():
     assert changed == {"AGENT_NATIVE_DECISION", "AGENT_FOLD_OUTPUT_ANALYSIS", "AGENT_TOOL_DOCS_MODE"}
     assert efficient["AGENT_TOOL_DOCS_MODE"] == "index"
     assert "model_calls" in ab_matrix.COMPARE_FIELDS
+
+
+def test_default_off_feature_presets_change_one_flag_each():
+    baseline = ab_matrix.PRESETS["model_led"]
+    for preset, flag, value in (
+        ("model_led_lessons", "AGENT_FINDING_LESSONS", "inject"),
+        ("model_led_egress", "AGENT_EGRESS_PROFILE", "balanced"),
+        ("model_led_rotation", "AGENT_PROVIDER_ROTATION", "true"),
+    ):
+        config = ab_matrix.PRESETS[preset]
+        changed = {key for key in config if config[key] != baseline.get(key)}
+        assert changed == {flag}, preset
+        assert config[flag] == value
+    # every preset pins the default-off features, so none inherit a stray .env
+    for name, config in ab_matrix.PRESETS.items():
+        assert "AGENT_FINDING_LESSONS" in config and "AGENT_EGRESS_PROFILE" in config, name
+
+
+def test_outcome_totals_reads_run_ledgers(tmp_path):
+    import json
+
+    run = tmp_path / "model_led" / "case-1"
+    run.mkdir(parents=True)
+    (run / "agent_ledger.json").write_text(json.dumps([
+        {"run_id": "a", "outcome": {
+            "wall_seconds": 12.5,
+            "tool_calls": {"total": 7, "by_event": {"completed": 5, "failed": 2}},
+            "findings": {"filed": 1, "refused": {"duplicate": 2}},
+            "skill_misses": [{"kind": "missing_binary", "name": "execute_wpscan", "count": 3}],
+        }},
+        {"run_id": "b"},
+    ]))
+    totals = ab_matrix.outcome_totals(tmp_path / "model_led")
+    assert totals["runs"] == 2 and totals["runs_without_outcome"] == 1
+    assert totals["tool_calls"] == 7 and totals["tool_failures"] == 2
+    assert totals["findings_filed"] == 1 and totals["findings_refused"] == 2
+    assert totals["skill_misses"] == 3
+    assert totals["top_misses"] == [("missing_binary:execute_wpscan", 3)]
+    comparison = {"totals": {"model_led": {"classes_passed": 0, "verified_true_positives": 0,
+                                           "false_positives": 0, "incomplete_or_error": 0,
+                                           "cost_usd": 0}},
+                  "by_class": {}, "outcomes": {"model_led": totals}}
+    assert "refused" in ab_matrix.render(comparison)
