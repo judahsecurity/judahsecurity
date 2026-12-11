@@ -291,6 +291,25 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_MCP_BREAKER_FAILURES=5
 # AGENT_MCP_BREAKER_COOLDOWN_SECONDS=60
 
+# David: goal-driven planner/worker agent (mode "david"; docs/DAVID_AGENT.md).
+# Off by default; the /agent route rejects mode=david until enabled. Budgets are
+# per run: tokens are measured from real model calls; a resumed run continues
+# on what remains. The session price limit (price_limit_usd) also stops a run.
+# AGENT_DAVID_ENABLED=false
+# AGENT_DAVID_RUN_TOKEN_BUDGET=1500000
+# AGENT_DAVID_RUN_TURN_BUDGET=120
+# AGENT_DAVID_MAX_ROUNDS=40
+# AGENT_DAVID_MAX_CONCURRENCY=3
+
+# Untrusted-data boundary: frame all target-derived text between nonce-tagged
+# markers before any model reads it (agent, specialists, David's planner).
+# AGENT_UNTRUSTED_BOUNDARY=true
+
+# Chromium's sandbox is on for every assessment browser. Disable only for a
+# container runtime that cannot support it (prefer fixing seccomp/userns).
+# Processes running as root cannot sandbox and run without it, with a warning.
+# AEGIS_BROWSER_DISABLE_SANDBOX=false
+
 # Agent request timeout in seconds (default 3600). WebSocket hunts use this too —
 # 11 minutes is too short for crawl + fireteam on a live app.
 # AGENT_REQUEST_TIMEOUT_SECONDS=3600
