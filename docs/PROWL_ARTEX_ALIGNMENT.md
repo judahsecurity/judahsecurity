@@ -1,6 +1,6 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
+Status: phases 1, 2, 4, 5, 6 and item 3a are merged. Their new behavior is off by
 default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
 which are on. All five gaps are closed. Tracking issue:
 judahsecurity/judahsecurity#226.
@@ -398,6 +398,74 @@ matrix, static/JS review) are already enforced by Prowl's completion gate
 (`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
 only successful runs, JS surface, parameter mining, fireteam, first-pass class
 coverage). Adding a second checklist would duplicate it.
+
+### Phase 6: refusal failover, run outcomes, self-hosted OOB
+
+From a second pass over ARTEX (CHANGELOG to 2026-12-11, `RSI.md`,
+`server/task_outcome.go`, `server/skill_gaps.go`, `server/dnslog.go`).
+Independent implementations, as before.
+
+| ARTEX idea | Prowl | Default |
+|---|---|---|
+| A provider content/safety refusal fails over to the next profile | `ResilientFallbackChatModel` in `model_router.py` | on (`AGENT_REFUSAL_FAILOVER`) |
+| Task outcome record (`GET /api/tasks/{id}/outcome`) | `run_outcome.py`, `agent_run_ledger.outcome`, `GET /agent/runs/outcomes` | always recorded |
+| Skill-gap backlog from skill misses (`/api/skill-gaps`) | `GET /agent/skill-gaps` | always recorded |
+| Self-hosted DNS log for OOB | `AEGIS_INTERACTSH_SERVER`, `interactsh-server` compose service (`oast` profile) | off until configured |
+
+**Refusal failover.** An OpenAI `cyber_policy` or Azure `content_filter`
+400, `stop_reason: refusal`, `finish_reason: content_filter`, or a short prose
+refusal with no JSON or tool calls now retries the same request on the next
+member of the fallback chain. The breaker is not tripped, because a refusal is
+about the request. The last member's refusal is returned unchanged, so
+Joshua's existing refusal message still applies when every model declines.
+
+**Run outcomes.** When a run finishes, `finish_run` writes an outcome: wall
+time, tool calls by event and the most-failed tools, hypothesis coverage,
+findings filed by severity and verification level, filings the gates refused
+(by reason), retest verdicts, tokens, cost and calls by task, capability
+misses, and every non-secret `AGENT_*` setting. Tokens, findings and misses
+are counted in memory while the run is live; a restart mid-run loses those
+(the outcome says `tokens.counted: false`), the database parts survive.
+`GET /agent/runs/outcomes?flag=AGENT_HUNT_ENGINE=true` lists runs made with a
+given setting.
+
+**Skill gaps.** Misses are counted where they happen: an unknown tool name
+(tool manager, MCP registry, `describe_tools`), a scanner whose binary is not
+installed, and a SKILL.md pack a specialist expects but which is missing.
+`GET /agent/skill-gaps?days=30` ranks them by how many runs hit them. It is
+read-only, like ARTEX's.
+
+**Deciding the off-by-default features.** `ab_matrix` has
+`model_led_lessons`, `model_led_egress` and `model_led_rotation`, each
+`model_led` plus one feature, and its comparison now adds outcome totals per
+config. `prowl_scanner` takes `AEGIS_PROWL_PRESET`, so the XBEN suite runs
+under the same presets. Turn a feature on when it raises verified true
+positives without adding false positives at similar cost.
+
+**Self-hosted OOB.** See `docs/OOB_SELF_HOSTED.md`. With
+`AEGIS_INTERACTSH_SERVER` set, every Interactsh session and every nuclei OAST
+template uses our server and a token from the environment; a request for any
+other server is refused and a model-supplied `-iserver`/`-itoken` is dropped.
+A configured server also allows OOB proof by default
+(`AGENT_OOB_WHEN_SELF_HOSTED`). `AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED` refuses
+the public `oast.*` servers.
+
+**Still open.**
+
+- *Scanner traffic.* Sandbox jobs (`run_custom_probe`, `sandbox_shell`,
+  `sandbox_browser`) already go through `probe-egress`, and every exchange
+  becomes `http_exchange` evidence in the traffic index. The CLI scanners
+  (`execute_nuclei`, `execute_sqlmap`, `execute_ffuf`, ...) run outside it, so
+  their traffic is not recorded. ARTEX records every worker command through
+  its proxy. Options: run those tools inside probe-runner, or put a recording
+  proxy in front of them with each tool's proxy flag.
+- *Small decision model* (`agent/triage.go`) for closed-list judgements such
+  as duplicates.
+- *Tool RAG* (`agent/toolrag.go`): trim each specialist's tool docs to the k
+  most relevant.
+- *Vague-goal gate* (`server/goal_gate.go`): refuse a run whose objective
+  names no target.
+- *Human take-over of a live browser* for CAPTCHA/2FA.
 
 ### Later: Go, only where it measurably helps
 
