@@ -23,6 +23,7 @@ planner model without any live target or provider.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
@@ -30,6 +31,8 @@ from app.services.agent.david import goal_gate, graph_store as gs, planner as pl
 from app.services.agent.david.budget import RunBudget
 from app.services.agent.david.usage import UsageMeter
 from app.services.agent.david.worker import IntentOutcome, WorkerDeps, run_intent
+
+logger = logging.getLogger(__name__)
 
 DbFactory = Callable[[], Any]
 
@@ -43,6 +46,7 @@ class EngineControl:
     # Measured spend. When set, the run budget is charged real tokens from it
     # (not report estimates) and the run stops at its price limit.
     meter: Optional[UsageMeter] = None
+    heartbeat_seconds: float = gs.HEARTBEAT_SECONDS
 
 
 @dataclass
@@ -53,6 +57,27 @@ class EngineResult:
     goals_met: int = 0
     findings: int = 0
     reason: str = ""
+
+
+async def _keepalive(
+    db_factory: DbFactory, run_id: str, leases: List[tuple], interval: float
+) -> None:
+    """Heartbeat the run and this wave's leases while its workers run.
+
+    A specialist can take minutes; without this its lease would expire after
+    ``LEASE_TTL_SECONDS`` and the run would look dead to the stale sweep.
+    """
+    while True:
+        await asyncio.sleep(interval)
+        db = db_factory()
+        try:
+            gs.touch_run(db, run_id)
+            for node_id, token in leases:
+                gs.heartbeat_intent(db, run_id, node_id, token)
+        except Exception:
+            logger.debug("david: keepalive failed", exc_info=True)
+        finally:
+            db.close()
 
 
 async def _run_wave(
@@ -81,6 +106,11 @@ async def _run_wave(
     if not claimed:
         return []
 
+    leases = [(i.id, i.unclaim_token) for i in claimed]
+    keepalive = asyncio.create_task(
+        _keepalive(db_factory, run_id, leases, control.heartbeat_seconds)
+    )
+
     async def _one(intent: Any) -> IntentOutcome:
         db = db_factory()
         try:
@@ -91,7 +121,10 @@ async def _run_wave(
         finally:
             db.close()
 
-    outcomes = await asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
+    try:
+        outcomes = await asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
+    finally:
+        keepalive.cancel()
     results: List[IntentOutcome] = []
     for o in outcomes:
         if isinstance(o, IntentOutcome):
@@ -103,13 +136,30 @@ async def _run_wave(
     return results
 
 
+def _checkpoint_spend(db_factory: DbFactory, run_id: str, run_budget: RunBudget) -> None:
+    """Persist spend each round so a resumed run does not get a fresh budget."""
+    db = db_factory()
+    try:
+        gs.save_run_context(
+            db, run_id,
+            spent_tokens=run_budget.run.spent_tokens,
+            spent_turns=run_budget.run.spent_turns,
+        )
+    except Exception:
+        logger.debug("david: spend checkpoint failed", exc_info=True)
+    finally:
+        db.close()
+
+
 def _sync_spend(run_budget: RunBudget, control: EngineControl, tools_manager: Any) -> None:
     """Charge the run budget with measured tokens (planner + every specialist)."""
     meter = control.meter
     if meter is None:
         return
     meter.drain(tools_manager)
-    run_budget.run.spent_tokens = max(run_budget.run.spent_tokens, meter.total_tokens)
+    run_budget.run.spent_tokens = max(
+        run_budget.run.spent_tokens, meter.baseline_tokens + meter.total_tokens
+    )
 
 
 async def run_engine(
@@ -205,6 +255,7 @@ async def run_engine(
         )
         worker_changed = any(o.graph_changed for o in wave)
         _sync_spend(run_budget, control, worker_deps.tools_manager)
+        _checkpoint_spend(db_factory, run_id, run_budget)
 
         progressed = plan.graph_changed or worker_changed
         no_progress = 0 if progressed else no_progress + 1

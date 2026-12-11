@@ -650,3 +650,152 @@ def test_deferred_intent_does_not_starve_the_rest(db):
     claimed = gs.claim_next_intent(db, run_id, owner="w")
     assert claimed is not None and claimed.id == ready_id
     assert gs.claim_next_intent(db, run_id, owner="w") is None  # only the parked one left
+
+
+# --- recovery after a restart -------------------------------------------------
+
+
+def _age_run(db, run_id, seconds):
+    from datetime import datetime, timedelta
+
+    db.query(DavidRun).filter(DavidRun.id == run_id).update(
+        {DavidRun.updated_at: datetime.utcnow() - timedelta(seconds=seconds)}
+    )
+    db.commit()
+
+
+def test_resume_request_detection():
+    from app.services.agent.david.runner import is_resume_request
+
+    for q in ("continue", "Resume", "please continue", "continue the run.", "  resume!"):
+        assert is_resume_request(q), q
+    for q in ("continue testing https://shop.test/api/orders for IDOR and prove it",
+              "Prove IDOR on https://shop.test", "", "can you continue?x" * 5):
+        assert not is_resume_request(q), q
+
+
+def test_stale_sweep_interrupts_only_dead_runs(db):
+    dead = gs.create_run(db, session_id="a", organization_id=1, user_id=1, objective="x").id
+    live = gs.create_run(db, session_id="b", organization_id=1, user_id=1, objective="x").id
+    done = gs.create_run(db, session_id="c", organization_id=1, user_id=1, objective="x").id
+    gs.set_run_status(db, done, "done")
+    _age_run(db, dead, gs.RUN_STALE_SECONDS + 30)
+    _age_run(db, done, gs.RUN_STALE_SECONDS + 30)
+    _age_run(db, live, 5)
+
+    assert gs.mark_stale_runs_interrupted(db) == 1
+    db.expire_all()
+    assert gs.get_run(db, dead).status == "interrupted"
+    assert gs.get_run(db, live).status == "running"
+    assert gs.get_run(db, done).status == "done"
+    assert gs.resumable_run_for_session(db, "a", 1).id == dead
+    assert gs.resumable_run_for_session(db, "b", 1) is None
+    assert gs.resumable_run_for_session(db, "a", 2) is None  # other org
+
+
+def test_orphaned_intents_released_and_heartbeat_is_conditional(db):
+    run_id = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x").id
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, payload={"summary": "i"})
+    leased = gs.claim_next_intent(db, run_id, owner="dead")
+    node_id, token = leased.id, leased.unclaim_token
+    assert gs.heartbeat_intent(db, run_id, node_id, token) is True
+    assert gs.heartbeat_intent(db, run_id, node_id, "not-mine") is False
+
+    assert gs.release_orphaned_intents(db, run_id) == 1
+    assert gs.heartbeat_intent(db, run_id, node_id, token) is False  # lease gone
+    again = gs.claim_next_intent(db, run_id, owner="alive")
+    assert again is not None and again.id == node_id and again.owner == "alive"
+
+
+@pytest.mark.asyncio
+async def test_keepalive_heartbeats_run_and_leases_during_a_slow_wave(Session):
+    import asyncio
+    from datetime import datetime
+
+    from app.services.agent.david.budget import Budget, RunBudget
+    from app.services.agent.david.engine import EngineControl, _run_wave
+    from app.services.agent.david.worker import WorkerDeps
+
+    db = Session()
+    run_id = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x").id
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, payload={"summary": "slow"})
+    _age_run(db, run_id, gs.RUN_STALE_SECONDS + 30)
+    db.close()
+
+    seen = {}
+
+    async def slow_specialist(*, profile, mission, targets, llm, tools_manager):
+        start = datetime.utcnow()
+        await asyncio.sleep(0.3)
+        s = Session()
+        try:
+            run = gs.get_run(s, run_id)
+            seen["run_fresh"] = not gs.is_stale(run)
+            intent = gs.nodes_by_kind(s, run_id, S.KIND_INTENT)[0]
+            seen["lease_extended"] = intent.heartbeat > start
+        finally:
+            s.close()
+        return SimpleNamespace(summary="", key_findings=[], tool_calls=[1], verdict="",
+                               stop_reason="done", error=None, rewrite_hint="", token_usage={})
+
+    async def no_verify(_tm):
+        return []
+
+    deps = WorkerDeps(llm=None, tools_manager=SimpleNamespace(),
+                      specialist_runner=slow_specialist, verify_candidates=no_verify)
+    control = EngineControl(max_concurrency=1, heartbeat_seconds=0.05)
+    await _run_wave(Session, run_id, deps, RunBudget(run=Budget(tokens=10**6, turns=100)),
+                    control, targets=[], constraints_block="")
+    assert seen == {"run_fresh": True, "lease_extended": True}
+
+
+@pytest.mark.asyncio
+async def test_runner_resumes_interrupted_run_with_its_scope_and_spend(Session, monkeypatch):
+    from app.services.agent.david import runner as R
+    from app.services.agent.david.usage import UsageMeter
+
+    db = Session()
+    run_id = gs.create_run(db, session_id="sess", organization_id=7, user_id=1, objective="x").id
+    gs.save_run_context(db, run_id, scope_targets=["https://shop.test"],
+                        constraints_block="DENY: no DoS", spent_tokens=5000, spent_turns=4)
+    gs.add_node(db, run_id, kind=S.KIND_GOAL, payload={"statement": "Prove IDOR on https://shop.test"})
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, payload={"summary": "mid-flight"})
+    gs.claim_next_intent(db, run_id, owner="dead-process")
+    gs.set_run_status(db, run_id, "interrupted", "process died")
+    db.close()
+
+    monkeypatch.setattr(R, "SessionLocal", Session)
+    captured = {}
+
+    async def fake_engine(db_factory, rid, **kw):
+        s = db_factory()
+        try:
+            captured["status"] = gs.get_run(s, rid).status
+            captured["open_intents"] = len(gs.nodes_by_kind(s, rid, S.KIND_INTENT, [S.INTENT_OPEN]))
+        finally:
+            s.close()
+        captured.update(rid=rid, targets=kw["targets"], constraints=kw["constraints_block"],
+                        spent=(kw["run_budget"].run.spent_tokens, kw["run_budget"].run.spent_turns),
+                        baseline=kw["control"].meter.baseline_tokens)
+        from app.services.agent.david.engine import EngineResult
+        return EngineResult(status="done", rounds=1)
+
+    monkeypatch.setattr(R, "run_engine", fake_engine)
+    runner = R.DavidRunner.__new__(R.DavidRunner)
+    runner.tool_manager = SimpleNamespace(_assessment_scope=set(), _fallback_target="")
+
+    resp = await runner._resume(session_id="sess", organization_id=7, planner_llm=None,
+                                worker_llm=None, stop_requested=lambda: False, meter=UsageMeter())
+    assert captured["rid"] == run_id
+    assert captured["status"] == "running"
+    assert captured["open_intents"] == 1          # dead process's lease released
+    assert captured["targets"] == ["https://shop.test"]
+    assert captured["constraints"] == "DENY: no DoS"
+    assert captured["spent"] == (5000, 4)         # remaining budget, not a fresh one
+    assert captured["baseline"] == 5000
+    assert "shop.test" in runner.tool_manager._assessment_scope
+    assert "David run done" in resp.answer
+
+    none = await runner._resume(session_id="other", organization_id=7, planner_llm=None,
+                                worker_llm=None, stop_requested=lambda: False, meter=UsageMeter())
+    assert "no interrupted David run" in none.answer

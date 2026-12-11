@@ -324,6 +324,27 @@ def api_info():
     }
 
 
+def _interrupt_stale_david_runs() -> None:
+    """Mark David runs whose process died as interrupted, so they can resume.
+
+    Only runs with no heartbeat for RUN_STALE_SECONDS are touched, so runs
+    owned by other live backend processes are left alone.
+    """
+    try:
+        from app.db.database import SessionLocal
+        from app.services.agent.david.graph_store import mark_stale_runs_interrupted
+
+        db = SessionLocal()
+        try:
+            n = mark_stale_runs_interrupted(db)
+        finally:
+            db.close()
+        if n:
+            logger.info("Marked %d stale David run(s) interrupted", n)
+    except Exception:
+        logger.warning("David stale-run sweep skipped", exc_info=True)
+
+
 @app.on_event("startup")
 async def startup_event():
     """Run on application startup."""
@@ -334,6 +355,7 @@ async def startup_event():
     apply_oracle_migrations()
     apply_scan_profile_migrations()
     apply_agent_ledger_migrations()
+    _interrupt_stale_david_runs()
     apply_rbac_migrations()
     apply_integration_asset_migrations()
 

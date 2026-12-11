@@ -27,6 +27,8 @@ from app.services.agent.david import state as S
 # Lease defaults for an in-flight intent (mirrors ARTEX's 90s/15s shape).
 LEASE_TTL_SECONDS = 90
 HEARTBEAT_SECONDS = 15
+# A running run with no heartbeat for this long belongs to a dead process.
+RUN_STALE_SECONDS = 120
 # How many claimable intents one claim call considers (deferred ones are skipped).
 CLAIM_SCAN_LIMIT = 25
 
@@ -86,6 +88,101 @@ def latest_run_for_session(
     if organization_id is not None:
         q = q.filter(DavidRun.organization_id == organization_id)
     return q.order_by(DavidRun.started_at.desc()).first()
+
+
+def touch_run(db: Session, run_id: str) -> None:
+    """Heartbeat a run: a live engine keeps ``updated_at`` fresh."""
+    db.query(DavidRun).filter(DavidRun.id == run_id).update(
+        {DavidRun.updated_at: datetime.utcnow()}, synchronize_session=False
+    )
+    db.commit()
+
+
+def _stale_before(now: Optional[datetime] = None) -> datetime:
+    return (now or datetime.utcnow()) - timedelta(seconds=RUN_STALE_SECONDS)
+
+
+def is_stale(run: DavidRun, now: Optional[datetime] = None) -> bool:
+    return run.status == "running" and run.updated_at is not None and run.updated_at < _stale_before(now)
+
+
+def mark_stale_runs_interrupted(db: Session, now: Optional[datetime] = None) -> int:
+    """Mark runs whose process died as ``interrupted``. Returns how many.
+
+    Safe with several backend processes: a live engine heartbeats its run
+    every ``HEARTBEAT_SECONDS``, far inside ``RUN_STALE_SECONDS``.
+    """
+    n = (
+        db.query(DavidRun)
+        .filter(DavidRun.status == "running", DavidRun.updated_at < _stale_before(now))
+        .update(
+            {
+                DavidRun.status: "interrupted",
+                DavidRun.reason: "the process running it stopped; send \"continue\" to resume",
+                DavidRun.updated_at: datetime.utcnow(),
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return int(n or 0)
+
+
+def resumable_run_for_session(
+    db: Session, session_id: str, organization_id: int
+) -> Optional[DavidRun]:
+    """The session's latest run if it was interrupted (or its process died)."""
+    run = latest_run_for_session(db, session_id, organization_id)
+    if run is None:
+        return None
+    if run.status == "interrupted" or is_stale(run):
+        return run
+    return None
+
+
+def _begin_node(db: Session, run_id: str) -> Optional[DavidNode]:
+    return (
+        db.query(DavidNode)
+        .filter(DavidNode.run_id == run_id, DavidNode.kind == S.KIND_BEGIN)
+        .first()
+    )
+
+
+def save_run_context(db: Session, run_id: str, **values: Any) -> None:
+    """Persist what a resume needs (scope, constraints, spend) on the begin node."""
+    node = _begin_node(db, run_id)
+    if node is None:
+        return
+    node.payload = {**(node.payload or {}), **values}
+    db.commit()
+
+
+def run_context(db: Session, run_id: str) -> Dict[str, Any]:
+    node = _begin_node(db, run_id)
+    return dict(node.payload or {}) if node is not None else {}
+
+
+def release_orphaned_intents(db: Session, run_id: str) -> int:
+    """Return a dead process's running intents to ``open`` for the resumed run."""
+    n = (
+        db.query(DavidNode)
+        .filter(
+            DavidNode.run_id == run_id,
+            DavidNode.kind == S.KIND_INTENT,
+            DavidNode.state == S.INTENT_RUNNING,
+        )
+        .update(
+            {
+                DavidNode.state: S.INTENT_OPEN,
+                DavidNode.owner: "",
+                DavidNode.unclaim_token: "",
+                DavidNode.heartbeat: None,
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return int(n or 0)
 
 
 def set_run_status(
@@ -276,12 +373,19 @@ def claim_next_intent(
 
 
 def heartbeat_intent(db: Session, run_id: str, node_id: str, token: str) -> bool:
-    node = get_node(db, run_id, node_id)
-    if not node or node.unclaim_token != token:
-        return False
-    node.heartbeat = datetime.utcnow()
+    """Extend a lease. Conditional, so it can never refresh someone else's."""
+    n = (
+        db.query(DavidNode)
+        .filter(
+            DavidNode.run_id == run_id,
+            DavidNode.id == node_id,
+            DavidNode.unclaim_token == token,
+            DavidNode.state == S.INTENT_RUNNING,
+        )
+        .update({DavidNode.heartbeat: datetime.utcnow()}, synchronize_session=False)
+    )
     db.commit()
-    return True
+    return n == 1
 
 
 def finish_intent(

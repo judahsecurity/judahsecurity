@@ -127,6 +127,24 @@ Target-controlled text can say anything, so it can never prove a goal on its
 own. This is the rule a compromised or deceptive target would most want to
 bend.
 
+## Recovery after a restart
+
+- **Heartbeat.** While a wave of workers runs, the engine refreshes the
+  run's `updated_at` and every claimed intent's lease every
+  `HEARTBEAT_SECONDS` (15s). A specialist that runs for minutes therefore
+  keeps its lease (TTL 90s), and the run never looks dead.
+- **Startup sweep.** On boot, `main._interrupt_stale_david_runs` marks
+  `running` runs with no heartbeat for `RUN_STALE_SECONDS` (120s) as
+  `interrupted`. This is safe with several backend processes, because live
+  runs keep heartbeating.
+- **Resume.** A short "continue" or "resume" message in the same session
+  picks up the session's interrupted run. A `running` run that has gone
+  stale counts too, in case the sweep has not run yet. A resume releases
+  the dead process's leases and restores scope and constraints from the
+  begin node. The run continues on its remaining budget, because spend is
+  checkpointed every round. Goals, facts, findings and anchors are already
+  in the graph. Any other message starts a new run.
+
 ## Spend
 
 `david/usage.py` measures spend instead of estimating it. Goal intake and
@@ -189,8 +207,7 @@ fails if the API legend ever drifts from `state.py`.
 ## Not yet built (Phase 2 controls, Phase 3)
 
 - Operator controls: `ask_operator` (worker pauses for an answer), steer a
-  running worker, deepen a finding. These need engine + resume plumbing and are
-  the next slice.
+  running worker, deepen a finding. The resume plumbing they need now exists.
 - Hypothesis ledger with a reopen rule, the gate-constant/poll-loop detectors,
   and per-host mutation leases (ARTEX ideas noted for a later phase).
 

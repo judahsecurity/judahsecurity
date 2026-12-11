@@ -13,6 +13,7 @@ to the engine loop.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from typing import Any, List, Optional
 
@@ -42,6 +43,14 @@ async def _default_specialist_runner(*, profile, mission, targets, llm, tools_ma
         llm=llm,
         tools_manager=tools_manager,
     )
+
+
+_RESUME = re.compile(r"^\s*(?:please\s+)?(?:continue|resume)\b[\s\w.,!]{0,40}$", re.I)
+
+
+def is_resume_request(question: str) -> bool:
+    """A short "continue" / "resume" message, not a new goal that starts so."""
+    return bool(_RESUME.match(question or ""))
 
 
 def _host(value: str) -> str:
@@ -332,6 +341,14 @@ class DavidRunner:
         finally:
             db.close()
 
+        # "continue" / "resume" picks up this session's interrupted run.
+        if is_resume_request(question):
+            return await self._resume(
+                session_id=session_id, organization_id=organization_id,
+                planner_llm=planner_llm, worker_llm=worker_llm,
+                stop_requested=stop_requested, meter=meter,
+            )
+
         # Goal intake. A vague request is rejected before any run is created.
         intake = await goals_mod.derive_goals(planner_llm, question)
         if not intake.ok:
@@ -386,6 +403,71 @@ class DavidRunner:
 
         # Scope: only operator-named hosts. Must run before any worker call.
         scope_targets = operator_scope_targets(question, intake)
+        db = SessionLocal()
+        try:
+            gs.save_run_context(
+                db, run_id,
+                scope_targets=scope_targets,
+                constraints_block=constraints_block,
+            )
+        finally:
+            db.close()
+
+        return await self._drive(
+            run_id,
+            scope_targets=scope_targets,
+            constraints_block=constraints_block,
+            planner_llm=planner_llm,
+            worker_llm=worker_llm,
+            stop_requested=stop_requested,
+            meter=meter,
+        )
+
+    async def _resume(
+        self, *, session_id, organization_id, planner_llm, worker_llm, stop_requested, meter,
+    ) -> InvokeResponse:
+        """Continue an interrupted run from its graph: same goals, scope, spend."""
+        db = SessionLocal()
+        try:
+            run = gs.resumable_run_for_session(db, session_id, organization_id)
+            if run is None:
+                return InvokeResponse(
+                    answer=(
+                        "There is no interrupted David run in this session to resume. "
+                        "State a goal to start one."
+                    ),
+                    task_complete=False,
+                )
+            run_id = run.id
+            ctx = gs.run_context(db, run_id)
+            released = gs.release_orphaned_intents(db, run_id)
+            gs.set_run_status(db, run_id, "running", "resumed")
+        finally:
+            db.close()
+        logger.info("david: resuming run %s (%d intents released)", run_id, released)
+        return await self._drive(
+            run_id,
+            scope_targets=list(ctx.get("scope_targets") or []),
+            constraints_block=str(ctx.get("constraints_block") or ""),
+            planner_llm=planner_llm,
+            worker_llm=worker_llm,
+            stop_requested=stop_requested,
+            meter=meter,
+            already_spent=(int(ctx.get("spent_tokens") or 0), int(ctx.get("spent_turns") or 0)),
+        )
+
+    async def _drive(
+        self,
+        run_id: str,
+        *,
+        scope_targets: List[str],
+        constraints_block: str,
+        planner_llm,
+        worker_llm,
+        stop_requested,
+        meter,
+        already_spent: tuple = (0, 0),
+    ) -> InvokeResponse:
         seed_scope(self.tool_manager, scope_targets)
 
         run_budget = RunBudget(
@@ -394,6 +476,10 @@ class DavidRunner:
                 turns=int(getattr(settings, "AGENT_DAVID_RUN_TURN_BUDGET", 120)),
             )
         )
+        # A resumed run continues on its remaining budget, not a fresh one.
+        run_budget.run.spend(tokens=already_spent[0], turns=already_spent[1])
+        if meter is not None:
+            meter.baseline_tokens = already_spent[0]
         control = EngineControl(
             max_rounds=int(getattr(settings, "AGENT_DAVID_MAX_ROUNDS", 40)),
             max_concurrency=int(getattr(settings, "AGENT_DAVID_MAX_CONCURRENCY", 3)),

@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 class UsageMeter:
     price_limit_usd: Optional[float] = None
     bucket: Dict[str, Any] = field(default_factory=dict)
+    # Tokens a resumed run had already spent before this process (the price
+    # limit applies to this invoke's spend, as in agent mode).
+    baseline_tokens: int = 0
 
     @property
     def token_usage(self) -> Dict[str, Any]:
