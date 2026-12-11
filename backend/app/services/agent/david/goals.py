@@ -187,6 +187,9 @@ async def derive_goals(llm: Any, question: str) -> GoalIntake:
         )
     except Exception:
         return fallback_intake(question)
+    from app.services.agent.david.usage import record_response
+
+    record_response(response, task="david_goal_intake", llm=llm)
 
     parsed = _parse_decomposition(getattr(response, "content", "") or "")
     if not parsed or not isinstance(parsed.get("goals"), list):

@@ -25,6 +25,16 @@ equal-budget output directories with `python -m local_harness.ledger_compare
 [the rollout guide](../docs/AGENT_RELIABILITY_ROLLOUT.md) for deployment,
 ledger checks, and evaluation steps.
 
+### David vs. agent
+
+`product_agent.py --mode david` runs the same target through the David
+planner/worker runner instead of the orchestrator. David gets one invoke (it
+loops internally) with a goal-shaped prompt carrying the same facts, and stops
+at `--price-limit-usd`, the budget to hold equal across modes.
+`product_assessment.json` records `mode` and the measured `cost_usd`, and
+`ledger_compare` reports both modes and both costs. Keep every other flag
+identical between the two runs.
+
 ### Product-agent bug-class benchmark
 
 `local_harness/product_class_benchmark.py` scores **the in-product agent** from

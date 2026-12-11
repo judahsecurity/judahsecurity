@@ -127,6 +127,17 @@ Target-controlled text can say anything, so it can never prove a goal on its
 own. This is the rule a compromised or deceptive target would most want to
 bend.
 
+## Spend
+
+`david/usage.py` measures spend instead of estimating it. Goal intake and
+planner calls are recorded from each model response. Specialist and verifier
+calls are drained from `tools_manager._pending_llm_usage`. The engine charges
+the run's token budget from those totals, counts planner turns against it,
+and stops at the session price limit (`price_limit_usd` on invoke, or
+`run_control.set_price_limit`). A final deterministic goal-proof pass runs
+first, so a run that already proved its goals still ends `done`. The response
+carries `token_usage` and `cost_usd`.
+
 ## Configuration
 
 | Setting | Default | Meaning |

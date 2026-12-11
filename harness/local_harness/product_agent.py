@@ -57,10 +57,46 @@ def benchmark_flag_diagnostics(manager, sink: Path) -> dict:
     }
 
 
+DAVID_PROMPT = (
+    "Prove whether the authorized target {target} has an exploitable, independently "
+    "verifiable vulnerability, and publish each one you prove. Scope: {scope}. "
+    "Inspect list_test_identities and use configured test accounts. Report blocked and "
+    "untested coverage honestly. Do not bypass any proof gate."
+)
+
+
+def agent_mode(args) -> str:
+    mode = getattr(args, "mode", None) or "agent"
+    if mode not in ("agent", "david"):
+        raise ValueError(f"Unknown agent mode: {mode}")
+    return mode
+
+
 async def assess(args, orchestrator=None):
     session_id = uuid.uuid4().hex
     real_runtime = orchestrator is None
-    if orchestrator is None:
+    mode = agent_mode(args)
+    if orchestrator is None and mode == "david":
+        backend = Path(__file__).resolve().parents[2] / "backend"
+        sys.path.insert(0, str(backend))
+        database = os.environ.get("AEGIS_ASSESSMENT_DATABASE_URL")
+        if not database:
+            raise ValueError(
+                "Set AEGIS_ASSESSMENT_DATABASE_URL to a dedicated assessment database"
+            )
+        os.environ["DATABASE_URL"] = database
+        from app.db.database import engine
+        from app.models.david_exploration import DavidAnchor, DavidEdge, DavidNode, DavidRun
+        from app.services.agent.david.runner import DavidRunner
+        from app.services.agent.tools import set_tenant_context
+
+        # The app creates these on startup; a harness-only database may not
+        # have run it yet. checkfirst makes this a no-op when they exist.
+        for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor):
+            model.__table__.create(engine, checkfirst=True)
+        orchestrator = DavidRunner()
+        set_tenant_context(args.user_id, args.organization_id, session_id)
+    elif orchestrator is None:
         backend = Path(__file__).resolve().parents[2] / "backend"
         sys.path.insert(0, str(backend))
         database = os.environ.get("AEGIS_ASSESSMENT_DATABASE_URL")
@@ -118,12 +154,19 @@ async def assess(args, orchestrator=None):
         "publication workflow. Inspect list_test_identities and use configured test accounts. "
         "Report blocked and untested coverage honestly. Do not bypass any proof gate."
     )
+    if mode == "david":
+        # Same facts as the agent prompt, phrased as a goal: David's intake
+        # rejects a request that is only a recon step.
+        prompt = DAVID_PROMPT.format(target=args.target, scope=args.scope or args.target)
     if getattr(args, "benchmark_proof", False):
         prompt += BENCHMARK_PROOF_NOTE
+    # David runs its own planner/worker loop inside one invoke; a follow-up
+    # "continue" turn names no goal, so it gets exactly one turn.
+    max_turns = 1 if mode == "david" else max(1, args.max_turns)
     response = None
     run_ledgers = []
     ledger_export_error = None
-    for turn in range(max(1, args.max_turns)):
+    for turn in range(max_turns):
         response = await orchestrator.invoke(
             question=prompt
             if turn == 0
@@ -131,7 +174,7 @@ async def assess(args, orchestrator=None):
             user_id=str(args.user_id),
             organization_id=args.organization_id,
             session_id=session_id,
-            mode="agent",
+            mode=mode,
             max_iterations=args.max_iterations,
             price_limit_usd=args.price_limit_usd,
             assessment_mode=getattr(args, "assessment_mode", None) or "standard",
@@ -169,6 +212,7 @@ async def assess(args, orchestrator=None):
     )
     summary = {
         "session_id": session_id,
+        "mode": mode,
         "target": args.target,
         "scope": args.scope or args.target,
         "max_turns": args.max_turns,
@@ -209,6 +253,13 @@ def main(argv=None):
     parser.add_argument("--user-id", type=int, required=True)
     parser.add_argument(
         "--identities", help="Local JSON test-session configuration; keep out of git"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("agent", "david"),
+        default="agent",
+        help="agent drives the orchestrator; david drives the goal-driven planner/worker "
+             "runner (one invoke, stops at --price-limit-usd). Gates are unchanged.",
     )
     parser.add_argument("--max-turns", type=int, default=4)
     parser.add_argument("--max-iterations", type=int, default=30)

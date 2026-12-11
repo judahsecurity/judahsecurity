@@ -202,6 +202,7 @@ class DavidRunner:
         status_callback: Any = None,
         assessment_policy: Optional[dict] = None,
         assessment_mode: Optional[str] = None,
+        price_limit_usd: Optional[float] = None,
         **_ignored: Any,
     ) -> InvokeResponse:
         from app.services.agent.action_ledger import active_run_id, finish_run, start_run
@@ -211,8 +212,10 @@ class DavidRunner:
         )
         from app.services.agent.run_control import (
             clear_stop,
+            get_price_limit,
             is_stop_requested,
             register_run,
+            set_price_limit,
             unregister_run,
         )
         from app.services.agent.confirmation_service import set_autonomous_mode
@@ -252,6 +255,9 @@ class DavidRunner:
             question, assessment_policy,
         )
         set_autonomous_mode(True)
+        if price_limit_usd is not None:
+            set_price_limit(session_id, float(price_limit_usd))
+        limit = get_price_limit(session_id)
 
         ledger_status, ledger_reason = "completed", ""
         try:
@@ -261,6 +267,7 @@ class DavidRunner:
                 organization_id=organization_id,
                 session_id=session_id,
                 stop_requested=lambda: is_stop_requested(session_id),
+                price_limit_usd=limit,
             )
         except Exception as exc:
             logger.exception("david run failed session=%s", session_id)
@@ -288,6 +295,33 @@ class DavidRunner:
         organization_id: int,
         session_id: str,
         stop_requested,
+        price_limit_usd: Optional[float] = None,
+    ) -> InvokeResponse:
+        from app.services.agent.david.usage import UsageMeter, reset_current, set_current
+
+        meter = UsageMeter(price_limit_usd=price_limit_usd)
+        token = set_current(meter)
+        try:
+            response = await self._run_metered(
+                question=question, user_id=user_id, organization_id=organization_id,
+                session_id=session_id, stop_requested=stop_requested, meter=meter,
+            )
+        finally:
+            reset_current(token)
+        meter.drain(self.tool_manager)
+        response.token_usage = meter.token_usage
+        response.cost_usd = meter.cost_usd
+        return response
+
+    async def _run_metered(
+        self,
+        *,
+        question: str,
+        user_id: int,
+        organization_id: int,
+        session_id: str,
+        stop_requested,
+        meter,
     ) -> InvokeResponse:
         from app.services.agent.model_router import LLMTask, get_llm_for_task
 
@@ -364,6 +398,7 @@ class DavidRunner:
             max_rounds=int(getattr(settings, "AGENT_DAVID_MAX_ROUNDS", 40)),
             max_concurrency=int(getattr(settings, "AGENT_DAVID_MAX_CONCURRENCY", 3)),
             stop_requested=stop_requested,
+            meter=meter,
         )
         worker_deps = WorkerDeps(
             llm=worker_llm,

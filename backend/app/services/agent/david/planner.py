@@ -209,6 +209,9 @@ async def propose_intents(
         )
     except Exception:
         return 0
+    from app.services.agent.david.usage import record_response
+
+    record_response(response, task="david_planner", llm=llm)
     budget.spend(turns=1)
 
     created = 0

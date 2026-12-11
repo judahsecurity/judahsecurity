@@ -104,6 +104,11 @@ def compare_ledger_assessments(baseline: dict, candidate: dict) -> Dict[str, Any
     )
     return {
         "target": baseline.get("target"),
+        # Mode may differ (agent vs david); the budget keys above may not.
+        "modes": {"baseline": baseline.get("mode") or "agent",
+                  "candidate": candidate.get("mode") or "agent"},
+        "cost_usd": {"baseline": baseline.get("cost_usd"),
+                     "candidate": candidate.get("cost_usd")},
         "baseline": {key: old.get(key) for key in metrics},
         "candidate": {key: new.get(key) for key in metrics},
         "delta": {key: round(float(new.get(key) or 0) - float(old.get(key) or 0), 2)

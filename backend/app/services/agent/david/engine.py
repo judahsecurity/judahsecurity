@@ -28,6 +28,7 @@ from typing import Any, Callable, List, Optional
 
 from app.services.agent.david import goal_gate, graph_store as gs, planner as planner_mod, state as S
 from app.services.agent.david.budget import RunBudget
+from app.services.agent.david.usage import UsageMeter
 from app.services.agent.david.worker import IntentOutcome, WorkerDeps, run_intent
 
 DbFactory = Callable[[], Any]
@@ -39,6 +40,9 @@ class EngineControl:
     max_concurrency: int = 3
     no_progress_limit: int = 3
     stop_requested: Callable[[], bool] = field(default=lambda: False)
+    # Measured spend. When set, the run budget is charged real tokens from it
+    # (not report estimates) and the run stops at its price limit.
+    meter: Optional[UsageMeter] = None
 
 
 @dataclass
@@ -92,8 +96,20 @@ async def _run_wave(
     for o in outcomes:
         if isinstance(o, IntentOutcome):
             results.append(o)
-            run_budget.run.spend(tokens=o.spent_tokens, turns=o.spent_turns)
+            run_budget.run.spend(
+                tokens=0 if control.meter is not None else o.spent_tokens,
+                turns=o.spent_turns,
+            )
     return results
+
+
+def _sync_spend(run_budget: RunBudget, control: EngineControl, tools_manager: Any) -> None:
+    """Charge the run budget with measured tokens (planner + every specialist)."""
+    meter = control.meter
+    if meter is None:
+        return
+    meter.drain(tools_manager)
+    run_budget.run.spent_tokens = max(run_budget.run.spent_tokens, meter.total_tokens)
 
 
 async def run_engine(
@@ -132,6 +148,20 @@ async def run_engine(
             _set(db_factory, run_id, "done", "all goals met or abandoned")
             return _result(db_factory, run_id, "done", rounds, "all goals met or abandoned")
 
+        _sync_spend(run_budget, control, worker_deps.tools_manager)
+        if control.meter is not None and control.meter.over_price_limit():
+            wdb = db_factory()
+            try:
+                planner_mod.prove_open_goals(wdb, run_id)  # deterministic, no model call
+            finally:
+                wdb.close()
+            remaining = _open_goal_count(db_factory, run_id)
+            status = "done" if remaining == 0 else "needs_attention"
+            reason = (f"spend cap reached (${control.meter.cost_usd:.4f} of "
+                      f"${control.meter.price_limit_usd:.2f})")
+            _set(db_factory, run_id, status, reason)
+            return _result(db_factory, run_id, status, rounds, reason)
+
         # Near the budget limit: one wrap-up planning pass, then stop.
         if run_budget.near_limit():
             if run_budget.take_wrapup():
@@ -154,13 +184,19 @@ async def run_engine(
         plan = planner_mod.PlanResult()
         if not quiet and run_budget.can_plan():
             pdb = db_factory()
+            round_budget = run_budget.round_budget()
             try:
                 plan = await planner_mod.plan_round(
-                    pdb, run_id, planner_llm, run_budget.round_budget(), round_no,
+                    pdb, run_id, planner_llm, round_budget, round_no,
                     constraints_block=constraints_block,
                 )
             finally:
                 pdb.close()
+            # The round budget is a child: fold what planning spent back in.
+            run_budget.run.spend(
+                tokens=0 if control.meter is not None else round_budget.spent_tokens,
+                turns=round_budget.spent_turns,
+            )
             _store_signature(db_factory, run_id, _goal_signature(db_factory, run_id))
 
         wave = await _run_wave(
@@ -168,6 +204,7 @@ async def run_engine(
             targets=targets, constraints_block=constraints_block,
         )
         worker_changed = any(o.graph_changed for o in wave)
+        _sync_spend(run_budget, control, worker_deps.tools_manager)
 
         progressed = plan.graph_changed or worker_changed
         no_progress = 0 if progressed else no_progress + 1
