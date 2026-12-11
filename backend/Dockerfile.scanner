@@ -70,8 +70,8 @@ RUN if [ "$TARGETARCH" = "arm64" ]; then PD_ARCH="arm64"; else PD_ARCH="amd64"; 
 # Debian bookworm ships Go 1.19 which is too old; use a pinned Go from golang.org.
 # Go 1.26.x (1.25 is out of support). subjack stays pinned to its v3.0.0 commit.
 # Every tool is pinned: an @latest that raises its Go requirement breaks the build.
-ENV GOTOOLCHAIN=go1.26.11
-ENV GO_VERSION=1.26.11
+ENV GOTOOLCHAIN=go1.26.12
+ENV GO_VERSION=1.26.12
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then GO_ARCH="arm64"; else GO_ARCH="amd64"; fi && \
     curl -sSfL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tgz && \

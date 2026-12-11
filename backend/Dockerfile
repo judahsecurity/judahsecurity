@@ -92,7 +92,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends golang \
     && go install github.com/tomnomnom/assetfinder@v0.1.1 \
     && go install github.com/lc/gau/v2/cmd/gau@v2.2.4 \
     && go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1 \
-    && (GOTOOLCHAIN=go1.26.11 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@v2.21.0 || echo "subfaster build skipped") \
+    && (GOTOOLCHAIN=go1.26.12 go install -v github.com/melvinsh/subfaster/v2/cmd/subfaster@v2.21.0 || echo "subfaster build skipped") \
     && (go install github.com/hahwul/dalfox/v2@v2.13.1 || echo "dalfox build skipped") \
     && cp /root/go/bin/* /tools/
 

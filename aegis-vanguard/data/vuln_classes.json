@@ -58,6 +58,14 @@
         "command_injection"
       ]
     },
+    "cookie_httponly": {
+      "proof_kinds": [
+        "hygiene_recheck"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "cors": {
       "proof_kinds": [
         "scoped_cors_credentialed"
@@ -117,12 +125,22 @@
       "coverage_classes": []
     },
     "known_cve": {
-      "proof_kinds": [],
+      "proof_kinds": [
+        "library_version"
+      ],
       "confirmable": false,
       "severity_cap": "low",
       "coverage_classes": [
         "js_dependency_review"
       ]
+    },
+    "missing_hsts": {
+      "proof_kinds": [
+        "hygiene_recheck"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
     },
     "nosql": {
       "proof_kinds": [
@@ -144,8 +162,17 @@
         "open_redirect"
       ]
     },
+    "password_autocomplete": {
+      "proof_kinds": [
+        "hygiene_recheck"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "path_traversal": {
       "proof_kinds": [
+        "receipt_differential",
         "scoped_traversal_read"
       ],
       "confirmable": true,
@@ -164,12 +191,21 @@
         "race_condition"
       ]
     },
+    "request_url_override": {
+      "proof_kinds": [
+        "hygiene_recheck"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "sql_injection": {
       "proof_kinds": [
         "numeric_boolean_sqli",
         "oob_callback",
         "post_boolean_sqli",
         "post_error_sqli",
+        "receipt_differential",
         "string_boolean_sqli",
         "string_error_sqli",
         "string_time_sqli",
@@ -193,6 +229,7 @@
     },
     "ssti": {
       "proof_kinds": [
+        "receipt_differential",
         "scoped_ssti_eval"
       ],
       "confirmable": true,
@@ -204,6 +241,7 @@
     "xss": {
       "proof_kinds": [
         "browser_xss",
+        "receipt_differential",
         "scoped_browser_form_xss",
         "scoped_browser_stored_xss",
         "scoped_browser_xhr_xss",
