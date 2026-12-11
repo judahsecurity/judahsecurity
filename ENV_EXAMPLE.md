@@ -75,6 +75,19 @@ AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=35
 AEGIS_EVIDENCE_DIR=/app/data/evidence
 AEGIS_EVIDENCE_RETENTION_SECONDS=86400
 
+# Self-hosted Interactsh server (docs/OOB_SELF_HOSTED.md). Unset = the public
+# oast.* servers, which receive whatever a target's callback carries. Once
+# AEGIS_INTERACTSH_SERVER is set, every session and nuclei OAST template uses
+# it, the agent cannot choose another server, and OOB proof is on by default
+# (AGENT_OOB_WHEN_SELF_HOSTED=true).
+# AEGIS_INTERACTSH_SERVER=oast.example.com
+# AEGIS_INTERACTSH_TOKEN=<long random string, same on the server>
+# Refuse the public servers outright when no own server is configured:
+# AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=false
+# On the dedicated OAST host (docker compose --profile oast up -d interactsh-server):
+# AEGIS_OAST_DOMAIN=oast.example.com
+# AEGIS_OAST_PUBLIC_IP=203.0.113.10
+
 # =============================================================================
 # Auth hardening: CAPTCHA + rate limiting (brute-force / bot protection)
 # =============================================================================

@@ -415,6 +415,20 @@ class NucleiService:
             ]
             # Nuclei OAST (same Interactsh/oast.* stack the agent uses). Default
             # on so oast-tagged templates actually callback. -ni disables.
+            if interactsh:
+                from app.services.interactsh_service import (
+                    _configured_token, configured_server, self_hosted_required,
+                )
+
+                own_server = configured_server()
+                if own_server:
+                    # Template callbacks go to our own Interactsh server.
+                    cmd.extend(["-iserver", own_server])
+                    own_token = _configured_token()
+                    if own_token:
+                        cmd.extend(["-itoken", own_token])
+                elif self_hosted_required():
+                    interactsh = False
             if not interactsh:
                 cmd.append("-ni")
             
@@ -498,7 +512,11 @@ class NucleiService:
                 f"Starting Nuclei scan on {len(targets)} targets "
                 f"(max_runtime={max_runtime_seconds}s)"
             )
-            logger.info(f"Nuclei command: {' '.join(cmd)}")
+            logged = [
+                "[redacted]" if i and cmd[i - 1] == "-itoken" else part
+                for i, part in enumerate(cmd)
+            ]
+            logger.info(f"Nuclei command: {' '.join(logged)}")
 
             # Run scan in its own process group so we can kill nuclei + children
             # on timeout (nuclei spawns workers that otherwise outlive the parent).

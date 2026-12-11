@@ -448,6 +448,10 @@ class Settings(BaseSettings):
     # callback service; off unless the operator turns it on (or the run's
     # objective or policy authorizes it).
     AGENT_ALLOW_OOB_CALLBACKS: bool = False
+    # With a self-hosted Interactsh server (AEGIS_INTERACTSH_SERVER) callback
+    # data stays in-house, so OOB proof is allowed by default. An operator
+    # policy or objective that refuses OOB still wins. See docs/OOB_SELF_HOSTED.md.
+    AGENT_OOB_WHEN_SELF_HOSTED: bool = True
     # Give client-side, XSS and explorer workers sandbox_browser: a Playwright
     # script in headless Chromium inside probe-runner, every request through
     # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.

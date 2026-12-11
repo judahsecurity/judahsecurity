@@ -12,6 +12,16 @@ Because a payload domain must outlive a single tool call (register now, inject,
 poll later), this module keeps `interactsh-client` running as a background
 process per session and exposes register / poll / list / stop verbs. Captured
 interactions are streamed by the client to a JSONL file which `poll` tails.
+
+Self-hosted server. By default the client uses the public ``oast.*`` servers,
+so a target's callback (and whatever data it carries) reaches a third party.
+Set ``AEGIS_INTERACTSH_SERVER`` (and ``AEGIS_INTERACTSH_TOKEN`` if the server
+requires one) to send every session to your own ``interactsh-server``; see
+``docs/OOB_SELF_HOSTED.md``. Once set, a caller cannot pick another server and
+the token only ever comes from the environment. With
+``AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=true`` the public servers are refused
+when no server is configured. Idea from ARTEX's self-hosted DNS log
+(github.com/BaaRai/ARTEX, server/dnslog.go); independent implementation.
 """
 
 from __future__ import annotations
@@ -218,6 +228,9 @@ def health() -> Dict[str, Any]:
         "binary": exe,
         "version_output": output[:1000],
         "active_sessions": len(_SESSIONS),
+        "server": configured_server() or "public (oast.*)",
+        "self_hosted": bool(configured_server()),
+        "self_hosted_required": self_hosted_required(),
         "error": None if result.returncode == 0 else output[:1000],
     }
 
@@ -269,10 +282,106 @@ def _stop_locked(sid: str) -> bool:
     return True
 
 
+def configured_server() -> Optional[str]:
+    """The self-hosted Interactsh server, or None for the public servers."""
+    value = (os.environ.get("AEGIS_INTERACTSH_SERVER") or "").strip()
+    return value or None
+
+
+def _configured_token() -> Optional[str]:
+    value = (os.environ.get("AEGIS_INTERACTSH_TOKEN") or "").strip()
+    return value or None
+
+
+def _normalize_server(value: Optional[str]) -> str:
+    text = str(value or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return text.rstrip("/")
+
+
+def self_hosted_required() -> bool:
+    return _truthy("AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED")
+
+
+def resolve_server(
+    server: Optional[str] = None, token: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Decide which server and token a session uses.
+
+    Returns ``(server, token, error)``. With a configured server, every session
+    goes there with the configured token; a request naming a different server
+    is refused, so the model cannot move callbacks to a host of its choosing.
+    Without one, the caller's choice stands (``None`` = public ``oast.*``),
+    unless public servers are refused by ``AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED``.
+    """
+    own = configured_server()
+    if own:
+        if server and _normalize_server(server) != _normalize_server(own):
+            return None, None, (
+                "This deployment sends OOB callbacks only to its own Interactsh "
+                "server; omit the server argument."
+            )
+        return own, _configured_token(), None
+    if self_hosted_required():
+        return None, None, (
+            "OOB callbacks need a self-hosted Interactsh server "
+            "(AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED is on and AEGIS_INTERACTSH_SERVER "
+            "is not set). Public oast.* servers are not used."
+        )
+    return server, token, None
+
+
+_NUCLEI_OAST_VALUE_FLAGS = frozenset({
+    "-iserver", "-interactsh-server", "--interactsh-server",
+    "-itoken", "-interactsh-token", "--interactsh-token",
+})
+_NUCLEI_NO_OAST_FLAGS = frozenset({"-ni", "-no-interactsh", "--no-interactsh"})
+
+
+def nuclei_oast_args(args: List[str]) -> List[str]:
+    """Apply the OOB server policy to a nuclei argument list.
+
+    Drops any caller-supplied Interactsh server or token (including the
+    ``-flag=value`` form), then adds the configured server and token. With
+    public servers refused and none configured, adds ``-ni`` instead. Without
+    a configured server and without the requirement, nuclei keeps its default.
+    """
+    cleaned: List[str] = []
+    skip = False
+    no_oast = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        flag = arg.split("=", 1)[0].lower()
+        if flag in _NUCLEI_OAST_VALUE_FLAGS:
+            skip = "=" not in arg
+            continue
+        if flag in _NUCLEI_NO_OAST_FLAGS:
+            no_oast = True
+        cleaned.append(arg)
+    if no_oast:
+        return cleaned
+    own = configured_server()
+    if own:
+        cleaned += ["-iserver", own]
+        own_token = _configured_token()
+        if own_token:
+            cleaned += ["-itoken", own_token]
+    elif self_hosted_required():
+        cleaned.append("-ni")
+    return cleaned
+
+
 def register(server: Optional[str] = None, token: Optional[str] = None) -> Dict[str, Any]:
     """Start an interactsh-client session and return its unique payload domain."""
     if _rpc_enabled():
         return _rpc_call("register", server=server, token=token)
+    server, token, refusal = resolve_server(server, token)
+    if refusal:
+        return {"success": False, "error": refusal}
     exe = _binary()
     if not exe:
         return {
@@ -399,6 +508,9 @@ def ensure_session(
     """Reuse a live Interactsh session or register a new one."""
     if _rpc_enabled():
         return _rpc_call("ensure_session", server=server, token=token)
+    server, token, refusal = resolve_server(server, token)
+    if refusal:
+        return {"success": False, "error": refusal}
     with _LOCK:
         _reap_locked()
         for session in _SESSIONS.values():
@@ -513,6 +625,12 @@ def recover_sessions() -> Dict[str, Any]:
             server = metadata.get("server")
             if server:
                 command += ["-s", str(server)]
+                # The token is never persisted; a session on the configured
+                # server resumes with the configured token.
+                own = configured_server()
+                own_token = _configured_token()
+                if own and own_token and _normalize_server(server) == _normalize_server(own):
+                    command += ["-t", own_token]
             proc = subprocess.Popen(
                 command,
                 stdout=subprocess.PIPE,

@@ -64,6 +64,14 @@ def oob_callbacks_allowed(objective: str, operator_policy: dict | None = None) -
 
     if getattr(settings, "AGENT_ALLOW_OOB_CALLBACKS", False):
         return True
+    # A self-hosted Interactsh server keeps callback data in-house, so it
+    # enables OOB proof by default (AGENT_OOB_WHEN_SELF_HOSTED). An operator
+    # policy or an objective that says no still wins above.
+    if getattr(settings, "AGENT_OOB_WHEN_SELF_HOSTED", True):
+        from app.services.interactsh_service import configured_server
+
+        if configured_server():
+            return True
     return bool(_OOB_ACTION.search(text) and _OOB_POSITIVE.search(text))
 
 

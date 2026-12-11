@@ -56,6 +56,9 @@ services:
       - AEGIS_AGENT_EGRESS_IP=${AEGIS_AGENT_EGRESS_IP:-}
       - AEGIS_INTERACTSH_RPC_ENABLED=${AEGIS_INTERACTSH_RPC_ENABLED:-true}
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
+      - AEGIS_INTERACTSH_SERVER=${AEGIS_INTERACTSH_SERVER:-}
+      - AEGIS_INTERACTSH_TOKEN=${AEGIS_INTERACTSH_TOKEN:-}
+      - AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=${AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED:-false}
       - AEGIS_EVIDENCE_DIR=${AEGIS_EVIDENCE_DIR:-/app/data/evidence}
       - AEGIS_EVIDENCE_RETENTION_SECONDS=${AEGIS_EVIDENCE_RETENTION_SECONDS:-86400}
       - AEGIS_ASSESSMENT_PROXY_URL=${AEGIS_ASSESSMENT_PROXY_URL:-}
@@ -242,6 +245,9 @@ services:
       - AEGIS_INTERACTSH_LOCAL=true
       - AEGIS_INTERACTSH_STATE_DIR=/app/data/interactsh
       - AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS=${AEGIS_INTERACTSH_RPC_TIMEOUT_SECONDS:-35}
+      - AEGIS_INTERACTSH_SERVER=${AEGIS_INTERACTSH_SERVER:-}
+      - AEGIS_INTERACTSH_TOKEN=${AEGIS_INTERACTSH_TOKEN:-}
+      - AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=${AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED:-false}
     depends_on:
       redis:
         condition: service_healthy
@@ -256,6 +262,43 @@ services:
       - interactsh_state:/app/data/interactsh
     networks:
       - asm_network
+
+  # Self-hosted Interactsh server for out-of-band proof (blind SSRF, XXE,
+  # SQLi, command injection), so callback data does not go to the public
+  # oast.* servers. Off unless the "oast" profile is started. It needs its own
+  # public IP and an NS record delegating AEGIS_OAST_DOMAIN to that IP, and it
+  # binds DNS 53 plus HTTP 80/443 and SMTP 25: run it on a dedicated host,
+  # not next to nginx. Point the platform at it with AEGIS_INTERACTSH_SERVER
+  # (and AEGIS_INTERACTSH_TOKEN). See docs/OOB_SELF_HOSTED.md.
+  interactsh-server:
+    image: projectdiscovery/interactsh-server:v1.3.1
+    container_name: asm_interactsh_server
+    restart: unless-stopped
+    profiles:
+      - oast
+    environment:
+      - AEGIS_OAST_DOMAIN=${AEGIS_OAST_DOMAIN:-}
+      - AEGIS_OAST_PUBLIC_IP=${AEGIS_OAST_PUBLIC_IP:-}
+      - AEGIS_INTERACTSH_TOKEN=${AEGIS_INTERACTSH_TOKEN:-}
+    # Refuse to start without a token: an unauthenticated server would let
+    # anyone poll the callbacks (and the data) a target sends.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        [ -n "$$AEGIS_OAST_DOMAIN" ] && [ -n "$$AEGIS_OAST_PUBLIC_IP" ]
+        && [ -n "$$AEGIS_INTERACTSH_TOKEN" ]
+        || { echo "AEGIS_OAST_DOMAIN, AEGIS_OAST_PUBLIC_IP and AEGIS_INTERACTSH_TOKEN are required" >&2; exit 1; };
+        exec interactsh-server -domain "$$AEGIS_OAST_DOMAIN" -ip "$$AEGIS_OAST_PUBLIC_IP"
+        -token "$$AEGIS_INTERACTSH_TOKEN"
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "80:80"
+      - "443:443"
+      - "25:25"
+    volumes:
+      - interactsh_server_data:/root/.config/interactsh-server
 
   # Next.js Frontend
   frontend:
@@ -410,6 +453,9 @@ services:
     container_name: asm_scanner
     restart: unless-stopped
     environment:
+      - AEGIS_INTERACTSH_SERVER=${AEGIS_INTERACTSH_SERVER:-}
+      - AEGIS_INTERACTSH_TOKEN=${AEGIS_INTERACTSH_TOKEN:-}
+      - AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=${AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED:-false}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
       - REDIS_URL=redis://redis:6379/0
@@ -553,6 +599,9 @@ services:
     container_name: asm_autonomy_worker
     restart: unless-stopped
     environment:
+      - AEGIS_INTERACTSH_SERVER=${AEGIS_INTERACTSH_SERVER:-}
+      - AEGIS_INTERACTSH_TOKEN=${AEGIS_INTERACTSH_TOKEN:-}
+      - AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED=${AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED:-false}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
       - REDIS_URL=redis://redis:6379/0
@@ -965,6 +1014,8 @@ volumes:
   evidence_data:
     driver: local
   interactsh_state:
+    driver: local
+  interactsh_server_data:
     driver: local
   caido_data:
     driver: local

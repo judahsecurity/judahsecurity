@@ -1879,7 +1879,11 @@ class MCPServer:
     
     async def _execute_nuclei(self, args: str) -> Dict[str, Any]:
         """Execute Nuclei scanner."""
-        cmd = ["nuclei"] + self._parse_args(args)
+        from app.services.interactsh_service import nuclei_oast_args
+
+        # OAST templates call back to our own Interactsh server when one is
+        # configured; a model-chosen -iserver/-itoken is dropped.
+        cmd = ["nuclei"] + nuclei_oast_args(self._parse_args(args))
         return await self._run_command(cmd, timeout=600)
 
     async def _execute_garak(self, args: str) -> Dict[str, Any]:
