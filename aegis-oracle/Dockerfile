@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -ldflags="-s -w" -o aegis-oracle-cli ./cmd/aegis-oracle-cli
 
 # ── Runtime image ──────────────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.25
 
 # apk upgrade picks up Alpine security fixes published since the base tag.
 RUN apk upgrade --no-cache && \
