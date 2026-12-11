@@ -635,3 +635,18 @@ async def test_engine_stops_at_price_cap_and_charges_measured_tokens(Session):
     assert 1.0 <= meter.cost_usd < 1.0 + 0.6 * 2  # stopped right after crossing
     assert rb.run.spent_tokens == meter.total_tokens >= 84_000  # measured, not 0
     assert rb.run.spent_turns >= 2  # planner turns count too
+
+
+def test_deferred_intent_does_not_starve_the_rest(db):
+    from datetime import datetime, timedelta
+
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x")
+    run_id = run.id
+    later = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, priority=9,
+                payload={"summary": "parked", "not_before": later})
+    ready = gs.add_node(db, run_id, kind=S.KIND_INTENT, priority=1, payload={"summary": "ready"})
+    ready_id = ready.id
+    claimed = gs.claim_next_intent(db, run_id, owner="w")
+    assert claimed is not None and claimed.id == ready_id
+    assert gs.claim_next_intent(db, run_id, owner="w") is None  # only the parked one left

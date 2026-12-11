@@ -138,6 +138,23 @@ and stops at the session price limit (`price_limit_usd` on invoke, or
 first, so a run that already proved its goals still ends `done`. The response
 carries `token_usage` and `cost_usd`.
 
+## Testing on Postgres
+
+`backend/tests/test_david_postgres.py` applies the migration (twice, to show
+it can be re-run) to a real Postgres database. It then checks that the
+migration covers every model column and that JSONB payloads round-trip. It
+also runs ten concurrent claimers against three intents and checks that each
+intent is leased exactly once, and that an expired lease is reclaimed while
+the stale owner's write is rejected. It is skipped unless
+`DAVID_PG_TEST_URL` names a disposable database:
+
+```bash
+DAVID_PG_TEST_URL=postgresql://postgres@localhost:55432/david_test pytest tests/test_david_postgres.py
+```
+
+Claiming is a compare-and-swap on `(state, unclaim_token)` taken from a
+plain-value snapshot, so it is safe across threads and processes.
+
 ## Configuration
 
 | Setting | Default | Meaning |

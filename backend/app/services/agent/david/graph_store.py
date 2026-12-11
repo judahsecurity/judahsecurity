@@ -27,6 +27,8 @@ from app.services.agent.david import state as S
 # Lease defaults for an in-flight intent (mirrors ARTEX's 90s/15s shape).
 LEASE_TTL_SECONDS = 90
 HEARTBEAT_SECONDS = 15
+# How many claimable intents one claim call considers (deferred ones are skipped).
+CLAIM_SCAN_LIMIT = 25
 
 
 def _new_id(prefix: str) -> str:
@@ -53,6 +55,10 @@ def create_run(
         status="running",
     )
     db.add(run)
+    # Flush the run first: the models declare the foreign key but no ORM
+    # relationship, so the unit of work does not order these inserts and
+    # Postgres would reject the node (SQLite does not enforce the key).
+    db.flush()
     # The begin node is the root every intent ultimately hangs off.
     db.add(
         DavidNode(
@@ -211,8 +217,12 @@ def claim_next_intent(
     """
     now = datetime.utcnow()
     expiry = now - timedelta(seconds=LEASE_TTL_SECONDS)
-    candidate = (
-        db.query(DavidNode)
+    # Snapshot (id, state, token) as plain values when the row matched the
+    # claimable filter. The ORM objects must not be reused for the swap: a
+    # commit after a lost race expires them, and reading them again reloads
+    # the *current* row, whose live lease the swap would then match and steal.
+    rows = (
+        db.query(DavidNode.id, DavidNode.state, DavidNode.unclaim_token, DavidNode.payload)
         .filter(
             DavidNode.run_id == run_id,
             DavidNode.kind == S.KIND_INTENT,
@@ -225,26 +235,44 @@ def claim_next_intent(
             ),
         )
         .order_by(DavidNode.priority.desc(), DavidNode.created_at.asc())
-        .first()
+        .limit(CLAIM_SCAN_LIMIT)
+        .all()
     )
-    if not candidate:
-        return None
-    # not_before defer: skip an intent the planner parked for later.
-    not_before = (candidate.payload or {}).get("not_before") or ""
-    if not_before:
-        try:
-            if datetime.fromisoformat(not_before) > now:
-                return None
-        except ValueError:
-            pass
-    token = uuid.uuid4().hex
-    candidate.state = S.INTENT_RUNNING
-    candidate.owner = owner
-    candidate.heartbeat = now
-    candidate.unclaim_token = token
-    db.commit()
-    db.refresh(candidate)
-    return candidate
+    for node_id, seen_state, seen_token, payload in rows:
+        # not_before defer: skip an intent the planner parked for later, but
+        # keep looking: a parked intent must not starve the ones behind it.
+        not_before = (payload or {}).get("not_before") or ""
+        if not_before:
+            try:
+                if datetime.fromisoformat(not_before) > now:
+                    continue
+            except ValueError:
+                pass
+        token = uuid.uuid4().hex
+        # Compare-and-swap against the snapshot: the lease is ours only if the
+        # row still holds exactly what we read. Concurrent claimers (threads
+        # or processes) cannot both win; the loser tries the next candidate.
+        won = (
+            db.query(DavidNode)
+            .filter(
+                DavidNode.id == node_id,
+                DavidNode.state == seen_state,
+                DavidNode.unclaim_token == seen_token,
+            )
+            .update(
+                {
+                    DavidNode.state: S.INTENT_RUNNING,
+                    DavidNode.owner: owner,
+                    DavidNode.heartbeat: now,
+                    DavidNode.unclaim_token: token,
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        if won == 1:
+            return get_node(db, run_id, node_id)
+    return None
 
 
 def heartbeat_intent(db: Session, run_id: str, node_id: str, token: str) -> bool:
