@@ -23,6 +23,7 @@ class PentestReporter:
         vuln_analysis: dict,
         exploit_validation: dict,
         bridge_stats: dict,
+        confirmed_findings: list = None,
     ):
         self.target_url = target_url
         self.scope_domain = scope_domain
@@ -33,6 +34,9 @@ class PentestReporter:
         self.vuln = vuln_analysis
         self.exploits = exploit_validation
         self.stats = bridge_stats
+        # Confirmed findings straight from the bridge record, with their PoC
+        # evidence; rendered as-is rather than re-typed by the report model.
+        self.confirmed = list(confirmed_findings or [])
 
     def generate(self) -> str:
         sections = [
@@ -42,6 +46,7 @@ class PentestReporter:
             self._attack_surface(),
             self._vulnerability_findings(),
             self._exploit_validation_results(),
+            self._confirmed_evidence(),
             self._security_posture(),
             self._recommendations(),
             self._remediation_playbook(),
@@ -254,6 +259,55 @@ across the target's attack surface, with **{validated_total} confirmed through e
             for t in tls[:10]:
                 sections.append(f"- {t.get('id', t.get('finding', str(t)))}")
 
+        return "\n\n".join(sections)
+
+    def _confirmed_evidence(self) -> str:
+        """Every confirmed finding with its proving request/response and control."""
+        from agent.output_language import drifted, report_language
+
+        sections = ["## Confirmed Findings: Evidence"]
+        if not self.confirmed:
+            sections.append("_No findings were confirmed through confirm_vulnerability_poc._")
+            return "\n\n".join(sections)
+
+        complete = sum(1 for f in self.confirmed if f.get("evidence_complete"))
+        with_control = sum(1 for f in self.confirmed if (f.get("poc") or {}).get("control_request_raw"))
+        sections.append(
+            f"Evidence attached: **{complete}/{len(self.confirmed)}** confirmed findings carry the "
+            f"proving request and response; **{with_control}/{len(self.confirmed)}** also carry a "
+            "control request."
+        )
+        drift = drifted([f.get("title", "") for f in self.confirmed])
+        if drift:
+            sections.append(
+                f"> **Language check:** {len(drift)} finding title(s) are not in "
+                f"{report_language()}: " + "; ".join(drift[:5])
+            )
+
+        order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+        for f in sorted(self.confirmed, key=lambda x: order.get(str(x.get("severity", "")).lower(), 5)):
+            poc = f.get("poc") or {}
+            block = [f"### [{str(f.get('severity', '?')).upper()}] {f.get('title', 'Finding')}"]
+            block.append(f"- Endpoint: `{poc.get('endpoint', '')}`")
+            block.append(f"- Class: {f.get('vuln_type', '')}; tool: {poc.get('tool', '')}")
+            if poc.get("request_ids"):
+                block.append(f"- Request ledger: {', '.join(poc['request_ids'])}")
+            if not f.get("evidence_complete"):
+                block.append("- **Evidence incomplete:** no request/response pair recorded.")
+            if poc.get("payload"):
+                block.append(f"\n**Payload**\n```\n{str(poc['payload'])[:1000]}\n```")
+            if poc.get("request_raw"):
+                block.append(f"\n**Request**\n```http\n{str(poc['request_raw'])[:3000]}\n```")
+            if poc.get("response_snippet"):
+                block.append(f"\n**Response**\n```http\n{str(poc['response_snippet'])[:3000]}\n```")
+            if poc.get("execution_evidence"):
+                block.append(f"\n**Execution evidence:** `{str(poc['execution_evidence'])[:500]}`")
+            if poc.get("control_request_raw"):
+                block.append(
+                    f"\n**Control request**\n```http\n{str(poc['control_request_raw'])[:2000]}\n```"
+                    f"\n**Control response**\n```http\n{str(poc.get('control_response_snippet', ''))[:2000]}\n```"
+                )
+            sections.append("\n".join(block))
         return "\n\n".join(sections)
 
     def _security_posture(self) -> str:

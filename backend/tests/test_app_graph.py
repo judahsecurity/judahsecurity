@@ -188,6 +188,14 @@ def test_crawl_page_requests_reach_the_map():
     assert len(merged["page_requests"]) == 2
 
 
+def test_export_has_a_graph_section():
+    from scripts.export_agent_run import _graph_summary
+
+    summary = _graph_summary(_map(), {}, "s")
+    assert summary["edges_by_relation"]["flows_value"] == 1 and summary["nodes"] > 5
+    assert any("Id chain" in fact for fact in summary["facts"])
+
+
 # -- step 2: identities and stored input ------------------------------------------------
 
 def test_written_values_are_distinctive_fields_only():

@@ -106,6 +106,28 @@ Responses include a request_id, response_classes, and adaptive_hints.
    characterization opportunity, and objective_found as an immediate stop.
 """
 
+_FOLLOW_THROUGH_PROTOCOL = """
+## Follow-Through Protocol (after every confirmation)
+A confirmed technique is the cheapest next finding. Before moving to a new class:
+1. Read next_steps in the confirm_vulnerability_poc result and do them.
+2. Widen the same technique along three axes and record each result:
+   - identities: other users, other roles, other known accounts (not only the first admin)
+   - siblings: the other parameters, files and endpoints the same code path serves
+     (every file in a listed directory, every verb on the object, every route using the component)
+   - depth: the escalation the proof stops short of, when it stays non-destructive
+     (read -> write on your own test data, one record -> enumeration of IDs you own)
+3. Never re-prove what a teammate already confirmed (check list_http_requests and
+   the brain first); extend it instead.
+"""
+
+_EVIDENCE_PROTOCOL = """
+## Evidence Protocol
+Every confirmation must carry its proof. Call confirm_vulnerability_poc with
+request_ids (the request_id of the proving exchange) and control_request_id
+(the baseline that shows the difference: AND 1=0, your own object, no token).
+Medium+ confirmations without evidence are rejected and not submitted.
+"""
+
 # =============================================================================
 # Tool palettes per hunter
 # =============================================================================
@@ -1533,6 +1555,10 @@ def create_hunters_for_engagement(
     for hunter in hunters:
         if "## Adaptive Request Protocol" not in hunter.instructions:
             hunter.instructions += "\n\n" + _ADAPTIVE_REQUEST_PROTOCOL
+        if "## Follow-Through Protocol" not in hunter.instructions:
+            hunter.instructions += "\n\n" + _FOLLOW_THROUGH_PROTOCOL
+        if "## Evidence Protocol" not in hunter.instructions:
+            hunter.instructions += "\n\n" + _EVIDENCE_PROTOCOL
         observations = "\n".join((
             recon_brief,
             app_profile,

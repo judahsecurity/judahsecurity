@@ -57,7 +57,10 @@ def purge_session_evidence(organization_id: int, session_id: str) -> None:
     namespace = hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
     root = Path(directory) / namespace
     if root.is_dir():
-        for artifact in (*root.glob("*.json"), *root.glob("*.capture")):
+        from app.services.agent.traffic_index import INDEX_FILE
+
+        for artifact in (*root.glob("*.json"), *root.glob("*.capture"),
+                         *root.glob(f"{INDEX_FILE}*")):
             artifact.unlink(missing_ok=True)
         root.rmdir()
 
@@ -83,6 +86,14 @@ def prune_expired_evidence() -> int:
                     removed += 1
             except OSError:
                 continue
+        if not any(namespace.glob("*.json")):
+            from app.services.agent.traffic_index import INDEX_FILE
+
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    (namespace / f"{INDEX_FILE}{suffix}").unlink(missing_ok=True)
+                except OSError:
+                    pass
         try:
             namespace.rmdir()
         except OSError:
@@ -132,7 +143,7 @@ def redact_artifact(value):
 
 
 class EvidenceStore:
-    def __init__(self, max_records: int = 512, namespace: str = ""):
+    def __init__(self, max_records: int = 2000, namespace: str = ""):
         self._records: OrderedDict[str, dict] = OrderedDict()
         self.records = _RecordsView(self)
         self.max_records = max_records
@@ -144,11 +155,31 @@ class EvidenceStore:
         self.max_bytes = 64 * 1024 * 1024
         self._lock = threading.RLock()
         self._historical_ids: set[str] = set()
+        # Evidence a candidate cites: never evicted from memory, so the
+        # verifier and replay can always read it (proof receipts).
+        self._pinned: set[str] = set()
+        self._index = None
         self._load_persisted()
 
     def _root(self) -> Path | None:
         directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
         return Path(directory) if directory else None
+
+    def index(self):
+        """The session's traffic index (traffic_index.py), created on first use."""
+        if self._index is None:
+            from app.services.agent.traffic_index import INDEX_FILE, TrafficIndex
+
+            root = self._root()
+            path = None
+            if root:
+                (root / self.namespace).mkdir(parents=True, exist_ok=True, mode=0o700)
+                path = root / self.namespace / INDEX_FILE
+            try:
+                self._index = TrafficIndex(path)
+            except Exception:
+                self._index = TrafficIndex(None)
+        return self._index
 
     def _persisted_path(self, artifact_id: str) -> Path | None:
         root = self._root()
@@ -204,10 +235,7 @@ class EvidenceStore:
                 record = self._load_file(candidate, artifact_id)
                 if record is not None:
                     self._remember(record, historical=True)
-                    while len(self._records) > self.max_records or self.total_bytes > self.max_bytes:
-                        removed_id, removed = self._records.popitem(last=False)
-                        self.total_bytes -= int(removed.get("size_bytes") or 0)
-                        self._historical_ids.discard(removed_id)
+                    self._evict()
                     return record
         return None
 
@@ -232,12 +260,38 @@ class EvidenceStore:
                     pass
                 continue
             loaded.append(record)
+        index = self.index() if loaded else None
         for record in sorted(loaded, key=lambda item: item["created_at"]):
             self._remember(record, historical=True)
+            if index is not None and record.get("kind") == "http_exchange":
+                index.add(record)  # idempotent; back-fills an index made before this one
+        self._evict()
+
+    def pin(self, ids: Any) -> list[str]:
+        """Keep these records in memory for the rest of the run; returns the ids that exist."""
+        kept = []
+        with self._lock:
+            for artifact_id in ids or []:
+                artifact_id = str(artifact_id or "")
+                if self._get_record(artifact_id) is not None:
+                    self._pinned.add(artifact_id)
+                    kept.append(artifact_id)
+        return kept
+
+    def _evict(self) -> None:
+        """Drop the oldest unpinned records from memory only.
+
+        The persisted copy stays on disk (bounded by retention), so an evicted
+        id still resolves through _get_record. Deleting it here used to make
+        evidence cited by an early candidate disappear before verification.
+        """
         while len(self._records) > self.max_records or self.total_bytes > self.max_bytes:
-            removed_id, removed = self._records.popitem(last=False)
+            victim = next((key for key in self._records if key not in self._pinned), None)
+            if victim is None:
+                break
+            removed = self._records.pop(victim)
             self.total_bytes -= int(removed.get("size_bytes") or 0)
-            self._historical_ids.discard(removed_id)
+            self._historical_ids.discard(victim)
 
     def _delete_persisted(self, artifact_id: str) -> None:
         path = self._persisted_path(artifact_id)
@@ -260,7 +314,16 @@ class EvidenceStore:
                 if removed:
                     self.total_bytes -= int(removed.get("size_bytes") or 0)
             self._historical_ids.clear()
+            self._pinned.clear()
             root = self._root()
+            if self._index is not None and not memory_only:
+                self._index.close()
+                self._index = None
+                if root:
+                    from app.services.agent.traffic_index import INDEX_FILE
+
+                    for suffix in ("", "-wal", "-shm"):
+                        (root / self.namespace / f"{INDEX_FILE}{suffix}").unlink(missing_ok=True)
             if root and not memory_only:
                 for artifact in (*(root / self.namespace).glob("*.json"),
                                  *(root / self.namespace).glob("*.capture")):
@@ -332,11 +395,7 @@ class EvidenceStore:
         }
         with self._lock:
             self._remember(record)
-            while len(self.records) > self.max_records or self.total_bytes > self.max_bytes:
-                removed_id, removed = self._records.popitem(last=False)
-                self.total_bytes -= removed["size_bytes"]
-                self._historical_ids.discard(removed_id)
-                self._delete_persisted(removed_id)
+            self._evict()
             root = self._root()
             if root:
                 from app.services.agent.observability import redact_string
@@ -360,6 +419,7 @@ class EvidenceStore:
                     os.fsync(stream.fileno())
                 os.replace(temporary, path)
         if kind == "http_exchange":
+            self.index().add(record)
             from app.services.agent.action_ledger import active_run_id, append_action
 
             request = clean.get("request", {}) if isinstance(clean, dict) else {}
@@ -375,16 +435,56 @@ class EvidenceStore:
             )
         return artifact_id
 
-    def search(self, query: str, *, kind: str = "http_exchange", limit: int = 5) -> list[dict]:
-        """Full-text search over redacted artifacts, newest first.
+    def search(self, query: str, *, kind: str = "http_exchange", limit: int = 5,
+               **filters: Any) -> list[dict]:
+        """Matches only (see search_page)."""
+        return self.search_page(query, kind=kind, limit=limit, **filters)["matches"]
 
-        Every term (at least three characters) must appear. Each hit returns a
-        short excerpt and the offset to pass to read() for the full context.
+    def search_page(self, query: str = "", *, kind: str = "http_exchange", limit: int = 5,
+                    host: str = "", path: str = "", method: str = "", status: Any = None,
+                    page: int = 1) -> dict:
+        """Search recorded evidence, newest first.
+
+        HTTP exchanges go through the session's traffic index, so everything
+        the run sent is searchable, not only what is still in memory; host,
+        path, method and status narrow it. Every term (three or more
+        characters) must appear. Each hit has a short excerpt and the offset
+        to pass to read() for the full context. Other kinds scan memory.
         """
         terms = [t for t in str(query or "").lower().split() if len(t) >= 3][:6]
-        if not terms:
-            raise ValueError("search needs at least one term of three or more characters")
+        has_filter = any((host, path, method, status not in (None, "")))
+        if not terms and not (kind == "http_exchange" and has_filter):
+            raise ValueError("search needs a term of three or more characters "
+                             "(or, for exchanges, a host/path/method/status filter)")
         limit = max(1, min(int(limit or 5), 10))
+        if kind == "http_exchange":
+            try:
+                code = int(status) if status not in (None, "") else None
+            except (TypeError, ValueError):
+                code = None
+            result = self.index().search(" ".join(terms), host=host, path=path, method=method,
+                                         status=code, limit=limit, page=page)
+            kept = []
+            for hit in result["matches"]:
+                record = self._get_record(hit["evidence_id"])
+                if record is None:
+                    continue  # deleted since it was indexed
+                kept.append(hit)
+                hit["kind"] = "http_exchange"
+                if terms:
+                    # The index keeps no copy of bodies: cut the excerpt from
+                    # the record. A body match is by words, so fall back to
+                    # the term's first word when the exact text differs.
+                    text = json.dumps(record.get("payload"), default=str)
+                    lower = text.lower()
+                    at = lower.find(terms[0])
+                    if at < 0:
+                        words = re.findall(r"[0-9a-z\u0080-\uffff]+", terms[0])
+                        at = lower.find(words[0]) if words else -1
+                    start = max(0, at - 160) if at >= 0 else 0
+                    hit["offset"] = start
+                    hit["excerpt"] = text[start:start + 400]
+            return {"total": result["total"], "page": result["page"], "matches": kept}
         with self._lock:
             records = list(self._records.values())
         hits = []
@@ -397,22 +497,17 @@ class EvidenceStore:
                 continue
             at = lower.find(terms[0])
             start = max(0, at - 160)
-            payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
-            request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
-            response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
             hits.append({
                 "evidence_id": record["id"],
                 "kind": record.get("kind"),
                 "identity": record.get("identity"),
-                "method": request.get("method"),
-                "url": str(request.get("url") or record.get("target") or "")[:300],
-                "status": response.get("status"),
+                "url": str(record.get("target") or "")[:300],
                 "excerpt": text[start:start + 400],
                 "offset": start,
             })
-            if len(hits) >= limit:
-                break
-        return hits
+        first = (max(1, int(page or 1)) - 1) * limit
+        return {"total": len(hits), "page": max(1, int(page or 1)),
+                "matches": hits[first:first + limit]}
 
     def read(self, artifact_id: str, offset: int = 0, limit: int = 6000) -> dict:
         record = self.records.get(artifact_id)

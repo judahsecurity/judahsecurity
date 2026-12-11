@@ -376,38 +376,84 @@ def _observed_input_batch_step(
 # Classes whose independent verifier is a scripted replay of a hunter receipt
 # (no LLM), so a pending candidate can be verified as a forced step.
 DETERMINISTIC_REPLAY_CLASSES = frozenset({
+    "exposure",
     "sql_injection", "xss", "crlf", "open_redirect", "cors", "race_condition",
     "dom_open_redirect", "client_template_injection", "client_prototype_pollution",
     "ssti", "command_injection", "path_traversal", "nosql", "csrf", "jwt",
+    # Deterministic rechecks (hygiene_checks.py).
+    "missing_hsts", "cookie_httponly", "password_autocomplete", "request_url_override",
 })
+
+
+VERIFY_BATCH = 4
+
+
+def verification_priority(candidate: Dict[str, Any]) -> int:
+    """Lower first: reproduced, complete proof packet, scripted class verifier,
+    the rest, and incomplete packets last."""
+    if (candidate.get("reproduction") or {}).get("status") == "reproduced":
+        return 0
+    packet = candidate.get("proof_packet") or {}
+    if packet.get("complete"):
+        return 1
+    library = (candidate.get("vulnerability_class") == "known_cve"
+               and candidate.get("test_type") == "vulnerable_js_library")
+    if (candidate.get("vulnerability_class") in DETERMINISTIC_REPLAY_CLASSES
+            or candidate.get("specialist") in {"sqli", "xss"} or library):
+        return 2
+    if packet and not packet.get("complete"):
+        return 4
+    return 3
+
+
+def _verify_attempts(trace: List[Dict[str, Any]], candidate_id: str, revision: int) -> int:
+    count = 0
+    for step in trace:
+        if step.get("tool_name") != "independent_verify":
+            continue
+        args = step.get("tool_args") or {}
+        batch = [c for c in str(args.get("candidate_ids") or "").split(",") if c]
+        if candidate_id in batch or (args.get("candidate_id") == candidate_id
+                                     and int(args.get("candidate_revision") or 1) == revision):
+            count += 1
+    return count
 
 
 def _pending_candidate_verify_step(
     state: Dict[str, Any], trace: List[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
+    """Every pending candidate that cites evidence, best-supported first, in
+    parallel batches. Only scripted classes used to be verified here, one per
+    step; the rest waited for the model to ask."""
+    eligible = []
     for candidate in ((state.get("engagement_brain") or {}).get("candidates") or []):
         if not isinstance(candidate, dict) or candidate.get("status") != "pending":
             continue
-        if (candidate.get("vulnerability_class") not in DETERMINISTIC_REPLAY_CLASSES
-                and candidate.get("specialist") not in {"sqli", "xss"}):
-            continue
         candidate_id = str(candidate.get("id") or "")
         revision = max(1, int(candidate.get("revision") or 1))
-        attempts = sum(
-            step.get("tool_name") == "independent_verify"
-            and (step.get("tool_args") or {}).get("candidate_id") == candidate_id
-            and int((step.get("tool_args") or {}).get("candidate_revision") or 1) == revision
-            for step in trace
-        )
-        if not candidate_id or attempts >= 2:
+        priority = verification_priority(candidate)
+        # Scripted class verifiers find their own receipts; a model verifier
+        # needs something cited to work from.
+        if not candidate_id or (priority > 2 and not candidate.get("evidence_ids")):
             continue
-        return {
-            "tool_name": "independent_verify",
-            "tool_args": {"candidate_id": candidate_id,
-                          "candidate_revision": revision, "max_parallel": 1},
-            "thought": "Repeat the positive input proof independently before more discovery work.",
-        }
-    return None
+        if _verify_attempts(trace, candidate_id, revision) >= 2:
+            continue
+        eligible.append((priority, candidate_id, revision))
+    if not eligible:
+        return None
+    eligible.sort(key=lambda row: row[0])
+    batch = eligible[:VERIFY_BATCH]
+    _priority, first_id, first_revision = batch[0]
+    args: Dict[str, Any] = {"candidate_id": first_id, "candidate_revision": first_revision,
+                            "max_parallel": 3 if len(batch) > 1 else 1}
+    if len(batch) > 1:
+        args["candidate_ids"] = ",".join(cid for _p, cid, _r in batch)
+    return {
+        "tool_name": "independent_verify",
+        "tool_args": args,
+        "thought": (f"Verify {len(batch)} pending finding(s), best-supported first, before more "
+                    "discovery work."),
+    }
 
 
 def _unsubmitted_first_pass_proofs(
@@ -1140,6 +1186,12 @@ def format_tester_loop_for_prompt(progress: Dict[str, Any], state: Optional[Dict
 
 _OVERRIDE_TOKENS = ("force complete", "defer methodologies", "defer remaining")
 SYSTEM_CVE_COMPLETE_REASON = "CVE applicability answered; defer methodologies"
+# Lean run (orchestrator._lean_next_step): the pipeline and the hunt engine
+# have no work left. Accepted only when AGENT_LEAN_RUN is on.
+SYSTEM_LEAN_COMPLETE_REASON = (
+    "Lean run finished: the assessment pipeline and the hunt engine have nothing new "
+    "to test. Coverage is incomplete; untested inputs remain unknown, not clean."
+)
 
 
 def completion_override_allowed(
@@ -1159,6 +1211,10 @@ def completion_override_allowed(
     ).lower()
     if any(token in operator_text for token in _OVERRIDE_TOKENS):
         return True
+    if (completion_reason or "").strip() == SYSTEM_LEAN_COMPLETE_REASON:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_LEAN_RUN", False))
     if (completion_reason or "").strip() == SYSTEM_CVE_COMPLETE_REASON:
         try:
             from app.services.agent.cve_applicability import is_cve_applicability_question
@@ -1383,6 +1439,197 @@ def _source_scan_step(state: Dict[str, Any], trace: List[Dict[str, Any]]) -> Opt
     }
 
 
+def _client_first_pass_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """After the crawl: library versions once, then browser probes whenever the
+    JavaScript inventory has client cells nobody probed (up to 3 runs; the
+    inventory grows after inspect_js)."""
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_CLIENT_FIRST_PASS", True) or state.get("mode") == "pilot":
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    runs = sum(1 for step in trace if step.get("tool_name") == "client_first_pass")
+    if runs >= 3:
+        return None
+    from app.services.agent.client_first_pass import pending_client_cells
+    from app.services.agent.exposure_check import _origin
+
+    origin = _origin(target)
+    brain = state.get("engagement_brain") or {}
+    libraries_done = runs > 0 or any(
+        isinstance(row, dict) and row.get("kind") == "client_first_pass"
+        and row.get("target") == origin for row in (brain.get("recon_observations") or []))
+    cmap = state.get("capability_map") or {}
+    pending = bool(pending_client_cells(brain))
+    if not ((not libraries_done and (cmap.get("js_files") or cmap.get("js_sources"))) or pending):
+        return None
+    return {
+        "tool_name": "client_first_pass",
+        "tool_args": {"target": target},
+        "thought": ("Prowl: check first-party script versions and probe client-side sinks "
+                    "(template injection, DOM redirect, prototype pollution) before input testing."),
+    }
+
+
+def _exposure_check_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """Once per target: anonymous GETs to well-known sensitive paths.
+
+    AntiFox reports an unauthenticated config, schema or debug endpoint as a
+    finding; Prowl used to rely on the model noticing one. About a dozen
+    requests, skipped in pilot runs and once the request budget is spent.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_EXPOSURE_CHECK", True) or state.get("mode") == "pilot":
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    if any(step.get("tool_name") == "check_exposures" for step in trace):
+        return None
+    # The trace does not survive a restart; the brain (run snapshot) does.
+    from app.services.agent.exposure_check import _origin
+
+    origin = _origin(target)
+    if any(isinstance(row, dict) and row.get("kind") == "exposure_check"
+           and row.get("target") == origin
+           for row in ((state.get("engagement_brain") or {}).get("recon_observations") or [])):
+        return None
+    return {
+        "tool_name": "check_exposures",
+        "tool_args": {"target": target},
+        "thought": "Check well-known sensitive paths anonymously; a signature hit is an exposure candidate.",
+    }
+
+
+FIRST_PASS_BATCHES_BEFORE_HUNT = 2
+
+
+def _first_pass_should_yield(trace: List[Dict[str, Any]], budget: Any) -> bool:
+    """True once the first pass has had its share and the hunt should go next."""
+    from app.core.config import settings
+
+    batches = sum(1 for step in trace if step.get("tool_name") == "probe_observed_input_batch")
+    if batches >= FIRST_PASS_BATCHES_BEFORE_HUNT:
+        return True
+    if budget is None:
+        return False
+    try:
+        share = float(getattr(settings, "AGENT_FIRST_PASS_BUDGET_SHARE", 0.35))
+    except (TypeError, ValueError):
+        share = 0.35
+    testing_total = max(1, int(budget.limit) - int(budget.discovery_limit))
+    testing_used = max(0, int(budget.used) - int(budget.discovery_used))
+    return testing_used >= share * testing_total
+
+
+# The hunt engine starts by itself once there are leads: first-pass signals,
+# map leads, or new things seen in live traffic. It used to run only when the
+# model chose to call it, and later at most twice per run. Now it is bounded
+# by time, the request ceiling and model spend (live_hunt.hunt_limits); a
+# run count applies only if AGENT_HUNT_AUTO_MAX_RUNS is set. Each new hunt
+# still needs a lead set it has not planned over.
+HUNT_AUTO_MAX_RUNS = 0  # default when the setting is absent: no count limit
+
+
+def _hunt_int(name: str, default: int) -> int:
+    from app.core.config import settings
+
+    try:
+        return int(getattr(settings, name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _first_pass_signal_ids(state: Dict[str, Any]) -> List[str]:
+    ids = []
+    for cell in ((state.get("engagement_brain") or {}).get("coverage_cells") or []):
+        if isinstance(cell, dict) and cell.get("first_pass_outcome") in ("proof_signal", "inconclusive"):
+            ids.append(str(cell.get("id") or "|".join(
+                str(cell.get(k) or "") for k in ("method", "path", "parameter", "test_type"))))
+    # A value flow (an id from one response reused in a later request) is an
+    # authorization lead the first pass does not test; it starts the hunt too.
+    from app.services.agent.value_flow import flow_key
+
+    for flow in ((state.get("capability_map") or {}).get("value_flows") or []):
+        if isinstance(flow, dict) and flow.get("consumer"):
+            ids.append("flow:" + flow_key(flow))
+    # Map leads (versioned JS libraries, forms, non-GET bodies, reflections)
+    # start the hunt too: the first pass never tests those classes. The bare
+    # list of script names is context, not a lead.
+    from app.services.agent.hunt_engine import facts_from_map
+
+    ids += [row["key"] for row in facts_from_map(state.get("capability_map") or {})
+            if not row["key"].startswith("map:scripts:")]
+    # New endpoints, parameters and server errors seen in live traffic.
+    from app.services.agent.live_hunt import inbox, live_traffic_enabled
+
+    if live_traffic_enabled():
+        box = inbox(create=False)
+        if box is not None:
+            ids += box.keys()
+    return sorted(set(ids))
+
+
+def hunt_auto_args(
+    state: Dict[str, Any], target: str, trace: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """run_hunt_engine arguments when there are unplanned leads, else None."""
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_HUNT_ENGINE", False) or state.get("mode") == "pilot":
+        return None
+    signals = _first_pass_signal_ids(state)
+    if not signals:
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    runs = [step for step in trace or [] if step.get("tool_name") == "run_hunt_engine"]
+    max_runs = _hunt_int("AGENT_HUNT_AUTO_MAX_RUNS", HUNT_AUTO_MAX_RUNS)
+    if max_runs > 0 and len(runs) >= max_runs:
+        return None
+    # A hunt the limits stopped (spend, request ceiling) is not retried.
+    if any(str(step.get("error") or "") in ("hunt_spend_limit", "hunt_request_ceiling")
+           for step in runs):
+        return None
+    signature = hashlib.sha256("\n".join(signals).encode()).hexdigest()[:16]
+    if any((step.get("tool_args") or {}).get("signal_signature") == signature for step in runs):
+        return None
+    from app.services.agent.live_hunt import hunt_limits
+
+    return {"target": target, "max_seconds": hunt_limits()["max_seconds"],
+            "max_rounds": _hunt_int("AGENT_HUNT_AUTO_MAX_ROUNDS", 40),
+            "max_intents": _hunt_int("AGENT_HUNT_AUTO_MAX_INTENTS", 96),
+            "signal_signature": signature, "signal_count": len(signals)}
+
+
+def _hunt_engine_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    args = hunt_auto_args(state, target, trace)
+    if args is None:
+        return None
+    return {
+        "tool_name": "run_hunt_engine",
+        "tool_args": args,
+        "thought": (f"{args['signal_count']} lead(s) from the first pass, the map and live "
+                    "traffic; hand them to the hunt planner and parallel specialists."),
+    }
+
+
 def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Deterministic next tool for a web assessment.
@@ -1505,10 +1752,17 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             return followup
         return _ready_hypothesis_wave(state, trace, target)
     ran = normalized_tools_run(trace)
-    crawled = bool(ran & _CRAWL_TOOLS)
+    from app.services.agent.request_budget import active as active_request_budget
+
+    # Under an operator request ceiling: background enrichment and the external
+    # Interceptor cannot be counted, so they are skipped, and once discovery's
+    # share is spent the map is final and testing starts.
+    budget = active_request_budget()
+    crawled = bool(ran & _CRAWL_TOOLS) or bool(budget and budget.discovery_exhausted)
     # Respect an operator's no-directory constraint without stalling the
     # observed-input queue behind enrichment that will never be launched.
-    dir_done = bool(ran & _DIR_BRUTE_TOOLS) or bool(state.get("skip_directory_enrichment"))
+    dir_done = (bool(ran & _DIR_BRUTE_TOOLS) or bool(state.get("skip_directory_enrichment"))
+                or budget is not None)
     dir_started = "dir_brute_started" in ran or dir_done
     full_fireteam = _full_fireteam_completed(trace)
     input_signature = observed_input_signature(state)
@@ -1535,7 +1789,7 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             and step.get("success") is False
             for step in trace
         )
-        if state.get("interceptor_job_id") and not interceptor_failed:
+        if state.get("interceptor_job_id") and not interceptor_failed and budget is None:
             return {
                 "tool_name": "execute_interceptor",
                 "tool_args": {
@@ -1579,7 +1833,11 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             ),
         }
 
-    if state.get("mode") == "agent" and (
+    # inspect_js is discovery: once discovery's share of the request ceiling
+    # is spent, every browser request it sends is refused (it used to fail
+    # with net::ERR_FAILED, three times in one run). Move on to testing.
+    discovery_spent = bool(budget and budget.discovery_exhausted)
+    if state.get("mode") == "agent" and not discovery_spent and (
         not input_signature or (
             bool((state.get("capability_map") or {}).get("js_files")
                  or (state.get("capability_map") or {}).get("js_sources"))
@@ -1599,7 +1857,51 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             "thought": "Prowl: capture browser actions, inputs, and first-party API traffic for specialist work.",
         }
 
-    # Launch enrichment without waiting for it before testing real browser inputs.
+    # Client-side issues and vulnerable libraries, once, before the input
+    # first pass: they used to wait for a specialist the time limit cut off.
+    client_pass = _client_first_pass_step(state, trace, target)
+    if client_pass:
+        return client_pass
+
+    # Test the inputs already mapped before spending requests on more
+    # discovery: seed their hypotheses, then run the bounded SQLi/XSS first
+    # pass. Enrichment used to start first and share the request budget with
+    # the crawl, so the first pass never ran.
+    if input_signature and not input_dispatched:
+        if "sync_engagement_brain" not in ran and "build_threat_model" not in ran:
+            return {
+                "tool_name": "sync_engagement_brain",
+                "tool_args": {},
+                "thought": "Seed observed input hypotheses before further discovery.",
+            }
+        # The first pass used to keep its turn while any XSS cell had untried
+        # techniques: on ginandjuice.shop it spent all 1,200 testing requests
+        # in batches and the hunt never ran. After a couple of batches, or a
+        # share of the testing budget, the exposure check and the hunt go
+        # first; batches resume afterwards with what is left.
+        if _first_pass_should_yield(trace, budget):
+            exposure = _exposure_check_step(state, trace, target)
+            if exposure:
+                return exposure
+            hunt = _hunt_engine_step(state, trace, target)
+            if hunt:
+                return hunt
+        batch = _observed_input_batch_step(state, trace, input_signature)
+        if batch:
+            return batch
+
+    # Unauthenticated exposures: a dozen anonymous GETs, before enrichment.
+    exposure = _exposure_check_step(state, trace, target)
+    if exposure:
+        return exposure
+
+    # First-pass signals go straight to the hunt engine (when it is enabled),
+    # ahead of enrichment and the broad specialist wave.
+    hunt = _hunt_engine_step(state, trace, target)
+    if hunt:
+        return hunt
+
+    # Launch enrichment in the background once the first pass has run.
     if not dir_started:
         return {
             "tool_name": "spawn_recon_workers",
@@ -1608,15 +1910,6 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
         }
 
     if input_signature and not input_dispatched:
-        if "sync_engagement_brain" not in ran and "build_threat_model" not in ran:
-            return {
-                "tool_name": "sync_engagement_brain",
-                "tool_args": {},
-                "thought": "Seed observed input hypotheses while enrichment continues.",
-            }
-        batch = _observed_input_batch_step(state, trace, input_signature)
-        if batch:
-            return batch
         return _observed_input_wave(
             target, input_signature, _untested_observed_input_count(state),
             _observed_input_specialists(state),

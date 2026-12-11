@@ -307,3 +307,22 @@ def test_post_form_xss_requires_completed_post_before_nonce_dialog():
     verifier["payload"]["post_response_seen"] = True
     verifier["payload"]["nonce"] = "first"
     assert not validate_proof(store, candidate, proof, ["verifier"])[0]
+
+
+def test_xxe_claim_that_mentions_ssrf_is_still_xxe():
+    """A blind XXE's callback is a server-side request, so the claim mentions
+    SSRF. The verifier used to refuse it as an XXE/SSRF class conflict."""
+    from types import SimpleNamespace
+
+    from app.services.agent.proof_policy import inferred_vulnerability_class, proof_kind_allowed
+
+    cand = SimpleNamespace(vulnerability_class="xxe",
+                           title="Blind XXE in stock checker (SSRF via external entity)",
+                           description="The XML parser fetched our server-side request forgery callback.")
+    assert inferred_vulnerability_class(cand) == "xxe"
+    assert proof_kind_allowed(cand, "oob_callback") == (True, "")
+    # A real conflict is still refused.
+    wrong = SimpleNamespace(vulnerability_class="sql_injection", title="Reflected XSS in search",
+                            description="")
+    ok, why = proof_kind_allowed(wrong, "oob_callback")
+    assert not ok and "conflicts" in why

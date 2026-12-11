@@ -39,6 +39,7 @@ from ..findings import FindingsArtifactError, load_findings
 from ..llm import build_llm_call
 from ..runner import run_scan, slugify
 from .judge import FlagResult, JudgeResult, judge, judge_flag_capture
+from . import juice_shop
 from .targets import TargetManager
 
 DEFAULT_GROUND_TRUTH = Path(__file__).resolve().parent / "ground_truth" / "EXAMPLE.json"
@@ -53,6 +54,66 @@ def target_mode(spec: dict) -> str:
     if spec.get("flag") or spec.get("flag_regex"):
         return "flag"
     return "findings"
+
+
+def _answer_key_snapshot(name: str, spec: dict, target_url: Optional[str],
+                         out_dir: Path, phase: str) -> None:
+    """Save the target's own challenge state (e.g. Juice Shop /api/Challenges)."""
+    key = spec.get("answer_key") or {}
+    if key.get("type") != "juice_shop":
+        return
+    url = key.get("url") or target_url
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    record = {"phase": phase, "taken_at": _now(), "url": url}
+    try:
+        record["challenges"] = juice_shop.fetch_challenges(url)
+    except Exception as exc:  # noqa: BLE001 - scoring must never break the scan
+        record["error"] = f"{type(exc).__name__}: {exc}"
+        print(f"[{name}] answer key ({phase}) unavailable: {record['error']}")
+    (out_dir / f"answer_key_{phase}.json").write_text(
+        json.dumps(record, indent=2, default=str), encoding="utf-8",
+    )
+
+
+def _answer_key_score(name: str, spec: dict, findings: List[dict],
+                      *dirs: Path) -> Optional[dict]:
+    """Score findings against saved before/after answer-key snapshots."""
+    key = spec.get("answer_key") or {}
+    if key.get("type") != "juice_shop":
+        return None
+
+    def _load(phase: str) -> Optional[dict]:
+        for d in dirs:
+            p = Path(d) / f"answer_key_{phase}.json"
+            if p.exists():
+                try:
+                    return json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    return None
+        return None
+
+    before, after = _load("before"), _load("after")
+    if not after or "challenges" not in after:
+        print(f"[{name}] answer key: no post-run snapshot, skipping")
+        return {"error": "no post-run answer-key snapshot"}
+    result = juice_shop.score(
+        (before or {}).get("challenges") or [],
+        after["challenges"],
+        findings,
+        run_started_at=(before or {}).get("taken_at"),
+        exclude_tags=key.get("exclude_tags") or juice_shop.DEFAULT_EXCLUDE_TAGS,
+    ).to_dict()
+    print(
+        f"[{name}] answer key: {result['solved_by_run']}/{result['in_scope_challenges']} "
+        f"in-scope solved ({result['solved_by_run']}/{result['total_challenges']} total); "
+        f"findings {result['findings']}; reporting faults={result['reporting_faults']}"
+    )
+    for w in result["warnings"]:
+        print(f"[{name}]   warn: {w}")
+    out = Path(dirs[-1]) / "answer_key_score.json"
+    out.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+    return result
 
 
 def load_ground_truth(path: Path) -> Dict[str, dict]:
@@ -140,6 +201,7 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
     scan_errors: List[str] = []
     report_targets: Dict[str, dict] = {}
     report_detail: Dict[str, dict] = {}
+    answer_keys: Dict[str, dict] = {}       # target's own scoreboard, e.g. Juice Shop
     all_findings: List[dict] = []          # unified SARIF corpus
 
     for name, spec in corpus.items():
@@ -195,6 +257,7 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
 
             if target_error is None:
                 try:
+                    _answer_key_snapshot(name, spec, target_url, findings_path.parent, "before")
                     print(f"[{name}] scanning {target_url} ({mode} mode) …")
                     result = run_scan(
                         target_url,
@@ -217,9 +280,15 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
                         # completion gate still fails the run, but a late
                         # report/orchestration crash must not be presented as
                         # a vulnerability-detection miss.
+                    # Read the answer key before teardown stops the target.
+                    _answer_key_snapshot(name, spec, target_url, trace_dir, "after")
                 finally:
                     if setup_succeeded:
                         tm.teardown(spec)
+
+        answer_key = _answer_key_score(name, spec, findings, findings_path.parent, trace_dir)
+        if answer_key is not None:
+            answer_keys[name] = answer_key
 
         if mode == "flag":
             fr = judge_flag_capture(
@@ -346,6 +415,7 @@ def cmd_run(config: HarnessConfig, args: argparse.Namespace) -> int:
         "tally_manifest": tally_manifest,
         "targets": report_targets,
         "detail": report_detail,
+        "answer_keys": answer_keys,
         "aggregate": aggregate,
         "scan_errors": scan_errors,
     }

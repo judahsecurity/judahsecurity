@@ -29,6 +29,7 @@ from app.models.technology import Technology
 from app.services.graph_identity import canonical_script_url, script_key
 
 logger = logging.getLogger(__name__)
+GRAPH_SYNC_BATCH_SIZE = 200
 
 
 class GraphService:
@@ -233,14 +234,28 @@ class GraphService:
             )
             if asset_values is not None:
                 query = query.filter(Asset.value.in_(asset_values))
-            assets = query.all()
-            
             synced = 0
+            last_asset_id = 0
             
             with self.session() as session:
-                for asset in assets:
-                    self._sync_asset(session, asset, organization_id)
-                    synced += 1
+                while True:
+                    # Eager-load relationships for a bounded page. Loading the
+                    # whole organization retains every ORM object in memory for
+                    # the duration of a large graph sync.
+                    assets = (
+                        query.filter(Asset.id > last_asset_id)
+                        .order_by(Asset.id)
+                        .limit(GRAPH_SYNC_BATCH_SIZE)
+                        .all()
+                    )
+                    if not assets:
+                        break
+                    for asset in assets:
+                        self._sync_asset(session, asset, organization_id)
+                        synced += 1
+                    last_asset_id = assets[-1].id
+                    db.expunge_all()
+                    del assets
                 # RedAmon-style: logical links between subdomains on same IP
                 if asset_values is None:
                     self._create_same_ip_links(session, organization_id)

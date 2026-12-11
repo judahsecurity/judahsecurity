@@ -55,7 +55,14 @@ def oob_callbacks_allowed(objective: str, operator_policy: dict | None = None) -
     text = str(objective or "")
     if _OOB_NEGATIVE.search(text):
         return False
+    if isinstance(operator_policy, dict) and operator_policy.get("oob_callbacks_allowed") is False:
+        return False
     if isinstance(operator_policy, dict) and operator_policy.get("oob_callbacks_allowed") is True:
+        return True
+    # Deployment-wide opt-in (a lab box): AGENT_ALLOW_OOB_CALLBACKS=true.
+    from app.core.config import settings
+
+    if getattr(settings, "AGENT_ALLOW_OOB_CALLBACKS", False):
         return True
     return bool(_OOB_ACTION.search(text) and _OOB_POSITIVE.search(text))
 

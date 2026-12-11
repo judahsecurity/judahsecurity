@@ -47,6 +47,8 @@ class CapabilityMap:
     # Action-linked browser discovery and an inventory without query/body values.
     action_checkpoints: List[Dict[str, Any]] = field(default_factory=list)
     surface_inventory: Dict[str, Any] = field(default_factory=dict)
+    # Id-like response fields later sent in another request (value_flow.py).
+    value_flows: List[Dict[str, Any]] = field(default_factory=list)
     # Application graph inputs (app_graph.py): page -> request edges and the
     # first-party scripts that name each endpoint.
     page_requests: List[Dict[str, str]] = field(default_factory=list)
@@ -107,6 +109,36 @@ _AI_AGENT_RE = re.compile(
 )
 
 
+def capability_map_origin(cmap: Any, fallback_target: str = "") -> str:
+    """The map's exact origin as ``scheme://host[:port]``, or "".
+
+    The deep crawl stores ``scope`` as a bare host ("ginandjuice.shop") while
+    ``target`` is a URL. Code that did urlsplit(scope or target) got an empty
+    scheme and host from the bare scope and reported scope_mismatch for every
+    input (the assigned browser XSS check and the JS dependency review).
+    """
+    from urllib.parse import urlsplit
+
+    cmap = cmap if isinstance(cmap, dict) else {}
+    target = str(cmap.get("target") or fallback_target or "").strip()
+    scope = str(cmap.get("scope") or "").strip()
+    parsed_target = urlsplit(target) if "://" in target else None
+    if scope and "://" in scope:
+        parts = urlsplit(scope)
+        return f"{parts.scheme}://{parts.netloc}".lower() if parts.netloc else ""
+    if scope:
+        if any(char in scope for char in "/?#@\\ "):
+            return ""
+        scheme = parsed_target.scheme if parsed_target and parsed_target.scheme else "https"
+        # A bare scope names the exact host; keep the target's port when it is the same host.
+        if parsed_target and parsed_target.hostname == scope.lower():
+            return f"{scheme}://{parsed_target.netloc}".lower()
+        return f"{scheme}://{scope}".lower()
+    if parsed_target and parsed_target.netloc:
+        return f"{parsed_target.scheme}://{parsed_target.netloc}".lower()
+    return ""
+
+
 def build_capability_map_from_crawl(crawl: Any) -> CapabilityMap:
     """Build a CapabilityMap from a deep_crawl CrawlResult (or duck-typed)."""
     from app.services.agent.application_surface_inventory import build_application_surface_inventory
@@ -156,6 +188,7 @@ def build_capability_map_from_crawl(crawl: Any) -> CapabilityMap:
             reflection_observations=list(getattr(crawl, "reflection_observations", []) or [])[:20],
             action_checkpoints=list(getattr(crawl, "action_checkpoints", []) or [])[:200],
             surface_inventory=build_application_surface_inventory(crawl),
+            value_flows=[dict(f) for f in getattr(crawl, "value_flows", []) or []][:100],
             page_requests=[
                 {"page": row[0], "rel": row[1], "method": row[2], "path": row[3],
                  **({"identity": row[4]} if len(row) > 4 and row[4] else {})}
@@ -800,6 +833,13 @@ def format_capability_map_for_prompt(cmap: Optional[CapabilityMap | Dict[str, An
         lines.append("Sample APIs:")
         for e in cmap.api_endpoints[:10]:
             lines.append(f"  - {e.get('method')} {e.get('host')}{e.get('path')}")
+    if cmap.value_flows:
+        from app.services.agent.value_flow import describe_flow
+
+        lines.append("Value flows (an id from one response sent in a later request; "
+                     "authorization and IDOR candidates):")
+        for flow in cmap.value_flows[:8]:
+            lines.append(f"  - {describe_flow(flow)}")
     inventory = cmap.surface_inventory or {}
     endpoints = inventory.get("endpoints") or []
     parameters = inventory.get("parameters") or []
@@ -932,13 +972,29 @@ def merge_capability_maps(
         parameter_inventory=_uniq(list(old.parameter_inventory) + list(new.parameter_inventory))[:4000],
         reflection_observations=_uniq(list(old.reflection_observations) + list(new.reflection_observations))[:80],
         action_checkpoints=_uniq(list(old.action_checkpoints) + list(new.action_checkpoints))[:200],
+        value_flows=_merge_flows(old.value_flows, new.value_flows),
+        page_requests=_uniq(list(old.page_requests) + list(new.page_requests))[:900],
+        js_endpoint_sources=_uniq(list(old.js_endpoint_sources) + list(new.js_endpoint_sources))[:500],
         surface_inventory=merge_application_surface_inventories(
             old.surface_inventory, new.surface_inventory
         ),
-        page_requests=_uniq(list(old.page_requests) + list(new.page_requests))[:900],
-        js_endpoint_sources=_uniq(list(old.js_endpoint_sources) + list(new.js_endpoint_sources))[:500],
     )
     return finalize_capability_map(merged).to_dict()
+
+
+def _merge_flows(old: Iterable[Any], new: Iterable[Any], limit: int = 150) -> List[Dict[str, Any]]:
+    from app.services.agent.value_flow import flow_key
+
+    rows: Dict[str, Dict[str, Any]] = {}
+    for flow in list(old or []) + list(new or []):
+        if not isinstance(flow, dict):
+            continue
+        key = flow_key(flow)
+        if key in rows:
+            rows[key]["seen"] = max(int(rows[key].get("seen") or 1), int(flow.get("seen") or 1))
+        elif len(rows) < limit:
+            rows[key] = dict(flow)
+    return list(rows.values())
 
 
 def ingest_passive_urls(

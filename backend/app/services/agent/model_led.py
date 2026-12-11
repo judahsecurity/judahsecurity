@@ -95,11 +95,24 @@ STEERING_MODES = ("strict", "advisory")
 DEFAULT_STEERING_FREE_TURNS = 2
 
 # Steps that stay forced in every mode: the initial application map (nothing
-# can be hunted without it) and proof bookkeeping (a confirmed candidate must
-# not wait behind the model's curiosity).
+# can be hunted without it), proof bookkeeping (a confirmed candidate must
+# not wait behind the model's curiosity), and the bounded first pass over
+# observed inputs. Without the last, a deep run spent its free turns crawling
+# again and its request budget ran out before the SQLi/XSS true-vs-false
+# checks on already-observed parameters ever ran.
 ALWAYS_FORCED_TOOLS = frozenset({
     "execute_interceptor",
     "execute_deep_crawl",
+    # Seeds observed-input hypotheses from the map; sends no target traffic.
+    "sync_engagement_brain",
+    # Capped (32 checks, 180 s) SQLi/XSS first passes on observed inputs.
+    "probe_observed_input_batch",
+    # Bounded hunt over first-pass signals (AGENT_HUNT_ENGINE only).
+    "run_hunt_engine",
+    # One anonymous GET per well-known sensitive path, once per target.
+    "check_exposures",
+    # Library versions + bounded client-side browser probes, once per target.
+    "client_first_pass",
     "independent_verify",
     "submit_finding_candidate",
     "create_finding",

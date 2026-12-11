@@ -163,6 +163,97 @@ class RunResult:
     turns_used: int
     handoff_to: Optional[str] = None
     context: Dict[str, Any] = field(default_factory=dict)
+    # Set when the loop stopped because the model call failed (after retries).
+    # A hunter with an error did NOT finish its brief: its coverage is a gap,
+    # not a clean "nothing found".
+    error: Optional[str] = None
+    error_kind: Optional[str] = None  # "rate_limited" | "model_error"
+    model_retries: int = 0
+    rate_limit_hits: int = 0
+
+
+# --- Transient model-provider errors (rate limits, overload, 5xx) ---
+# ARTEX lost 7 of ~50 workers to provider 429s in an 18h Juice Shop run; each
+# died before its first tool call and showed up as a coverage hole. Retry these
+# with backoff instead of ending the hunter's loop.
+_MODEL_MAX_RETRIES = int(os.environ.get("VANGUARD_MODEL_MAX_RETRIES", "6") or 6)
+_MODEL_BACKOFF_BASE = float(os.environ.get("VANGUARD_MODEL_BACKOFF_BASE", "2") or 2)
+_MODEL_BACKOFF_CAP = float(os.environ.get("VANGUARD_MODEL_BACKOFF_CAP", "120") or 120)
+_TRANSIENT_STATUSES = {408, 409, 429, 500, 502, 503, 504, 529}
+_TRANSIENT_TYPE_NAMES = {
+    "RateLimitError", "APIConnectionError", "APITimeoutError",
+    "InternalServerError", "OverloadedError", "ServiceUnavailableError",
+    "Timeout", "APIError",
+}
+_TRANSIENT_MARKERS = ("rate limit", "rate_limit", "too many requests", "overloaded")
+
+
+def _exc_status(exc: BaseException) -> Optional[int]:
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if status is None:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    if _exc_status(exc) == 429 or type(exc).__name__ == "RateLimitError":
+        return True
+    text = str(exc).lower()
+    return "rate limit" in text or "rate_limit" in text or "too many requests" in text
+
+
+def _is_transient_model_error(exc: BaseException) -> bool:
+    """True for errors worth retrying: rate limits, overload, timeouts, 5xx.
+
+    Billing / quota / auth failures are NOT transient: retrying them only burns
+    time, and they have their own (Ollama) fallback path.
+    """
+    if _is_credit_or_quota_error(exc):
+        return False
+    status = _exc_status(exc)
+    if status is not None:
+        return status in _TRANSIENT_STATUSES
+    if type(exc).__name__ in _TRANSIENT_TYPE_NAMES:
+        return True
+    text = str(exc).lower()
+    return any(m in text for m in _TRANSIENT_MARKERS)
+
+
+def _retry_after_seconds(exc: BaseException) -> Optional[float]:
+    """Read a provider's retry-after hint (seconds) if it sent one."""
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None)
+    if not headers:
+        return None
+    for key in ("retry-after", "Retry-After", "retry-after-ms"):
+        try:
+            raw = headers.get(key)
+        except Exception:  # noqa: BLE001
+            raw = None
+        if raw in (None, ""):
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        return val / 1000.0 if key.endswith("-ms") else val
+    return None
+
+
+def _backoff_delay(attempt: int, exc: BaseException) -> float:
+    """Exponential backoff with full jitter, honouring retry-after if larger."""
+    import random
+
+    ceiling = min(_MODEL_BACKOFF_CAP, _MODEL_BACKOFF_BASE * (2 ** attempt))
+    delay = random.uniform(ceiling / 2, ceiling)
+    hint = _retry_after_seconds(exc)
+    if hint is not None:
+        delay = max(delay, min(hint, _MODEL_BACKOFF_CAP))
+    return delay
 
 
 def _anthropic_create_kwargs(create_fn: Callable, kwargs: Dict[str, Any]) -> Dict[str, Any]:
@@ -238,6 +329,14 @@ class AgentRunner:
         self._consecutive_blocks: int = 0
         self._circuit_backoff_sec: float = 60.0
 
+        # Shared model-provider cooldown. Parallel hunters share one runner, so
+        # when one gets a 429 the others wait too instead of all piling on.
+        import threading
+
+        self._model_cooldown_lock = threading.Lock()
+        self._model_cooldown_until: float = 0.0
+        self.model_retry_stats: Dict[str, int] = {"retries": 0, "rate_limit_hits": 0, "failures": 0}
+
     def run(
         self,
         agent: Agent,
@@ -268,6 +367,11 @@ class AgentRunner:
         final_text = ""
         backend = self._backend_for_model(model)
         call_signatures: Dict[str, int] = {}
+        run_error: Optional[str] = None
+        run_error_kind: Optional[str] = None
+        model_retries = 0
+        rate_limit_hits = 0
+        turn = 0
 
         for turn in range(agent.max_turns):
             spent = self.tracer.tokens.cost(model)
@@ -294,15 +398,28 @@ class AgentRunner:
                 )
 
                 try:
-                    response = self._call_model(
+                    response, attempt_stats = self._call_model_with_retry(
                         model=model,
                         agent=agent,
                         system_prompt=system_prompt,
                         tools_schemas=tools_schemas,
                         messages=messages,
                     )
+                    model_retries += attempt_stats["retries"]
+                    rate_limit_hits += attempt_stats["rate_limit_hits"]
                 except Exception as e:
-                    logger.error(f"API error: {e}")
+                    stats = getattr(e, "_vanguard_retry_stats", {})
+                    model_retries += stats.get("retries", 0)
+                    rate_limit_hits += stats.get("rate_limit_hits", 0)
+                    run_error_kind = "rate_limited" if _is_rate_limit_error(e) else "model_error"
+                    run_error = f"{run_error_kind} on turn {turn + 1}: {type(e).__name__}: {str(e)[:300]}"
+                    with self._model_cooldown_lock:
+                        self.model_retry_stats["failures"] += 1
+                    logger.error(
+                        "[%s] model call failed after %d retries; hunter stopped early "
+                        "(coverage incomplete): %s",
+                        agent.name, stats.get("retries", 0), run_error,
+                    )
                     break
 
                 self.tracer.record_tokens(
@@ -388,6 +505,8 @@ class AgentRunner:
                             turns_used=turn + 1,
                             handoff_to=target_name,
                             context=ctx,
+                            model_retries=model_retries,
+                            rate_limit_hits=rate_limit_hits,
                         )
 
                 self._inject_operator_directives(tool_results, agent)
@@ -403,7 +522,57 @@ class AgentRunner:
             tool_calls_made=total_tool_calls,
             turns_used=min(turn + 1, agent.max_turns),
             context=ctx,
+            error=run_error,
+            error_kind=run_error_kind,
+            model_retries=model_retries,
+            rate_limit_hits=rate_limit_hits,
         )
+
+    def _wait_for_model_cooldown(self) -> None:
+        with self._model_cooldown_lock:
+            wait = self._model_cooldown_until - time.time()
+        if wait > 0:
+            time.sleep(wait)
+
+    def _call_model_with_retry(self, **kwargs):
+        """Call the model, retrying transient provider errors with backoff.
+
+        Returns (response, {"retries": n, "rate_limit_hits": m}). On final
+        failure re-raises the last error with ``_vanguard_retry_stats`` set.
+        """
+        retries = 0
+        rate_hits = 0
+        while True:
+            self._wait_for_model_cooldown()
+            try:
+                return self._call_model(**kwargs), {"retries": retries, "rate_limit_hits": rate_hits}
+            except Exception as exc:  # noqa: BLE001
+                is_rate = _is_rate_limit_error(exc)
+                if is_rate:
+                    rate_hits += 1
+                if not _is_transient_model_error(exc) or retries >= _MODEL_MAX_RETRIES:
+                    try:
+                        exc._vanguard_retry_stats = {"retries": retries, "rate_limit_hits": rate_hits}
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+                delay = _backoff_delay(retries, exc)
+                retries += 1
+                with self._model_cooldown_lock:
+                    self.model_retry_stats["retries"] += 1
+                    if is_rate:
+                        self.model_retry_stats["rate_limit_hits"] += 1
+                        # Make every hunter sharing this runner back off too.
+                        self._model_cooldown_until = max(
+                            self._model_cooldown_until, time.time() + delay,
+                        )
+                agent = kwargs.get("agent")
+                logger.warning(
+                    "[%s] transient model error (%s); retry %d/%d in %.1fs",
+                    getattr(agent, "name", "?"), type(exc).__name__,
+                    retries, _MODEL_MAX_RETRIES, delay,
+                )
+                time.sleep(delay)
 
     def run_multi(
         self,
@@ -496,6 +665,9 @@ class AgentRunner:
                 f"Use the handoff_to_<agent_name> tool when appropriate."
             )
 
+        from agent.output_language import language_directive
+
+        parts.append(language_directive())
         return "\n".join(parts)
 
     def _build_tool_schemas(self, agent: Agent) -> List[dict]:

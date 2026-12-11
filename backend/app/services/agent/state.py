@@ -289,6 +289,14 @@ class AgentState(TypedDict, total=False):
     current_phase: Phase
     task_complete: bool
     completion_reason: Optional[str]
+    # Planning turns in a row that started no tool (orchestrator stall stop).
+    idle_planning_turns: int
+    # Idle planning turns handed to the hunt engine instead (orchestrator).
+    hunt_handoffs: int
+    # Operator-declined actions: exact signatures are never retried, and the
+    # run stops only after AGENT_PILOT_MAX_DECLINES declines (declined_actions.py).
+    declined_action_signatures: List[str]
+    operator_declines: int
     
     # Execution tracking
     execution_trace: List[Dict[str, Any]]

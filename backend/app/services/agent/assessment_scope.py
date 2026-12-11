@@ -80,14 +80,27 @@ def assert_url_in_scope(manager, url: str) -> str:
 
 
 def assert_method_allowed(manager, url: str, method: str) -> None:
-    """Enforce operator write approvals before any agent HTTP exchange."""
-    if not getattr(manager, "_scoped_policy_applied", False):
-        return
+    """Enforce operator write rules before any agent HTTP exchange.
+
+    A DELETE always needs a person's approval of the exact path
+    (request_delete_approval), in every run. Other writes are free in an
+    unscoped run or under a policy with allow_writes; otherwise POST needs an
+    exact operator-approved path.
+    """
     from urllib.parse import urlsplit
+
+    from app.services.agent.write_ledger import allow_writes, approved_deletes
 
     method = str(method or "GET").upper().strip()
     path = urlsplit(url).path or "/"
     if method in {"GET", "HEAD"}:
+        return
+    if method == "DELETE":
+        if path in approved_deletes(manager):
+            return
+        raise ValueError(f"DELETE {path} needs operator approval first: call "
+                         "request_delete_approval(url, reason) and wait for the decision")
+    if allow_writes(manager):
         return
     if method == "POST" and path in (
         (getattr(manager, "_scoped_body_replay_paths", None) or set())
@@ -95,12 +108,6 @@ def assert_method_allowed(manager, url: str, method: str) -> None:
         | (getattr(manager, "_scoped_csrf_action_paths", None) or set())
         | ({getattr(manager, "_scoped_auth_login_path", "")}
            if getattr(manager, "_scoped_auth_login_path", "") else set())
-    ):
-        return
-    if method == "DELETE" and path in (
-        (getattr(manager, "_scoped_stored_xss_cleanup_paths", None) or set())
-        | (getattr(manager, "_scoped_race_cleanup_paths", None) or set())
-        | (getattr(manager, "_scoped_csrf_cleanup_paths", None) or set())
     ):
         return
     raise ValueError(f"{method} {path} requires an exact operator-approved path")

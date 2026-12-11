@@ -6,6 +6,7 @@ Uses LangGraph for state management and LangChain for LLM interactions.
 Supports WebSocket streaming callbacks and cross-session learning via EvoGraph.
 """
 
+import copy
 import functools
 import json
 import logging
@@ -206,11 +207,11 @@ def redact_tool_args(tool_args):
 async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                            phase: str = "", timeout: float | None = None):
     """Show model planning, analysis, and reporting even before a tool runs."""
-    from app.services.agent.action_ledger import active_run_id, append_action
+    from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
     run_id = active_run_id.get()
     action_id = uuid.uuid4().hex
-    append_action(run_id, action_id, "started", kind, target=target, phase=phase)
+    await append_action_async(run_id, action_id, "started", kind, target=target, phase=phase)
     try:
         call = llm.ainvoke(messages)
         response = await asyncio.wait_for(call, timeout=timeout) if timeout else await call
@@ -219,10 +220,14 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
                       phase=phase, detail="Model call cancelled")
         raise
     except Exception as exc:
-        append_action(run_id, action_id, "failed", kind, target=target,
+        await append_action_async(run_id, action_id, "failed", kind, target=target,
                       phase=phase, detail=type(exc).__name__)
         raise
-    append_action(run_id, action_id, "completed", kind, target=target, phase=phase)
+    await append_action_async(run_id, action_id, "completed", kind, target=target, phase=phase)
+    # Inside a hunt, count this call against the hunt's spend limit.
+    from app.services.agent.live_hunt import record_llm_spend
+
+    record_llm_spend(llm, response)
     return response
 
 
@@ -238,6 +243,20 @@ _NO_ANALYSIS_TOOLS = {
 
 DECISION_TOOL_NAME = "submit_decision"
 _PENDING_OUTPUT_LOOKBACK = 3
+
+
+def _lean_run(state: Dict[str, Any]) -> bool:
+    """AGENT_LEAN_RUN applies to web assessments with the hunt engine on."""
+    if not getattr(settings, "AGENT_LEAN_RUN", False) or not getattr(settings, "AGENT_HUNT_ENGINE", False):
+        return False
+    if (state or {}).get("mode") == "pilot":
+        return False
+    try:
+        from app.services.agent.tester_loop import primary_web_target
+
+        return bool(primary_web_target(state))
+    except Exception:
+        return False
 
 
 def _fold_output_analysis(state: Any) -> bool:
@@ -532,7 +551,7 @@ class AgentOrchestrator:
         
         # Add nodes
         builder.add_node("initialize", self._initialize_node)
-        builder.add_node("think", self._think_node)
+        builder.add_node("think", self._guarded_think_node)
         builder.add_node("execute_tool", self._execute_tool_node)
         builder.add_node("analyze_output", self._analyze_output_node)
         builder.add_node("await_approval", self._await_approval_node)
@@ -843,10 +862,10 @@ class AgentOrchestrator:
                 from app.services.agent.assessment_kickoff import run_assessment_kickoff
                 from app.services.interceptor_service import queue_early_pentester_crawl
                 from app.services.agent import recon_workers
-                from app.services.agent.action_ledger import active_run_id, append_action
+                from app.services.agent.action_ledger import active_run_id, append_action_async
 
                 kickoff_action_id = uuid.uuid4().hex
-                append_action(active_run_id.get(), kickoff_action_id, "started",
+                await append_action_async(active_run_id.get(), kickoff_action_id, "started",
                               "assessment_kickoff", target=seed)
                 queue_action_id = uuid.uuid4().hex
                 kickoff_coro = run_assessment_kickoff(seed)
@@ -880,7 +899,7 @@ class AgentOrchestrator:
                     kickoff = await asyncio.wait_for(kickoff_coro, timeout=28.0)
                     queued, streams = {}, []
                 else:
-                    append_action(active_run_id.get(), queue_action_id, "started",
+                    await append_action_async(active_run_id.get(), queue_action_id, "started",
                                   "queue_early_interceptor", target=seed)
                     # Under an operator method policy (always on in Prowl mode)
                     # the remote Interceptor worker cannot enforce GET/HEAD-only
@@ -925,7 +944,7 @@ class AgentOrchestrator:
                 if isinstance(kickoff, Exception):
                     logger.warning("assessment kickoff failed: %s", kickoff)
                     kickoff = {}
-                append_action(
+                await append_action_async(
                     active_run_id.get(), kickoff_action_id,
                     "completed" if isinstance(kickoff, dict) and kickoff.get("success") else "failed",
                     "assessment_kickoff", target=seed,
@@ -938,7 +957,7 @@ class AgentOrchestrator:
                 if not acr_seed and not cve_only:
                     policy_skip = (isinstance(queued, dict)
                                    and queued.get("note") == "skipped_operator_method_policy")
-                    append_action(
+                    await append_action_async(
                         active_run_id.get(), queue_action_id,
                         "skipped" if policy_skip else
                         "completed" if isinstance(queued, dict) and queued.get("job_id") else "failed",
@@ -1278,6 +1297,19 @@ class AgentOrchestrator:
 
         return wordpress_hunt_note(state)
 
+    def _hunt_memory_note(self, state: AgentState) -> str:
+        """The hunt engine's facts, closed routes and to-do (fixed size)."""
+        try:
+            from app.services.agent.hunt_engine import memory_note
+
+            brain = getattr(getattr(self, "tool_manager", None), "_engagement_brain", None)
+            if not isinstance(brain, dict) or not brain.get("hunt_memory"):
+                brain = state.get("engagement_brain") or {}
+            return memory_note(brain.get("hunt_memory") if isinstance(brain, dict) else None)
+        except Exception:
+            logger.debug("hunt memory note failed", exc_info=True)
+            return ""
+
     def _registry_hunt_note(self, state: AgentState) -> str:
         from app.services.agent.registry_surface import registry_hunt_note
 
@@ -1389,6 +1421,108 @@ class AgentOrchestrator:
             f"for it. Choose a different, higher-value action now: {alt}."
         )
 
+    async def _guarded_think_node(self, state: AgentState, config=None) -> dict:
+        """Planning step plus a stall stop.
+
+        A planning turn that starts no tool (a rejected "complete", an
+        unparseable decision, a missing tool name) routes straight back to
+        planning. Without a limit the model can re-plan until the iteration
+        budget is gone without testing anything. After
+        AGENT_MAX_IDLE_PLANNING_TURNS such turns in a row the run ends with a
+        reason that says so, so a run with no checks is never read as clean.
+        """
+        updates = await self._think_node(state, config)
+        if not isinstance(updates, dict):
+            return updates
+        from app.services.agent.request_budget import active as active_request_budget
+
+        budget = active_request_budget()
+        if budget is not None and budget.exhausted and not updates.get("task_complete"):
+            used = budget.snapshot()
+            updates["task_complete"] = True
+            updates["completion_reason"] = (
+                f"Request ceiling reached: {used['used']}/{used['limit']} target requests used "
+                f"({used['discovery_used']} on discovery). Coverage is incomplete; untested "
+                "inputs remain unknown, not clean."
+            )
+            return updates
+        merged = {**state, **updates}
+        if self._route_after_think(merged) != "think":
+            updates["idle_planning_turns"] = 0
+            return updates
+        if self._background_work_pending():
+            # Waiting on a background scan is progress, not a stall; ending the
+            # turn here would cancel it.
+            return updates
+        idle = int(state.get("idle_planning_turns") or 0) + 1
+        handoff = self._idle_hunt_handoff(state, idle)
+        if handoff is not None:
+            # Hand the turn to the event-driven hunt engine instead of
+            # re-planning: it plans from the same facts, closed routes and
+            # to-do list (hunt_memory) and runs workers in parallel.
+            self._hand_turn_to_hunt(updates, handoff, idle)
+            updates["idle_planning_turns"] = 0
+            updates["hunt_handoffs"] = int(state.get("hunt_handoffs") or 0) + 1
+            return updates
+        updates["idle_planning_turns"] = idle
+        limit = int(getattr(settings, "AGENT_MAX_IDLE_PLANNING_TURNS", 4) or 0)
+        if limit and idle >= limit:
+            updates["task_complete"] = True
+            updates["completion_reason"] = (
+                f"Planning stalled: {idle} planning steps in a row started no new check. "
+                "Coverage is incomplete; untested inputs remain unknown, not clean."
+            )
+            logger.warning("Planning stalled after %d idle turns; ending the turn", idle)
+        return updates
+
+    def _idle_hunt_handoff(self, state: AgentState, idle: int) -> Optional[Dict[str, Any]]:
+        """run_hunt_engine arguments for an idle planning turn, or None.
+
+        From the AGENT_HUNT_HANDOFF_AFTER_IDLE-th idle turn in a row, at most
+        AGENT_HUNT_IDLE_HANDOFFS times per run, and only when the hunt has
+        something new to plan (tools.hunt_handoff_args).
+        """
+        if state.get("mode") == "pilot":
+            return None
+        most = int(getattr(settings, "AGENT_HUNT_IDLE_HANDOFFS", 3) or 0)
+        after = max(1, int(getattr(settings, "AGENT_HUNT_HANDOFF_AFTER_IDLE", 2) or 1))
+        if most <= 0 or idle < after or int(state.get("hunt_handoffs") or 0) >= most:
+            return None
+        manager = getattr(self, "tool_manager", None)
+        ready = getattr(manager, "hunt_handoff_args", None)
+        if ready is None:
+            return None
+        try:
+            return ready()
+        except Exception:
+            logger.exception("hunt handoff check failed")
+            return None
+
+    @staticmethod
+    def _hand_turn_to_hunt(updates: Dict[str, Any], args: Dict[str, Any], idle: int) -> None:
+        note = (f"{idle} planning steps in a row started no check; handing the open work to "
+                "the hunt engine (same facts, closed routes and to-do).")
+        decision = dict(updates.get("_decision") or {})
+        decision.update({"action": "use_tool", "tool_name": "run_hunt_engine",
+                         "tool_args": dict(args)})
+        updates["_decision"] = decision
+        step = dict(updates.get("_current_step") or {})
+        step.update({"tool_name": "run_hunt_engine", "tool_args": dict(args),
+                     "decision_source": "forced",
+                     "thought": ((step.get("thought") or "") + " | " + note).strip(" |")})
+        updates["_current_step"] = step
+        logger.info("Idle planning: %s", note)
+
+    @staticmethod
+    def _background_work_pending() -> bool:
+        try:
+            from app.services.agent.action_ledger import active_run_id
+            from app.services.agent.tool_executions import completion_blocker
+
+            return bool(completion_blocker(active_run_id.get() or ""))
+        except Exception:
+            return False
+
     async def _think_node(self, state: AgentState, config=None) -> dict:
         """Core ReAct reasoning node."""
         user_id = state.get("user_id", "unknown")
@@ -1449,7 +1583,13 @@ class AgentOrchestrator:
                 }
 
         limit_usd = price_limit_usd(get_price_limit(session_id) or state.get("price_limit_usd"))
-        if over_budget(state.get("token_usage"), limit_usd):
+        # Planning stops a little short of the cap: the rest pays for verifying
+        # what was found before the run ends (final_verification.py).
+        planning_limit = limit_usd
+        if limit_usd and getattr(settings, "AGENT_FINAL_VERIFY", True):
+            share = min(max(float(getattr(settings, "AGENT_FINAL_VERIFY_SPEND_SHARE", 0.1) or 0), 0.0), 0.5)
+            planning_limit = limit_usd * (1.0 - share)
+        if over_budget(state.get("token_usage"), planning_limit):
             spent = float((state.get("token_usage") or {}).get("cost_usd") or 0)
             msg = (
                 f"Spend cap reached (${spent:.4f} of ${limit_usd:.2f}). "
@@ -1869,6 +2009,17 @@ class AgentOrchestrator:
             except Exception:
                 logger.exception("advisory steering check failed")
 
+        # Lean run (AGENT_LEAN_RUN): code decides every step it can. Pipeline
+        # steps never wait for model turns; with no pipeline step left, the
+        # hunt engine takes the work while it has something new, then the run
+        # completes. The planner model is called only for an operator steer.
+        lean = None
+        if _lean_run(state) and not steer_notes:
+            if not forced and pipeline_suggestion:
+                forced = pipeline_suggestion
+            if not forced and not forced_complete:
+                lean = self._lean_next_step()
+
         pending_output = None
         if forced:
             cve_writeup = forced["tool_name"] in (
@@ -1900,6 +2051,27 @@ class AgentOrchestrator:
                 "thought": (forced["thought"] or "")[:400],
                 "action": "use_tool",
                 "tool_name": forced["tool_name"],
+            })
+        elif lean is not None:
+            from app.services.agent.tester_loop import SYSTEM_LEAN_COMPLETE_REASON
+
+            if lean.get("tool_name"):
+                decision = LLMDecision(
+                    thought=lean["thought"], reasoning="Lean run: code-driven step",
+                    action="use_tool", tool_name=lean["tool_name"],
+                    tool_args=lean.get("tool_args") or {},
+                )
+            else:
+                decision = LLMDecision(
+                    thought=lean["thought"], reasoning="Lean run: code-driven completion",
+                    action="complete", completion_reason=SYSTEM_LEAN_COMPLETE_REASON,
+                )
+            step_usage = {}
+            logger.info("[%s] Lean step: %s", user_id, decision.tool_name or "complete")
+            await self._emit_status({
+                "type": "thinking", "iteration": iteration, "phase": phase,
+                "thought": decision.thought[:400], "action": decision.action,
+                "tool_name": decision.tool_name,
             })
         elif forced_complete:
             from app.services.agent.tester_loop import SYSTEM_CVE_COMPLETE_REASON
@@ -2072,6 +2244,7 @@ class AgentOrchestrator:
             if state.get("mode") != "pilot":
                 tool_recommendations += self._wordpress_hunt_note(state)
                 tool_recommendations += self._registry_hunt_note(state)
+                tool_recommendations += self._hunt_memory_note(state)
                 # Break unproductive loops: if the model has been hammering one tool
                 # without new findings, steer it to a different, higher-value action.
                 tool_recommendations += self._repetition_guard_note(state, phase)
@@ -2140,7 +2313,7 @@ class AgentOrchestrator:
                     + "\n\n"
                     + steer_prompt
                 )
-            llm = self._resolve_llm(state, LLMTask.REASONING)
+            llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REASONING)
             from app.services.agent.prompt_cache import system_message_for
 
             messages = [
@@ -2261,7 +2434,7 @@ class AgentOrchestrator:
             tool_args=tool_args_for_step,
             token_usage=step_usage,
             llm_model=step_usage.get("model") if isinstance(step_usage, dict) else None,
-            decision_source="forced" if forced else "model",
+            decision_source="forced" if (forced or lean is not None) else "model",
         )
         
         # Update todo list
@@ -2553,6 +2726,16 @@ class AgentOrchestrator:
             step_data["success"] = False
             return {"_current_step": step_data}
 
+        from app.services.agent.declined_actions import PREVIOUSLY_DECLINED, is_declined
+        if is_declined(state.get("declined_action_signatures") or [], tool_name, tool_args):
+            step_data["tool_output"] = (
+                f"Not run: the operator already declined this exact {tool_name} call. "
+                "Choose a different step, such as verifying a pending candidate.")
+            step_data["success"] = False
+            step_data["error_message"] = PREVIOUSLY_DECLINED
+            record_skip(PREVIOUSLY_DECLINED)
+            return {"_current_step": step_data}
+
         try:
             from app.services.agent.cve_applicability import cve_only_tool_block
             from app.services.agent.retest_mode import retest_tool_block
@@ -2830,7 +3013,9 @@ class AgentOrchestrator:
         # Inject session capability map + engagement brain into fireteam / brain tools
         if tool_name in (
             "fireteam_dispatch",
+            "run_hunt_engine",
             "probe_observed_input_batch",
+            "client_first_pass",
             "sync_engagement_brain",
             "compare_requests",
             "update_hypothesis",
@@ -3032,6 +3217,12 @@ class AgentOrchestrator:
         if tool_name == "fireteam_dispatch":
             from app.services.agent.assessment_depth import fireteam_dispatch_cap
             tool_cap = fireteam_dispatch_cap(float(tool_cap))
+        # A hunt (alone or alongside the crawl) gets its own time limit, not
+        # the generic 600 s cap that used to cancel a 900 s hunt part way.
+        from app.services.agent.live_hunt import tool_cap_seconds
+
+        tool_cap = tool_cap_seconds(tool_name, tool_args if isinstance(tool_args, dict) else {},
+                                    float(tool_cap))
         remaining = self._turn_time_remaining()
         tool_timeout = (
             max(1.0, min(float(tool_cap), remaining))
@@ -3300,11 +3491,36 @@ class AgentOrchestrator:
         # A denied pilot action is a stop decision, not a hint to rephrase and
         # retry the same network operation. Preserve the failed step in the
         # trace and finish with an explicit partial-coverage explanation.
-        pilot_stop_errors = {
-            "confirmation_denied", "confirmation_expired", "policy_denied",
-            "confirmation_policy_unavailable", "pilot_policy_denied",
-        }
+        from app.services.agent.declined_actions import (
+            DECLINED, PILOT_STOP_ERRORS, PREVIOUSLY_DECLINED, action_signature,
+            continue_note, max_declines,
+        )
         error_code = str(step_data.get("error_message") or "")
+        # Declining one action means "not this one": remember it so it is never
+        # retried, and keep going so existing evidence can still be verified and
+        # published. Only repeated declines end the run.
+        if error_code in (DECLINED, PREVIOUSLY_DECLINED):
+            signatures = list(state.get("declined_action_signatures") or [])
+            declines = int(state.get("operator_declines") or 0)
+            if error_code == DECLINED:
+                signatures.append(action_signature(
+                    tool_name, dict(step_data.get("tool_args") or {})))
+                declines += 1
+            note = continue_note(tool_name, declines, state.get("engagement_brain"))
+            step_data["output_analysis"] = note
+            updates = {
+                "_current_step": step_data,
+                "execution_trace": (state.get("execution_trace") or []) + [step_data],
+                "declined_action_signatures": signatures[-50:],
+                "operator_declines": declines,
+            }
+            if declines >= max_declines():
+                reason = (f"Stopped after the operator declined {declines} actions; "
+                          "coverage is incomplete")
+                updates.update({"task_complete": True, "completion_reason": reason,
+                                "messages": [AIMessage(content=reason + ".")]})
+            return _cap_persisted_tool_output(updates)
+        pilot_stop_errors = PILOT_STOP_ERRORS
         if state.get("mode") == "pilot" and error_code in pilot_stop_errors:
             reason = f"Pilot stopped after {tool_name}: {error_code}"
             return _cap_persisted_tool_output({
@@ -3372,7 +3588,8 @@ class AgentOrchestrator:
             step_data["analysis_deferred"] = True
         else:
             try:
-                llm = self._resolve_llm(state, settings.AGENT_ANALYZE_TASK or LLMTask.RECON)
+                llm = await asyncio.to_thread(
+                    self._resolve_llm, state, settings.AGENT_ANALYZE_TASK or LLMTask.RECON)
                 response = await _ledger_llm_call(
                     llm, [HumanMessage(content=analysis_prompt)], kind="agent_analyze",
                     target=(state.get("target_info") or {}).get("primary_target") or "",
@@ -3437,10 +3654,16 @@ class AgentOrchestrator:
                 src = "interceptor" if tool_name == "execute_interceptor" else (
                     "deep_crawl" if tool_name == "execute_deep_crawl" else (tool_name or "agent")
                 )
+                from app.services.app_graph import LiveGraph
+
+                live = getattr(self.tool_manager, "_app_graph_live", None)
                 persist_capability_map_safe(
                     state.get("organization_id"),
                     updates["capability_map"],
                     source=src,
+                    brain=updates.get("engagement_brain") or state.get("engagement_brain"),
+                    live_graph=live.snapshot() if isinstance(live, LiveGraph) else None,
+                    session_id=str(state.get("session_id") or ""),
                 )
                 from app.services.agent.run_snapshot import save_run_snapshot
 
@@ -3503,7 +3726,9 @@ class AgentOrchestrator:
             "log_engagement_approach",
             "compare_requests",
             "fireteam_dispatch",
+            "run_hunt_engine",
             "probe_observed_input_batch",
+            "client_first_pass",
             "get_engagement_brain",
             "get_methodology_progress",
             "ingest_urls_into_map",
@@ -3593,6 +3818,9 @@ class AgentOrchestrator:
             except Exception:
                 logger.exception("recon observation handoff failed")
 
+        settled_brain = self._settle_coverage_from_traffic(brain_update or state.get("engagement_brain"))
+        if settled_brain is not None:
+            brain_update = settled_brain
         if brain_update:
             updates["engagement_brain"] = brain_update
             try:
@@ -3602,6 +3830,9 @@ class AgentOrchestrator:
             # Test results land in the application graph (throttled).
             self._sync_app_graph(state.get("organization_id"), state.get("session_id"),
                                  force=False)
+            from app.services.agent.memory_watch import maybe_report
+
+            maybe_report(self.tool_manager, str(state.get("session_id") or ""))
             open_n = len(
                 [
                     h
@@ -3809,10 +4040,80 @@ class AgentOrchestrator:
             ],
         }
     
+    def _lean_next_step(self) -> Dict[str, Any]:
+        """The lean run's next step once the pipeline has none: a hunt while
+        it has something new to plan, otherwise completion."""
+        ready = getattr(self.tool_manager, "hunt_handoff_args", None)
+        try:
+            args = ready() if ready else None
+        except Exception:
+            logger.exception("lean hunt check failed")
+            args = None
+        if args:
+            return {"tool_name": "run_hunt_engine", "tool_args": args,
+                    "thought": "Pipeline done; the hunt engine plans and tests the open leads."}
+        return {"thought": "Pipeline done and the hunt engine has nothing new to plan; "
+                           "verify open candidates and report."}
+
+    def _settle_coverage_from_traffic(self, brain: Any) -> Optional[Dict[str, Any]]:
+        """Close coverage cells the recorded traffic shows were tested
+        (coverage_from_traffic.py), at most every AGENT_COVERAGE_FROM_TRAFFIC_SECONDS.
+        Returns the updated brain when anything closed, else None."""
+        interval = float(getattr(settings, "AGENT_COVERAGE_FROM_TRAFFIC_SECONDS", 30) or 0)
+        if interval <= 0 or not isinstance(brain, dict) or not brain.get("coverage_cells"):
+            return None
+        now = time.monotonic()
+        if now - float(getattr(self, "_coverage_settled_at", 0.0) or 0.0) < interval:
+            return None
+        self._coverage_settled_at = now
+        try:
+            from app.services.agent.coverage_from_traffic import settle_cells
+            from app.services.agent.evidence_store import evidence_store
+
+            brain = copy.deepcopy(brain)
+            closed = settle_cells(brain, evidence_store(self.tool_manager))
+        except Exception:
+            logger.exception("coverage from traffic failed")
+            return None
+        if closed:
+            logger.info("Coverage from traffic: %d cell(s) settled", closed)
+            return brain
+        return None
+
+    def _save_final_snapshot(self, state: AgentState, brain: Optional[Dict[str, Any]] = None) -> None:
+        """Save the run's state when it ends, however it ends.
+
+        Snapshots used to be written only on map updates and fireteam
+        dispatch, so a run stopped by the operator (or ending between those
+        points) exported no candidates and scored as finding nothing. The
+        tools manager holds the live brain (workers write to it directly).
+        """
+        org_id, session_id = state.get("organization_id"), state.get("session_id")
+        if not org_id or not session_id:
+            return
+        try:
+            from app.services.agent.run_snapshot import save_run_snapshot
+
+            manager = getattr(self, "tool_manager", None)
+            if not isinstance(brain, dict) or not brain:
+                live = getattr(manager, "_engagement_brain", None)
+                brain = live if isinstance(live, dict) and live else state.get("engagement_brain")
+            save_run_snapshot(org_id, session_id, {
+                **state,
+                "engagement_brain": brain,
+                "capability_map": (state.get("capability_map")
+                                   or getattr(manager, "_capability_map", None)),
+            })
+        except Exception:
+            logger.exception("final run snapshot failed")
+
     async def _generate_response_node(self, state: AgentState, config=None) -> dict:
         """Generate final response."""
         from app.services.agent.run_control import is_stop_requested
         if is_stop_requested(state.get("session_id")):
+            # A stopped run keeps what it found: export and the scorecard read
+            # this snapshot (otherwise a stopped run looks like it found nothing).
+            self._save_final_snapshot(state)
             return {
                 "messages": [AIMessage(content=(
                     "Stopped by operator. No further LLM or tool calls will run."
@@ -3843,6 +4144,19 @@ class AgentOrchestrator:
                 "token_usage": state.get("token_usage"),
             }
 
+        # Before stopping on a budget, replay and verify what the run already
+        # submitted (final_verification.py), then save unwritten leads.
+        verified_brain, verify_note = await self._verify_before_stop(state, completion_reason)
+        if verified_brain is not None:
+            state = {**state, "engagement_brain": verified_brain}
+        settlement_brain, settlement_note = await self._settle_unsubmitted_leads(
+            state, completion_reason,
+        )
+        settlement_note = verify_note + settlement_note
+        if settlement_brain is None:
+            settlement_brain = verified_brain
+        self._save_final_snapshot(state, settlement_brain)
+
         report_prompt = FINAL_REPORT_PROMPT.format(
             objective=state.get("original_objective", ""),
             iteration_count=state.get("current_iteration", 0),
@@ -3851,10 +4165,10 @@ class AgentOrchestrator:
             execution_trace=format_execution_trace(state.get("execution_trace") or []),
             target_info=json_dumps_safe(state.get("target_info") or {}, indent=2),
             todo_list=format_todo_list(state.get("todo_list") or []),
-        )
+        ) + settlement_note
         
         try:
-            llm = self._resolve_llm(state, LLMTask.REPORT)
+            llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REPORT)
             response = await _ledger_llm_call(
                 llm, [HumanMessage(content=report_prompt)], kind="agent_report",
                 target=(state.get("target_info") or {}).get("primary_target") or "",
@@ -3869,12 +4183,74 @@ class AgentOrchestrator:
             from app.services.agent.action_ledger import active_run_id, partial_report
             answer = partial_report(active_run_id.get(), completion_reason)
         
-        return {
+        out = {
             "messages": [AIMessage(content=answer)],
             "task_complete": True,
             "completion_reason": completion_reason,
             "token_usage": state.get("token_usage"),
         }
+        if settlement_brain is not None:
+            out["engagement_brain"] = settlement_brain
+        return out
+
+    async def _verify_before_stop(
+        self, state: AgentState, completion_reason: str,
+    ) -> tuple[Optional[dict], str]:
+        """Replay and verify submitted candidates before a budget stop.
+
+        Returns ``(brain_or_None, report_note)``; never raises.
+        """
+        from app.services.agent import final_verification
+
+        manager = self.tool_manager
+        if manager is None or not final_verification.applies(completion_reason):
+            return None, ""
+        try:
+            if not getattr(manager, "_engagement_brain", None) and state.get("engagement_brain"):
+                manager._engagement_brain = state.get("engagement_brain")
+            summary = await final_verification.verify_before_stop(manager, completion_reason)
+        except Exception as exc:
+            logger.warning("Final verification skipped: %s", type(exc).__name__)
+            return None, ""
+        if not any(summary.get(k) for k in ("replayed", "verified")):
+            return None, ""
+        await self._emit_status({"type": "final_verification", **summary})
+        return dict(getattr(manager, "_engagement_brain", None) or {}), final_verification.report_note(summary)
+
+    async def _settle_unsubmitted_leads(
+        self, state: AgentState, completion_reason: str,
+    ) -> tuple[Optional[dict], str]:
+        """On budget exhaustion, save trace leads as pending candidates (settlement.py).
+
+        Returns ``(brain_update_or_None, report_note)``. Never raises: a failed
+        settlement leaves the brain untouched and the report unchanged.
+        """
+        from app.services.agent import settlement
+
+        if not (settlement.settlement_enabled()
+                and settlement.settlement_applies(completion_reason)
+                and state.get("execution_trace")):
+            return None, ""
+        try:
+            llm = self._resolve_llm(state, LLMTask.REPORT)
+            response = await _ledger_llm_call(
+                llm, [HumanMessage(content=settlement.build_settlement_prompt(dict(state)))],
+                kind="agent_settlement",
+                target=(state.get("target_info") or {}).get("primary_target") or "",
+                phase=state.get("current_phase", "informational"),
+                timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
+            )
+            from app.services.agent.observability import model_id, record_llm_usage
+            record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
+            leads = settlement.parse_settlement_leads(llm_text(response.content))
+            brain, outcomes = settlement.apply_settlement_leads(dict(state), leads)
+        except Exception as exc:
+            logger.warning("Budget settlement skipped: %s", type(exc).__name__)
+            return None, ""
+        if outcomes:
+            logger.info("Budget settlement: %d leads proposed, %d saved", len(outcomes),
+                        sum(1 for o in outcomes if o.get("accepted")))
+        return brain, settlement.settlement_report_note(outcomes)
 
     async def _maybe_spawn_dir_brute(
         self,
@@ -4216,6 +4592,7 @@ class AgentOrchestrator:
         # project_settings.agent.assessment_mode, else the global env default.
         effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
         depth_token = set_assessment_depth(effective_mode)
+        budget_token = None
         register_run(session_id, this_task)
         try:
             pilot_policy = None
@@ -4237,6 +4614,16 @@ class AgentOrchestrator:
             # Operator policy arrives through /agent, never through a model tool.
             # SessionValue then isolates it from other organizations and runs.
             set_tenant_context(int(user_id), organization_id, session_id)
+            if mode != "pilot":
+                # The bounded pilot keeps its own Redis budget; every other run
+                # gets the operator's hard request ceiling, if one is set.
+                from app.services.agent.request_budget import (
+                    budget_for_session, current_request_budget, resolve_limit,
+                )
+                limit = resolve_limit(assessment_policy)
+                if limit:
+                    budget_token = current_request_budget.set(
+                        budget_for_session(organization_id, session_id, limit))
             if mode == "agent" or assessment_policy is not None:
                 self.tool_manager.set_scoped_assessment_policy(assessment_policy or {})
             else:
@@ -4396,6 +4783,9 @@ class AgentOrchestrator:
         finally:
             reset_pilot(pilot_token)
             current_assessment_depth.reset(depth_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4469,11 +4859,17 @@ class AgentOrchestrator:
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
         pilot_token = None
+        budget_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
+            from app.services.agent.request_budget import (
+                current_request_budget as _budget_var, existing_budget,
+            )
+            _resumed_budget = existing_budget(organization_id, session_id)
+            budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4514,6 +4910,9 @@ class AgentOrchestrator:
             if pilot_token is not None:
                 from app.services.agent.pilot_policy import reset_pilot
                 reset_pilot(pilot_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
@@ -4545,11 +4944,17 @@ class AgentOrchestrator:
         run_token = active_run_id.set(run_id)
         register_run(session_id, this_task)
         pilot_token = None
+        budget_token = None
         if status_callback:
             self.set_status_callback(status_callback)
         
         try:
             config = {"configurable": {"thread_id": session_id}}
+            from app.services.agent.request_budget import (
+                current_request_budget as _budget_var, existing_budget,
+            )
+            _resumed_budget = existing_budget(organization_id, session_id)
+            budget_token = _budget_var.set(_resumed_budget) if _resumed_budget else None
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
@@ -4589,6 +4994,9 @@ class AgentOrchestrator:
             if pilot_token is not None:
                 from app.services.agent.pilot_policy import reset_pilot
                 reset_pilot(pilot_token)
+            if budget_token is not None:
+                from app.services.agent.request_budget import current_request_budget
+                current_request_budget.reset(budget_token)
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)

@@ -23,8 +23,14 @@ Keep observations, candidates, confirmed findings, refutations, and inconclusive
 # Keep unsupported classes inconclusive until they have their own validator.
 PROOFS_BY_CLASS = {
     "exposure": frozenset({"response_match", "public_directory_index"}),
-    "sql_injection": frozenset({"numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
-    "xss": frozenset({"browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
+    # Deterministic hygiene checks (hygiene_checks.py): the verifier runs the
+    # same check again with fresh requests; the result is recomputed here.
+    "missing_hsts": frozenset({"hygiene_recheck"}),
+    "cookie_httponly": frozenset({"hygiene_recheck"}),
+    "password_autocomplete": frozenset({"hygiene_recheck"}),
+    "request_url_override": frozenset({"hygiene_recheck"}),
+    "sql_injection": frozenset({"receipt_differential", "numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
+    "xss": frozenset({"receipt_differential", "browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),
     "ssrf": frozenset({"oob_callback"}),
     "xxe": frozenset({"oob_callback"}),
@@ -35,19 +41,21 @@ PROOFS_BY_CLASS = {
     "dom_open_redirect": frozenset({"scoped_browser_client"}),
     "client_template_injection": frozenset({"scoped_browser_client"}),
     "client_prototype_pollution": frozenset({"scoped_browser_client"}),
-    "ssti": frozenset({"scoped_ssti_eval"}),
+    "ssti": frozenset({"scoped_ssti_eval", "receipt_differential"}),
     "nosql": frozenset({"scoped_nosql_operator"}),
     # Blind command injection: a correlated DNS lookup from a server-owned
     # nslookup payload (cmdi_shell on run_oob_callback_workflow).
     "command_injection": frozenset({"scoped_cmdi_eval", "oob_callback"}),
-    "path_traversal": frozenset({"scoped_traversal_read"}),
+    "path_traversal": frozenset({"scoped_traversal_read", "receipt_differential"}),
     "csrf": frozenset({"scoped_csrf_state_change"}),
     # scoped_jwt_key_url_fetch: the server fetched a jku/x5u URL Prowl supplied.
     "jwt": frozenset({"scoped_jwt_forgery", "scoped_jwt_key_url_fetch"}),
     # A version inside a published range is a lead. A CVE whose behavior is
     # proven is filed under that behavior's class (traversal, SSTI, ...);
     # version-only claims are capped at low by finding_gate.
-    "known_cve": frozenset(),
+    # A version banner in a fetched script with a known fixed version above
+    # it (client_first_pass.py); the verifier re-fetches the script.
+    "known_cve": frozenset({"library_version"}),
     "account_enumeration": frozenset(),
 }
 
@@ -81,8 +89,10 @@ _CLAIM_PATTERNS = (
     ("client_prototype_pollution", r"\bclient[ -]?side prototype pollution\b"),
     ("ssti", r"\bSSTI\b|server[ -]?side template injection|\btemplate injection\b"),
     ("jwt", r"\bJWT\b|JSON web token|\balg(?:orithm)?[\s:=\"']*none\b"),
+    # XXE before SSRF: a blind XXE's callback is a server-side request, so
+    # XXE claims routinely mention SSRF; SSRF claims rarely mention XXE.
+    ("xxe", r"\bXXE\b|XML external entit(?:y|ies)"),
     ("ssrf", r"\bSSRF\b|server[ -]?side request forgery"),
-    ("xxe", r"\bXXE\b|XML external entity"),
     ("command_injection", r"\b(?:OS|shell|command) injection\b|\bRCE\b|remote code execution"),
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
@@ -108,12 +118,21 @@ def inferred_vulnerability_class(candidate) -> str:
     return ""
 
 
+def claimed_vulnerability_classes(candidate) -> set:
+    """Every class the title or description names."""
+    text = " ".join(str(getattr(candidate, k, "") or "") for k in ("title", "description"))
+    return {name for name, pattern in _CLAIM_PATTERNS if re.search(pattern, text, re.IGNORECASE)}
+
+
 def proof_kind_allowed(candidate, kind: str) -> tuple[bool, str]:
     explicit = str(getattr(candidate, "vulnerability_class", "") or "").strip().lower()
     inferred = inferred_vulnerability_class(candidate)
     if explicit and explicit not in PROOFS_BY_CLASS:
         return False, f"Unsupported vulnerability class: {explicit}"
-    if explicit and inferred and explicit != inferred:
+    # A conflict only when the claim never names the declared class ("XXE in the
+    # stock checker, leading to SSRF" is an XXE claim that also mentions SSRF).
+    if explicit and inferred and explicit != inferred and (
+            explicit not in claimed_vulnerability_classes(candidate)):
         return False, f"Vulnerability class {explicit} conflicts with the {inferred} claim"
     claim_class = explicit or inferred
     if not claim_class:
@@ -222,6 +241,46 @@ def validate_proof(
     allowed, reason = proof_kind_allowed(candidate, kind)
     if not allowed:
         return False, reason
+    if kind == "library_version":
+        from app.services.agent.client_first_pass import library_finding
+
+        item = row("artifact_id")
+        marker = str(proof.get("contains") or "")
+        request = ((item or {}).get("payload") or {}).get("request") or {}
+        response = ((item or {}).get("payload") or {}).get("response") or {}
+        if (not item or item.get("kind") != "http_exchange" or request.get("method") != "GET"
+                or not successful(item) or len(marker) < 8
+                or marker not in str(response.get("body") or "")):
+            return False, "Cite a fresh GET of the script whose body contains the version banner"
+        hit = library_finding(marker)
+        if not hit or hit["library"] != str(proof.get("library") or ""):
+            return False, "The banner does not show a version with a known advisory"
+        return True, ""
+    if kind == "receipt_differential":
+        # The hunter's receipt replayed with a fresh value, checked again here
+        # from the stored exchanges (receipt_verify.py).
+        from app.services.agent.receipt_verify import differential_valid
+
+        return differential_valid(store, candidate, proof, evidence_ids)
+    if kind == "hygiene_recheck":
+        from app.services.agent.hygiene_checks import evaluate
+
+        check = str(proof.get("check") or "")
+        ids = [i for i in proof.get("artifact_ids") or [] if isinstance(i, str)]
+        if check != str(getattr(candidate, "vulnerability_class", "") or "") or not ids:
+            return False, "The recheck must name the candidate's check and cite its requests"
+        records = []
+        for artifact_id in ids:
+            item = store.records.get(artifact_id) if artifact_id in evidence_ids else None
+            request = ((item or {}).get("payload") or {}).get("request") or {}
+            headers = {str(name).lower() for name in (request.get("headers") or {})}
+            if (not item or item.get("kind") != "http_exchange" or request.get("method") != "GET"
+                    or item.get("identity") != "anonymous"
+                    or headers & {"authorization", "cookie", "proxy-authorization"}):
+                return False, "Hygiene proof requires fresh anonymous GETs from this verification"
+            records.append(item)
+        return (True, "") if evaluate(check, records) else (
+            False, "The fresh recheck no longer shows the issue")
     if kind in _SERVER_INJECTION_KINDS or kind in {"scoped_csrf_state_change", "scoped_jwt_forgery",
                                                     "scoped_jwt_key_url_fetch"}:
         ok, why = _validate_hunter_verifier_pair(store, candidate, proof, evidence_ids, kind)

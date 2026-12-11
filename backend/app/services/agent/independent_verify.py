@@ -75,6 +75,17 @@ class FindingCandidate:
     # Verifier run of the final re-check (AGENT_PUBLISH_RECHECK). Publication
     # requires it to equal verifier_run_id: the re-check's own confirmation.
     recheck_run_id: str = ""
+    # Text in the hunter's response that shows the behaviour (a canary, an
+    # error message). replay_verify.py looks for it when it replays the request.
+    proof_marker: str = ""
+    # replay_verify.py: {"status": "reproduced" | "not_reproduced", markers,
+    # hunter/replay evidence ids, at}. Never sets status; only review_status.
+    reproduction: Dict[str, Any] = field(default_factory=dict)
+    # proof_packet.py at submission: {"complete": bool, "missing": [...], "kinds": [...]}.
+    proof_packet: Dict[str, Any] = field(default_factory=dict)
+    # proof_receipt.py at submission: the exact exchange that showed the bug
+    # (request without credentials, marker, where, excerpt, control id).
+    receipt: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified_at: str = ""
 
@@ -111,6 +122,37 @@ def normalize_challenge(raw: Any) -> tuple[Dict[str, str], List[str]]:
         else:
             clean[name] = value
     return clean, missing
+
+
+# Set only by deterministic checks in code (exposure, hygiene, library,
+# client first pass): their candidates come from recorded evidence, not a
+# model's claim, so they skip the hunter self-challenge. A ContextVar, so a
+# tool call's arguments can never set it.
+from contextvars import ContextVar as _ContextVar
+
+execution_owned_submission: _ContextVar[bool] = _ContextVar("execution_owned_submission",
+                                                            default=False)
+
+
+async def submit_execution_owned(manager: Any, **kwargs: Any) -> Any:
+    """submit_finding_candidate for a deterministic check in code."""
+    token = execution_owned_submission.set(True)
+    try:
+        return await manager.submit_finding_candidate(**kwargs)
+    finally:
+        execution_owned_submission.reset(token)
+
+
+def submission_error(response: Any) -> str:
+    """The error a submit_finding_candidate response carries, or ""."""
+    if isinstance(response, str):
+        try:
+            data = json.loads(response)
+        except ValueError:
+            return ""
+        if isinstance(data, dict) and data.get("error"):
+            return str(data["error"])[:120]
+    return ""
 
 
 def self_challenge_required() -> bool:
@@ -906,12 +948,32 @@ async def run_independent_verifiers(
                     "verifier_summary": recheck.get("verifier_summary", "")[:600],
                 }
                 result["status"] = recheck.get("status")
+            # Not confirmed: replay the hunter's own request (replay_verify.py).
+            if result.get("status") != "confirmed":
+                from app.services.agent.replay_verify import reproduce_candidate
+
+                result["reproduction"] = (await reproduce_candidate(tools_manager, cand.id)) or {}
+            live = _candidate(_brain(tools_manager), cand.id)
+            result["review_status"] = live.review_status if live else ""
             return result
 
     async def _verify(cand: FindingCandidate, *, recheck: bool) -> Dict[str, Any]:
         mission = verifier_mission(cand, threat_slice=threat_slice)
         if recheck:
             mission += RECHECK_ADDENDUM.format(severity=publication_severity(cand))
+        try:
+            from app.services.agent.evidence_store import evidence_store as _store
+            from app.services.agent.proof_packet import summary_for_verifier
+            from app.services.agent.proof_receipt import brief_for_verifier
+
+            receipt_text = brief_for_verifier(cand)
+            if receipt_text:
+                mission += "\n\n" + receipt_text
+            packet_text = summary_for_verifier(_store(tools_manager), cand)
+            if packet_text:
+                mission += "\n\n" + packet_text
+        except Exception:
+            pass
         if cand.hypothesis_id in (getattr(tools_manager, '_proof_plans', {}) or {}):
             mission += (f"\nA controlled workflow is registered for hypothesis {cand.hypothesis_id}. "
                         "Call run_authorization_proof with this hypothesis_id and no plan to reproduce it. "
@@ -925,34 +987,28 @@ async def run_independent_verifiers(
         try:
             if recheck:
                 return await _llm_verify(cand, run, mission, recheck=True)
-            replayed = await _verify_scoped_sql_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_browser_xss_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_client_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_response_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_cors_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_race_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_xml_xxe_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_injection_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_csrf_candidate(tools_manager, cand, run)
-            if replayed is not None:
-                return replayed
-            replayed = await _verify_scoped_jwt_candidate(tools_manager, cand, run)
+            for scoped in (
+                _verify_hygiene_candidate,
+                _verify_library_candidate,
+                _verify_scoped_sql_candidate,
+                _verify_scoped_browser_xss_candidate,
+                _verify_scoped_client_candidate,
+                _verify_scoped_response_candidate,
+                _verify_scoped_cors_candidate,
+                _verify_scoped_race_candidate,
+                _verify_scoped_xml_xxe_candidate,
+                _verify_scoped_injection_candidate,
+                _verify_scoped_csrf_candidate,
+                _verify_scoped_jwt_candidate,
+            ):
+                replayed = await scoped(tools_manager, cand, run)
+                if replayed is not None:
+                    return replayed
+            # Any source (sandbox, curl, replay): verify from the receipt
+            # in code before spending a verifier model run.
+            from app.services.agent.receipt_verify import verify_from_receipt
+
+            replayed = await verify_from_receipt(tools_manager, cand, run)
             if replayed is not None:
                 return replayed
             return await _llm_verify(cand, run, mission, recheck=False)
@@ -985,6 +1041,74 @@ async def run_independent_verifiers(
         }
 
     return list(await asyncio.gather(*(_one(c) for c in pending)))
+
+
+async def _verify_library_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Fetch the script again and recompute the version and its advisories."""
+    from app.services.agent.client_first_pass import LIBRARY_TEST_TYPE, library_finding
+
+    if cand.vulnerability_class != "known_cve" or cand.test_type != LIBRARY_TEST_TYPE:
+        return None
+    failure = "A fresh fetch of the script did not show a vulnerable version banner"
+    try:
+        result = await tools_manager._http_exchange(
+            "GET", cand.target, use_auth_session=False, follow_redirects=False, timeout=20,
+            max_response_bytes=1024 * 1024, map_traffic=False)
+        hit = library_finding(str(result.get("_body_text") or ""))
+        evidence_id = str(result.get("evidence_id") or "")
+        if hit and evidence_id:
+            summary = (f"Fresh fetch: {hit['name']} {hit['version']} ("
+                       + ", ".join(a["id"] for a in hit["advisories"]) + ")")
+            verified = apply_verdict(
+                tools_manager, candidate_id=cand.id, verdict="confirmed", evidence=summary,
+                evidence_ids=[evidence_id],
+                proof={"kind": "library_version", "artifact_id": evidence_id,
+                       "contains": hit["banner"], "library": hit["library"]})
+            if verified and verified.status == "confirmed":
+                return {"candidate_id": cand.id, "title": cand.title, "status": "confirmed",
+                        "verifier_summary": summary, "key_findings": [], "tool_calls": 1,
+                        "error": None}
+    except Exception as exc:
+        failure = f"Library recheck failed: {type(exc).__name__}"
+    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                  evidence=failure, summary=failure)
+    return {"candidate_id": cand.id, "title": cand.title, "status": "inconclusive",
+            "verifier_summary": failure, "key_findings": [], "tool_calls": 1, "error": None}
+
+
+async def _verify_hygiene_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Run the same deterministic hygiene check again with fresh requests."""
+    from app.services.agent.hygiene_checks import HYGIENE_CLASSES, run_checks
+
+    check = str(cand.vulnerability_class or "")
+    if check not in HYGIENE_CLASSES:
+        return None
+    try:
+        results = await run_checks(tools_manager, cand.target,
+                                   getattr(tools_manager, "_capability_map", None), only=[check])
+        row = results.get(check) or {}
+    except Exception as exc:
+        row = {"issue": None, "error": type(exc).__name__}
+    if row.get("issue") and row.get("evidence_ids"):
+        ids = list(row["evidence_ids"])
+        verified = apply_verdict(
+            tools_manager, candidate_id=cand.id, verdict="confirmed",
+            evidence=f"Fresh recheck: {row['issue']}", evidence_ids=ids,
+            proof={"kind": "hygiene_recheck", "check": check, "artifact_ids": ids})
+        if verified and verified.status == "confirmed":
+            return {"candidate_id": cand.id, "title": cand.title, "status": "confirmed",
+                    "verifier_summary": f"Fresh recheck: {row['issue']}",
+                    "key_findings": [], "tool_calls": len(ids), "error": None}
+    failure = ("Fresh recheck did not show the issue" if not row.get("error")
+               else f"Recheck failed: {row['error']}")
+    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                  evidence=failure, summary=failure)
+    return {"candidate_id": cand.id, "title": cand.title, "status": "inconclusive",
+            "verifier_summary": failure, "key_findings": [], "tool_calls": 1, "error": None}
 
 
 async def _verify_scoped_client_candidate(
@@ -1314,6 +1438,12 @@ async def _verify_scoped_injection_candidate(
                    and store.records[eid].get("identity") == identity
                    and store.records[eid].get("payload", {}).get("test_type") == claim
                    and store.records[eid].get("payload", {}).get("proof_confirmed") is True), None)
+    if not (cell and hunter):
+        # Not from the scoped injection probe (a hunt worker's sandbox or curl
+        # finding): leave it to the receipt check and the verifier model. This
+        # used to mark every such SSTI, command injection, traversal or NoSQL
+        # candidate inconclusive before anything else could look at it.
+        return None
     failure = "An observed-input server-side injection receipt is required"
     if cell and hunter:
         hunter_id, receipt = hunter
@@ -1681,7 +1811,9 @@ async def _verify_scoped_xml_xxe_candidate(
         return None
     failure = "Fresh XML callback did not reproduce the hunter signal"
     try:
-        if cell["path"] not in (getattr(tools_manager, "_scoped_body_replay_paths", None) or set()):
+        from app.services.agent.write_ledger import replay_approved
+
+        if not replay_approved(tools_manager, cell["path"]):
             raise ValueError("The exact XML POST path was not approved for replay")
         capture = tools_manager._scoped_capture_row(str(cell["capture_id"]))
         if (not capture or capture.get("identity") != identity
@@ -2420,7 +2552,9 @@ def apply_verdict(
                 c.verified_severity = ""
                 c.severity_rationale = ""
             c.review_status = (
-                "needs_analyst_review"
+                "reproduced"
+                if verdict != "confirmed" and (c.reproduction or {}).get("status") == "reproduced"
+                else "needs_analyst_review"
                 if verdict == "inconclusive" and c.challenge and c.evidence_ids
                 else ""
             )
@@ -2539,8 +2673,10 @@ def submit_candidate(
     proof_escalation_id: str = "",
     vulnerability_class: str = "",
     challenge: Optional[Dict[str, str]] = None,
+    proof_marker: str = "",
 ) -> FindingCandidate:
     vulnerability_class = str(vulnerability_class or "").strip().lower()
+    proof_marker = str(proof_marker or "").strip()[:200]
     challenge = dict(challenge or {})
     if coverage_cell_id and not proof_escalation_id:
         proof_escalation_id = next(
@@ -2630,6 +2766,8 @@ def submit_candidate(
                 )
                 if challenge:
                     c.challenge = challenge
+                if proof_marker:
+                    c.proof_marker = proof_marker
                 if c.status == "pending":
                     c.review_status = ""
                 if c.coverage_cell_id:
@@ -2650,6 +2788,7 @@ def submit_candidate(
                 return c
     cand = FindingCandidate(
         id=cid,
+        proof_marker=proof_marker,
         title=title,
         description=description,
         severity=(severity or "medium").lower(),
@@ -2691,6 +2830,59 @@ def submit_candidate(
             proof_run_id=cand.proof_run_id,
         )
     return cand
+
+
+_NEGATIVE_FINDING = re.compile(
+    r"\b(?:not|no|never|none|without|unable|failed|clean|blocked|refused|denied|"
+    r"rejected|negative|inconclusive|could not|did not|does not|is not)\b", re.IGNORECASE)
+
+
+def lift_hunt_findings(tools_manager: Any, report: Any) -> List[FindingCandidate]:
+    """Back-fill for hunt workers: a report whose verdict is proven, or whose
+    per-check results are proven, becomes candidates even if the worker never
+    called submit_finding_candidate. Negative statements are never lifted."""
+    from app.services.agent.engagement_brain import engagement_brain_from_dict
+
+    try:
+        verdict = str(getattr(report, "verdict", "") or "").lower()
+        proven_checks = [r for r in (getattr(report, "hypothesis_results", None) or [])
+                         if isinstance(r, dict) and str(r.get("verdict") or "").lower() == "proven"
+                         and str(r.get("evidence") or "").strip()]
+        if verdict != "proven" and not proven_checks:
+            return []
+        brain = engagement_brain_from_dict(getattr(tools_manager, "_engagement_brain", None))
+        before = {c.get("id") if isinstance(c, dict) else getattr(c, "id", "")
+                  for c in brain.candidates or []}
+        if verdict == "proven":
+            class _Positive:
+                pass
+
+            positive = _Positive()
+            positive.__dict__.update({k: getattr(report, k, None) for k in (
+                "specialist", "summary", "mission", "hypothesis_ids", "coverage_cell_id",
+                "tool_calls")})
+            positive.key_findings = [k for k in (getattr(report, "key_findings", None) or [])
+                                     if not _NEGATIVE_FINDING.search(str(k))]
+            ingest_report_findings(brain, [positive])
+        evidence_ids = [eid for call in (getattr(report, "tool_calls", None) or [])
+                        for eid in (getattr(call, "evidence_ids", None) or [])]
+        for result in proven_checks[:6]:
+            submit_candidate(
+                brain, title=str(result.get("evidence"))[:200],
+                description=str(getattr(report, "summary", "") or "")[:2000],
+                severity="high", target=str(result.get("target") or ""),
+                evidence=str(result.get("evidence"))[:4000],
+                specialist=str(getattr(report, "specialist", "") or ""),
+                hypothesis_id=str(result.get("hypothesis_id") or ""),
+                evidence_ids=evidence_ids[:20])
+        tools_manager._engagement_brain = brain.to_dict()
+        return [c for c in (candidate_from_dict(r) if isinstance(r, dict) else r
+                            for r in brain.candidates or []) if c and c.id not in before]
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("hunt finding back-fill failed", exc_info=True)
+        return []
 
 
 def ingest_report_findings(

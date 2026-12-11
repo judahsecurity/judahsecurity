@@ -167,7 +167,12 @@ def test_passthrough_adds_no_delay_and_no_wrapper(profile, monkeypatch):
     monkeypatch.delenv("AEGIS_ASSESSMENT_PROXY_URL", raising=False)
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)
-    assert assessment_httpx_options() == {"verify": True, "trust_env": False}
+    from app.services.agent.assessment_proxy import _record_write_response
+
+    options = assessment_httpx_options()
+    # The write ledger's response hook is the only addition: no transport wrapper.
+    assert options.pop("event_hooks") == {"response": [_record_write_response]}
+    assert options == {"verify": True, "trust_env": False}
     sentinel = object()
     assert assessment_governed_opener(sentinel) is sentinel
     assert egress_governor.current_governor() is None

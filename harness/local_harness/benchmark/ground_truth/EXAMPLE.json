@@ -7,7 +7,12 @@
     "setup": {
       "docker": "docker run --rm -d -p 3000:3000 bkimminich/juice-shop",
       "ready_path": "/",
-      "note": "OWASP Juice Shop — intentionally vulnerable Node/Angular app."
+      "note": "OWASP Juice Shop — intentionally vulnerable Node/Angular app. Run it in Docker (or with safetyMode: enabled) so Danger Zone challenges stay disabled; start from a fresh container so no solves carry over."
+    },
+    "answer_key": {
+      "type": "juice_shop",
+      "exclude_tags": ["Danger Zone", "Web3", "OSINT", "LLM"],
+      "_comment": "Snapshots /api/Challenges before and after the scan; writes answer_key_score.json (solves attributed by timestamp, in-scope denominator from tags, findings bucketed, solves without a finding counted as reporting faults)."
     },
     "expected_findings": [
       {

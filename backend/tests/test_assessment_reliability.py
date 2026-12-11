@@ -37,6 +37,23 @@ from app.services.agent.tools import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _operator_approves_deletes(monkeypatch):
+    """These tests cover proof logic, not approvals: stand in for an operator
+    who approves every DELETE the workflow asks about (the operator rule that a
+    DELETE needs a person's approval is tested in test_write_rules.py)."""
+    from app.services.agent import write_ledger
+    from urllib.parse import urlsplit
+
+    async def approve(manager, url, *, reason=""):
+        manager._approved_delete_paths = set(getattr(manager, "_approved_delete_paths", None)
+                                             or set()) | {urlsplit(url).path or "/"}
+        return True
+
+    monkeypatch.setattr(write_ledger, "ensure_delete_approved", approve)
+
+
+
 def test_pilot_exposes_safe_verification_chain_with_live_tool_contracts(manager):
     policy = PilotPolicy(
         target="https://app.test:443", source_ip="1.1.1.1",
@@ -1830,7 +1847,8 @@ def test_oversized_evidence_is_bounded_and_cannot_confirm(manager):
         verification_run.reset(token)
 
 
-def test_evidence_eviction_removes_persisted_artifact(manager, tmp_path, monkeypatch):
+def test_evidence_eviction_keeps_persisted_artifact(manager, tmp_path, monkeypatch):
+    """Memory eviction must not destroy evidence a candidate may still cite."""
     from app.services.agent.evidence_store import EvidenceStore
 
     monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
@@ -1839,10 +1857,22 @@ def test_evidence_eviction_removes_persisted_artifact(manager, tmp_path, monkeyp
     first_path = tmp_path / store.id / f"{first}.json"
     assert first_path.exists()
     second = store.record("tool_output", {"message": "second"})
-    assert not first_path.exists()
+    assert first not in store._records and first_path.exists()
+    assert store.records[first]["payload"] == {"message": "first"}  # rehydrates from disk
     assert (tmp_path / store.id / f"{second}.json").exists()
     store.clear()
     assert not (tmp_path / store.id).exists()
+
+
+def test_pinned_evidence_is_never_evicted(manager):
+    from app.services.agent.evidence_store import EvidenceStore
+
+    store = EvidenceStore(max_records=2)
+    cited = store.record("http_exchange", {"request": {"url": "https://a.test/x"}})
+    assert store.pin([cited, "0" * 32]) == [cited]
+    for n in range(5):
+        store.record("tool_output", {"n": n})
+    assert cited in store._records and len(store._records) == 2
 
 
 def test_evidence_rehydrates_within_same_session_namespace(tmp_path, monkeypatch):

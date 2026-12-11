@@ -1,0 +1,223 @@
+"""Search every exchange the run sent, not only what is still in memory.
+
+AntiFox indexes all recorded traffic in SQLite (FTS5) and its workers search
+it before sending anything: "check the traffic first, don't curl the same
+URL again". Prowl's search_evidence scanned the evidence store's in-memory
+records with a substring match, so anything evicted (2000 records, 64 MB)
+was invisible and the agent re-sent requests it had already made.
+
+One index per evidence namespace (session): ``_traffic.sqlite`` beside the
+persisted evidence when AEGIS_EVIDENCE_DIR is set, otherwise in memory.
+
+* ``exchanges``: id, time, method, url, host, path, status, length,
+  identity, source, test type, response body hash.
+* ``meta``: FTS5, trigram (any substring of 3+ characters) over the small
+  per-exchange text: URL, request body, response headers.
+* ``bodies``: FTS5, word tokens, *contentless*, one row per distinct
+  response body (sha256). It stores no copy of the text, which stays in the
+  evidence store; whole words and phrases match (a canary, "SQL syntax").
+  Measured on 1000 HTML responses of ~40 KB: 11 MB, against 128 MB for a
+  stored trigram index of the same bodies.
+
+Indexing never raises into the caller: a broken index degrades search, never
+recording. Without FTS5 the index still filters by host/path/method/status
+and matches URLs, request bodies and headers with LIKE.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
+
+INDEX_FILE = "_traffic.sqlite"
+MAX_INDEXED_TEXT = 64 * 1024
+MAX_PAGE = 10
+_WORD = re.compile(r"[0-9A-Za-z\u0080-￿]+")
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8", "replace")
+    return "" if value is None else str(value)
+
+
+def _headers(value: Any) -> str:
+    if isinstance(value, dict):
+        return "\n".join(f"{k}: {v}" for k, v in value.items())
+    return _text(value)
+
+
+def _phrase(words: List[str]) -> str:
+    return '"' + " ".join(w.replace('"', '""') for w in words) + '"'
+
+
+class TrafficIndex:
+    def __init__(self, path: Optional[Path] = None):
+        self.path = path
+        self._lock = threading.RLock()
+        self.meta_fts = False
+        self.body_fts = False
+        self._db = sqlite3.connect(str(path) if path else ":memory:",
+                                   check_same_thread=False, isolation_level=None)
+        if path:
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                # One small write per exchange: do not fsync each one.
+                self._db.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.DatabaseError:
+                pass
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS exchanges (id TEXT PRIMARY KEY, created_at REAL, "
+            "method TEXT, url TEXT, host TEXT, path TEXT, status INTEGER, length INTEGER, "
+            "identity TEXT, source TEXT, test_type TEXT, body_hash TEXT)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS ix_host_path ON exchanges(host, path)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS ix_body ON exchanges(body_hash)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS body_rows "
+                         "(rowid INTEGER PRIMARY KEY, hash TEXT UNIQUE)")
+        try:
+            self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS meta USING fts5("
+                             "id UNINDEXED, content, tokenize='trigram')")
+            self.meta_fts = True
+        except sqlite3.OperationalError:
+            self._db.execute("CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, content TEXT)")
+        try:
+            self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS bodies USING fts5("
+                             "content, content='', tokenize='unicode61')")
+            self.body_fts = True
+        except sqlite3.OperationalError:
+            pass
+
+    # -- writes ---------------------------------------------------------------
+
+    def add(self, record: Dict[str, Any]) -> None:
+        """Index one http_exchange evidence record (idempotent)."""
+        try:
+            payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+            request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+            response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+            url = _text(request.get("url") or record.get("target"))
+            try:
+                parts = urlsplit(url)
+                host, path = (parts.hostname or "").lower(), parts.path or "/"
+            except ValueError:
+                host, path = "", ""
+            status = response.get("status")
+            body = _text(response.get("body") or response.get("body_preview"))[:MAX_INDEXED_TEXT]
+            body_hash = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest() if body else ""
+            meta = "\n".join([url, _text(request.get("body"))[:MAX_INDEXED_TEXT],
+                              _headers(response.get("headers"))[:8000]])
+            with self._lock:
+                if self._db.execute("SELECT 1 FROM exchanges WHERE id=?",
+                                    (record["id"],)).fetchone():
+                    return
+                self._db.execute("BEGIN")
+                try:
+                    self._db.execute(
+                        "INSERT INTO exchanges VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (record["id"], float(record.get("created_at") or 0),
+                         _text(request.get("method") or "GET").upper(), url[:4000], host,
+                         path[:2000], status if isinstance(status, int) else None,
+                         int(response.get("length") or len(body)),
+                         _text(record.get("identity")), _text(payload.get("source")),
+                         _text(record.get("test_type")), body_hash))
+                    self._db.execute("INSERT INTO meta (id, content) VALUES (?, ?)",
+                                     (record["id"], meta))
+                    if body_hash and self.body_fts and not self._db.execute(
+                            "SELECT 1 FROM body_rows WHERE hash=?", (body_hash,)).fetchone():
+                        rowid = self._db.execute("INSERT INTO body_rows (hash) VALUES (?)",
+                                                 (body_hash,)).lastrowid
+                        self._db.execute("INSERT INTO bodies (rowid, content) VALUES (?, ?)",
+                                         (rowid, body))
+                    self._db.execute("COMMIT")
+                except Exception:
+                    self._db.execute("ROLLBACK")
+                    raise
+        except Exception:
+            logger.debug("traffic index add failed", exc_info=True)
+
+    def count(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0])
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._db.close()
+            except Exception:
+                pass
+
+    # -- reads ----------------------------------------------------------------
+
+    def _term_clause(self, term: str, args: List[Any]) -> str:
+        """An exchange matches a term in its URL/request/headers (substring)
+        or in its response body (the term's words, as a phrase)."""
+        if self.meta_fts and len(term) >= 3:
+            meta = "e.id IN (SELECT id FROM meta WHERE meta MATCH ?)"
+            args.append('"' + term.replace('"', '""') + '"')
+        else:
+            meta = "e.id IN (SELECT id FROM meta WHERE content LIKE ? ESCAPE '\\')"
+            args.append("%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        words = _WORD.findall(term)
+        if not (self.body_fts and words):
+            return f"({meta})"
+        args.append(_phrase(words))
+        return (f"({meta} OR e.body_hash IN (SELECT r.hash FROM body_rows r "
+                "WHERE r.rowid IN (SELECT rowid FROM bodies WHERE bodies MATCH ?)))")
+
+    def search(self, query: str = "", *, host: str = "", path: str = "", method: str = "",
+               status: Optional[int] = None, limit: int = 5, page: int = 1) -> Dict[str, Any]:
+        """Newest first. Every term must appear (substring of the URL, request
+        body or headers; or the term's words in the response body).
+        Returns {"total", "page", "matches": [index row]}; callers add excerpts."""
+        terms = [t for t in _text(query).split() if len(t) >= 3][:6]
+        limit = max(1, min(int(limit or 5), MAX_PAGE))
+        page = max(1, int(page or 1))
+        where: List[str] = []
+        args: List[Any] = []
+        if host:
+            where.append("e.host = ?")
+            args.append(host.lower())
+        if path:
+            where.append("e.path = ?")
+            args.append(path)
+        if method:
+            where.append("e.method = ?")
+            args.append(method.upper())
+        if status is not None:
+            where.append("e.status = ?")
+            args.append(int(status))
+        for term in terms:
+            where.append(self._term_clause(term, args))
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self._lock:
+            total = int(self._db.execute(
+                f"SELECT COUNT(*) FROM exchanges e {clause}", args).fetchone()[0])
+            rows = self._db.execute(
+                "SELECT e.id, e.method, e.url, e.status, e.length, e.identity, e.source "
+                f"FROM exchanges e {clause} ORDER BY e.created_at DESC LIMIT ? OFFSET ?",
+                [*args, limit, (page - 1) * limit]).fetchall()
+        return {"total": total, "page": page, "matches": [
+            {"evidence_id": r[0], "method": r[1], "url": (r[2] or "")[:300], "status": r[3],
+             "length": r[4], "identity": r[5], "source": r[6] or None}
+            for r in rows]}
+
+    def exchange_ids(self, *, host: str, path: str, method: str = "", limit: int = 400) -> List[str]:
+        """Ids of exchanges to one endpoint, newest first (coverage_from_traffic)."""
+        args: List[Any] = [host.lower(), path]
+        clause = "host = ? AND path = ?"
+        if method:
+            clause += " AND method = ?"
+            args.append(method.upper())
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id FROM exchanges WHERE {clause} ORDER BY created_at DESC LIMIT ?",
+                [*args, max(1, int(limit))]).fetchall()
+        return [r[0] for r in rows]

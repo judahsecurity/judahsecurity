@@ -39,11 +39,7 @@ class AgentAutonomyWork(Base):
 
 
 class AgentRunSnapshot(Base):
-    """Redacted agent run state shared across worker containers.
-
-    Scheduled sessions always use it; interactive sessions do when
-    ``AGENT_CHECKPOINTER=postgres`` (see ``run_snapshot._database_backed``).
-    """
+    """Redacted run state for every session, shared across containers and rebuilds."""
 
     __tablename__ = "agent_run_snapshots"
 
