@@ -2910,7 +2910,7 @@ class ApiClient {
     options?: {
       playbookId?: string;
       target?: string;
-      mode?: 'assist' | 'agent' | 'pilot';
+      mode?: 'assist' | 'agent' | 'pilot' | 'david';
       assessmentMode?: 'standard' | 'deep';
       pilot?: { target: string };
       loadSessionId?: string;
