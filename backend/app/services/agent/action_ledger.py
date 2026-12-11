@@ -52,6 +52,9 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
             started_at=now, deadline_at=now + timedelta(seconds=budget_seconds),
         ))
         db.commit()
+    from app.services.agent import run_outcome
+
+    run_outcome.begin(run_id)
     return run_id
 
 
@@ -150,6 +153,23 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         row.status = status
         row.reason = reason[:500]
         row.ended_at = datetime.utcnow()
+        try:
+            from app.services.agent import run_outcome
+
+            receipts = db.query(AgentActionReceipt).filter(
+                AgentActionReceipt.run_id == run_id,
+            ).all()
+            hypotheses = db.query(AgentHypothesisCoverage).filter(
+                AgentHypothesisCoverage.run_id == run_id,
+            ).all()
+            row.outcome = run_outcome.build_outcome(
+                status=status, reason=row.reason,
+                started_at=row.started_at, ended_at=row.ended_at,
+                receipts=receipts, hypotheses=hypotheses,
+                live=run_outcome.take(run_id),
+            )
+        except Exception:
+            logger.warning("run outcome not recorded for %s", run_id, exc_info=True)
         db.commit()
         notify = (row.organization_id, row.objective, row.session_id)
     try:
@@ -328,6 +348,7 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
         "started_at": row.started_at.isoformat(),
         "deadline_at": row.deadline_at.isoformat() if row.deadline_at else None,
         "ended_at": row.ended_at.isoformat() if row.ended_at else None,
+        "outcome": getattr(row, "outcome", None),
         "coverage": {"actions": len(actions), "by_status": counts,
                      "duration_seconds": round(((row.ended_at or datetime.utcnow()) - row.started_at).total_seconds(), 1),
                      "repeated_tool_target_actions": sum(max(0, n - 1) for n in repeated.values()),

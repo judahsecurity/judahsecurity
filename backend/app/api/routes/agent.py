@@ -1072,6 +1072,77 @@ async def list_session_candidates(
     return {**list_candidates(org_id, session_id), "run_in_progress": has_running_task(session_id)}
 
 
+@router.get("/runs/outcomes")
+async def list_run_outcomes(
+    limit: int = Query(50, ge=1, le=500),
+    status: Optional[str] = Query(None, max_length=24),
+    flag: Optional[str] = Query(
+        None, max_length=200,
+        description="Only runs recorded with this setting, as NAME=value "
+                    "(e.g. AGENT_HUNT_ENGINE=true)",
+    ),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Finished runs of the caller's organization with their outcome records.
+
+    Each outcome holds what the run produced (findings, retests, coverage),
+    what it cost (tokens, tool calls, wall time), capability misses and the
+    AGENT_* settings it ran with, so runs with different flags can be compared.
+    """
+    from app.models.agent_run_ledger import AgentRunLedger
+    from app.services.agent.run_outcome import outcome_matches_flag
+
+    org_id = _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="No organization")
+    query = db.query(AgentRunLedger).filter(
+        AgentRunLedger.organization_id == org_id,
+        AgentRunLedger.ended_at.isnot(None),
+        AgentRunLedger.outcome.isnot(None),
+    )
+    if status:
+        query = query.filter(AgentRunLedger.status == status)
+    rows = query.order_by(AgentRunLedger.ended_at.desc()).limit(
+        limit if not flag else min(2000, limit * 10)
+    ).all()
+    runs = []
+    for row in rows:
+        if flag and not outcome_matches_flag(row.outcome, flag):
+            continue
+        runs.append({
+            "run_id": row.id, "session_id": row.session_id, "mode": row.mode,
+            "status": row.status, "objective": row.objective,
+            "started_at": row.started_at.isoformat() if row.started_at else None,
+            "ended_at": row.ended_at.isoformat() if row.ended_at else None,
+            "outcome": row.outcome,
+        })
+        if len(runs) >= limit:
+            break
+    return {"runs": runs}
+
+
+@router.get("/skill-gaps")
+async def get_skill_gaps(
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Capabilities agents asked for that the platform did not provide.
+
+    Aggregated from finished runs' outcome records: tools that do not exist,
+    scanners whose binary is not installed, and skill packs that are missing,
+    ranked by how many runs hit them. Read only.
+    """
+    from app.services.agent.run_outcome import skill_gaps
+
+    org_id = _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="No organization")
+    return skill_gaps(db, org_id, days=days, limit=limit)
+
+
 @router.get("/playbooks")
 async def get_agent_playbooks():
     """List preset playbook objectives for the agent."""

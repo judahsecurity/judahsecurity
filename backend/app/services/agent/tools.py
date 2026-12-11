@@ -4428,6 +4428,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Regular ASM tool
         tool = self.get_tool(tool_name)
         if not tool:
+            from app.services.agent.run_outcome import note_miss
+
+            note_miss("unknown_tool", tool_name)
             return {
                 "success": False,
                 "output": None,
@@ -5975,6 +5978,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             skip=cve_capped,
         )
         if not ok:
+            from app.services.agent.run_outcome import note_finding_refused
+
+            note_finding_refused("finding_gate")
             return gate_msg
         from app.services.agent.pilot_policy import current_pilot
 
@@ -5995,6 +6001,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 verified, title=title, target=target, severity=severity,
             )
             if not valid_claim:
+                from app.services.agent.run_outcome import note_finding_refused
+
+                note_finding_refused("verified_claim_mismatch")
                 return mismatch
 
         # Label how the finding was verified, and bound an un-exploited source
@@ -6060,6 +6069,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             verification_level=verification_level, exempt=cve_capped,
         )
         if proof_gap:
+            from app.services.agent.run_outcome import note_finding_refused
+
+            note_finding_refused("missing_proof")
             return proof_gap
 
         # Normalize target for asset lookup: strip scheme and path
@@ -6130,6 +6142,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     db, title, trace_metadata,
                     self._verify_receipts.get(verify_receipt_key(title, target)) or {})
                 if duplicate:
+                    from app.services.agent.run_outcome import note_finding_refused
+
+                    note_finding_refused("duplicate")
                     return duplicate
             # Deterministic duplicate check (class + host + endpoint/param).
             fingerprint = ""
@@ -6187,6 +6202,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                 "create_finding dedup: %s matches #%s (%s)",
                                 decision.action, decision.existing_id, decision.existing_status,
                             )
+                            from app.services.agent.run_outcome import note_finding_refused
+
+                            note_finding_refused(f"fingerprint_{decision.action}")
                             return decision.message(fingerprint)
                         if decision.action == "regression":
                             regression_of = {"finding_id": decision.existing_id,
@@ -6225,6 +6243,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
+            from app.services.agent.run_outcome import note_finding
+
+            note_finding(vuln.id, severity or "info", verification_level or "")
             ra_msg = ""
             try:
                 from app.services.agent.risk_assessment import (
@@ -6836,6 +6857,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 vuln.resolved_at = _dt.utcnow() if new_status == "resolved" else None
             vuln.metadata_ = meta
             db.commit()
+            from app.services.agent.run_outcome import note_retest
+
+            note_retest(verdict)
             self._retest_recorded = set(getattr(self, "_retest_recorded", set())) | {fid}
             return json.dumps({
                 "finding_id": fid, "verdict": verdict, "recorded": True, "basis": basis,
@@ -12266,6 +12290,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             else:
                 unknown.append(name)
         if unknown:
+            from app.services.agent.run_outcome import note_miss
+
+            for name in unknown:
+                note_miss("unknown_tool", name)
             lines.append("Unknown tools: " + ", ".join(unknown))
         return "\n".join(lines)
 

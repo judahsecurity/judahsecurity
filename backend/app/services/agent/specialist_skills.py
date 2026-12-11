@@ -676,6 +676,10 @@ def skill_pack_for(specialist: str) -> str:
                 body = (skill_body(name) or "").strip()
                 if body:
                     parts.append(body)
+                else:
+                    from app.services.agent.run_outcome import note_miss
+
+                    note_miss("missing_skill", name)
         except Exception:
             _log_skill_failure("SKILL.md packs")
     return "\n\n".join(p for p in parts if p)

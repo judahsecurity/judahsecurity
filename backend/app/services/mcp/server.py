@@ -30,6 +30,16 @@ from aegis_praetorium import (
 logger = logging.getLogger(__name__)
 
 
+def _note_capability_miss(kind: str, name: str) -> None:
+    """Count a capability the agent reached for and this worker lacks."""
+    try:
+        from app.services.agent.run_outcome import note_miss
+
+        note_miss(kind, name)
+    except Exception:  # pragma: no cover - accounting must never break a call
+        pass
+
+
 def _current_tenant_context() -> tuple:
     """Pull (user_id, org_id, session_id) from agent ContextVars without circular imports."""
     try:
@@ -2816,6 +2826,7 @@ class MCPServer:
         """
         tool = self.registry.get(name)
         if not tool:
+            _note_capability_miss("unknown_tool", name)
             return {"success": False, "error": f"Tool '{name}' not found"}
         if not tool.handler:
             return {"success": False, "error": f"Tool '{name}' has no handler"}
@@ -2824,6 +2835,7 @@ class MCPServer:
         # the agent gets one clear, non-retryable signal instead of paying the
         # subprocess-spawn cost only to read a generic "Command not found".
         if (name in self._HANDLER_BINARY or name == "execute_httpx") and not self.tool_binary_available(name):
+            _note_capability_miss("missing_binary", name)
             return {
                 "success": False,
                 "output": "",

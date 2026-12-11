@@ -210,6 +210,12 @@ def record_llm_usage(
     bucket["token_usage"] = totals
     usage["cost_usd"] = call_cost  # type: ignore[assignment]
     usage["model"] = model  # type: ignore[assignment]
+    try:
+        from app.services.agent.run_outcome import note_usage
+
+        note_usage(usage, task=task, model=model)
+    except Exception:  # pragma: no cover - accounting must never break a call
+        pass
     return usage
 
 

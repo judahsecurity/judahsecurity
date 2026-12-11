@@ -804,13 +804,18 @@ def apply_oracle_migrations():
 
 
 def apply_agent_ledger_migrations():
-    """Add optional exact-call fingerprints to existing action receipt tables."""
+    """Add optional columns to existing agent ledger tables: exact-call
+    fingerprints on receipts and the run outcome record."""
     from sqlalchemy import text
 
     with engine.begin() as conn:
         conn.execute(text(
             "ALTER TABLE agent_action_receipts "
             "ADD COLUMN IF NOT EXISTS fingerprint VARCHAR(64)"
+        ))
+        conn.execute(text(
+            "ALTER TABLE agent_run_ledger "
+            "ADD COLUMN IF NOT EXISTS outcome JSON"
         ))
 
 

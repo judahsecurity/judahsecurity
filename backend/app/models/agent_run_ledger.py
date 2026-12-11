@@ -21,6 +21,8 @@ class AgentRunLedger(Base):
     started_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     deadline_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
+    # What the run produced and cost, written when it ends (run_outcome.py).
+    outcome = Column(JSON, nullable=True)
 
 
 class AgentActionReceipt(Base):
