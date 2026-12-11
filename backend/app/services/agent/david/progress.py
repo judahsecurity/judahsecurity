@@ -60,6 +60,14 @@ class Progress:
             "output_summary": (f"[{note}] " + (summary or ""))[:500],
         })
 
+    async def mapped(self, *, tool: str, success: bool, summary: str) -> None:
+        await self.emit({
+            "type": "tool_complete",
+            "tool_name": f"david:map:{tool}",
+            "success": success,
+            "output_summary": summary[:500],
+        })
+
     async def cost(self, *, cost_usd: float, limit_usd: Optional[float], capped: bool) -> None:
         msg: Dict[str, Any] = {"type": "cost", "cost_usd": round(cost_usd, 6), "capped": capped}
         if limit_usd is not None:

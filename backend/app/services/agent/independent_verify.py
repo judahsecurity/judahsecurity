@@ -2700,9 +2700,18 @@ def ingest_report_findings(
     """If hunters forgot submit_finding_candidate, lift key_findings into the queue."""
     created: List[FindingCandidate] = []
     known = {c.get("id") if isinstance(c, dict) else getattr(c, "id", "") for c in (brain.candidates or [])}
+    # A cell whose hunter already submitted a candidate needs no lifted
+    # duplicate: the duplicate's own verdict would overwrite the cell and
+    # could block the submitted candidate from publishing.
+    submitted_cells = {
+        (c.get("coverage_cell_id") if isinstance(c, dict) else getattr(c, "coverage_cell_id", "")) or ""
+        for c in (brain.candidates or [])
+    } - {""}
     for report in reports or []:
         specialist = getattr(report, "specialist", "") or ""
         if specialist in ("independent_verifier", "finding_judge"):
+            continue
+        if (getattr(report, "coverage_cell_id", "") or "") in submitted_cells:
             continue
         findings = list(getattr(report, "key_findings", None) or [])
         target = ""

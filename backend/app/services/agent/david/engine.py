@@ -50,6 +50,9 @@ class EngineControl:
     heartbeat_seconds: float = gs.HEARTBEAT_SECONDS
     # Live events for the chat UI (no-op without a status callback).
     progress: Progress = field(default_factory=Progress)
+    # Optional surface mapper (david.mapping.SurfaceMapper): runs Prowl's
+    # deterministic mapping steps before each planning pass.
+    mapper: Optional[Any] = None
 
 
 @dataclass
@@ -242,8 +245,10 @@ async def run_engine(
         rounds += 1
         round_no = _bump(db_factory, run_id)
 
+        mapped = await _map_surface(db_factory, run_id, control, round_no)
+
         sig = _goal_signature(db_factory, run_id)
-        quiet = sig == prev_sig and wif
+        quiet = sig == prev_sig and wif and not mapped
         plan = planner_mod.PlanResult()
         if not quiet and run_budget.can_plan():
             pdb = db_factory()
@@ -282,7 +287,7 @@ async def run_engine(
                 capped=control.meter.over_price_limit(),
             )
 
-        progressed = plan.graph_changed or worker_changed
+        progressed = plan.graph_changed or worker_changed or mapped
         no_progress = 0 if progressed else no_progress + 1
         _store_no_progress(db_factory, run_id, no_progress)
 
@@ -297,6 +302,58 @@ async def run_engine(
             status = "done" if remaining == 0 else "needs_attention"
             _set(db_factory, run_id, status, f"round cap {control.max_rounds} reached")
             return _result(db_factory, run_id, status, rounds, f"round cap reached")
+
+
+async def _map_surface(
+    db_factory: DbFactory, run_id: str, control: EngineControl, round_no: int
+) -> bool:
+    """Run the mapper's steps for this round; record them and the surface.
+
+    Each step becomes a fact (tool output, unverified: planner context only,
+    never proof). The value-free coverage cells go into the run context,
+    where the planner reads them as the mapped surface.
+    """
+    mapper = control.mapper
+    if mapper is None:
+        return False
+    try:
+        steps = await mapper.map_round()
+    except Exception:
+        logger.warning("david: surface mapping failed", exc_info=True)
+        return False
+    if not steps:
+        return False
+    db = db_factory()
+    try:
+        begin = gs._begin_node(db, run_id)
+        for step in steps:
+            gs.add_node(
+                db, run_id,
+                kind=S.KIND_FACT,
+                state="confirmed",
+                payload=S.FactPayload(
+                    summary=f"mapping: {step.get('tool')}: {step.get('summary', '')}"[:500],
+                    source=S.SOURCE_TOOL_OUTPUT,
+                    confidence=S.CONFIDENCE_INFERRED,
+                    provenance=S.PROVENANCE_UNVERIFIED,
+                ).to_dict(),
+                origin="mapper",
+                parents=[begin.id] if begin is not None else None,
+                parent_edge=S.EDGE_YIELDS,
+                round_no=round_no,
+            )
+        gs.save_run_context(db, run_id, surface=mapper.surface())
+    except Exception:
+        logger.warning("david: recording mapping failed", exc_info=True)
+        db.rollback()
+    finally:
+        db.close()
+    for step in steps:
+        await control.progress.mapped(
+            tool=str(step.get("tool")), success=bool(step.get("success")),
+            summary=str(step.get("summary", "")),
+        )
+    return True
 
 
 # --- small session-scoped helpers (each opens and closes its own session) ---

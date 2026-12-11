@@ -396,20 +396,39 @@ def finish_intent(
     *,
     state: str,
     blocked_reason: str = "",
+    outcome: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Close a leased intent. Rejected if the lease token no longer matches."""
+    """Close a leased intent. Rejected if the lease token no longer matches.
+
+    ``outcome`` (what the worker found, its verdict) is merged into the
+    payload so the planner can see what was already tried. The close is a
+    compare-and-swap on the token: a stale owner can never close a lease
+    that was reclaimed after it read the row.
+    """
     if state not in S.INTENT_TERMINAL and state != S.INTENT_PAUSED:
         raise ValueError(f"{state!r} is not a terminal/paused intent state")
     node = get_node(db, run_id, node_id)
-    if not node or node.unclaim_token != token:
+    if not node or not token or node.unclaim_token != token:
         return False
-    node.state = state
-    node.heartbeat = None
-    node.unclaim_token = ""
+    values: Dict[Any, Any] = {
+        DavidNode.state: state,
+        DavidNode.heartbeat: None,
+        DavidNode.unclaim_token: "",
+        DavidNode.updated_at: datetime.utcnow(),
+    }
     if blocked_reason:
-        node.blocked_reason = blocked_reason[:300]
+        values[DavidNode.blocked_reason] = blocked_reason[:300]
+    if outcome:
+        values[DavidNode.payload] = {**(node.payload or {}), "outcome": outcome}
+    n = (
+        db.query(DavidNode)
+        .filter(DavidNode.run_id == run_id, DavidNode.id == node_id,
+                DavidNode.unclaim_token == token)
+        .update(values, synchronize_session=False)
+    )
     db.commit()
-    return True
+    db.expire_all()
+    return n == 1
 
 
 # --- edges & anchors --------------------------------------------------------

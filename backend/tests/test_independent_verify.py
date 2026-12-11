@@ -598,3 +598,25 @@ def test_candidate_class_survives_serialization_and_revision():
     )
     assert updated.vulnerability_class == "sql_injection"
     assert updated.revision == 2
+
+
+def test_ingest_skips_cells_whose_hunter_already_submitted():
+    brain = EngagementBrain(target="https://app.example.com")
+    submit_candidate(
+        brain, title="SSTI in /greeting message", target="https://app.example.com/greeting",
+        severity="high", specialist="server_injection", coverage_cell_id="cov-1",
+    )
+    report = SimpleNamespace(
+        specialist="server_injection", mission="Test https://app.example.com/greeting",
+        summary="proven", key_findings=["template expression evaluated"],
+        coverage_cell_id="cov-1",
+    )
+    # A lifted duplicate would get its own verdict and could demote the cell.
+    assert ingest_report_findings(brain, [report]) == []
+    assert len(brain.candidates) == 1
+    other = SimpleNamespace(
+        specialist="server_injection", mission="Test https://app.example.com/other",
+        summary="proven", key_findings=["template expression evaluated"],
+        coverage_cell_id="cov-2",
+    )
+    assert len(ingest_report_findings(brain, [other])) == 1

@@ -202,6 +202,13 @@ class Settings(BaseSettings):
     # Engine loop caps.
     AGENT_DAVID_MAX_ROUNDS: int = 40
     AGENT_DAVID_MAX_CONCURRENCY: int = 3
+    # Worker path: "dispatch" runs intents through fireteam_dispatch (leased
+    # coverage cells, assigned probes, independent verify); "direct" calls the
+    # specialist without leases.
+    AGENT_DAVID_WORKER_PATH: str = "dispatch"
+    # Prowl mapping steps (crawl, recon, brain sync) run before planning.
+    AGENT_DAVID_MAP_SURFACE: bool = True
+    AGENT_DAVID_MAP_MAX_STEPS: int = 30
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later

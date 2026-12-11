@@ -300,6 +300,11 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_DAVID_RUN_TURN_BUDGET=120
 # AGENT_DAVID_MAX_ROUNDS=40
 # AGENT_DAVID_MAX_CONCURRENCY=3
+# Workers run through fireteam_dispatch (leased coverage cells) unless "direct".
+# AGENT_DAVID_WORKER_PATH=dispatch
+# Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
+# AGENT_DAVID_MAP_SURFACE=true
+# AGENT_DAVID_MAP_MAX_STEPS=30
 
 # Untrusted-data boundary: frame all target-derived text between nonce-tagged
 # markers before any model reads it (agent, specialists, David's planner).

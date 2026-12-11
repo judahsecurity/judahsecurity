@@ -40,8 +40,23 @@ unchanged:
   `loop_guard`, and the action ledger.
 - **`model_router.get_llm_for_task`** — planner on the `reasoning` model,
   workers on `offensive`; provider fallback, rotation and circuit breakers.
-- **Fireteam specialists** (`fireteam_service._run_specialist`) are David's
-  workers. `david/roster.py` is the menu the planner picks from, and each
+- **Prowl's mapping pipeline** (`david/mapping.py`). Before each planning
+  pass, David asks `tester_loop.forced_next_step` what to run next and runs
+  the mapping and recon steps through `execute`: crawl (from the named host's
+  origin, so links carrying parameters are found), JS inspection, recon
+  workers, `sync_engagement_brain` and the observed-input batch. It stops at
+  the steps David owns (dispatch, submit, verify, publish), with per-round and
+  per-run caps. Each step becomes an inferred fact; the coverage cells
+  (value-free: type, method, path, parameter, status) go to the planner as
+  the **mapped surface**.
+- **Fireteam dispatch** (`runner.dispatch_specialist_runner`). Each intent
+  runs through `fireteam_dispatch` with one explicit specialist, so Prowl
+  leases a mapped coverage cell to it and the assigned probes
+  (`scoped_injection_probe_assigned` and friends) can prove that cell; the
+  wave also lifts and independently verifies candidates. Waves run one at a
+  time per run (they share the engagement brain).
+  `AGENT_DAVID_WORKER_PATH=direct` calls `_run_specialist` without leases.
+- **Fireteam specialists** are David's workers. `david/roster.py` is the menu the planner picks from, and each
   name is a real Prowl specialist, so David gets Prowl's tooling with no
   copies. That tooling includes: the deep crawler and katana (`app_mapper`,
   `content_api`); lazy-chunk fetching and JS endpoint, sink and secret
@@ -59,7 +74,9 @@ unchanged:
   matches. Both calls go through `execute`. A finding node is `verified` only
   once `create_finding` has written a platform `vulnerabilities` row. Nodes
   are deduplicated by candidate id and anchored to the finding's asset
-  (`david_anchors`).
+  (`david_anchors`). When `create_finding` reports that an **open** finding
+  already covers the same class, host, endpoint and parameter, the candidate
+  this run verified is linked to that finding instead of being dropped.
 
 ## The exploration graph
 
@@ -87,17 +104,24 @@ view without replaying the run.
    before any worker runs. It contains the intake target, plus any host in a
    goal statement that the operator also typed. A model-derived goal can
    never widen scope.
-2. **Plan a round** (`planner.plan_round`). First, deterministically prove any
+2. **Map** (`engine._map_surface`): run this round's Prowl mapping steps and
+   refresh the mapped surface.
+3. **Plan a round** (`planner.plan_round`). First, deterministically prove any
    open goal some graph node already satisfies (`goal_gate`), linking a
    `proves` edge. Then ask the model for a small batch of new intents for the
-   goals still open.
-3. **Run a wave** (`engine._run_wave`). Claim up to `AGENT_DAVID_MAX_CONCURRENCY`
-   intents and run each as a fireteam specialist, concurrently, each with its
-   own DB session.
-4. **Write back** (`worker.run_intent`). Narrative observations become
+   goals still open. The planner sees the mapped surface and what was already
+   tried, with each attempt's verdict (both framed as untrusted). An intent
+   that is open, running, or already tried `MAX_SAME_INTENT_ATTEMPTS` (2)
+   times is not queued again.
+4. **Run a wave** (`engine._run_wave`). Claim up to `AGENT_DAVID_MAX_CONCURRENCY`
+   intents and run each through fireteam dispatch, each with its own DB
+   session.
+5. **Write back** (`worker.run_intent`). Narrative observations become
    *inferred* facts (planner context only). A verifier-confirmed candidate
-   becomes a `verified` finding node.
-5. **Terminate.** Done when no goal is open and the intent frontier has
+   becomes a `verified` finding node. The intent closes `done` only on a
+   proven or killed verdict; inconclusive or retry is `exhausted`, and the
+   outcome is stored on the intent for the planner.
+6. **Terminate.** Done when no goal is open and the intent frontier has
    drained; `needs_attention` when the budget is spent or no round changes the
    graph for `no_progress_limit` rounds.
 
@@ -195,6 +219,9 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_RUN_TURN_BUDGET` | `120` | Whole-run turn allowance |
 | `AGENT_DAVID_MAX_ROUNDS` | `40` | Planner-round cap |
 | `AGENT_DAVID_MAX_CONCURRENCY` | `3` | Workers per wave |
+| `AGENT_DAVID_WORKER_PATH` | `dispatch` | `dispatch` (leased cells) or `direct` |
+| `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
+| `AGENT_DAVID_MAP_MAX_STEPS` | `30` | Mapping steps per run |
 
 ## Graph view (Phase 2, read-only)
 
@@ -217,6 +244,16 @@ publishes it as `legend`; the renderer builds its style map from that legend
 with a visible fallback; and `test_david.py::test_legend_matches_state_vocabulary`
 fails if the API legend ever drifts from `state.py`.
 
+## End-to-end check on the class lab
+
+With only the model scripted, a run against the local SSTI class lab
+(`local_harness.benchmark.class_lab --class ssti`) maps the site, leases the
+`query:message` cell, proves it with `scoped_injection_probe_assigned`,
+verifies and publishes the candidate, and ends **done** with the goal met in
+two rounds. The negative lab ends `needs_attention` with no finding. Lictor
+still blocks the CLI crawler on loopback, by design; the scoped browser crawl
+covers it.
+
 ## Not yet built (Phase 2 controls, Phase 3)
 
 - Operator controls: `ask_operator` (worker pauses for an answer), steer a
@@ -237,7 +274,11 @@ backend/app/services/agent/david/
   worker.py       run one intent, write results back
   engine.py       the planner/worker loop
   roster.py       which Prowl specialists David dispatches, and when
-  runner.py       DavidRunner.invoke: scope, permissions, verify+publish
+  mapping.py      Prowl's deterministic mapping steps, before planning
+  usage.py        measured spend and the price cap
+  progress.py     live chat events
+  runner.py       DavidRunner.invoke: scope, permissions, dispatch,
+                  verify+publish
 backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
 backend/tests/test_david.py                tests

@@ -866,3 +866,256 @@ async def test_broken_status_callback_never_stops_a_run():
     p = Progress(boom)
     await p.round(1, open_goals=1, planned=1, proven=0)  # must not raise
     await Progress(None).cost(cost_usd=1.0, limit_usd=None, capped=False)
+
+
+# --- mapping, dispatch, repetition ------------------------------------------
+
+
+def _goal_and_intent(db, summary="Probe /greeting message", specialist="server_injection"):
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1,
+                        objective="http://lab.test")
+    goal = gs.add_node(db, run.id, kind=S.KIND_GOAL,
+                       payload=S.GoalPayload(statement="Prove SSTI on http://lab.test",
+                                             vuln_class="ssti").to_dict())
+    intent = gs.add_node(db, run.id, kind=S.KIND_INTENT,
+                         payload={"summary": summary, "specialist": specialist,
+                                  "vuln_class": "ssti", "goal_id": goal.id},
+                         parents=[goal.id])
+    return run.id, goal.id, intent.id
+
+
+def test_finish_intent_records_outcome_and_rejects_stale_token(db):
+    run_id, _, intent_id = _goal_and_intent(db)
+    claimed = gs.claim_next_intent(db, run_id, owner="w1")
+    token = claimed.unclaim_token
+    assert not gs.finish_intent(db, run_id, intent_id, "stale", state=S.INTENT_DONE)
+    assert gs.finish_intent(db, run_id, intent_id, token, state=S.INTENT_EXHAUSTED,
+                            outcome={"verdict": "inconclusive", "summary": "no signal"})
+    node = gs.get_node(db, run_id, intent_id)
+    assert node.state == S.INTENT_EXHAUSTED
+    assert node.payload["outcome"]["verdict"] == "inconclusive"
+    assert node.payload["summary"] == "Probe /greeting message"
+    # A finished lease cannot be closed a second time.
+    assert not gs.finish_intent(db, run_id, intent_id, token, state=S.INTENT_DONE)
+
+
+def test_inconclusive_report_is_exhausted_not_done():
+    from app.services.agent.david.worker import _report_verdict_to_state as st
+
+    assert st(SimpleNamespace(verdict="proven")) == S.INTENT_DONE
+    assert st(SimpleNamespace(verdict="killed")) == S.INTENT_DONE
+    assert st(SimpleNamespace(verdict="inconclusive")) == S.INTENT_EXHAUSTED
+    assert st(SimpleNamespace(verdict="retry")) == S.INTENT_EXHAUSTED
+    assert st(SimpleNamespace(verdict="", stop_reason="exhausted")) == S.INTENT_EXHAUSTED
+    assert st(SimpleNamespace(verdict="proven", stop_reason="blocked")) == S.INTENT_BLOCKED
+    assert st(SimpleNamespace(verdict="proven", error="boom")) == S.INTENT_BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_planner_does_not_requeue_the_same_intent(db):
+    from app.services.agent.david import planner as P
+
+    run_id, goal_id, intent_id = _goal_and_intent(db)
+    same = ('{"intents":[{"goal_id":"%s","summary":"Probe /greeting  message!",'
+            '"specialist":"server_injection","vuln_class":"ssti"}]}' % goal_id)
+    # Still open: the same intent is not queued again.
+    assert await P.propose_intents(db, run_id, FakeLLM(same), B.Budget(tokens=10_000, turns=5), 1) == 0
+    # Tried once and exhausted: one more attempt is allowed ...
+    claimed = gs.claim_next_intent(db, run_id, owner="w")
+    gs.finish_intent(db, run_id, intent_id, claimed.unclaim_token, state=S.INTENT_EXHAUSTED,
+                     outcome={"specialist": "server_injection", "verdict": "inconclusive",
+                              "summary": "no template signal"})
+    assert await P.propose_intents(db, run_id, FakeLLM(same), B.Budget(tokens=10_000, turns=5), 2) == 1
+    second = gs.claim_next_intent(db, run_id, owner="w")
+    gs.finish_intent(db, run_id, second.id, second.unclaim_token, state=S.INTENT_EXHAUSTED)
+    # ... then the planner must try something different.
+    assert await P.propose_intents(db, run_id, FakeLLM(same), B.Budget(tokens=10_000, turns=5), 3) == 0
+    # What was tried, and how it ended, reaches the planner (framed).
+    tried = P._untrusted_tried(db, run_id)
+    assert "no template signal" in tried and "inconclusive" in tried
+
+
+class FakeMapTools:
+    def __init__(self):
+        self.calls = []
+        self._engagement_brain = {"coverage_cells": [
+            {"id": "cov-1", "test_type": "ssti", "method": "GET", "path": "/greeting",
+             "parameter": "query:message", "status": "untested", "lease_id": "secret"},
+        ]}
+
+    async def execute(self, name, args):
+        self.calls.append(name)
+        if name == "execute_deep_crawl":
+            return {"success": False, "output": "Error: blocked"}
+        return {"success": True, "output": '{"pages": [1, 2], "final_origin": "http://lab.test"}'}
+
+
+@pytest.mark.asyncio
+async def test_mapper_runs_only_mapping_steps_and_reports_surface():
+    from app.services.agent.david.mapping import SurfaceMapper
+
+    plan = iter([
+        {"tool_name": "execute_deep_crawl", "tool_args": {}},
+        {"tool_name": "execute_deep_crawl", "tool_args": {}},
+        {"tool_name": "scoped_browser_assessment", "tool_args": {"operation": "crawl"}},
+        {"tool_name": "fireteam_dispatch", "tool_args": {}},  # David owns this
+        {"tool_name": "sync_engagement_brain", "tool_args": {}},
+    ])
+    tools = FakeMapTools()
+    m = SurfaceMapper(tools, target="http://lab.test/", objective="x",
+                      next_step=lambda state: next(plan, None))
+    steps = await m.map_round()
+    assert [s["tool"] for s in steps] == [
+        "execute_deep_crawl", "execute_deep_crawl", "scoped_browser_assessment"]
+    assert tools.calls == [s["tool"] for s in steps]
+    assert "crawled 2 page(s)" in steps[-1]["summary"]
+    # Past the per-tool failure cap, a failing step ends the pass.
+    m2 = SurfaceMapper(tools, target="http://lab.test/", objective="x",
+                       next_step=lambda state: {"tool_name": "execute_deep_crawl", "tool_args": {}})
+    assert len(await m2.map_round()) == 2
+    surface = m.surface()
+    assert surface == [{"id": "cov-1", "test_type": "ssti", "method": "GET",
+                        "path": "/greeting", "parameter": "query:message", "status": "untested"}]
+
+
+@pytest.mark.asyncio
+async def test_mapper_respects_step_limits():
+    from app.services.agent.david.mapping import SurfaceMapper
+
+    tools = FakeMapTools()
+    m = SurfaceMapper(tools, target="http://lab.test/", objective="x",
+                      max_steps_per_round=2, max_steps_per_run=3,
+                      next_step=lambda s: {"tool_name": "fingerprint_api", "tool_args": {}})
+    assert len(await m.map_round()) == 2
+    assert len(await m.map_round()) == 1
+    assert await m.map_round() == []
+
+
+@pytest.mark.asyncio
+async def test_engine_records_mapping_and_surface_for_the_planner(Session):
+    from app.services.agent.david import planner as P
+    from app.services.agent.david.budget import Budget, RunBudget
+    from app.services.agent.david.engine import EngineControl, run_engine
+    from app.services.agent.david.worker import WorkerDeps
+
+    class Mapper:
+        rounds = 0
+
+        async def map_round(self):
+            self.rounds += 1
+            return [{"tool": "scoped_browser_assessment", "success": True,
+                     "summary": "crawled 2 page(s)"}] if self.rounds == 1 else []
+
+        def surface(self):
+            return [{"id": "cov-1", "test_type": "ssti", "method": "GET",
+                     "path": "/greeting", "parameter": "query:message", "status": "untested"}]
+
+    db = Session()
+    run = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x")
+    run_id = run.id
+    gs.add_node(db, run_id, kind=S.KIND_GOAL,
+                payload=S.GoalPayload(statement="Prove SSTI on http://lab.test").to_dict())
+    db.close()
+
+    async def no_spec(**_):
+        raise AssertionError("nothing planned")
+
+    async def no_verify(_):
+        return []
+
+    deps = WorkerDeps(llm=None, tools_manager=SimpleNamespace(),
+                      specialist_runner=no_spec, verify_candidates=no_verify)
+    await run_engine(
+        Session, run_id, planner_llm=FakeLLM('{"intents":[]}'), worker_deps=deps,
+        run_budget=RunBudget(run=Budget(tokens=1_000_000, turns=100)),
+        control=EngineControl(max_rounds=5, no_progress_limit=2, mapper=Mapper()),
+    )
+    db = Session()
+    facts = [n.payload["summary"] for n in gs.nodes_by_kind(db, run_id, S.KIND_FACT)]
+    assert any(f.startswith("mapping: scoped_browser_assessment") for f in facts)
+    assert "query:message" in P._untrusted_surface(db, run_id)
+    db.close()
+
+
+def test_dispatch_report_reads_reports_rows_and_empty_waves():
+    import json
+    from app.services.agent.david.runner import dispatch_report
+
+    full = {"success": True, "output": json.dumps({
+        "reports": [{"specialist": "server_injection", "summary": "SSTI proven",
+                     "verdict": "proven", "key_findings": ["49 rendered"],
+                     "tool_calls": [{"tool": "x"}], "token_usage": {"total_tokens": 999}}],
+    })}
+    r = dispatch_report("server_injection", full)
+    assert (r.verdict, r.summary, r.key_findings) == ("proven", "SSTI proven", ["49 rendered"])
+    assert r.token_usage == {}  # the meter drains measured usage; never double count
+
+    trimmed = {"success": True, "output": json.dumps({"wave_changes": {"specialists": [
+        {"specialist": "server_injection", "verdict": "inconclusive",
+         "stop_reason": "blocked", "result": "lease lost"}]}})}
+    r = dispatch_report("server_injection", trimmed)
+    assert (r.verdict, r.stop_reason, r.summary) == ("inconclusive", "blocked", "lease lost")
+
+    empty = {"success": True, "output": json.dumps(
+        {"selection_source": "already_dispatched_hypothesis_revision"})}
+    r = dispatch_report("server_injection", empty)
+    assert r.stop_reason == "exhausted" and "already_dispatched" in r.summary
+
+    failed = dispatch_report("server_injection", {"success": False, "error": "denied"})
+    assert failed.verdict == "blocked" and failed.error == "denied"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_runner_sends_one_explicit_specialist():
+    import json
+    from app.services.agent.david.runner import dispatch_specialist_runner
+
+    seen = {}
+
+    class T:
+        async def execute(self, name, args):
+            seen[name] = args
+            return {"success": True, "output": json.dumps({"reports": []})}
+
+    await dispatch_specialist_runner(
+        profile=SimpleNamespace(name="server_injection"), mission="m",
+        targets=["http://lab.test"], llm=None, tools_manager=T())
+    assert seen["fireteam_dispatch"]["specialists"] == ["server_injection"]
+    assert seen["fireteam_dispatch"]["max_parallel"] == 1
+    assert seen["fireteam_dispatch"]["targets"] == ["http://lab.test"]
+
+
+@pytest.mark.asyncio
+async def test_verified_duplicate_links_to_the_open_finding():
+    from app.services.agent.david.runner import make_verify_and_publish
+
+    class Dup(FakeTools):
+        async def execute(self, name, args):
+            self.calls.append((name, dict(args)))
+            if name == "independent_verify":
+                for c in self._engagement_brain["candidates"]:
+                    c["status"] = "confirmed"
+                return {"success": True, "output": "{}"}
+            if args["title"] == "IDOR on orders":
+                return {"success": True, "output":
+                        "DUPLICATE FINDING: finding #7 (open) already covers this class, host, "
+                        "endpoint and parameter. Nothing was filed."}
+            return {"success": True, "output":
+                    "DUPLICATE FINDING: finding #8 (false_positive) already covers this"}
+
+    tools = Dup()
+    vp = make_verify_and_publish()
+    by_id = {f["candidate_id"]: f for f in await vp(tools)}
+    assert by_id["c1"]["finding_id"] == "7" and by_id["c1"]["verified"] is True
+    assert by_id["c2"]["verified"] is False  # a closed finding is not linked
+    tools.calls.clear()
+    await vp(tools)
+    assert [a["title"] for n, a in tools.calls] == ["XSS on search"]
+
+
+def test_mapper_crawls_from_the_named_hosts_origin():
+    from app.services.agent.david.runner import _origin
+
+    assert _origin("http://127.0.0.1:8765/greeting?x=1") == "http://127.0.0.1:8765/"
+    assert _origin("shop.test/api") == "https://shop.test/"
+    assert _origin("") == ""

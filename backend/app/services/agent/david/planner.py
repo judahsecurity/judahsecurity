@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -152,7 +153,46 @@ def _planner_context(db: Session, run_id: str) -> str:
     # reads them only inside a nonce-tagged untrusted-data frame, and a fact
     # that looks like an injection is flagged in the frame and on its node.
     facts_text = _untrusted_facts(db, run_id, facts)
-    return json.dumps(ctx, indent=2) + ("\n\nRecent facts:\n" + facts_text if facts_text else "")
+    tried_text = _untrusted_tried(db, run_id)
+    surface_text = _untrusted_surface(db, run_id)
+    out = json.dumps(ctx, indent=2)
+    if surface_text:
+        out += "\n\nMapped surface (parameter checks; plan intents against these):\n" + surface_text
+    if tried_text:
+        out += "\n\nAlready tried (do not repeat; try something different):\n" + tried_text
+    if facts_text:
+        out += "\n\nRecent facts:\n" + facts_text
+    return out
+
+
+def _untrusted_tried(db: Session, run_id: str) -> str:
+    from app.services.agent.content_shield import frame_untrusted
+
+    done = gs.nodes_by_kind(
+        db, run_id, S.KIND_INTENT, [S.INTENT_DONE, S.INTENT_EXHAUSTED, S.INTENT_BLOCKED]
+    )[-15:]
+    lines = []
+    for n in done:
+        p = n.payload or {}
+        o = p.get("outcome") or {}
+        lines.append(
+            f"- [{n.state}] {o.get('specialist') or p.get('specialist') or '?'}: "
+            f"{p.get('summary', '')[:160]} -> {o.get('verdict') or '?'}: {str(o.get('summary') or '')[:200]}"
+        )
+    return frame_untrusted("\n".join(lines)) if lines else ""
+
+
+def _untrusted_surface(db: Session, run_id: str) -> str:
+    """Parameter checks from Prowl's mapping (names are target-derived: framed)."""
+    from app.services.agent.content_shield import frame_untrusted
+
+    cells = (gs.run_context(db, run_id).get("surface") or [])[:40]
+    lines = [
+        f"- {c.get('test_type')} {c.get('method', 'GET')} {c.get('path')} "
+        f"{c.get('parameter')} [{c.get('status')}]"
+        for c in cells if isinstance(c, dict)
+    ]
+    return frame_untrusted("\n".join(lines)) if lines else ""
 
 
 def _untrusted_facts(db: Session, run_id: str, facts: List[Any]) -> str:
@@ -214,6 +254,9 @@ async def propose_intents(
     record_response(response, task="david_planner", llm=llm)
     budget.spend(turns=1)
 
+    from app.services.agent.david.roster import choose_specialist
+
+    existing = gs.nodes_by_kind(db, run_id, S.KIND_INTENT)
     created = 0
     for item in _parse_intents(getattr(response, "content", "") or "")[:max_intents]:
         if not isinstance(item, dict):
@@ -227,24 +270,54 @@ async def propose_intents(
             priority = int(item.get("priority") or 5)
         except (TypeError, ValueError):
             priority = 5
-        gs.add_node(
+        vuln_class = str(item.get("vuln_class") or "").strip()
+        payload = S.IntentPayload(
+            summary=summary,
+            specialist=str(item.get("specialist") or "").strip(),
+            hypothesis=str(item.get("hypothesis") or "").strip(),
+        ).to_dict()
+        # The specialist chooser reads the class from the payload.
+        payload["vuln_class"] = vuln_class
+        if _is_repeat(payload, choose_specialist(payload), existing):
+            continue
+        node = gs.add_node(
             db, run_id,
             kind=S.KIND_INTENT,
             state=S.INTENT_OPEN,
-            payload=S.IntentPayload(
-                summary=summary,
-                specialist=str(item.get("specialist") or "").strip(),
-                hypothesis=str(item.get("hypothesis") or "").strip(),
-            ).to_dict(),
+            payload=payload,
             priority=max(0, min(10, priority)),
             origin="planner",
-            vuln_class=str(item.get("vuln_class") or "").strip(),
+            vuln_class=vuln_class,
             parents=[parent],
             parent_edge=S.EDGE_SPAWNS,
             round_no=round_no,
         )
+        existing.append(node)
         created += 1
     return created
+
+
+# An identical intent (same specialist, same work) is tried at most this many
+# times; a model that keeps proposing it is not making progress.
+MAX_SAME_INTENT_ATTEMPTS = 2
+
+
+def _intent_key(payload: Dict[str, Any], specialist: str) -> tuple:
+    words = re.findall(r"[a-z0-9]+", str(payload.get("summary") or "").lower())
+    return (specialist, " ".join(words))
+
+
+def _is_repeat(payload: Dict[str, Any], specialist: str, existing: List[Any]) -> bool:
+    from app.services.agent.david.roster import choose_specialist
+
+    key = _intent_key(payload, specialist)
+    same = [
+        n for n in existing
+        if _intent_key(n.payload or {}, choose_specialist(n.payload or {})) == key
+    ]
+    if any(n.state in (S.INTENT_OPEN, S.INTENT_RUNNING) for n in same):
+        return True
+    return len(same) >= MAX_SAME_INTENT_ATTEMPTS
 
 
 async def plan_round(

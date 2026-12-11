@@ -78,14 +78,20 @@ def _specialist_profile(name: str):
 
 
 def _report_verdict_to_state(report: Any) -> str:
+    """How an intent ended, as the planner should read it.
+
+    ``done`` means the hypothesis got an answer (proven or killed). An
+    inconclusive or retry verdict is ``exhausted``: the planner must not read
+    it as success and should try something different, not the same thing.
+    """
     stop = getattr(report, "stop_reason", "") or ""
-    verdict = getattr(report, "verdict", "") or ""
-    if verdict == "proven":
-        return S.INTENT_DONE
-    if stop == "exhausted":
-        return S.INTENT_EXHAUSTED
-    if stop == "blocked" or getattr(report, "error", None):
+    verdict = (getattr(report, "verdict", "") or "").lower()
+    if stop == "blocked" or verdict == "blocked" or getattr(report, "error", None):
         return S.INTENT_BLOCKED
+    if verdict in ("proven", "killed"):
+        return S.INTENT_DONE
+    if stop == "exhausted" or verdict in ("inconclusive", "retry", ""):
+        return S.INTENT_EXHAUSTED
     return S.INTENT_DONE
 
 
@@ -232,6 +238,13 @@ async def run_intent(
         state=final_state,
         blocked_reason=(getattr(report, "rewrite_hint", "") or "")[:300]
         if final_state == S.INTENT_BLOCKED else "",
+        outcome={
+            "specialist": specialist,
+            "verdict": str(getattr(report, "verdict", "") or ""),
+            "summary": outcome.summary[:400],
+            "findings": outcome.findings_written,
+            "hint": str(getattr(report, "rewrite_hint", "") or "")[:200],
+        },
     )
     outcome.state = final_state
     return outcome
