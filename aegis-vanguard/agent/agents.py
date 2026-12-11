@@ -989,6 +989,9 @@ def confirm_vulnerability_poc(
     response_snippet: str = "",
     current_severity: str = "medium",
     tool: str = "",
+    request_ids: str = "",
+    control_request_id: str = "",
+    execution_evidence: str = "",
 ) -> str:
     """Confirm a vulnerability with PoC evidence and submit to the platform with escalated severity.
 
@@ -996,6 +999,12 @@ def confirm_vulnerability_poc(
     positive finding. Attaches the request/response proof to the finding record and
     automatically escalates severity based on confirmation
     (e.g. medium SQLi → critical, medium XSS → high).
+
+    Evidence is required for medium and above: pass request_ids from the request
+    ledger (every send_http_request / replay result has a request_id) and the
+    request is pulled from the ledger for you, or paste request_raw plus
+    response_snippet. Pass control_request_id for the baseline/control request
+    that shows the difference (e.g. AND 1=0, the other user's own token).
 
     Args:
         host: Hostname of the target (e.g. api.example.com)
@@ -1007,8 +1016,22 @@ def confirm_vulnerability_poc(
         response_snippet: Relevant portion of the HTTP response proving exploitation
         current_severity: Severity from the original detection (info/low/medium/high/critical)
         tool: Tool that produced the confirmation (sqlmap, playwright, xsstrike, nuclei, manual)
+        request_ids: Comma-separated request-ledger ids of the proving exchange(s), e.g. "req-000042"
+        control_request_id: Request-ledger id of the control/baseline exchange
+        execution_evidence: Browser/tool proof when there is no response body to quote
+            (e.g. "data-vanguard-proof attribute set in Chromium", sqlmap's injection summary)
     """
     from asm_bridge import PoCEvidence
+
+    ids = [i.strip() for i in str(request_ids or "").split(",") if i.strip()]
+    ledger_rows = _ledger_exchanges(ids)
+    control_rows = _ledger_exchanges([control_request_id] if control_request_id else [])
+
+    if not request_raw.strip() and ledger_rows:
+        request_raw = "\n\n".join(r["request_raw"] for r in ledger_rows)
+    if not response_snippet.strip() and ledger_rows:
+        response_snippet = "\n\n".join(r["response_snippet"] for r in ledger_rows)
+
     poc = PoCEvidence(
         vuln_type=vuln_type,
         endpoint=endpoint,
@@ -1016,7 +1039,34 @@ def confirm_vulnerability_poc(
         request_raw=request_raw,
         response_snippet=response_snippet,
         tool=tool or vuln_type,
+        execution_evidence=execution_evidence,
+        request_ids=[r["request_id"] for r in ledger_rows],
+        control_request_raw=control_rows[0]["request_raw"] if control_rows else "",
+        control_response_snippet=control_rows[0]["response_snippet"] if control_rows else "",
+        control_request_id=control_rows[0]["request_id"] if control_rows else "",
     )
+
+    missing_ids = [i for i in ids if i not in {r["request_id"] for r in ledger_rows}]
+    from agent.output_language import is_off_language, report_language
+    if is_off_language(finding_title):
+        return json.dumps({
+            "confirmed": False,
+            "error": "wrong_language",
+            "detail": f"Write finding_title in {report_language()} and call again. Keep payloads verbatim.",
+        })
+    if current_severity.lower() not in ("info", "low") and not poc.has_evidence():
+        return json.dumps({
+            "confirmed": False,
+            "error": "evidence_required",
+            "detail": (
+                "Medium+ findings need the proving exchange. Pass request_ids "
+                "(request_id values from send_http_request / replay_http_request / "
+                "list_http_requests) or request_raw + response_snippet, and a "
+                "control_request_id showing the baseline. Not submitted."
+            ),
+            "unknown_request_ids": missing_ids,
+        })
+
     bridge = _get_bridge()
     escalated = bridge.confirm_finding(
         host=host,
@@ -1026,6 +1076,16 @@ def confirm_vulnerability_poc(
         current_severity=current_severity,
     )
     bridge.flush()
+    evidence = {
+        "request_ids": poc.request_ids,
+        "request_raw": poc.request_raw[:4000],
+        "response_snippet": poc.response_snippet[:4000],
+        "execution_evidence": poc.execution_evidence[:2000],
+        "control_request_id": poc.control_request_id,
+        "control_request_raw": poc.control_request_raw[:2000],
+        "control_response_snippet": poc.control_response_snippet[:2000],
+        "has_control": bool(poc.control_request_raw),
+    }
     return json.dumps({
         "confirmed": True,
         "finding": finding_title,
@@ -1042,6 +1102,9 @@ def confirm_vulnerability_poc(
         "url": endpoint,
         "matched_at": endpoint,
         "payload": payload,
+        "evidence": evidence,
+        "unknown_request_ids": missing_ids,
+        "next_steps": follow_through_steps(vuln_type, endpoint),
         "findings": [{
             "title": finding_title,
             "name": finding_title,
@@ -1052,9 +1115,100 @@ def confirm_vulnerability_poc(
             "host": host,
             "confirmed": True,
             "payload": payload,
+            "evidence": evidence,
             "source": tool or "confirm_vulnerability_poc",
         }],
     })
+
+
+# One evidence rule, shared by every prompt that calls confirm_vulnerability_poc.
+CONFIRM_EVIDENCE_RULE = (
+    "Evidence: pass request_ids (request_id of the proving exchange) and "
+    "control_request_id (the baseline that shows the difference). For sqlmap, "
+    "xss_test or browser proofs with no ledger id, pass request_raw plus "
+    "response_snippet or execution_evidence copied from the tool output. "
+    "Medium+ confirmations without evidence are rejected. Write titles in the "
+    "report language; keep payloads verbatim."
+)
+
+
+def _ledger_exchanges(request_ids: List[str]) -> List[dict]:
+    """Render request-ledger records as redacted raw request / response text."""
+    if not request_ids:
+        return []
+    try:
+        from agent.request_ledger import get_request_ledger
+        ledger = get_request_ledger()
+    except Exception:  # noqa: BLE001
+        return []
+    rows = []
+    for rid in request_ids:
+        rec = ledger.get(rid)
+        if not rec:
+            continue
+        headers = "\n".join(f"{k}: {v}" for k, v in (rec.get("request_headers") or {}).items())
+        req = f"{rec.get('method', 'GET')} {rec.get('url', '')}"
+        if headers:
+            req += "\n" + headers
+        if rec.get("request_body"):
+            req += "\n\n" + str(rec["request_body"])
+        resp = f"HTTP {rec.get('status')}"
+        resp_headers = "\n".join(f"{k}: {v}" for k, v in (rec.get("response_headers") or {}).items())
+        if resp_headers:
+            resp += "\n" + resp_headers
+        body = str(rec.get("response_body") or "")
+        if body:
+            resp += "\n\n" + body[:2000]
+        rows.append({"request_id": rid, "request_raw": req, "response_snippet": resp})
+    return rows
+
+
+# Proven technique → the cheap next step that usually yields more. Returned by
+# confirm_vulnerability_poc so the hunter widens a confirmed flaw before moving on.
+_FOLLOW_THROUGH = {
+    "sqli": [
+        "Reuse the same injection against other identities (other known emails/usernames, not just the first admin).",
+        "Try the same payload shape on every sibling parameter and endpoint that hits the same table.",
+        "If UNION works, enumerate the schema once and record which tables hold credentials or PII.",
+    ],
+    "nosql": ["Try operator injection ($ne, $gt, $where) on every write endpoint of the same collection, not only reads."],
+    "lfi": [
+        "Apply the same bypass (encoding, null byte, extension trick) to every other file in the listed directory.",
+        "Try the bypass on sibling download/file routes.",
+    ],
+    "path-traversal": ["Apply the same bypass to every other file and sibling file route."],
+    "idor": [
+        "Repeat for every verb on the object (GET, PUT, PATCH, DELETE) and for related objects (orders, addresses, cards, reviews).",
+        "Check whether the write also changes ownership or affects totals.",
+    ],
+    "authz": ["Repeat the call as each lower-privileged identity; list every admin route in the client bundle and try each."],
+    "jwt": [
+        "With a forgeable token, forge each interesting identity (other users, admin) and replay against every authenticated route.",
+        "Check expiry: does the token survive logout and password change?",
+    ],
+    "auth": ["Test the sibling flows: registration fields (role, isAdmin), password reset, account deletion, 2FA."],
+    "xss": [
+        "Try the same sink with each input that reaches it (query, fragment, stored fields).",
+        "Look for the stored variant of the same sink (reviews, profile, feedback).",
+    ],
+    "dom-xss": ["Check every route that renders the same component, and stored inputs that reach the same sink."],
+    "business_logic": [
+        "Push the same field to its extremes on every flow that uses it (negative, zero, huge, fractional).",
+        "Replay the step out of order (checkout empty basket, re-apply coupon).",
+    ],
+    "upload": ["Try type, size and extension bypasses separately; each is a different control."],
+    "open-redirect": ["Try the same bypass on every redirect parameter and allowlist entry."],
+}
+
+
+def follow_through_steps(vuln_type: str, endpoint: str = "") -> List[str]:
+    vt = (vuln_type or "").lower().replace("_", "-")
+    for key, steps in _FOLLOW_THROUGH.items():
+        if key.replace("_", "-") in vt:
+            return steps
+    if "%25" in endpoint or "%00" in endpoint:
+        return _FOLLOW_THROUGH["lfi"]
+    return ["Before moving on: try this exact technique on the sibling endpoints, parameters and identities it plausibly also affects."]
 
 
 # --- Reporting Tools ---
@@ -1080,6 +1234,7 @@ def generate_report(
     """
     from reporter import PentestReporter
 
+    bridge = _get_bridge()
     report = PentestReporter(
         target_url=target_url,
         scope_domain=scope_domain,
@@ -1088,7 +1243,8 @@ def generate_report(
         discovery=json.loads(discovery) if isinstance(discovery, str) else discovery,
         vuln_analysis=json.loads(vuln_analysis) if isinstance(vuln_analysis, str) else vuln_analysis,
         exploit_validation=json.loads(exploit_validation) if isinstance(exploit_validation, str) else exploit_validation,
-        bridge_stats=_get_bridge().stats,
+        bridge_stats=bridge.stats,
+        confirmed_findings=bridge.confirmed_findings,
     ).generate()
 
     report_path = "/agent/workspaces/latest/deliverables/pentest_report.md"
@@ -2350,7 +2506,7 @@ required form control from the discovered request template when replaying it.
 - SPAs exposing client_id (public by design)
 - Clickjacking on non-sensitive pages; rate-limit missing on non-auth forms
 - Non-HTTP service findings (LDAP/SSH/SMTP/DB/…) matched against web ports
-""",
+""" + "\n" + CONFIRM_EVIDENCE_RULE + "\n",
         tool_names=VALIDATOR_TOOLS,
         max_turns=25,
         temperature=0.0,
@@ -2422,8 +2578,8 @@ can constitute a critical account takeover or full compromise.
       impact, the chain severity is critical.
 4. Confirm each chain via confirm_vulnerability_poc:
    - vuln_type = "exploit_chain"
-   - payload = the step-by-step PoC
-   - impact = compound impact description
+   - payload = the step-by-step PoC and its compound impact
+   - request_ids = the ledger ids of each step's proving request
 5. Use brain_add_note to record any new observations about the app for future runs.
 6. If no chains are possible (all findings are isolated), say so explicitly.
 
@@ -2440,7 +2596,7 @@ can constitute a critical account takeover or full compromise.
   inferred webroot, default configuration, or the mere presence of SQLi.
 - If all input findings converge on one defect, explicitly report that no
   multi-vulnerability chain exists and make no confirmation tool call.
-""",
+""" + "\n" + CONFIRM_EVIDENCE_RULE + "\n",
         tool_names=CHAIN_TOOLS,
         max_turns=30,
         temperature=0.0,
@@ -2475,8 +2631,8 @@ Strategy:
 7. ALWAYS call confirm_vulnerability_poc for any confirmed finding before handing off —
    this escalates severity automatically (e.g. medium SQLi → critical) and attaches
    the request/response evidence to the platform record
-7. When done, hand off to the Report Agent with a summary of confirmed findings
-   including their escalated severities""",
+8. When done, hand off to the Report Agent with a summary of confirmed findings
+   including their escalated severities""" + "\n\n" + CONFIRM_EVIDENCE_RULE,
         tool_names=EXPLOIT_TOOLS,
         handoffs=[report_agent],
         max_turns=20,

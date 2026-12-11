@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import os
+
 import pytest
 
 from app.core.config import settings
@@ -560,3 +562,477 @@ def test_sandbox_shell_runs_under_policy_and_sends_it(monkeypatch):
     assert "error" not in out, out
     assert sent["method_policy"] == {"approved_post_paths": ["/cart"], "approved_delete_paths": []}
     assert sent["oob_allowed"] is False
+
+
+def test_runner_reports_an_immutable_toolbox_identity():
+    """The runner builds a fingerprint over its image ref and executables, so a
+    tool added mid-job would change it. See probe_sandbox/runner.py."""
+    import importlib.util
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox", "runner.py")
+    spec = importlib.util.spec_from_file_location("probe_runner_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    os.environ["PROBE_IMAGE_REF"] = "asm-probe-runner@sha256:test"
+    os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
+    spec.loader.exec_module(mod)
+
+    identity = mod.RUNNER_IDENTITY
+    assert identity["image_ref"] == "asm-probe-runner@sha256:test"
+    assert len(identity["fingerprint"]) == 64
+    assert "bash" in identity["tools"] and "python3" in identity["tools"]
+    # Rebuilding with the same image yields the same fingerprint; a different
+    # image reference changes it.
+    assert mod._build_identity()["fingerprint"] == identity["fingerprint"]
+    # IMAGE_REF is read once at startup (immutable for the process); a different
+    # pinned image would produce a different fingerprint.
+    mod.IMAGE_REF = "other"
+    assert mod._build_identity()["fingerprint"] != identity["fingerprint"]
+
+
+def test_egress_caps_each_job_at_its_reserved_requests(policy_proxy):
+    """The backend reserves a block from the run ceiling; the relay sends at
+    most that many requests and counts only those it actually sent."""
+    proxy_port, target_port, job, seen = policy_proxy
+    job.update(max_requests=2, sent=0)
+    assert _via_proxy(proxy_port, target_port, "GET", "/a") == 200
+    assert _via_proxy(proxy_port, target_port, "POST", "/checkout") == 403  # refused, not counted
+    assert _via_proxy(proxy_port, target_port, "GET", "/b") == 200
+    assert _via_proxy(proxy_port, target_port, "GET", "/c") == 429
+    assert job["sent"] == 2 and ("GET", "/c") not in seen
+
+
+def test_socks_connections_count_against_the_job_cap(socks):
+    port, target_port, job = socks
+    job.update(max_requests=1, sent=0)
+    assert _socks_connect(port, "socks-token", "127.0.0.1", target_port)[1] == 0
+    assert _socks_connect(port, "socks-token", "127.0.0.1", target_port)[1] == 2
+    assert job["sent"] == 1
+
+
+def test_relay_jobs_reserve_and_refund_the_run_budget(monkeypatch):
+    import asyncio
+
+    from app.services.agent import custom_probe
+    from app.services.agent import request_budget as rb
+
+    budget = rb.RequestBudget(limit=150, reserve=0)
+    token = rb.current_request_budget.set(budget)
+    sent_payloads = []
+
+    async def fake_once(job, hosts, timeout_sec, **kw):
+        sent_payloads.append(job)
+        return {"ok": True, "requests_sent": 7}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay_once", fake_once)
+    try:
+        first = asyncio.run(custom_probe._post_to_relay({"command": "id"}, ["t"], 10))
+        assert sent_payloads[0]["max_requests"] == rb.SANDBOX_JOB_REQUESTS
+        assert first["requests_metered"] == 7 and budget.used == 7
+        # Only 143 left: the next job is capped at what remains.
+        budget.used = 145
+        asyncio.run(custom_probe._post_to_relay({"command": "id"}, ["t"], 10))
+        # Granted 5; the relay claims 7 but can only have sent the 5 it was allowed.
+        assert sent_payloads[1]["max_requests"] == 5 and budget.used == 150
+        budget.used = 150
+        refused = asyncio.run(custom_probe._post_to_relay({"command": "id"}, ["t"], 10))
+        assert refused["error"] == "request_ceiling_reached" and len(sent_payloads) == 2
+    finally:
+        rb.current_request_budget.reset(token)
+
+
+def test_relay_without_a_count_is_charged_in_full(monkeypatch):
+    import asyncio
+
+    from app.services.agent import custom_probe
+    from app.services.agent import request_budget as rb
+
+    budget = rb.RequestBudget(limit=500, reserve=0)
+    token = rb.current_request_budget.set(budget)
+
+    async def old_relay(job, hosts, timeout_sec, **kw):
+        return {"ok": True, "requests_sent": None}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay_once", old_relay)
+    try:
+        asyncio.run(custom_probe._post_to_relay({"command": "id"}, ["t"], 10))
+        assert budget.used == rb.SANDBOX_JOB_REQUESTS
+    finally:
+        rb.current_request_budget.reset(token)
+
+
+# -- persistent per-task workspaces --------------------------------------------
+
+def _load_runner(monkeypatch, tmp_path):
+    import importlib.util
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox", "runner.py")
+    spec = importlib.util.spec_from_file_location("probe_runner_ws", path)
+    mod = importlib.util.module_from_spec(spec)
+    os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
+    spec.loader.exec_module(mod)
+    # Job uids must be able to reach their workspace (they chdir into it
+    # after dropping privileges); pytest's own temp root is 0700.
+    import atexit
+    import shutil
+    import tempfile
+
+    base = tempfile.mkdtemp(dir="/var/tmp" if os.path.isdir("/var/tmp") else None,
+                            prefix="prowl-ws-")
+    os.chmod(base, 0o755)
+    atexit.register(shutil.rmtree, base, True)
+    monkeypatch.setattr(mod, "WORKSPACE_ROOT", os.path.join(base, "ws"))
+    mod._test_base = base
+    return mod
+
+
+def test_workspace_files_persist_between_shell_calls(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    ws = "ws-" + "a" * 24
+    first = runner.run_script("", 10, "http://127.0.0.1:9", command="echo hello > note.txt; pwd",
+                              workspace=ws)
+    assert first["ok"] and first["workspace"] == ws, first
+    second = runner.run_script("", 10, "http://127.0.0.1:9", command="cat note.txt", workspace=ws)
+    assert second["stdout"].strip() == "hello"
+    assert first["stdout"].strip() == os.path.join(runner.WORKSPACE_ROOT, ws)
+    # Without a workspace a call starts empty and leaves nothing behind.
+    fresh = runner.run_script("", 10, "http://127.0.0.1:9", command="ls note.txt")
+    assert fresh["exit_code"] != 0
+
+
+def test_workspaces_are_separate_and_validated(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    a, b = "ws-" + "a" * 24, "ws-" + "b" * 24
+    assert runner.workspace_uid(a) != runner.workspace_uid(b)
+    assert runner.WS_UID_BASE <= runner.workspace_uid(a) < runner.WS_UID_BASE + runner.WS_UID_RANGE
+    path, _uid = runner.open_workspace(a)
+    assert oct(os.stat(path).st_mode)[-3:] == "700"
+    for bad in ("../etc", "short", "a/b" * 5, ""):
+        with pytest.raises(ValueError):
+            runner.open_workspace(bad)
+    bad = runner.run_script("", 5, "http://127.0.0.1:9", command="true", workspace="../../x")
+    assert bad["ok"] is False and "workspace unavailable" in bad["error"]
+
+
+def test_idle_and_oversized_workspaces(monkeypatch, tmp_path):
+    import time as _time
+
+    runner = _load_runner(monkeypatch, tmp_path)
+    old, new = "ws-" + "o" * 24, "ws-" + "n" * 24
+    old_path, _ = runner.open_workspace(old)
+    os.utime(old_path, (_time.time() - runner.WORKSPACE_TTL - 10,) * 2)
+    runner._last_used[old] = _time.time() - runner.WORKSPACE_TTL - 10
+    runner.open_workspace(new)  # opening any workspace sweeps idle ones
+    assert not os.path.exists(old_path)
+    monkeypatch.setattr(runner, "WORKSPACE_MAX_BYTES", 10)
+    path, _ = runner.open_workspace(new)
+    with open(os.path.join(path, "big"), "w") as handle:
+        handle.write("x" * 100)
+    with pytest.raises(ValueError, match="workspace is over"):
+        runner.open_workspace(new)
+
+
+_CAPPED_SCENARIO = r"""
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+os.environ["PROBE_WORKSPACE_ROOT"] = sys.argv[2]
+os.environ.setdefault("PROBE_RUNNER_TOKEN", "x" * 24)
+import runner
+proxy = "http://127.0.0.1:9"
+out = {}
+r = runner.run_script("print(__import__('os').getuid())", 10, proxy)
+out["script"] = [r["ok"], r.get("stdout", "").strip(), r.get("error")]
+ws = "ws-" + "c" * 24
+r = runner.run_script("", 10, proxy, command="echo kept > f.txt; head -c 3000 /dev/zero > z", workspace=ws)
+out["ws1"] = [r["ok"], r.get("error")]
+r = runner.run_script("", 10, proxy, command="cat f.txt", workspace=ws)
+out["ws2"] = [r["ok"], r.get("stdout", "").strip(), r.get("workspace_bytes", 0) >= 3000]
+runner._last_used[ws] = time.time() - runner.WORKSPACE_TTL - 10
+runner.open_workspace("ws-" + "d" * 24)
+out["swept"] = not os.path.exists(os.path.join(sys.argv[2], ws))
+out["leftovers"] = [n for n in os.listdir(runner.tempfile.gettempdir()) if n.startswith(("probe-", "job-"))]
+print(repr(out))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "getuid") or os.getuid() != 0
+                    or not __import__("shutil").which("setpriv"),
+                    reason="needs root and setpriv to drop capabilities")
+def test_runner_works_with_only_the_compose_capabilities(tmp_path):
+    """The runner container has only SETUID, SETGID, CHOWN and KILL (no
+    DAC_OVERRIDE or FOWNER). Every job used to fail there with PermissionError
+    (chown into a job-owned directory, chdir as root, utime, cleanup)."""
+    import ast
+    import shutil
+    import subprocess
+    import tempfile
+
+    base = tempfile.mkdtemp(dir="/var/tmp", prefix="prowl-caps-")
+    try:
+        os.chmod(base, 0o755)  # job uids must traverse to their directories
+        tmp = os.path.join(base, "tmp")
+        os.mkdir(tmp)
+        os.chmod(tmp, 0o1777)
+        script = tmp_path / "scenario.py"
+        script.write_text(_CAPPED_SCENARIO)
+        runner_dir = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox")
+        result = subprocess.run(
+            ["setpriv", "--bounding-set=-all,+setuid,+setgid,+chown,+kill", "--inh-caps=-all",
+             "python3", "-I", str(script), os.path.abspath(runner_dir), os.path.join(base, "ws")],
+            capture_output=True, text=True, timeout=120, env={**os.environ, "TMPDIR": tmp})
+        assert result.returncode == 0, result.stderr[-2000:]
+        out = ast.literal_eval(result.stdout.strip().splitlines()[-1])
+        assert out["script"][0] and out["script"][1] == "65534", out
+        assert out["ws1"] == [True, None], out
+        assert out["ws2"] == [True, "kept", True], out
+        assert out["swept"] and out["leftovers"] == [], out
+    finally:
+        subprocess.run(["rm", "-rf", "--one-file-system", base], check=False)
+
+
+def test_hunt_task_workspace_reaches_the_relay(monkeypatch):
+    import asyncio
+
+    from app.services.agent import custom_probe
+
+    sent = []
+
+    async def fake_relay(job, hosts, timeout_sec, **kw):
+        sent.append(job)
+        return {"ok": True, "requests_sent": 0}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay", fake_relay)
+    ws = custom_probe.sandbox_workspace_id("session-1", "nonce", "T1")
+    assert ws.startswith("ws-") and len(ws) == 27
+    assert ws != custom_probe.sandbox_workspace_id("session-2", "nonce", "T1")
+    token = custom_probe.current_sandbox_workspace.set(ws)
+    try:
+        result = asyncio.run(custom_probe.run_sandbox_shell("ls", allowed_hosts=["t.example"]))
+    finally:
+        custom_probe.current_sandbox_workspace.reset(token)
+    assert sent[0]["workspace"] == ws and result["workspace"] == ws
+    asyncio.run(custom_probe.run_sandbox_shell("ls", allowed_hosts=["t.example"]))
+    assert "workspace" not in sent[1]
+
+
+# -- headless Chromium through the recording proxy ------------------------------
+
+BROWSER_PAGE = (b"<!doctype html><title>shop</title><div id=out></div><script>"
+                b"var q=new URLSearchParams(location.search).get('q');"
+                b"document.getElementById('out').textContent=q; alert('seen:'+q);</script>")
+
+
+@pytest.mark.skipif(not os.path.isdir(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")),
+                    reason="needs a local Playwright Chromium")
+def test_sandbox_browser_job_runs_chromium_through_the_proxy(monkeypatch, tmp_path):
+    """The real runner job, under browser limits and the job uid, drives
+    Chromium through the real probe-egress proxy (credential challenge, scope,
+    per-job count) to a local page; nothing bypasses the proxy."""
+    pytest.importorskip("playwright")
+    monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH",
+                       os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers"))
+    local_chrome = "/opt/pw-browsers/chromium"
+    if not os.environ.get("PROWL_CHROMIUM_PATH") and os.path.exists(local_chrome):
+        # This host's Playwright and browser builds differ; the image pins both.
+        monkeypatch.setenv("PROWL_CHROMIUM_PATH", local_chrome)
+    hits = []
+
+    class Target(_BaseHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            body = BROWSER_PAGE if self.path.startswith("/shop") else b"no"
+            self.send_response(200 if self.path.startswith("/shop") else 404)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    target = _HTTPServer(("127.0.0.1", 0), Target)
+    proxy = _HTTPServer(("127.0.0.1", 0), egress.ProxyHandler)
+    for server in (target, proxy):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    job = {"allowed": ["127.0.0.1"], "oob": [], "log": [], "exchanges": [],
+           "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
+           "policy": None, "max_requests": 20, "sent": 0}
+    egress._jobs["browser-token"] = job
+    runner = _load_runner(monkeypatch, tmp_path)
+    # Like /tmp/ws in the image: the job uid must be able to traverse to it
+    # (pytest's own tmp dirs are 0700 root).
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    ws_root = _tempfile.mkdtemp(prefix="prowl-ws-test-", dir="/tmp")
+    os.chmod(ws_root, 0o755)
+    monkeypatch.setattr(runner, "WORKSPACE_ROOT", os.path.join(ws_root, "ws"))
+    helper_dir = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox")
+    script = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from prowl_browser import open_page\n"
+        "with open_page() as (page, dialogs):\n"
+        "    page.goto('http://127.0.0.1:%d/shop?q=gin', wait_until='load')\n"
+        "    page.wait_for_timeout(300)\n"
+        "    print('TEXT', page.inner_text('#out'))\n"
+        "    print('DIALOGS', dialogs)\n"
+    ) % (os.path.abspath(helper_dir), target.server_address[1])
+    try:
+        result = runner.run_script(
+            script, 60, f"http://job:browser-token@127.0.0.1:{proxy.server_address[1]}",
+            browser=True, workspace="ws-" + "c" * 24)
+    finally:
+        egress._jobs.pop("browser-token", None)
+        target.shutdown()
+        proxy.shutdown()
+        _shutil.rmtree(ws_root, ignore_errors=True)
+    assert result.get("ok"), result
+    assert "TEXT gin" in result["stdout"]
+    assert "alert: seen:gin" in result["stdout"]
+    assert "/shop?q=gin" in hits
+    # It went through the proxy: admitted, counted against the job cap, logged.
+    assert job["sent"] >= 1 and len(job["sent"] and job["log"]) >= 1
+    assert all(entry.get("host") == "127.0.0.1" for entry in job["log"])
+
+
+def test_browser_jobs_get_their_own_limits(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(runner.resource, "setrlimit", lambda kind, value: seen.append((kind, value)))
+    runner._limits(browser=True)
+    kinds = {kind for kind, _ in seen}
+    assert runner.resource.RLIMIT_AS not in kinds  # Chromium reserves large address space
+    assert (runner.resource.RLIMIT_NPROC, (400, 400)) in seen
+    seen.clear()
+    runner._limits()
+    assert (runner.resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2) in seen
+
+
+def test_proxy_challenges_for_credentials(monkeypatch):
+    """Chromium sends proxy credentials only after a 407 that names the scheme."""
+    import base64 as _b64
+
+    proxy = _HTTPServer(("127.0.0.1", 0), egress.ProxyHandler)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        sock = socket.create_connection(("127.0.0.1", proxy.server_address[1]), timeout=5)
+        sock.sendall(b"GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        data = sock.recv(4096)
+        sock.close()
+    finally:
+        proxy.shutdown()
+    assert data.startswith(b"HTTP/1.1 407")
+    assert b'Proxy-Authenticate: Basic realm="probe-egress"' in data
+    _b64  # noqa: B018
+
+
+def test_sandbox_browser_tool_sends_a_browser_job(monkeypatch):
+    import asyncio
+    import json as _json
+
+    from app.services.agent import custom_probe
+    from app.services.agent.tools import ASMToolsManager
+
+    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", True, raising=False)
+    sent = []
+
+    async def fake_relay(job, hosts, timeout_sec, **kw):
+        sent.append((job, hosts, timeout_sec))
+        return {"ok": True, "stdout": "DIALOGS ['alert: 1']", "exchanges": [], "requests_sent": 3}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay", fake_relay)
+    from app.services.agent.assessment_scope import register_scope
+
+    manager = ASMToolsManager()
+    manager._fallback_target = "https://ginandjuice.shop/"
+    register_scope(manager, "ginandjuice.shop")
+    out = _json.loads(asyncio.run(manager.sandbox_browser(
+        "from prowl_browser import open_page\nprint(1)", timeout_sec=500)))
+    job, hosts, timeout = sent[0]
+    assert job["browser"] is True and "prowl_browser" in job["script"]
+    assert "ginandjuice.shop" in hosts and timeout == 120
+    assert out["execution"] == "isolated_browser" and out["provenance"]["toolbox_status"]
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", False, raising=False)
+    off = _json.loads(asyncio.run(manager.sandbox_browser("print(1)")))
+    assert off["error"] == "sandbox_browser_disabled"
+
+
+def test_client_side_specialists_get_the_browser(monkeypatch):
+    import asyncio
+    import json as _json
+    from types import SimpleNamespace
+
+    from app.services.agent import fireteam_service, orchestrator
+    from app.services.agent.fireteam_service import SpecialistProfile, _run_specialist
+
+    monkeypatch.setattr(settings, "AGENT_CUSTOM_PROBE_MODE", "isolated")
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_BROWSER", True, raising=False)
+    prompts = []
+
+    async def fake_llm(_llm, messages, **_kw):
+        prompts.append(str(messages[0].content))
+        return SimpleNamespace(content=_json.dumps({"done": True, "summary": "x", "verdict": "inconclusive"}))
+
+    class Manager:
+        _credential_testing_allowed = False
+        _oob_callbacks_allowed = False
+
+        def get_tool(self, name):
+            async def tool(**_):
+                return "ok"
+            return tool
+
+    monkeypatch.setattr(orchestrator, "_ledger_llm_call", fake_llm)
+    for name, expected in (("spa_client", True), ("sqli", False)):
+        prompts.clear()
+        asyncio.run(_run_specialist(
+            SpecialistProfile(name=name, role="t", allowed_tools=["replay_http_request"],
+                              max_iterations=1),
+            "x", ["https://app.example.test"], llm=None, tools_manager=Manager()))
+        assert ("sandbox_browser" in prompts[0]) is expected, name
+
+
+@pytest.mark.skipif(not os.path.exists("/opt/pw-browsers/chromium"),
+                    reason="needs a local Chromium executable")
+def test_prowl_browser_falls_back_to_the_system_chromium(monkeypatch):
+    """On an OS where Playwright's own Chromium is missing or cannot start
+    (the runner image's Debian trixie), open_page uses the distro chromium."""
+    import importlib.util
+
+    pytest.importorskip("playwright")
+    monkeypatch.delenv("PROWL_CHROMIUM_PATH", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    # Point Playwright at an empty browsers dir so its own build is "missing".
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/nonexistent-pw-browsers")
+    path = os.path.join(os.path.dirname(__file__), "..", "probe_sandbox", "prowl_browser.py")
+    spec = importlib.util.spec_from_file_location("prowl_browser_fallback", path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    monkeypatch.setattr(helper, "SYSTEM_CHROMIUM", "/opt/pw-browsers/chromium")
+
+    class Page(_BaseHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            body = b"<title>ok</title><script>alert('hi')</script>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with helper.open_page() as (page, dialogs):
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/", wait_until="load")
+            page.wait_for_timeout(200)
+            title = page.title()
+    finally:
+        server.shutdown()
+    assert title == "ok" and dialogs == ["alert: hi"]

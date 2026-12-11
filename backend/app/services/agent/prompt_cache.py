@@ -84,3 +84,42 @@ def system_message_for(llm: Any, static: str, tools: str, dynamic: str) -> Syste
     if is_anthropic(llm) or isinstance(llm, ResilientFallbackChatModel):
         return message
     return adapt_messages(llm, [message])[0]
+
+
+def _with_marker(message: BaseMessage) -> BaseMessage:
+    """A copy of ``message`` whose last text block is a cache breakpoint."""
+    content = message.content
+    if isinstance(content, str):
+        if not content:
+            return message
+        blocks = [{"type": "text", "text": content, "cache_control": dict(CACHE_MARKER)}]
+    elif isinstance(content, list) and content and isinstance(content[-1], dict) \
+            and content[-1].get("type") == "text":
+        blocks = [dict(part) if isinstance(part, dict) else part for part in content]
+        blocks[-1]["cache_control"] = dict(CACHE_MARKER)
+    else:
+        return message
+    return message.model_copy(update={"content": blocks})
+
+
+def conversation_breakpoints(llm: Any, messages: Sequence[BaseMessage]) -> List[BaseMessage]:
+    """Cache a growing, append-only conversation (specialists, hunt workers, verifier).
+
+    Two breakpoints: the system prompt (role, rules and tool contracts, the
+    same on every turn) and the newest message. Each turn then reads the
+    whole earlier conversation from cache instead of paying full input price
+    for it again, which is most of a long worker's cost. Anthropic allows
+    four breakpoints; this uses two. Only for Anthropic models or a fallback
+    wrapper (``adapt_messages`` strips the markers for any other provider);
+    the stored history is never modified, so the breakpoint moves each turn.
+    """
+    from app.services.agent.model_router import ResilientFallbackChatModel
+
+    out = list(messages)
+    if not out or not (is_anthropic(llm) or isinstance(llm, ResilientFallbackChatModel)):
+        return out
+    if isinstance(out[0], SystemMessage):
+        out[0] = _with_marker(out[0])
+    if len(out) > 1:
+        out[-1] = _with_marker(out[-1])
+    return out

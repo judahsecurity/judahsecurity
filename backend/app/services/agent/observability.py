@@ -202,6 +202,11 @@ def record_llm_usage(
         }
     )
     totals["calls"] = calls[-50:]
+    # "calls" keeps only the newest entries; these count every call in the run.
+    totals["call_count"] = int(totals.get("call_count") or 0) + 1
+    by_task = dict(totals.get("calls_by_task") or {})
+    by_task[task or "unknown"] = int(by_task.get(task or "unknown") or 0) + 1
+    totals["calls_by_task"] = by_task
     bucket["token_usage"] = totals
     usage["cost_usd"] = call_cost  # type: ignore[assignment]
     usage["model"] = model  # type: ignore[assignment]

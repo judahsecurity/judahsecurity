@@ -149,11 +149,19 @@ async def configure_browser_origin(
     context, target: str, *, allowed_methods: list[str] | None = None,
     approved_post_paths: list[str] | None = None,
     approved_delete_paths: list[str] | None = None,
+    phase: str = "testing",
+    identity: str = "",
 ) -> None:
-    """Apply the same exact-origin boundary to browser and crawler contexts."""
+    """Apply the same exact-origin boundary to browser and crawler contexts.
+
+    ``phase`` is the request-ceiling share this context draws from: crawlers
+    pass "discovery" so they cannot spend the reserve kept for input testing.
+    """
     expected_origin = origin(target)
     from app.services.agent.pilot_policy import PilotDenied, current_pilot
+    from app.services.agent.request_budget import RequestBudgetExhausted, active
     pilot = current_pilot()
+    budget = active()
     methods = set(allowed_methods or ()) if allowed_methods is not None else None
     post_paths = set(approved_post_paths or ())
     delete_paths = set(approved_delete_paths or ())
@@ -172,8 +180,47 @@ async def configure_browser_origin(
                 await pilot.acquire(route.request.url, route.request.method)
             except PilotDenied:
                 permitted = False
+        if permitted and budget is not None:
+            try:
+                await budget.acquire_async(phase)
+            except RequestBudgetExhausted:
+                permitted = False
         await route.continue_() if permitted else await route.abort()
     await context.route("**/*", scope_route)
+
+    # Writes the page sends (form posts, XHR) go on record. Playwright calls
+    # listeners outside this task's context, so the run id is captured here.
+    from app.services.agent.action_ledger import active_run_id
+    from app.services.agent.write_ledger import WRITE_METHODS, record_write
+
+    from app.services.agent.live_hunt import current_lead_manager, observe_response
+    from app.services.agent.tools import current_session_id
+
+    run_id = active_run_id.get()
+    lead_manager = current_lead_manager.get()
+    lead_session = current_session_id.get()
+
+    def record_browser_write(response):
+        try:
+            request = response.request
+            if origin(request.url) != expected_origin:
+                return
+            if request.method.upper() in WRITE_METHODS:
+                record_write(request.method, request.url, response.status,
+                             headers=dict(response.headers or {}), source="browser",
+                             run_id=run_id)
+            # API calls the page makes can be new leads. Page loads are the
+            # crawl's own map, not leads.
+            if lead_manager is not None and request.resource_type in ("xhr", "fetch"):
+                observe_response(request.method, request.url, response.status,
+                                 source="browser", manager=lead_manager,
+                                 session_id=lead_session, identity=identity)
+        except Exception:
+            pass
+
+    register = getattr(context, "on", None)
+    if callable(register):
+        register("response", record_browser_write)
     def scope_socket_route(socket):
         if pilot is not None:
             socket.close()

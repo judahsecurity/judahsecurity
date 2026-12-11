@@ -55,10 +55,14 @@ def test_postgres_checkpointer_stores_interactive_snapshot_in_database(store, mo
     assert loaded["capability_map"]["target"] == "https://app.test"
 
 
-def test_memory_checkpointer_keeps_interactive_snapshot_on_disk_only(store, monkeypatch):
+def test_memory_checkpointer_still_saves_interactive_snapshot_to_database(store, monkeypatch, tmp_path):
+    # The file copy does not survive a container rebuild, so every session is
+    # saved to the database whatever the checkpointer.
     monkeypatch.setattr(settings, "AGENT_CHECKPOINTER", "memory", raising=False)
     run_snapshot.save_run_snapshot(ORG, SESSION, _state())
-    assert _rows(store) is None
+    assert _rows(store).organization_id == ORG
+    for path in tmp_path.iterdir():
+        path.unlink()
     assert run_snapshot.load_run_snapshot(ORG, SESSION)["current_phase"] == "exploitation"
 
 

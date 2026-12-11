@@ -23,6 +23,23 @@ from app.services.agent.request_capture import RequestCaptureStore
 from app.services.agent.tools import ASMToolsManager, current_session_id
 
 
+@pytest.fixture(autouse=True)
+def _operator_approves_deletes(monkeypatch):
+    """These tests cover proof logic, not approvals: stand in for an operator
+    who approves every DELETE the workflow asks about (the operator rule that a
+    DELETE needs a person's approval is tested in test_write_rules.py)."""
+    from app.services.agent import write_ledger
+    from urllib.parse import urlsplit
+
+    async def approve(manager, url, *, reason=""):
+        manager._approved_delete_paths = set(getattr(manager, "_approved_delete_paths", None)
+                                             or set()) | {urlsplit(url).path or "/"}
+        return True
+
+    monkeypatch.setattr(write_ledger, "ensure_delete_approved", approve)
+
+
+
 @pytest.fixture
 def crud_app():
     state = {

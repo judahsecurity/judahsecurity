@@ -421,7 +421,9 @@ def test_cve_version_is_only_a_lead_in_verifier_mission():
 
     candidate = FindingCandidate(id="cve", title="CVE-2025-12345 on server")
     mission = verifier_mission(candidate)
-    assert "Vulnerability class: known_cve; supported proof kinds: none yet" in mission
+    # Only a JavaScript library banner can confirm a known_cve (library_version);
+    # a server CVE stays an applicability lead.
+    assert "Vulnerability class: known_cve; supported proof kinds: library_version" in mission
     assert "applicability lead" in mission
     assert "confirmed if your GET still shows" not in mission
 

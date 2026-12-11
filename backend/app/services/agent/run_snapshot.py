@@ -182,6 +182,7 @@ def save_run_snapshot(
         "reauthentication_required": reauthentication_required,
     })
     if not payload["engagement_brain"] and not payload["capability_map"]:
+        logger.info("run snapshot not saved for session %s: no brain or capability map yet", session_id)
         return
     encoded = json.dumps(payload, default=str, separators=(",", ":")).encode()
     if len(encoded) > _MAX_SNAPSHOT_BYTES:
@@ -192,26 +193,34 @@ def save_run_snapshot(
         )
         return
     payload = json.loads(encoded)
-    if _database_backed(session_id):
-        try:
-            from app.db.database import SessionLocal
-            from app.models.agent_autonomy_work import AgentRunSnapshot
+    # Every session is saved to the database. The file copy below lives in the
+    # container's home directory, which a rebuild or a different worker
+    # container does not share; scorecards and restarts read the database first.
+    saved_to_db = False
+    try:
+        if not _fits_database(session_id):
+            raise _FileOnly
+        from app.db.database import SessionLocal
+        from app.models.agent_autonomy_work import AgentRunSnapshot
 
-            with SessionLocal() as db:
-                row = db.get(AgentRunSnapshot, str(session_id))
-                if row is None:
-                    row = AgentRunSnapshot(
-                        session_id=str(session_id), organization_id=int(organization_id),
-                        payload=payload,
-                    )
-                    db.add(row)
-                elif row.organization_id == int(organization_id):
-                    row.payload = payload
-                else:
-                    return
-                db.commit()
-        except Exception:
-            logger.exception("run snapshot database save failed")
+        with SessionLocal() as db:
+            row = db.get(AgentRunSnapshot, str(session_id))
+            if row is None:
+                row = AgentRunSnapshot(
+                    session_id=str(session_id), organization_id=int(organization_id),
+                    payload=payload,
+                )
+                db.add(row)
+            elif row.organization_id == int(organization_id):
+                row.payload = payload
+            else:
+                return
+            db.commit()
+            saved_to_db = True
+    except _FileOnly:
+        pass
+    except Exception:
+        logger.exception("run snapshot database save failed for session %s", session_id)
     try:
         _DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(_DIR, 0o700)
@@ -231,29 +240,21 @@ def save_run_snapshot(
             except FileNotFoundError:
                 pass
     except Exception:
-        logger.debug("run snapshot save skipped", exc_info=True)
+        log = logger.debug if saved_to_db else logger.warning
+        log("run snapshot file save failed for session %s", session_id, exc_info=True)
 
 
-def _database_backed(session_id: str) -> bool:
-    """Whether this session's snapshot lives in Postgres.
+class _FileOnly(Exception):
+    """This snapshot is kept in the file only."""
 
-    Scheduled sessions always do (their worker may move between containers).
-    Interactive sessions do once ``AGENT_CHECKPOINTER=postgres``: the LangGraph
-    checkpoint only records state between graph steps, while task-graph leases
-    are claimed inside a tool call, so a file on one container's disk is the
-    only record of those leases unless the snapshot is shared too.
+
+def _fits_database(session_id: str) -> bool:
+    """Whether the session id fits agent_run_snapshots.session_id (64 characters).
+
+    Longer ids stay file-only; Postgres would reject the insert.
     """
     sid = str(session_id or "")
-    if not sid or len(sid) > 64:
-        return False
-    if sid.startswith("sched-"):
-        return True
-    try:
-        from app.core.config import settings
-
-        return str(getattr(settings, "AGENT_CHECKPOINTER", "") or "").lower() == "postgres"
-    except Exception:
-        return False
+    return bool(sid) and len(sid) <= 64
 
 
 def load_run_snapshot(
@@ -262,17 +263,16 @@ def load_run_snapshot(
 ) -> Dict[str, Any]:
     if not organization_id or not session_id:
         return {}
-    if _database_backed(session_id):
-        try:
-            from app.db.database import SessionLocal
-            from app.models.agent_autonomy_work import AgentRunSnapshot
+    try:
+        from app.db.database import SessionLocal
+        from app.models.agent_autonomy_work import AgentRunSnapshot
 
-            with SessionLocal() as db:
-                row = db.get(AgentRunSnapshot, str(session_id))
-                if row and row.organization_id == int(organization_id):
-                    return _validated_snapshot(deepcopy(row.payload))
-        except Exception:
-            logger.debug("run snapshot database load failed", exc_info=True)
+        with SessionLocal() as db:
+            row = db.get(AgentRunSnapshot, str(session_id))
+            if row and row.organization_id == int(organization_id):
+                return _validated_snapshot(deepcopy(row.payload))
+    except Exception:
+        logger.debug("run snapshot database load failed", exc_info=True)
     path = _path(int(organization_id), session_id)
     if not path.is_file():
         return {}

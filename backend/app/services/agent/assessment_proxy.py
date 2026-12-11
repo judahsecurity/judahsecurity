@@ -13,9 +13,61 @@ from ``assessment_httpx_options()`` and urllib openers from
 from __future__ import annotations
 
 import inspect
+import io
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
+
+PROXY_PAGE_SCAN_BYTES = 20000
+
+
+class AssessmentProxyAnswered(RuntimeError):
+    """The assessment proxy answered with its own error page; the target never did.
+
+    Recording that page as the target's response gives every request the same
+    fake 500, so replays, mutations and comparisons all look identical.
+    """
+
+
+def proxy_answered(status: int | None, headers: dict | None, body: str = "",
+                   title: str = "") -> bool:
+    """True when a 5xx response came from the assessment proxy (Caido), not the target."""
+    if status is None or status < 500 or not assessment_proxy_url():
+        return False
+    if not title and body:
+        match = re.search(r"<title[^>]*>(.*?)</title>", body[:PROXY_PAGE_SCAN_BYTES], re.I | re.S)
+        title = match.group(1).strip() if match else ""
+    lowered = {str(k).lower(): str(v).lower() for k, v in (headers or {}).items()}
+    return (
+        "caido" in (title or "").lower()
+        or "caido" in lowered.get("server", "")
+        or any(name.startswith("x-caido") for name in lowered)
+    )
+
+
+def proxy_page_reason(body: str) -> str:
+    """Visible text of the proxy's error page, so the run says why the proxy failed."""
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", body[:PROXY_PAGE_SCAN_BYTES])
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()[:300]
+
+
+def proxy_answered_message(status: int | None, url: str, body: str = "") -> str:
+    reason = proxy_page_reason(body)
+    return (
+        f"The assessment proxy (AEGIS_ASSESSMENT_PROXY_URL) returned its own HTTP {status} "
+        f"page for {urlsplit(url).path or '/'} instead of the target's response. Nothing "
+        "reached the target, so this is not evidence about the target. Check that the proxy "
+        "has an active project and can reach the target (DNS, outbound network, upstream TLS)."
+        + (f" Proxy page said: {reason}" if reason else "")
+    )
+
+
+def _forget_readiness(url: str) -> None:
+    from app.services.agent.assessment_proxy_bootstrap import invalidate
+
+    invalidate(url)
 
 
 def assessment_proxy_url() -> str | None:
@@ -54,6 +106,32 @@ def assessment_ca_bundle(proxy_url: str | None) -> str | bool:
     return False if insecure else (bundle or True)
 
 
+async def _reject_proxy_error_page(response) -> None:
+    """httpx response hook: never let the proxy's own error page pass as the target's."""
+    if response.status_code < 500:
+        return
+    await response.aread()
+    body = response.text or ""
+    if proxy_answered(response.status_code, dict(response.headers), body):
+        url = str(response.request.url)
+        _forget_readiness(url)
+        raise AssessmentProxyAnswered(proxy_answered_message(response.status_code, url, body))
+
+
+async def _record_write_response(response) -> None:
+    """Record writes and look for new leads in any counted client's responses."""
+    request = response.request
+    if request.extensions.get("prowl_write_recorded"):
+        return  # the agent's own exchange records (and observes) itself
+    from app.services.agent.live_hunt import observe_response
+    from app.services.agent.write_ledger import record_write
+
+    record_write(request.method, str(request.url), response.status_code,
+                 headers=dict(response.headers), source="http_client")
+    observe_response(request.method, str(request.url), response.status_code,
+                     source="http_client")
+
+
 def assessment_httpx_options(*, governed: bool = True) -> dict:
     """Keyword arguments for an ``httpx.AsyncClient`` that sends target traffic.
 
@@ -61,13 +139,26 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     governed transport (proxy and TLS settings move onto it). Pass
     ``governed=False`` only for a probe whose correctness needs requests to
     leave together (the race probe's bounded burst).
+
+    Either way the client carries the request-budget hooks, rejects the
+    assessment proxy's own error pages, and records writes it sends.
     """
     from app.services.agent.egress_governor import GovernedAsyncTransport, active_profile
+    from app.services.agent.request_budget import httpx_event_hooks
 
     proxy_url = assessment_proxy_url()
     verify = assessment_ca_bundle(proxy_url)
     options = {"verify": verify, "trust_env": False}
     import httpx
+
+    hooks = httpx_event_hooks()
+    if proxy_url:
+        hooks["response"] = [_reject_proxy_error_page]
+    # Any write another tool sends through this client is recorded too
+    # (no body here; the agent's own exchanges record theirs with it).
+    hooks.setdefault("response", []).append(_record_write_response)
+    if hooks:
+        options["event_hooks"] = hooks
 
     if governed and GovernedAsyncTransport is not None and active_profile().enabled:
         inner = httpx.AsyncHTTPTransport(
@@ -82,6 +173,33 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     return options
 
 
+def _proxy_error_page_handler():
+    from urllib.request import BaseHandler
+    from urllib.response import addinfourl
+
+    class ProxyErrorPageHandler(BaseHandler):
+        # Before HTTPErrorProcessor (1000) turns a 5xx into an HTTPError that
+        # probes would record as the target's answer.
+        handler_order = 900
+
+        def http_response(self, request, response):
+            if response.code < 500:
+                return response
+            data = response.read()
+            body = data[:PROXY_PAGE_SCAN_BYTES].decode("utf-8", "replace")
+            if proxy_answered(response.code, dict(response.headers), body):
+                url = request.full_url
+                _forget_readiness(url)
+                raise AssessmentProxyAnswered(proxy_answered_message(response.code, url, body))
+            replay = addinfourl(io.BytesIO(data), response.headers, response.url, response.code)
+            replay.msg = getattr(response, "msg", "")
+            return replay
+
+        https_response = http_response
+
+    return ProxyErrorPageHandler()
+
+
 def assessment_urllib_handlers() -> list:
     """Build a target-only urllib opener with Caido's CA when configured."""
     import ssl
@@ -92,6 +210,13 @@ def assessment_urllib_handlers() -> list:
     handlers = [ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {})]
     if isinstance(certificate, str):
         handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=certificate)))
+    if proxy_url:
+        handlers.append(_proxy_error_page_handler())
+    from app.services.agent.request_budget import urllib_handler
+
+    budget_handler = urllib_handler()
+    if budget_handler is not None:
+        handlers.append(budget_handler)
     return handlers
 
 

@@ -3,11 +3,11 @@ FROM golang:1.26-alpine AS builder
 RUN apk add --no-cache git ca-certificates
 
 # Install vulnx CLI for enrichment tool exec fallback. Built in a throwaway
-# module so its dependencies can be raised to patched releases (vulnx@latest
-# can lag behind golang.org/x security fixes).
+# module so its dependencies can be raised to patched releases. Versions are
+# pinned: vulnx@latest moved to needing a newer Go and broke the build once.
 RUN mkdir /tmp/vulnx-build && cd /tmp/vulnx-build \
     && go mod init vulnx-build \
-    && go get github.com/projectdiscovery/vulnx/v2/cmd/vulnx@latest golang.org/x/net@latest \
+    && go get github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.1.0 golang.org/x/net@v0.63.0 \
     && go install github.com/projectdiscovery/vulnx/v2/cmd/vulnx \
     && cd / && rm -rf /tmp/vulnx-build
 

@@ -40,6 +40,11 @@ logger = logging.getLogger("agent.parallel")
 # Result types
 # =========================================================================
 
+def _has_evidence(f: dict) -> bool:
+    ev = f.get("evidence") or {}
+    return bool(isinstance(ev, dict) and ev.get("request_raw") and ev.get("response_snippet"))
+
+
 @dataclass
 class HunterResult:
     """Outcome of a single specialist hunter's ReAct loop."""
@@ -52,6 +57,9 @@ class HunterResult:
     coverage_events: List[dict] = field(default_factory=list)
     final_text: str = ""
     error: Optional[str] = None
+    error_kind: Optional[str] = None
+    model_retries: int = 0
+    rate_limit_hits: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -63,6 +71,9 @@ class HunterResult:
             "elapsed_sec": round(self.elapsed_sec, 1),
             "coverage_event_count": len(self.coverage_events),
             "error": self.error,
+            "error_kind": self.error_kind,
+            "model_retries": self.model_retries,
+            "rate_limit_hits": self.rate_limit_hits,
         }
 
 
@@ -94,6 +105,12 @@ class ParallelVulnResult:
         return {
             "hunters_run": len(self.hunters),
             "hunters_errored": sum(1 for h in self.hunters if h.error),
+            # Hunters that stopped before finishing their brief. Their classes
+            # are coverage gaps, not clean negatives.
+            "hunters_incomplete": sorted(h.name for h in self.hunters if h.error),
+            "hunters_rate_limited": sum(1 for h in self.hunters if h.error_kind == "rate_limited"),
+            "model_retries": sum(h.model_retries for h in self.hunters),
+            "model_rate_limit_hits": sum(h.rate_limit_hits for h in self.hunters),
             "findings_total": self.finding_count,
             "findings_cross_validated": self.cross_validated_count,
             "total_tool_calls": self.total_tool_calls,
@@ -102,6 +119,10 @@ class ParallelVulnResult:
             "serial_sec": round(self.serial_elapsed_sec, 1),
             "speedup": round(self.speedup, 2),
             "coverage_event_count": sum(len(h.coverage_events) for h in self.hunters),
+            "confirmed_findings": sum(1 for f in self.merged_findings if f.get("confirmed")),
+            "confirmed_with_evidence": sum(
+                1 for f in self.merged_findings if f.get("confirmed") and _has_evidence(f)
+            ),
             "per_hunter": [h.to_dict() for h in self.hunters],
         }
 
@@ -285,6 +306,10 @@ class ParallelVulnPhase:
             elapsed_sec=elapsed,
             coverage_events=coverage_events,
             final_text=run_result.final_text or "",
+            error=getattr(run_result, "error", None),
+            error_kind=getattr(run_result, "error_kind", None),
+            model_retries=getattr(run_result, "model_retries", 0) or 0,
+            rate_limit_hits=getattr(run_result, "rate_limit_hits", 0) or 0,
         )
 
     # -------------------------------------------------------- task prompt
@@ -390,6 +415,8 @@ class ParallelVulnPhase:
                     "host": payload.get("host") or "",
                     "confirmed": True,
                     "source": "confirm_vulnerability_poc",
+                    "payload": payload.get("payload") or "",
+                    "evidence": payload.get("evidence") or {},
                 })
 
             for key in ("vulnerabilities", "findings", "results", "issues", "candidates"):
@@ -453,6 +480,9 @@ class ParallelVulnPhase:
                         hunters_set.add(hr.name)
                         existing["hunters"] = sorted(hunters_set)
                         existing["cross_validated"] = len(hunters_set) > 1
+                        # Never lose proof at fan-in: keep whichever copy has it.
+                        if not _has_evidence(existing) and _has_evidence(f):
+                            existing["evidence"] = f.get("evidence")
                     else:
                         f_copy = dict(f)
                         f_copy["hunters"] = [hr.name]

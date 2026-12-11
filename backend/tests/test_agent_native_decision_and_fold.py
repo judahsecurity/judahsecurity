@@ -315,3 +315,17 @@ def test_loaded_docs_are_bounded():
     trace = [{"tool_name": "describe_tools", "tool_args": {"names": names}, "success": True}]
     lines = loaded_tool_docs(trace).splitlines()
     assert sum(line.startswith("- **") for line in lines) == 15
+
+
+def test_usage_counts_every_call_beyond_the_kept_sample():
+    from app.services.agent.observability import record_llm_usage
+
+    bucket = {}
+    response = AIMessage(content="", usage_metadata={
+        "input_tokens": 10, "output_tokens": 2, "total_tokens": 12})
+    for index in range(60):
+        record_llm_usage(bucket, response, task="reasoning" if index % 3 else "offensive", model="m")
+    usage = bucket["token_usage"]
+    assert len(usage["calls"]) == 50
+    assert usage["call_count"] == 60
+    assert usage["calls_by_task"] == {"offensive": 20, "reasoning": 40}

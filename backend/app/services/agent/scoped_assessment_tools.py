@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 from contextvars import ContextVar
 from urllib.parse import parse_qsl, quote, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
@@ -25,6 +26,7 @@ from app.services.agent.scoped_assessment import (
     planning, query_probe, sqli_boolean, sqli_string, sqli_time, sqli_union, technology,
 )
 from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
+from app.services.agent.write_ledger import replay_approved, scoped_writes_open
 
 
 SCOPED_ASSESSMENT_TOOLS = (
@@ -42,6 +44,14 @@ SCOPED_ASSESSMENT_TOOLS = (
     "complete_scoped_assessment",
     "get_finding_candidate",
 )
+
+# The inventory can promote a visited page's query input to form_action when
+# a GET form points at that same URL. It remains an observed GET input.
+_OBSERVED_GET_SQL_SOURCES = frozenset({
+    "page_url", "form_action", "observed_form", "captured_api",
+    "browser_traffic", "browser_link", "browser_request", "api_endpoint",
+    "application_operation",
+})
 
 # Exploratory probes cannot consume the capacity needed to give observed
 # SQLi/XSS inputs a first pass. The total cap still bounds target traffic.
@@ -122,6 +132,12 @@ class ScopedAssessmentTools:
         """Install operator supplied rules for this agent session, never model supplied rules."""
         policy = policy or {}
         self._scoped_policy_applied = True
+        from app.core.config import settings as _settings
+
+        # POST/PUT/PATCH to any in-scope path; DELETE still needs approval.
+        allow = policy.get("allow_writes")
+        self._scoped_allow_writes = bool(getattr(_settings, "AGENT_ALLOW_WRITES", False)
+                                         if allow is None else allow)
         paths = policy.get("body_replay_paths") or []
         cleanup_paths = policy.get("stored_xss_cleanup_paths") or []
         race_action_paths = policy.get("race_action_paths") or []
@@ -520,8 +536,7 @@ class ScopedAssessmentTools:
                 payload=xhr_payload_template,
             )
             if (captured_url != allowed + xhr_path or xhr_query_keys not in (None, [])
-                    or (urlsplit(captured_url).path or "/") not in
-                    (getattr(self, "_scoped_body_replay_paths", None) or set())
+                    or not replay_approved(self, urlsplit(captured_url).path or "/")
                     or browser.NONCE_MARKER.encode() not in changed):
                 raise ValueError("POST XHR must match an approved captured request")
             xhr_post = (baseline, changed, mime)
@@ -530,7 +545,7 @@ class ScopedAssessmentTools:
             if self._scoped_origin(form_action) != allowed:
                 raise ValueError("Form action is outside the assessment origin")
             action_path = urlsplit(form_action).path or "/"
-            if action_path not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+            if not replay_approved(self, action_path):
                 raise ValueError("POST form path was not approved by the assessment operator")
             if operation == "check_stored_xss":
                 if (self._scoped_origin(readback_url) != allowed
@@ -698,6 +713,7 @@ class ScopedAssessmentTools:
             result["traffic_store_dropped"] = dropped
             result["surface_inventory"] = build_surface_inventory(
                 result, body_replay_paths=getattr(self, "_scoped_body_replay_paths", None),
+                allow_all_bodies=scoped_writes_open(self),
             )
         observed = [
             {"method": row.get("method", "GET"), "url": allowed + row["path"]}
@@ -965,7 +981,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
@@ -1039,7 +1055,7 @@ class ScopedAssessmentTools:
         url, mime, variants, nonce = body_probe.plan_sql_boolean_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         if (body_probe.captured_volatile_post_fields(variants["baseline_first"], mime)
                 or browser_post_replay.has_replayable_source(private, [allowed])):
@@ -1078,7 +1094,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, quote_body, escaped_body = body_probe.plan_sql_error_body(
             private, parameter=parameter, allowed_origins=[allowed],
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         if (body_probe.captured_volatile_post_fields(baseline, mime)
@@ -1113,7 +1129,7 @@ class ScopedAssessmentTools:
         url, mime, baseline, changed = body_probe.plan_observed_body(
             private, parameter=parameter, allowed_origins=[allowed], payload=payload,
         )
-        if (urlsplit(url).path or "/") not in (getattr(self, "_scoped_body_replay_paths", None) or set()):
+        if not replay_approved(self, urlsplit(url).path or "/"):
             raise ValueError("POST path was not approved by the assessment operator")
         state = self._scoped_state(identity, url)
         self._scoped_claim_posts(2)
@@ -1304,13 +1320,23 @@ class ScopedAssessmentTools:
             and row.get("path") == (parts.path or "/")
             and row.get("name") == parameter and row.get("location") == "query"
             and row.get("identity") == identity and row.get("testable")
-            and row.get("source") in {
-                "page_url", "observed_form", "captured_api", "browser_traffic",
-                "browser_link", "browser_request", "api_endpoint",
-                "application_operation",
-            }), None)
+            and row.get("source") in _OBSERVED_GET_SQL_SOURCES), None)
         if observed is None:
             raise self._unmapped_parameter_error("String SQLi", url, parameter, identity)
+        if observed.get("value_type") == "positive_integer":
+            values = [value for name, value in parse_qsl(parts.query, keep_blank_values=True)
+                      if name == parameter]
+            if not parts.query or (len(values) == 1 and re.fullmatch(r"[1-9][0-9]{0,8}", values[0])):
+                # The model sometimes calls the string tool for a numeric GET
+                # input. Use the observed numeric baseline and six-control
+                # proof instead of rejecting a mapped parameter or sending
+                # string probes against an integer value.
+                numeric = json.loads(await self.scoped_numeric_sqli(
+                    artifact_id=artifact_id if private else "", parameter=parameter,
+                    identity=identity, url="" if private else url,
+                ))
+                numeric["delegated_from"] = "scoped_string_sqli"
+                return json.dumps(numeric)
         needs_preflight = False
         baseline_source = observed["source"]
         if not parts.query:
@@ -1381,11 +1407,7 @@ class ScopedAssessmentTools:
                         query=urlencode([*pairs, (parameter, canary)]),
                     ))
                     break
-                if not baseline and observed["source"] in {
-                    "browser_link", "browser_request", "browser_traffic",
-                    "page_url", "captured_api", "application_operation",
-                    "observed_form", "api_endpoint",
-                }:
+                if not baseline and observed["source"] in _OBSERVED_GET_SQL_SOURCES:
                     # Browser maps intentionally expose parameter names without
                     # link values. A fresh, harmless value can still establish
                     # an execution-owned baseline for an observed safe GET input.

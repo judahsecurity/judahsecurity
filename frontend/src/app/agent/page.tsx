@@ -35,6 +35,7 @@ import { AttackScenarioPanel, ChainData } from '@/components/agent/AttackScenari
 import { EngagementReplay, ReplayStep, TokenUsage } from '@/components/agent/EngagementReplay';
 import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPanel';
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
+import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import {
   CapabilityMapPanel,
@@ -2640,7 +2641,10 @@ function AgentPageContent() {
                   </TabsContent>
                   <TabsContent value="review" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                     {sessionId && runLedger?.run_id ? (
-                      <ReviewQueuePanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
+                      <>
+                        <FindingValidationPanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
+                        <ReviewQueuePanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
+                      </>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Candidates to review appear once the run starts.</p>
                     )}

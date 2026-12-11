@@ -29,6 +29,8 @@ from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from app.services.agent.prompt_cache import conversation_breakpoints
+
 if TYPE_CHECKING:
     from app.services.agent.operation_directive import OperationDirective
 
@@ -1167,6 +1169,36 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
 
 _SPECIALISTS_BY_NAME: dict[str, SpecialistProfile] = {s.name: s for s in DEFAULT_SPECIALISTS}
 
+# Tools through which a specialist sends its own HTTP to the target.
+SENDS_HTTP_TOOLS = frozenset({
+    "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
+    "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
+    "scoped_assessment_probe", "scoped_assessment_probe_assigned",
+})
+
+
+def sandbox_first_guidance(allowed_tools: Iterable[str]) -> str:
+    """Prompt text: test inputs in the sandbox, search traffic before re-sending."""
+    allowed_tools = set(allowed_tools)
+    lines = ["Testing inputs:"]
+    if "sandbox_shell" in allowed_tools:
+        lines.append(
+            "- Use sandbox_shell first for testing an input: one curl or a short python "
+            "script per idea, varying encoding, context, method and content type freely. "
+            "Every exchange it sends is recorded with an evidence_id; cite those ids and "
+            "set proof_marker when you submit. Fall back to the structured tools when a "
+            "class needs their receipt (assigned coverage cells, browser XSS checks).")
+    if "sandbox_browser" in allowed_tools:
+        lines.append(
+            "- For a real browser use sandbox_browser (Chromium in the isolated runner) "
+            "rather than execute_browser, which runs inside the platform process; keep "
+            "execute_browser for flows that need a registered test identity's session.")
+    if "search_evidence" in allowed_tools:
+        lines.append(
+            "- Before re-sending a request, search_evidence for it: the response is "
+            "probably already recorded.")
+    return "\n".join(lines)
+
 
 def get_specialist(name: str) -> Optional[SpecialistProfile]:
     return _SPECIALISTS_BY_NAME.get(name)
@@ -1221,6 +1253,9 @@ class SpecialistReport:
     model: str = ""
     # This run's model calls, in the shape of the session token_usage record.
     token_usage: dict = field(default_factory=dict)
+    # Hunt-engine facts: one summarized conclusion each, positive or negative,
+    # with the worker's confidence (observed | inferred). Raw, unvalidated.
+    facts: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -1270,6 +1305,9 @@ def _fill_summary_contract(report: SpecialistReport, payload: dict) -> None:
             for row in leads[:_MAX_LEADS]
             if isinstance(row, dict) and row.get("url")
         ]
+    facts = payload.get("facts") or []
+    if isinstance(facts, list):
+        report.facts = [row for row in facts[:8] if isinstance(row, dict) and row.get("summary")]
 
 
 _MAX_LEADS = 5
@@ -1620,6 +1658,8 @@ BUDGET STOP ({reason}). Do not probe the target again.
 Write back only what earlier tool results already evidence. Allowed now: {tools}.
 Then respond with done=true and the usual summary contract, plus:
   "progress": "what you tested, where you stopped, and the exact next step to try"
+  "facts": [one object per distinct conclusion, positive or negative, with
+            "confidence": "inferred" for anything you could not finish testing]
 Never claim a result that a tool output above does not show."""
 
 
@@ -1650,7 +1690,7 @@ async def _wrap_up_specialist(
     for _turn in range(_WRAPUP_TURNS):
         try:
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_wrapup",
+                llm, conversation_breakpoints(llm, messages), kind="agent_specialist_wrapup",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -1716,7 +1756,12 @@ async def _run_specialist(
     tools_manager: Any,
     directive: Any = None,
     execution_progress: Optional[Dict[str, Any]] = None,
+    time_budget_seconds: float = 0.0,
+    turn_budget: int = 0,
 ) -> SpecialistReport:
+    """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
+    soft deadline that triggers the wrap-up turn (so a caller's hard timeout
+    does not discard the worker's leads) and ``turn_budget`` its turn limit."""
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
     from app.services.agent.model_router import resolved_model_label
@@ -1781,7 +1826,7 @@ async def _run_specialist(
             f"KILL: no impact after disciplined probes."
         )
         mission_for_prompt = mission
-        max_iter = profile.max_iterations
+        max_iter = turn_budget or profile.max_iterations
     max_iter = _scaled_turns(max_iter)
 
     allowed_tools = list(profile.allowed_tools)
@@ -1798,7 +1843,8 @@ async def _run_specialist(
             if tool not in {"scoped_assessment_probe_assigned", "scoped_assessment_candidate"}
         ]
     allowed_tools.extend(
-        t for t in ("read_evidence", "search_evidence", "list_test_identities") if t not in allowed_tools
+        t for t in ("read_evidence", "search_evidence", "list_test_identities",
+                    "list_created_records", "request_delete_approval") if t not in allowed_tools
     )
     if profile.name in ("auth_logic", "independent_verifier", "api_logic", "coverage"):
         allowed_tools.extend(
@@ -1835,9 +1881,46 @@ async def _run_specialist(
                          if name not in ("run_custom_probe", "run_poc_python")]
     from app.core.config import settings as _settings
 
-    if (custom_probe_mode() == "isolated" and getattr(_settings, "AGENT_SANDBOX_SHELL", False)
-            and "run_custom_probe" in allowed_tools and "sandbox_shell" not in allowed_tools):
+    # The sandbox shell is the default way to test an input (AntiFox's
+    # workers run curl/sqlmap directly): every specialist that sends its own
+    # HTTP gets it, not only the ones that list run_custom_probe. Fewer
+    # argument contracts to get wrong; every exchange is still scoped,
+    # metered and recorded as evidence.
+    sandbox_shell_on = (custom_probe_mode() == "isolated"
+                        and getattr(_settings, "AGENT_SANDBOX_SHELL", False))
+    if sandbox_shell_on and "sandbox_shell" not in allowed_tools and (
+            set(allowed_tools) & SENDS_HTTP_TOOLS):
         allowed_tools.append("sandbox_shell")
+    # Browser checks go to the sandbox Chromium (probe runner), not the one
+    # inside the backend process: every specialist that has execute_browser
+    # also gets sandbox_browser and is told to prefer it.
+    sandbox_browser_on = (custom_probe_mode() == "isolated"
+                          and getattr(_settings, "AGENT_SANDBOX_BROWSER", False))
+    if sandbox_browser_on and "sandbox_browser" not in allowed_tools and (
+            profile.name in {"spa_client", "xss", "explorer"} or "execute_browser" in allowed_tools):
+        allowed_tools.append("sandbox_browser")
+    # Recorded traffic first (AntiFox: "check the traffic, don't curl the same
+    # URL again"): anyone who sends HTTP can search what was already sent.
+    if set(allowed_tools) & SENDS_HTTP_TOOLS:
+        allowed_tools.extend(t for t in ("search_evidence", "read_evidence") if t not in allowed_tools)
+    if "sandbox_shell" in allowed_tools or "sandbox_browser" in allowed_tools:
+        suffix += "\n\n" + sandbox_first_guidance(allowed_tools)
+    from app.services.agent.request_budget import active as _active_budget, is_unmetered_tool
+
+    if _active_budget() is not None:
+        # Under a request ceiling, uncountable tools (execute_curl, execute_httpx,
+        # subprocess scanners) are refused at execution. Workers kept calling
+        # them and spending turns; hide them and point to the metered sandbox.
+        hidden = [name for name in allowed_tools if is_unmetered_tool(name)]
+        if hidden:
+            allowed_tools = [name for name in allowed_tools if name not in hidden]
+            suffix += (
+                "\n\nRequest ceiling active: uncountable scanners and execute_* tools "
+                f"({', '.join(sorted(hidden)[:6])}{'…' if len(hidden) > 6 else ''}) are not "
+                "available. For HTTP use replay_http_request, mutate_captured_request or "
+                + ("sandbox_shell (curl, sqlmap, ffuf, python; metered)."
+                   if "sandbox_shell" in allowed_tools else "the scoped probe tools.")
+            )
     from app.services.agent.pilot_policy import current_pilot
 
     pilot = current_pilot()
@@ -1918,8 +2001,10 @@ async def _run_specialist(
     # Stop exploring early enough that the wrap-up turn finishes before the
     # caller's hard timeout cancels this task and discards its leads.
     soft_deadline = 0.0
-    if isinstance(directive, OperationDirective) and directive.max_seconds:
-        seconds = float(directive.max_seconds)
+    seconds = (float(directive.max_seconds)
+               if isinstance(directive, OperationDirective) and directive.max_seconds
+               else float(time_budget_seconds or 0))
+    if seconds:
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
     looped_turns = 0
@@ -1947,7 +2032,7 @@ async def _run_specialist(
             from app.services.agent.orchestrator import _ledger_llm_call
 
             response = await _ledger_llm_call(
-                llm, messages, kind="agent_specialist_model",
+                llm, conversation_breakpoints(llm, messages), kind="agent_specialist_model",
                 target=target_list[0] if target_list else "",
                 phase=profile.name,
             )
@@ -2433,11 +2518,11 @@ async def run_fireteam(
 
     async def _run(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
         async with sem:
-            from app.services.agent.action_ledger import active_run_id, append_action
+            from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
             action_id = uuid.uuid4().hex
             run_id = active_run_id.get()
-            append_action(run_id, action_id, "started", f"specialist:{p.name}",
+            await append_action_async(run_id, action_id, "started", f"specialist:{p.name}",
                           target=targets_list[0] if targets_list else "")
             label = f"{p.epithet} ({p.name})" if p.epithet else p.name
             if progress_callback:
@@ -2497,7 +2582,7 @@ async def run_fireteam(
                     await progress_callback(label, "error" if rep.error else "done")
                 except Exception:
                     pass
-            append_action(
+            await append_action_async(
                 run_id, action_id,
                 "interrupted" if rep.rewrite_hint.startswith("execution_timeout") else
                 "failed" if rep.error else "completed",

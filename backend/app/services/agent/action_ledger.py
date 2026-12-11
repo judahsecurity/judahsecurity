@@ -6,6 +6,7 @@ Tool arguments and raw output are deliberately excluded from this audit surface.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from contextvars import ContextVar
@@ -54,6 +55,16 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
     return run_id
 
 
+async def append_action_async(run_id: str | None, *args, **kwargs) -> None:
+    """``append_action`` in a worker thread so the ledger write (a row lock and
+    a commit) never blocks the event loop that every running agent shares.
+
+    Keep the synchronous call inside ``except CancelledError`` and ``finally``
+    blocks, where an await can itself be cancelled and drop the receipt.
+    """
+    await asyncio.to_thread(append_action, run_id, *args, **kwargs)
+
+
 def append_action(run_id: str | None, action_id: str, event: str, tool_name: str,
                   *, target: str = "", phase: str = "", detail: str = "",
                   evidence_ids: list[str] | None = None,
@@ -76,6 +87,38 @@ def append_action(run_id: str | None, action_id: str, event: str, tool_name: str
             fingerprint=fingerprint if len(fingerprint) == 64 else None,
         ))
         db.commit()
+
+
+def stalled_idle_seconds() -> int:
+    """No ledger events for this long means the run's process is gone."""
+    from app.core.config import settings
+
+    return max(720, int(getattr(settings, "AGENT_TOOL_HARD_TIMEOUT_SECONDS", 600)) + 120)
+
+
+def close_stalled_runs(now: datetime | None = None) -> list[str]:
+    """Close runs still marked running whose process died (an out-of-memory
+    kill or a restart): no events for stalled_idle_seconds(). The app used to
+    show such a run as running forever. Safe with several processes, because
+    a live run keeps writing events (tool and model calls)."""
+    from sqlalchemy import func
+
+    now = now or datetime.utcnow()
+    idle = stalled_idle_seconds()
+    closed: list[str] = []
+    with SessionLocal() as db:
+        running = db.query(AgentRunLedger).filter(AgentRunLedger.status == "running",
+                                                  AgentRunLedger.ended_at.is_(None)).all()
+        for row in running:
+            last = db.query(func.max(AgentActionReceipt.created_at)).filter(
+                AgentActionReceipt.run_id == row.id).scalar() or row.started_at
+            if (now - last).total_seconds() > idle:
+                closed.append(row.id)
+    for run_id in closed:
+        finish_run(run_id, "error", f"The run stopped responding: no activity for over "
+                                    f"{idle // 60} minutes (the backend process ended, for example "
+                                    "an out-of-memory kill or a restart)")
+    return closed
 
 
 def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
@@ -268,7 +311,7 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
                       "mutate_captured_request", "run_intruder_batch", "browser_xss_check",
                       "scoped_assessment_probe_assigned", "scoped_input_probe_assigned", "scoped_query_probe",
                       "scoped_numeric_sqli", "scoped_string_sqli", "scoped_body_probe",
-                      "probe_observed_input_batch"):
+                      "probe_observed_input_batch", "client_first_pass"):
             stage = "logic_testing"
         elif tool in ("execute_nuclei", "execute_nikto", "execute_ffuf", "execute_wpscan"):
             stage = "scanner_coverage"
