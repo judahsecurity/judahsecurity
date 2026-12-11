@@ -4072,6 +4072,18 @@ class ApiClient {
     return response.data as { plan: any; warnings: string[]; organization_id: number };
   }
 
+  /** Keep a plan card in the agent chat so it survives a reload. */
+  async saveWorkflowPlanMessage(
+    sessionId: string,
+    planId: string,
+    data: { goal: string; organization_id: number; plan: any; warnings: string[]; saved_workflow_id?: number }
+  ) {
+    await this.client.put(
+      `/agent/conversations/${encodeURIComponent(sessionId)}/workflow-plans/${encodeURIComponent(planId)}`,
+      data
+    );
+  }
+
   /** Save an agent plan as a workflow in the builder. */
   async createWorkflowFromPlan(organizationId: number, plan: any, name?: string) {
     const response = await this.client.post('/workflows/from-plan', {

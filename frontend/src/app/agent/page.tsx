@@ -167,6 +167,21 @@ interface Message {
   awaitingQuestion?: boolean;
   questionRequest?: Record<string, unknown>;
   workflowPlan?: WorkflowPlanState;
+  planId?: string;
+  planGoal?: string;
+}
+
+/** A message as stored in chat history; plan cards carry their plan. */
+interface StoredMessage {
+  role: string;
+  content: string;
+  plan_id?: string;
+  workflow_plan?: {
+    plan: WorkflowPlanState['plan'];
+    warnings?: string[];
+    organization_id: number;
+    saved_workflow_id?: number | null;
+  };
 }
 
 interface OpesMessage {
@@ -1274,9 +1289,26 @@ function AgentPageContent() {
 
   /** The agent drafts a step plan for a goal; it renders as step cards
    *  the operator can trim and save as a workflow. Nothing runs. */
+  const persistWorkflowPlan = (sid: string, planId: string, goal: string, state: WorkflowPlanState) => {
+    api.saveWorkflowPlanMessage(sid, planId, {
+      goal,
+      organization_id: state.organizationId,
+      plan: state.plan,
+      warnings: state.warnings,
+      saved_workflow_id: state.savedWorkflowId,
+    })
+      .then(() => loadConversations())
+      .catch((err: unknown) => toast({
+        variant: 'destructive', title: 'Plan not saved to this chat',
+        description: getApiErrorMessage(err as Error),
+      }));
+  };
+
   const draftWorkflowPlan = async (goal: string) => {
     goal = goal.trim();
     if (!goal || planning) return;
+    const sid = sessionId || crypto.randomUUID();
+    if (!sessionId) setSessionId(sid);
     setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: 'user', content: `Plan a workflow: ${goal}` }]);
     setQuestion('');
     setPlanning(true);
@@ -1286,10 +1318,12 @@ function AgentPageContent() {
         planOrgRef.current = orgs?.[0]?.id ?? null;
       }
       const res = await api.draftWorkflowPlan(goal, planOrgRef.current ?? undefined);
+      const planId = crypto.randomUUID();
+      const state: WorkflowPlanState = { plan: res.plan, warnings: res.warnings || [], organizationId: res.organization_id };
       setMessages((prev) => [...prev, {
-        id: `plan-${Date.now()}`, role: 'agent', content: '',
-        workflowPlan: { plan: res.plan, warnings: res.warnings || [], organizationId: res.organization_id },
+        id: `plan-${planId}`, role: 'agent', content: '', planId, planGoal: goal, workflowPlan: state,
       }]);
+      persistWorkflowPlan(sid, planId, goal, state);
     } catch (err: unknown) {
       setMessages((prev) => [...prev, {
         id: `plan-err-${Date.now()}`, role: 'agent',
@@ -1300,8 +1334,9 @@ function AgentPageContent() {
     }
   };
 
-  const updateWorkflowPlan = (messageId: string, next: WorkflowPlanState) => {
-    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, workflowPlan: next } : m)));
+  const updateWorkflowPlan = (message: Message, next: WorkflowPlanState) => {
+    setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, workflowPlan: next } : m)));
+    if (sessionId && message.planId) persistWorkflowPlan(sessionId, message.planId, message.planGoal || '', next);
   };
 
   const handleSend = async () => {
@@ -1580,10 +1615,25 @@ function AgentPageContent() {
     try {
       const data = await api.getAgentConversation(sid);
       setSessionId(sid);
-      const restored: Message[] = (data.messages || []).map((m: { role: string; content: string }, i: number) => ({
-        id: `${m.role}-${i}`, role: m.role as MessageRole, content: m.content,
-        phase: m.role === 'agent' ? data.current_phase : undefined,
-      }));
+      const restored: Message[] = (data.messages || []).map((m: StoredMessage, i: number) => {
+        const wp = m.workflow_plan;
+        if (wp && m.plan_id) {
+          const prevUser = data.messages[i - 1] as StoredMessage | undefined;
+          return {
+            id: `plan-${m.plan_id}`, role: 'agent' as const, content: m.content,
+            planId: m.plan_id,
+            planGoal: prevUser?.content?.replace(/^Plan a workflow:\s*/, '') || '',
+            workflowPlan: {
+              plan: wp.plan, warnings: wp.warnings || [], organizationId: wp.organization_id,
+              savedWorkflowId: wp.saved_workflow_id ?? undefined,
+            },
+          };
+        }
+        return {
+          id: `${m.role}-${i}`, role: m.role as MessageRole, content: m.content,
+          phase: m.role === 'agent' ? data.current_phase : undefined,
+        };
+      });
       setMessages(restored); setPendingAnswer(false);
       setEngagementReplay((data.engagement_replay as ReplayStep[]) || []);
       setReplayUsage((data.token_usage as TokenUsage) || null);
@@ -2018,7 +2068,7 @@ function AgentPageContent() {
             <div key={m.id} className={`flex flex-col gap-1 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
               <div className={`rounded-lg px-3 py-2 ${m.workflowPlan ? 'w-full max-w-[720px]' : 'max-w-[85%]'} ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'}`}>
                 {m.workflowPlan
-                  ? <WorkflowPlanCard state={m.workflowPlan} onChange={(next) => updateWorkflowPlan(m.id, next)} />
+                  ? <WorkflowPlanCard state={m.workflowPlan} onChange={(next) => updateWorkflowPlan(m, next)} />
                   : m.role === 'agent'
                   ? <AgentMessageContent content={m.content} />
                   : <p className="text-sm whitespace-pre-wrap">{m.content}</p>

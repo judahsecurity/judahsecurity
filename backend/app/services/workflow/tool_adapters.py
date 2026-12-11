@@ -68,6 +68,20 @@ async def run_tool_node(
 
     ndir = node_dir(organization_id, run_id, node_id)
     job_type = tool["job_type"]
+
+    if tool_id == "jira_tickets":
+        # Not a scan: talks to the org's Jira integration, no worker handler.
+        from app.services.workflow.jira_tickets import run_jira_tickets
+
+        return await run_jira_tickets(
+            db,
+            run_id=run_id,
+            organization_id=organization_id,
+            node_id=node_id,
+            ndir=ndir,
+            params=params or {},
+            resolved_inputs=resolved_inputs,
+        )
     logs: List[str] = []
 
     targets = _targets_from_inputs(resolved_inputs, ["urls", "hosts", "domains", "domain"])
