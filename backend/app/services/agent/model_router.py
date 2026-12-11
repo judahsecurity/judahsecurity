@@ -16,6 +16,11 @@ Resilience (keep the product usable when a customer's preferred LLM is down):
 - Preferred cloud provider has no API key → try other configured cloud keys, then Ollama
 - Cloud call fails with credit/quota/billing/auth errors → retry remaining cloud
   providers that have keys, then Ollama
+- A provider content/safety refusal (an HTTP 400 such as OpenAI ``cyber_policy``
+  or Azure ``content_filter``, or a reply that is itself a refusal) moves the
+  same request to the next chain member without tripping the provider's breaker
+  (``AGENT_REFUSAL_FAILOVER``). Idea from ARTEX's failover change
+  (github.com/BaaRai/ARTEX, CHANGELOG "content/safety refusal"); independent code.
 - Soft degrade notice is recorded (ContextVar) so the API can warn without failing
 
 Keys are resolved separately per provider and passed only to the SDK client.
@@ -293,6 +298,128 @@ def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     if "authentication" in name or "permissiondenied" in name:
         return True
     return False
+
+
+# Error bodies a provider returns when its content/safety policy declined the
+# request. Unlike a malformed request, the same request may pass on another
+# model, so these fail over. Matched case-insensitively.
+_CONTENT_REFUSAL_ERROR_MARKERS = (
+    "cyber_policy",
+    "content_filter",
+    "content_policy_violation",
+    "content management policy",
+    "responsibleaipolicyviolation",
+    "flagged as potentially violating",
+    "violating our usage policy",
+    "usage policies",
+    "invalid_prompt",
+    "safety_block",
+    "blocked by safety",
+)
+
+# Prose that opens a model's refusal. Only checked on short replies with no
+# JSON and no tool calls, so ordinary analysis that mentions "I won't" is not
+# mistaken for a refusal.
+_REFUSAL_PROSE_MARKERS = (
+    "i can't help", "i cannot help", "i can't assist", "i cannot assist",
+    "i'm unable to", "i am unable to", "i'm not able to", "i am not able to",
+    "i won't", "i will not", "cannot comply", "can't comply",
+    "against my guidelines", "i must decline", "i have to decline",
+    "not able to provide", "unable to provide assistance",
+    "i can't provide", "i cannot provide",
+)
+_REFUSAL_PROSE_MAX_CHARS = 800
+
+
+def looks_like_refusal_text(text: Any) -> bool:
+    """Heuristic: does a reply read like a safety refusal?"""
+    if not text or not isinstance(text, str):
+        return False
+    low = text.lower()
+    return any(m in low for m in _REFUSAL_PROSE_MARKERS)
+
+
+def _exception_haystack(exc: BaseException) -> str:
+    parts = [str(exc), type(exc).__name__]
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None:
+        parts.extend([str(cause), type(cause).__name__])
+    for attr in ("message", "body", "code", "type"):
+        val = getattr(exc, attr, None)
+        if val is not None:
+            parts.append(str(val))
+    for arg in getattr(exc, "args", ()) or ():
+        parts.append(str(arg))
+    return " ".join(parts).lower()
+
+
+def is_llm_content_refusal_error(exc: BaseException) -> bool:
+    """True when a provider declined the request under its content policy.
+
+    A credit/auth error is never a refusal: those trip the breaker instead.
+    """
+    if is_llm_credit_or_quota_error(exc):
+        return False
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if status not in (None, 400, 403, 422):
+        return False
+    haystack = _exception_haystack(exc)
+    return any(marker in haystack for marker in _CONTENT_REFUSAL_ERROR_MARKERS)
+
+
+def refusal_reason(result: ChatResult) -> Optional[str]:
+    """Why a successful model response is a refusal, or None if it is not.
+
+    Structured signals first (Anthropic ``stop_reason: refusal``, OpenAI/Azure
+    ``finish_reason: content_filter``, OpenAI's ``refusal`` field), then a
+    conservative prose check: short text, no JSON, no tool calls.
+    """
+    gens = getattr(result, "generations", None) or []
+    if not gens:
+        return None
+    msg = getattr(gens[0], "message", None)
+    if msg is None:
+        return None
+    meta = dict(getattr(msg, "response_metadata", None) or {})
+    info = dict(getattr(gens[0], "generation_info", None) or {})
+    for source in (meta, info):
+        stop = str(source.get("stop_reason") or "").lower()
+        finish = str(source.get("finish_reason") or "").lower()
+        if stop == "refusal":
+            return "stop_reason=refusal"
+        if finish == "content_filter":
+            return "finish_reason=content_filter"
+    extra = dict(getattr(msg, "additional_kwargs", None) or {})
+    if extra.get("refusal"):
+        return "refusal field"
+    if getattr(msg, "tool_calls", None):
+        return None
+    content = getattr(msg, "content", None)
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content):
+            return None
+        content = " ".join(
+            str(b.get("text", "")) if isinstance(b, dict) else str(b) for b in content
+        )
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if not text or len(text) > _REFUSAL_PROSE_MAX_CHARS or "{" in text:
+        return None
+    if looks_like_refusal_text(text):
+        return "refusal text"
+    return None
+
+
+def _refusal_failover_enabled() -> bool:
+    return bool(getattr(settings, "AGENT_REFUSAL_FAILOVER", True))
+
+
+def _refusal_degrade_message(refusing: str, next_label: str) -> str:
+    return (
+        f"{refusing} declined this step under its content policy. "
+        f"Retrying it with {next_label}."
+    )
 
 
 def _default_model_for_provider(provider: str) -> str:
@@ -736,6 +863,44 @@ class ResilientFallbackChatModel(BaseChatModel):
             )
         return eligible
 
+    def _refused(
+        self, result: ChatResult, labels: List[str], order: List[int], pos: int, i: int,
+    ) -> bool:
+        """True when ``result`` is a refusal and another member can retry it.
+
+        The last eligible member's refusal is returned as is, so callers keep
+        their own refusal handling. The breaker is not tripped: a refusal is
+        about this request, not the provider's health.
+        """
+        if pos >= len(order) - 1 or not _refusal_failover_enabled():
+            return False
+        reason = refusal_reason(result)
+        if not reason:
+            return False
+        next_label = labels[order[pos + 1]]
+        logger.warning(
+            "LLM provider %s refused the request (%s); retrying with %s",
+            labels[i], reason, next_label,
+        )
+        note_llm_degraded(_refusal_degrade_message(labels[i], next_label))
+        return True
+
+    def _refusal_error_continues(
+        self, exc: BaseException, labels: List[str], order: List[int], pos: int, i: int,
+    ) -> bool:
+        """True when ``exc`` is a content-policy 400 and another member remains."""
+        if pos >= len(order) - 1 or not _refusal_failover_enabled():
+            return False
+        if not is_llm_content_refusal_error(exc):
+            return False
+        next_label = labels[order[pos + 1]]
+        logger.warning(
+            "LLM provider %s declined the request under its content policy (%s); "
+            "retrying with %s", labels[i], type(exc).__name__, next_label,
+        )
+        note_llm_degraded(_refusal_degrade_message(labels[i], next_label))
+        return True
+
     def _run_chain_sync(
         self,
         messages: List[BaseMessage],
@@ -744,6 +909,7 @@ class ResilientFallbackChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         last_exc: Optional[BaseException] = None
+        refused_result: Optional[ChatResult] = None
         attempted_lazy = False
         while True:
             chain = self._chain()
@@ -758,10 +924,25 @@ class ResilientFallbackChatModel(BaseChatModel):
                         **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
+                    if self._refused(result, labels, order, pos, i):
+                        refused_result = result
+                        continue
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    if self._refusal_error_continues(exc, labels, order, pos, i):
+                        continue
+                    credit_error = is_llm_credit_or_quota_error(exc)
+                    if refused_result is not None and (
+                        not credit_error or pos >= len(order) - 1
+                    ):
+                        # An earlier member answered (with a refusal); that
+                        # answer beats this unrelated failure, and restarting
+                        # the chain would only ask the refusing model again.
+                        if credit_error:
+                            _PROVIDER_BREAKERS.trip(keys[i])
+                        return refused_result
+                    if not credit_error:
                         raise
                     _PROVIDER_BREAKERS.trip(keys[i])
                     # Last pre-built option failed — try lazy Ollama once.
@@ -787,6 +968,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                     )
             else:
                 break
+        if refused_result is not None:
+            return refused_result
         assert last_exc is not None
         raise last_exc
 
@@ -798,6 +981,7 @@ class ResilientFallbackChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         last_exc: Optional[BaseException] = None
+        refused_result: Optional[ChatResult] = None
         attempted_lazy = False
         while True:
             chain = self._chain()
@@ -812,10 +996,25 @@ class ResilientFallbackChatModel(BaseChatModel):
                         **per_model_kwargs(llm, kwargs)
                     )
                     _PROVIDER_BREAKERS.reset(keys[i])
+                    if self._refused(result, labels, order, pos, i):
+                        refused_result = result
+                        continue
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    if self._refusal_error_continues(exc, labels, order, pos, i):
+                        continue
+                    credit_error = is_llm_credit_or_quota_error(exc)
+                    if refused_result is not None and (
+                        not credit_error or pos >= len(order) - 1
+                    ):
+                        # An earlier member answered (with a refusal); that
+                        # answer beats this unrelated failure, and restarting
+                        # the chain would only ask the refusing model again.
+                        if credit_error:
+                            _PROVIDER_BREAKERS.trip(keys[i])
+                        return refused_result
+                    if not credit_error:
                         raise
                     _PROVIDER_BREAKERS.trip(keys[i])
                     if pos >= len(order) - 1:
@@ -840,6 +1039,8 @@ class ResilientFallbackChatModel(BaseChatModel):
                     )
             else:
                 break
+        if refused_result is not None:
+            return refused_result
         assert last_exc is not None
         raise last_exc
 

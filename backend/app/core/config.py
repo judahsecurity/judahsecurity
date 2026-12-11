@@ -214,6 +214,11 @@ class Settings(BaseSettings):
     # to one provider's rate limit. Off = one model per task, as before.
     # Pool: agent config task_models["rotation"], else every keyed cloud provider.
     AGENT_PROVIDER_ROTATION: bool = False
+    # A provider content/safety refusal (an HTTP 400 such as OpenAI cyber_policy
+    # or Azure content_filter, stop_reason=refusal, or a short prose refusal)
+    # retries the same request on the next model in the fallback chain instead
+    # of ending the step. The refusing provider's breaker is not tripped.
+    AGENT_REFUSAL_FAILOVER: bool = True
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.

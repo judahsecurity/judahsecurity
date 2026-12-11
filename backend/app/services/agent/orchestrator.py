@@ -4461,9 +4461,10 @@ class AgentOrchestrator:
                 action="complete",
                 completion_reason=(
                     "The LLM provider's content filter declined this step "
-                    "(the model refused rather than returning a decision). This is "
-                    "authorized in-scope testing — retry, rephrase the objective, or "
-                    "switch the agent to a provider/model that permits security testing."
+                    "(the model refused rather than returning a decision), and no "
+                    "other configured model accepted it. This is authorized in-scope "
+                    "testing: retry, rephrase the objective, or add a key for another "
+                    "provider so the step can fail over (AGENT_REFUSAL_FAILOVER)."
                 ),
                 updated_todo_list=[],
             )
@@ -4479,18 +4480,9 @@ class AgentOrchestrator:
     @staticmethod
     def _looks_like_refusal(text: str) -> bool:
         """Heuristic: does an un-parseable LLM reply read like a safety refusal?"""
-        if not text:
-            return False
-        low = text.lower()
-        markers = (
-            "i can't help", "i cannot help", "i can't assist", "i cannot assist",
-            "i'm unable to", "i am unable to", "i'm not able to", "i am not able to",
-            "i won't", "i will not", "cannot comply", "can't comply",
-            "against my guidelines", "i must decline", "i have to decline",
-            "not able to provide", "unable to provide assistance",
-            "i can't provide", "i cannot provide",
-        )
-        return any(m in low for m in markers)
+        from app.services.agent.model_router import looks_like_refusal_text
+
+        return looks_like_refusal_text(text)
     
     def _parse_analysis_response(self, text: str) -> OutputAnalysis:
         """Parse analysis response."""
