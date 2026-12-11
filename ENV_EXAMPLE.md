@@ -87,6 +87,9 @@ AEGIS_EVIDENCE_RETENTION_SECONDS=86400
 # On the dedicated OAST host (docker compose --profile oast up -d interactsh-server):
 # AEGIS_OAST_DOMAIN=oast.example.com
 # AEGIS_OAST_PUBLIC_IP=203.0.113.10
+# Record CLI scanner traffic (nuclei, sqlmap, ffuf, ...) through probe-egress
+# as http_exchange evidence, with scope enforced at the proxy. off | record
+# AGENT_SCANNER_TRAFFIC=off
 
 # =============================================================================
 # Auth hardening: CAPTCHA + rate limiting (brute-force / bot protection)

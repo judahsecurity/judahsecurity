@@ -450,15 +450,22 @@ A configured server also allows OOB proof by default
 (`AGENT_OOB_WHEN_SELF_HOSTED`). `AEGIS_INTERACTSH_REQUIRE_SELF_HOSTED` refuses
 the public `oast.*` servers.
 
+**Scanner traffic.** `AGENT_SCANNER_TRAFFIC=record` (default `off`) runs the
+CLI scanners through `probe-egress` the way sandbox jobs already run. Covered:
+nuclei, katana, httpx, ffuf, dalfox, feroxbuster, sqlmap and wpscan. Each call
+opens a short-lived proxy session (`POST /session`) with its own credential and
+the run's scope, so out-of-scope requests are refused at the proxy. The tool's
+proxy flag is added after the argument guards, and any proxy flag the model
+supplied is removed first. On close, the exchanges are stored as
+`http_exchange` evidence (source `scanner:<tool>`) in the traffic index, and
+the result carries `recorded_traffic`. If the relay can't be reached, the tool
+runs unproxied and the result says `recorded: false`. Sessions are capped by
+count, TTL, request count and recorded bytes. This change also fixed a leak:
+`probe-egress` now strips `Proxy-Authorization` before forwarding, which
+previously reached plain-http targets.
+
 **Still open.**
 
-- *Scanner traffic.* Sandbox jobs (`run_custom_probe`, `sandbox_shell`,
-  `sandbox_browser`) already go through `probe-egress`, and every exchange
-  becomes `http_exchange` evidence in the traffic index. The CLI scanners
-  (`execute_nuclei`, `execute_sqlmap`, `execute_ffuf`, ...) run outside it, so
-  their traffic is not recorded. ARTEX records every worker command through
-  its proxy. Options: run those tools inside probe-runner, or put a recording
-  proxy in front of them with each tool's proxy flag.
 - *Small decision model* (`agent/triage.go`) for closed-list judgements such
   as duplicates.
 - *Tool RAG* (`agent/toolrag.go`): trim each specialist's tool docs to the k

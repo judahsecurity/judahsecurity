@@ -7,6 +7,12 @@ Two listeners:
   forwards the script to probe-runner with a per-job proxy credential and this
   proxy's CA certificate, waits for the result, and returns it with the job's
   egress log and recorded HTTP exchanges.
+* Relay also serves proxy *sessions* for the backend's CLI scanners
+  (nuclei, ffuf, sqlmap, ...): POST /session registers a scope and returns a
+  proxy credential and this proxy's CA; the backend runs the scanner with its
+  proxy flag pointed here, then POST /session/close returns what it recorded.
+  Sessions expire after their TTL, have their own request and recording caps,
+  and are scope-checked exactly like sandbox jobs.
 * Proxy (PROBE_PROXY_PORT, default 3128), reached by probe-runner over an
   internal network with no other route out. Every CONNECT or absolute-URI
   request must carry the job credential, name an in-scope host (or an OAST
@@ -65,10 +71,20 @@ MAX_HEAD_BYTES = 64 * 1024
 MAX_MESSAGE_BODY = 32 * 1024 * 1024       # relayed in full up to this size
 MAX_RECORDED_BODY = 256 * 1024             # stored per request or response body
 MAX_RECORDED_PER_JOB = 8 * 1024 * 1024     # stored across one job
+# Scanner sessions send far more than a sandbox job.
+MAX_REQUESTS_PER_SESSION = int(os.environ.get("PROBE_MAX_REQUESTS_PER_SESSION", "20000"))
+MAX_RECORDED_PER_SESSION = int(os.environ.get("PROBE_MAX_RECORDED_PER_SESSION",
+                                              str(32 * 1024 * 1024)))
+MAX_SESSION_TTL = 3600.0
+MAX_SESSIONS = 32
+# Sent to the proxy, never to the target.
+_PROXY_ONLY_HEADERS = frozenset({"proxy-authorization", "proxy-connection"})
 SOCKET_TIMEOUT = 20
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
+# Scanner session id -> proxy credential (the _jobs key).
+_sessions: dict[str, str] = {}
 
 
 # --------------------------------------------------------------------------
@@ -236,7 +252,80 @@ def _job_for(header: str | None) -> tuple[str, dict] | tuple[None, None]:
         return None, None
     with _jobs_lock:
         job = _jobs.get(token)
+        if job and job.get("expires_at") and time.time() > job["expires_at"]:
+            # An expired scanner session no longer authorizes anything.
+            return None, None
     return (token, job) if job else (None, None)
+
+
+def _new_job(allowed: list[str], oob: list[str], policy, max_requests: int, **extra) -> dict:
+    return {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
+            "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
+            "policy": policy, "max_requests": max_requests, "sent": 0, **extra}
+
+
+def _job_result(job: dict) -> dict:
+    return {
+        "egress": job["log"][-200:],
+        "exchanges": job["exchanges"],
+        "exchanges_dropped": job["dropped"],
+        "refused": sum(1 for entry in job["log"] if entry.get("allowed") is False),
+        # Upstream requests and TCP connections actually sent to targets, so
+        # the backend charges exactly that against the run's ceiling.
+        "requests_sent": int(job.get("sent") or 0),
+        "tcp": _tcp_summary(job),
+    }
+
+
+def _reap_sessions(now: float | None = None) -> None:
+    """Drop expired scanner sessions (their recordings are discarded)."""
+    now = time.time() if now is None else now
+    with _jobs_lock:
+        for session_id, token in list(_sessions.items()):
+            job = _jobs.get(token)
+            if job is None or now > job.get("expires_at", 0) + 60:
+                _sessions.pop(session_id, None)
+                _jobs.pop(token, None)
+
+
+def open_session(req: dict) -> dict:
+    """Register a scanner proxy session; raises ValueError on a bad request."""
+    allowed = [str(h) for h in req.get("allowed_hosts") or []]
+    if not allowed:
+        raise ValueError("allowed_hosts is required")
+    oob = [str(h) for h in req.get("oob_suffixes") or []]
+    policy = parse_method_policy(req.get("method_policy"))
+    max_requests = req.get("max_requests")
+    max_requests = (MAX_REQUESTS_PER_SESSION if max_requests is None
+                    else max(0, min(int(max_requests), MAX_REQUESTS_PER_SESSION)))
+    ttl = max(10.0, min(float(req.get("ttl_sec") or 900), MAX_SESSION_TTL))
+    _reap_sessions()
+    token = secrets.token_urlsafe(24)
+    session_id = secrets.token_urlsafe(12)
+    job = _new_job(allowed, oob, policy, max_requests, expires_at=time.time() + ttl,
+                   max_log=max_requests, max_recorded=MAX_RECORDED_PER_SESSION)
+    with _jobs_lock:
+        if len(_sessions) >= MAX_SESSIONS:
+            raise OverflowError("too many open scanner sessions")
+        _jobs[token] = job
+        _sessions[session_id] = token
+    return {
+        "session": session_id,
+        "proxy_host": PROXY_HOST,
+        "proxy_port": PROXY_PORT,
+        "proxy_user": "job",
+        "proxy_token": token,
+        "ca_pem": certificate_authority().cert_pem,
+        "expires_in": ttl,
+    }
+
+
+def close_session(session_id: str) -> dict | None:
+    """End a scanner session and return what it recorded, or None if unknown."""
+    with _jobs_lock:
+        token = _sessions.pop(str(session_id or ""), None)
+        job = _jobs.pop(token, None) if token else None
+    return _job_result(job) if job else None
 
 
 # --------------------------------------------------------------------------
@@ -530,7 +619,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         entry = {"method": self.command, "host": _norm_host(host), "port": port,
                  "at": round(time.time(), 3)}
         with _jobs_lock:
-            over = len(job["log"]) >= MAX_REQUESTS_PER_JOB
+            over = len(job["log"]) >= job.get("max_log", MAX_REQUESTS_PER_JOB)
             job["log"].append(entry)
         if over:
             entry.update(allowed=False, reason="request budget exhausted")
@@ -609,7 +698,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         target = parts.path or "/"
         if parts.query:
             target += "?" + parts.query
-        request = Message(f"{self.command} {target} HTTP/1.1", list(self.headers.items()), body, body)
+        # The job credential is for this proxy only; never forward or record it.
+        headers = [(k, v) for k, v in self.headers.items()
+                   if k.lower() not in _PROXY_ONLY_HEADERS]
+        request = Message(f"{self.command} {target} HTTP/1.1", headers, body, body)
         self.close_connection = True
         self._exchange(job, entry, "http", parts.hostname, port, addresses, self.command, target,
                        request, self.wfile)
@@ -688,7 +780,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             exchange["response"]["decode_note"] = decode_note
         size = len(json.dumps(exchange, default=str))
         with _jobs_lock:
-            if job["recorded_bytes"] + size > MAX_RECORDED_PER_JOB:
+            if job["recorded_bytes"] + size > job.get("max_recorded", MAX_RECORDED_PER_JOB):
                 entry["recorded"] = False
                 job["dropped"] += 1
                 return
@@ -867,12 +959,15 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/run":
+        if self.path not in ("/run", "/session", "/session/close"):
             self._json(404, {"error": "not found"})
             return
         supplied = self.headers.get("Authorization", "")
         if not hmac.compare_digest(supplied.encode(), f"Bearer {RELAY_TOKEN}".encode()):
             self._json(401, {"error": "unauthorized"})
+            return
+        if self.path != "/run":
+            self._session_request()
             return
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000:
@@ -904,9 +999,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "scope and a bounded script are required"})
             return
         token = secrets.token_urlsafe(24)
-        job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
-               "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy, "max_requests": max_requests, "sent": 0}
+        job = _new_job(allowed, oob, policy, max_requests)
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -919,13 +1012,32 @@ class RelayHandler(BaseHTTPRequestHandler):
         finally:
             with _jobs_lock:
                 _jobs.pop(token, None)
+        result.update(_job_result(job))
         result["egress"] = job["log"]
-        result["exchanges"] = job["exchanges"]
-        result["exchanges_dropped"] = job["dropped"]
-        # Upstream requests and TCP connections actually sent to targets, so
-        # the backend charges exactly that against the run's ceiling.
-        result["requests_sent"] = int(job.get("sent") or 0)
-        result["tcp"] = _tcp_summary(job)
+        self._json(200, result)
+
+    def _session_request(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 20_000:
+            self._json(413, {"error": "bad request size"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length))
+            if not isinstance(req, dict):
+                raise ValueError("object expected")
+            if self.path == "/session":
+                self._json(200, open_session(req))
+                return
+            result = close_session(str(req.get("session") or ""))
+        except OverflowError as exc:
+            self._json(429, {"error": str(exc)})
+            return
+        except (ValueError, KeyError, TypeError):
+            self._json(400, {"error": "invalid session request"})
+            return
+        if result is None:
+            self._json(404, {"error": "unknown or expired session"})
+            return
         self._json(200, result)
 
 

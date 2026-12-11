@@ -438,6 +438,12 @@ class Settings(BaseSettings):
     # Give specialists sandbox_shell (bash + curl/sqlmap/ffuf/python) inside
     # probe-runner. Needs AGENT_CUSTOM_PROBE_MODE=isolated; never runs in-process.
     AGENT_SANDBOX_SHELL: bool = False
+    # "record": run the HTTP CLI scanners (nuclei, katana, httpx, ffuf, dalfox,
+    # feroxbuster, sqlmap, wpscan) through a probe-egress proxy session, so
+    # every request they send is stored as http_exchange evidence and checked
+    # against the run's scope. Needs probe-egress (AGENT_PROBE_RUNNER_URL and
+    # token). "off": scanners connect directly, as before. scanner_traffic.py.
+    AGENT_SCANNER_TRAFFIC: str = "off"
     # Scoped runs: allow POST/PUT/PATCH to any in-scope path (an operator
     # policy's allow_writes overrides). Every successful write is recorded as
     # a created_record in the run ledger; DELETE always needs a person's

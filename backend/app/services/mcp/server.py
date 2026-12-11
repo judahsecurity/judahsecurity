@@ -1698,6 +1698,12 @@ class MCPServer:
         that use a non-zero status to mean "findings found" (WPScan=5, Semgrep=1).
         """
         ok_codes = success_exit_codes or {0}
+        # A scanner call inside a recording session goes through probe-egress
+        # (scanner_traffic.py). Added here, after the argument guards, so the
+        # model's own arguments can neither name nor skip the proxy.
+        from app.services.agent.scanner_traffic import apply_proxy
+
+        command = apply_proxy(command)
         process = None
         # A background tool execution keeps a bounded live tail of output.
         from app.services.agent.tool_executions import output_tail_sink

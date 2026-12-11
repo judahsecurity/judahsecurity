@@ -3953,6 +3953,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         # Route MCP tools: execute_* and *_help (dynamic CLI + help)
         if tool_name.startswith("execute_") or tool_name.endswith("_help"):
+            scanner_recording = None
             try:
                 if pilot is not None and tool_name == "execute_browser":
                     from app.services.browser_automation_service import execute_browser_actions
@@ -4012,12 +4013,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         result = await run_with_streaming_first_pass(
                             self, crawl_target, lambda: mcp.call_tool(tool_name, tool_args))
                     else:
-                        result = await mcp.call_tool(tool_name, tool_args)
+                        from app.services.agent.scanner_traffic import run_recorded
+
+                        result, scanner_recording = await run_recorded(
+                            self, tool_name, lambda: mcp.call_tool(tool_name, tool_args))
                 from app.services.mcp.cli_results import normalize_cli_result
                 result = normalize_cli_result(tool_name, result)
 
                 from app.services.agent.evidence_store import evidence_store
                 evidence_ids = []
+                recorded_traffic = None
+                if scanner_recording is not None:
+                    recorded_traffic = self._store_scanner_recording(tool_name, scanner_recording)
+                    evidence_ids.extend(recorded_traffic.get("evidence_ids") or [])
                 traffic_tools = {"execute_browser", "execute_deep_crawl", "execute_interceptor"}
                 if tool_name in traffic_tools:
                     # A later action can fail after the browser has already
@@ -4256,6 +4264,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "error": None,
                         "evidence_ids": evidence_ids,
                     }
+                    if recorded_traffic:
+                        payload["recorded_traffic"] = recorded_traffic
                     if result.get("exit_code") is not None:
                         payload["exit_code"] = result.get("exit_code")
                     if augur_block:
@@ -4383,6 +4393,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                         "error": err,
                         "evidence_ids": evidence_ids,
                     }
+                    if recorded_traffic:
+                        fail_payload["recorded_traffic"] = recorded_traffic
                     if capability_map:
                         fail_payload["capability_map"] = capability_map
                     if result.get("exit_code") is not None:
@@ -8209,7 +8221,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
-    def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _store_scanner_recording(self, tool_name: str, recording: Dict[str, Any]) -> Dict[str, Any]:
+        """Turn a scanner proxy session's recording into evidence.
+
+        Every exchange is stored like sandbox traffic (scanner_traffic.py);
+        the model gets counts and the first evidence IDs, and finds the rest
+        with search_evidence or the traffic search.
+        """
+        if not recording.get("recorded"):
+            return {"recorded": False, "reason": recording.get("reason") or "not recorded"}
+        index = self._record_probe_exchanges(recording.get("exchanges") or [],
+                                             source=tool_name)
+        return {
+            "recorded": True,
+            "exchanges": len(index),
+            "exchanges_dropped": int(recording.get("exchanges_dropped") or 0),
+            "requests_sent": int(recording.get("requests_sent") or 0),
+            "refused_out_of_scope_or_policy": int(recording.get("refused") or 0),
+            "evidence_ids": [item["evidence_id"] for item in index[:20]],
+            "note": ("Every request this scanner sent through probe-egress is stored as "
+                     "http_exchange evidence; search it with search_evidence."),
+        }
+
+    def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]],
+                                source: str = "custom_probe") -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
         The model gets evidence IDs and a one-line index; bodies stay in the
@@ -8218,6 +8253,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.evidence_store import evidence_store
 
         store = evidence_store(self)
+        # Ledger/observer label: sandbox jobs keep theirs; scanners name the tool.
+        origin = "probe_sandbox" if source == "custom_probe" else source
         index: List[Dict[str, Any]] = []
         for exchange in exchanges:
             request = exchange.get("request") if isinstance(exchange.get("request"), dict) else {}
@@ -8227,11 +8264,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             payload = {
                 "request": {**request, "body_len": request.get("length", 0)},
                 "response": {**response, "body_preview": body[:4000]},
-                "source": "custom_probe",
+                "source": source,
             }
             status = response.get("status") or 0
             evidence_id = store.record(
-                "http_exchange", payload, target=url, test_type="custom_probe",
+                "http_exchange", payload, target=url, test_type=source,
                 success=isinstance(status, int) and 0 < status < 400,
             )
             # Writes the sandbox sent (curl, scripts, Chromium) go on record.
@@ -8239,10 +8276,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
             record_write(request.get("method", ""), url, status,
                          headers=response.get("headers"), body=body,
-                         source="probe_sandbox", evidence_id=evidence_id)
+                         source=origin, evidence_id=evidence_id)
             from app.services.agent.live_hunt import observe_response
 
-            observe_response(request.get("method", ""), url, status, source="probe_sandbox",
+            observe_response(request.get("method", ""), url, status, source=origin,
                              evidence_id=evidence_id, manager=self)
             from app.services.app_graph import observe_exchange
 
