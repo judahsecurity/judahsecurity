@@ -104,6 +104,15 @@ def take(run_id: Optional[str]) -> Optional[_Live]:
         return _LIVE.pop(run_id, None)
 
 
+def peek_findings(run_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Findings published so far in ``run_id`` (the live counters stay)."""
+    item = _live(run_id or _current_run_id(), create=False)
+    if item is None:
+        return []
+    with _LOCK:
+        return [dict(row) for row in item.findings]
+
+
 def reset() -> None:
     with _LOCK:
         _LIVE.clear()

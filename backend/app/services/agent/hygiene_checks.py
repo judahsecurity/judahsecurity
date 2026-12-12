@@ -12,6 +12,9 @@ never depend on the model or on time left in the run:
 * ``request_url_override``  the server honours X-Original-URL / X-Rewrite-URL:
                             GET / with the header pointing at a missing path
                             answers like that missing path
+* ``url_override_access_bypass``  the impact of that override: a restricted
+                            path (401/403, or a redirect to a login page)
+                            answers 2xx through GET / with the header naming it
 
 Requests go through the normal tool path (scope, method policy, request
 ceiling, evidence store): about six GETs. Each issue is submitted as a
@@ -36,9 +39,15 @@ from app.services.agent.independent_verify import (  # noqa: E402
 logger = logging.getLogger(__name__)
 
 HYGIENE_CLASSES = ("missing_hsts", "cookie_httponly", "password_autocomplete",
-                   "request_url_override")
+                   "request_url_override", "url_override_access_bypass")
 OVERRIDE_HEADERS = ("X-Original-URL", "X-Rewrite-URL")
 MAX_LOGIN_PAGES = 3
+# Restricted paths tried through an honoured override header (at most
+# MAX_BYPASS_PATHS, each one direct GET plus one overridden GET).
+RESTRICTED_PATHS = ("/admin", "/administrator", "/manage", "/management",
+                    "/internal", "/console")
+MAX_BYPASS_PATHS = 4
+_RESTRICTED_HINT = re.compile(r"(?i)/(?:admin|administrator|manage|management|internal|console)\b")
 _LOGIN_PATH = re.compile(r"(?i)login|sign-?in|log-?on|auth|account")
 _PASSWORD_INPUT = re.compile(r"<input\b[^>]*\btype\s*=\s*['\"]?password['\"]?[^>]*>", re.IGNORECASE)
 _AUTOCOMPLETE = re.compile(r"\bautocomplete\s*=\s*['\"]?([\w-]+)", re.IGNORECASE)
@@ -49,6 +58,7 @@ TITLES = {
     "cookie_httponly": "Cookie without the HttpOnly flag",
     "password_autocomplete": "Password field with autocomplete enabled",
     "request_url_override": "Request URL override honoured",
+    "url_override_access_bypass": "Access control bypass via request URL override",
 }
 # What a check shows, so a report does not claim more (an override that
 # changes routing is not, by itself, an access-control bypass).
@@ -59,7 +69,7 @@ LIMITS = {
         "example /admin) served through the header to a user who cannot reach it directly."),
 }
 SEVERITY = {"missing_hsts": "low", "cookie_httponly": "low", "password_autocomplete": "low",
-            "request_url_override": "medium"}
+            "request_url_override": "medium", "url_override_access_bypass": "high"}
 
 
 # -- value-free cookie flags (recorded with every exchange) ----------------------
@@ -152,6 +162,48 @@ def override_honoured(baseline: Dict[str, Any], missing: Dict[str, Any],
     return f"GET / -> {a}; the missing path -> {b}; GET / with {header} naming it -> {c}"
 
 
+def _restricted(record: Dict[str, Any]) -> Optional[str]:
+    """How a direct request was refused, or None when it was not."""
+    response = _response(record)
+    status = int(response.get("status") or 0)
+    if status in (401, 403):
+        return str(status)
+    if status in (301, 302, 303, 307, 308) and _LOGIN_PATH.search(_header(response, "location")):
+        return f"{status} to a login page"
+    return None
+
+
+def access_bypass_shown(direct: Dict[str, Any], overridden: Dict[str, Any]) -> Optional[str]:
+    """The path is refused when requested directly, and GET / with an override
+    header naming that same path answers 2xx."""
+    refused = _restricted(direct)
+    path = urlsplit(str(_request(direct).get("url") or "")).path
+    request = _request(overridden)
+    status = int(_response(overridden).get("status") or 0)
+    named = next((h for h in OVERRIDE_HEADERS for k, v in (request.get("headers") or {}).items()
+                  if str(k).lower() == h.lower() and str(v) == path), "")
+    if (not refused or not path or not named or not 200 <= status < 300
+            or (urlsplit(str(request.get("url") or "")).path or "/") != "/"):
+        return None
+    return f"GET {path} -> {refused}; GET / with {named}: {path} -> {status}"
+
+
+def restricted_paths(capability_map: Any, origin: str) -> List[str]:
+    """Admin-looking paths from the map first, then the common ones."""
+    cmap = capability_map if isinstance(capability_map, dict) else {}
+    seen: List[str] = []
+    for raw in [*(cmap.get("pages_visited") or []), *(cmap.get("endpoints") or [])][:400]:
+        url = str(raw.get("url") or raw.get("path") or "") if isinstance(raw, dict) else str(raw)
+        path = urlsplit(url).path if "://" in url else url.split("?", 1)[0]
+        if ((("://" not in url) or _origin(url) == origin) and path.startswith("/")
+                and _RESTRICTED_HINT.search(path) and path not in seen):
+            seen.append(path)
+    for path in RESTRICTED_PATHS:
+        if path not in seen:
+            seen.append(path)
+    return seen[:MAX_BYPASS_PATHS]
+
+
 def evaluate(check: str, records: List[Dict[str, Any]]) -> Optional[str]:
     """Re-derive one check's result from recorded exchanges (used by the proof check)."""
     if check == "missing_hsts" and records:
@@ -164,6 +216,8 @@ def evaluate(check: str, records: List[Dict[str, Any]]) -> Optional[str]:
         return f"password field(s) without autocomplete=off: {', '.join(fields)}" if fields else None
     if check == "request_url_override" and len(records) >= 3:
         return override_honoured(records[0], records[1], records[2])
+    if check == "url_override_access_bypass" and len(records) >= 2:
+        return access_bypass_shown(records[0], records[1])
     return None
 
 
@@ -242,7 +296,8 @@ async def run_checks(manager: Any, target: str, capability_map: Any = None,
         results["password_autocomplete"] = {
             "issue": evaluate("password_autocomplete", [p["record"] for p in hits]),
             "evidence_ids": [p["evidence_id"] for p in hits]}
-    if "request_url_override" in wanted:
+    honoured_header = ""
+    if wanted & {"request_url_override", "url_override_access_bypass"}:
         nonce = "/prowl-missing-" + secrets.token_hex(5)
         missing = await _get(manager, origin + nonce)
         issue, ids = None, []
@@ -254,8 +309,26 @@ async def run_checks(manager: Any, target: str, capability_map: Any = None,
                 issue = override_honoured(root["record"], missing["record"], overridden["record"])
                 ids = [root["evidence_id"], missing["evidence_id"], overridden["evidence_id"]]
                 if issue:
+                    honoured_header = header
                     break
-        results["request_url_override"] = {"issue": issue, "evidence_ids": ids}
+        if "request_url_override" in wanted:
+            results["request_url_override"] = {"issue": issue, "evidence_ids": ids}
+    if "url_override_access_bypass" in wanted:
+        # Impact of an honoured override: a path refused directly but served
+        # through the header. Without it the finding is routing, not a bypass.
+        bypass, bypass_ids = None, []
+        for path in (restricted_paths(capability_map, origin) if honoured_header else []):
+            direct = await _get(manager, origin + path)
+            if direct is None or not _restricted(direct["record"]):
+                continue
+            overridden = await _get(manager, origin + "/", {honoured_header: path})
+            if overridden is None:
+                continue
+            bypass = access_bypass_shown(direct["record"], overridden["record"])
+            if bypass:
+                bypass_ids = [direct["evidence_id"], overridden["evidence_id"]]
+                break
+        results["url_override_access_bypass"] = {"issue": bypass, "evidence_ids": bypass_ids}
     return results
 
 

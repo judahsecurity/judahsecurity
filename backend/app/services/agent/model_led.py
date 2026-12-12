@@ -113,6 +113,8 @@ ALWAYS_FORCED_TOOLS = frozenset({
     "check_exposures",
     # Library versions + bounded client-side browser probes, once per target.
     "client_first_pass",
+    # Replays the recorded proof of known findings once per run; files nothing.
+    "recheck_prior_findings",
     "independent_verify",
     "submit_finding_candidate",
     "create_finding",

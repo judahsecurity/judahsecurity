@@ -29,6 +29,7 @@ PROOFS_BY_CLASS = {
     "cookie_httponly": frozenset({"hygiene_recheck"}),
     "password_autocomplete": frozenset({"hygiene_recheck"}),
     "request_url_override": frozenset({"hygiene_recheck"}),
+    "url_override_access_bypass": frozenset({"hygiene_recheck"}),
     "sql_injection": frozenset({"receipt_differential", "numeric_boolean_sqli", "string_boolean_sqli", "string_error_sqli", "string_time_sqli", "string_union_sqli", "post_error_sqli", "post_boolean_sqli", "oob_callback"}),
     "xss": frozenset({"receipt_differential", "browser_xss", "scoped_browser_xss", "scoped_browser_form_xss", "scoped_browser_xhr_xss", "scoped_browser_stored_xss", "upload_xss"}),
     "authorization": frozenset({"authorization", "owner_only", "state_change", "workflow"}),

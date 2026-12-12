@@ -884,6 +884,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "probe_observed_input_batch": self.probe_observed_input_batch,
             "check_exposures": self.check_exposures,
             "client_first_pass": self.client_first_pass,
+            "recheck_prior_findings": self.recheck_prior_findings,
             "request_delete_approval": self.request_delete_approval,
             "list_created_records": self.list_created_records,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
@@ -1217,6 +1218,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "xss_browser_attribute_single": "html_attribute_single",
                 "xss_browser_js_single": "js_single",
                 "xss_browser_js_double": "js_double",
+                "xss_browser_angular": "angular_template",
             }.get(technique, technique)
             attempts = list(cell.get("xss_probe_attempts") or [])
             if len(attempts) >= MAX_ATTEMPTS:
@@ -1343,6 +1345,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     "executed", "proof_confirmed", "requests_sent", "baseline_source",
                     "proof_recipe", "total_requests_sent",
                     "and_followup_error", "error_followup_error",
+                    "angular_scope_reflection", "client_frameworks",
                 ) if key in proof} | ({"request_context": request_context}
                                    if cell["test_type"] == "xss" else {})
                 | ({"reflection_contexts": trace["rendered_contexts"],
@@ -1778,6 +1781,80 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             brain["recon_observations"] = rows[-200:]
         return {"success": bool(result.get("success")), "output": format_result(result),
                 "client_first_pass": result,
+                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+
+    async def recheck_prior_findings(self, target: str = "", max_findings: Any = None,
+                                     **_: Any) -> Dict[str, Any]:
+        """Replay the recorded proof of this target's open findings, once per run.
+
+        Uses replay_finding_proof (the recorded request and its baseline
+        control; GET/HEAD/OPTIONS only; no new payloads). Nothing is filed or
+        changed on the findings: the verdicts go to the engagement brain for
+        the report, which then says whether each known finding still
+        reproduces instead of omitting it.
+        """
+        from datetime import datetime
+
+        from app.core.config import settings
+        from app.services.agent.prior_findings import _origin, ensure_prior_findings
+
+        cmap = getattr(self, "_capability_map", None) or {}
+        active = str(target or getattr(self, "_fallback_target", "")
+                     or (cmap.get("target") if isinstance(cmap, dict) else "") or "")
+        origin = _origin(active)
+        if not origin:
+            return {"success": False, "error": "no_target", "output": "No target to recheck."}
+        try:
+            limit = int(max_findings if max_findings is not None
+                        else getattr(settings, "AGENT_PRIOR_RECHECK_MAX", 8))
+        except (TypeError, ValueError):
+            limit = 8
+        limit = max(1, min(limit, 20))
+        rows = ensure_prior_findings(self, active)
+        titles: Dict[int, str] = {}
+        for row in rows:
+            titles.setdefault(int(row["finding_id"]), str(row.get("title") or ""))
+        results: List[Dict[str, Any]] = []
+        for finding_id in list(titles)[:limit]:
+            try:
+                raw = await self.replay_finding_proof(finding_id)
+            except Exception as exc:
+                logger.exception("prior finding recheck failed for %s", finding_id)
+                raw = json.dumps({"verdict": "inconclusive", "reason": type(exc).__name__})
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError):
+                data = {"verdict": "inconclusive", "reason": str(raw)[:200]}
+            verdict = str(data.get("verdict") or "inconclusive")
+            results.append({
+                "finding_id": finding_id, "title": titles[finding_id][:160],
+                "verdict": verdict if verdict in {"reproduced", "fixed", "inconclusive"}
+                else "inconclusive",
+                "reason": str(data.get("reason") or "")[:200],
+            })
+        brain = getattr(self, "_engagement_brain", None)
+        if isinstance(brain, dict):
+            observations = [row for row in brain.get("recon_observations") or []
+                            if not (isinstance(row, dict) and row.get("kind") == "prior_recheck"
+                                    and row.get("target") == origin)]
+            observations.append({
+                "id": f"prior-recheck-{origin}", "kind": "prior_recheck", "target": origin,
+                "source": "recheck_prior_findings", "findings": results,
+                "value": ", ".join(f"#{r['finding_id']} {r['verdict']}" for r in results)
+                or "no open findings to recheck",
+                "observed_at": datetime.utcnow().isoformat() + "Z",
+            })
+            brain["recon_observations"] = observations[-200:]
+        lines = [f"Rechecked {len(results)} known finding(s) on {origin} by replaying their "
+                 "recorded proof (nothing re-filed):"]
+        for row in results:
+            lines.append(f"- #{row['finding_id']} {row['title']}: {row['verdict']}"
+                         + (f" ({row['reason']})" if row["reason"] else ""))
+        if not results:
+            lines = [f"No open agent findings recorded for {origin}; nothing to recheck."]
+        lines.append("Report these as pre-existing findings with this verdict; do not re-prove "
+                     "or re-file them. Spend testing on other inputs.")
+        return {"success": True, "output": "\n".join(lines), "prior_recheck": results,
                 "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
 
     async def check_exposures(self, target: str = "", **_: Any) -> Dict[str, Any]:

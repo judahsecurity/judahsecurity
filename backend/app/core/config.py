@@ -364,6 +364,12 @@ class Settings(BaseSettings):
     # Library versions + browser probes for client-side issues, early in the
     # run (client_first_pass.py), so the time limit cannot starve them.
     AGENT_CLIENT_FIRST_PASS: bool = True
+    # Replay the recorded proof of the target's open agent findings once at the
+    # start of a run (no new payloads, nothing re-filed), so the report can say
+    # whether each still reproduces. First-pass inputs with a published finding
+    # are otherwise skipped, and the report was silent about them.
+    AGENT_PRIOR_RECHECK: bool = True
+    AGENT_PRIOR_RECHECK_MAX: int = 8
     # Hunters must cite what the verifier needs (proof_packet.py): refused once,
     # by name, when missing; a repeat is accepted and verified last.
     AGENT_PROOF_PACKET: bool = False
@@ -390,6 +396,11 @@ class Settings(BaseSettings):
     # Share of the testing budget the first pass may use before the hunt gets
     # its turn (it also yields after two batches); batches resume afterwards.
     AGENT_FIRST_PASS_BUDGET_SHARE: float = 0.35
+    # Above this share of the testing budget, no more first-pass batches run
+    # until the observed-input specialist wave (open redirect, SSRF, SQLi,
+    # access control, ...) has been dispatched. On ginandjuice.shop the batches
+    # resumed after the hunt and spent the whole ceiling on XSS variants.
+    AGENT_FIRST_PASS_BUDGET_CAP: float = 0.5
     # Each hunt task's soft time and turn budget. The worker wraps up (writes
     # its facts) before the soft deadline; the engine cancels 60 s after it.
     AGENT_HUNT_WORKER_SECONDS: int = 540

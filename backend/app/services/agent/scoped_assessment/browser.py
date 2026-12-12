@@ -1367,9 +1367,14 @@ async def check_browser(
                             )) observations.push({context, representation});
                         };
                         const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
+                        const angular = !!(window.angular && window.angular.version);
+                        let angularScope = false;
                         let node, seen = 0;
                         while ((node = walker.nextNode()) && seen++ < 3000) {
                             if (!node.textContent.includes(token)) continue;
+                            if (angular && node.parentElement?.closest(
+                                '[ng-app],[data-ng-app],[x-ng-app],.ng-scope'
+                            )) angularScope = true;
                             const tag = node.parentElement?.tagName;
                             if (tag === 'SCRIPT') add('javascript', 'script_text');
                             else if (tag === 'STYLE') add('css', 'style_text');
@@ -1391,10 +1396,15 @@ async def check_browser(
                                 else add('html_attribute', 'attribute_value');
                             }
                         }
-                        return {contexts: [...contexts].sort(), observations};
+                        return {contexts: [...contexts].sort(), observations,
+                                angular, angular_scope: angularScope};
                     }""", nonce)
                     result["reflection_contexts"] = reflection["contexts"]
                     result["reflection_observations"] = reflection["observations"]
+                    # Reflected text inside a compiled AngularJS region: the
+                    # input may be HTML-encoded and still evaluate as {{...}}.
+                    result["client_frameworks"] = ["angularjs"] if reflection.get("angular") else []
+                    result["angular_scope_reflection"] = bool(reflection.get("angular_scope"))
                 except Exception:
                     result["reflection_contexts"] = []
                     result["reflection_observations"] = []

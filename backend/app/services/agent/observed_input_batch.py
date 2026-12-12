@@ -12,7 +12,7 @@ import json
 import logging
 import time
 from collections import Counter
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from app.services.agent.assessment_depth import hunter_budget
@@ -54,6 +54,47 @@ XSS_POST_XHR_TECHNIQUES = (
     "xss_browser", "xss_browser_svg", "xss_browser_attribute",
     "xss_browser_attribute_single", "xss_browser_js_single", "xss_browser_js_double",
 )
+# Not in XSS_GET_TECHNIQUES: it only applies where the first probe rendered
+# inside an AngularJS region, so it is added per input, never swept blindly.
+ANGULAR_TECHNIQUE = "angular_template"
+# How an HTML-text reflection looks when the input was encoded: the payload
+# shows up as text, so more HTML payloads on the same input cannot execute.
+_ENCODED_TEXT = frozenset({"literal_markup_text", "percent_encoded_text"})
+
+
+def applicable_xss_techniques(probe_result: dict[str, Any], *, post_xhr: bool) -> Optional[list[str]]:
+    """XSS techniques worth sending after the first probe, from where it rendered.
+
+    None when the probe reported no reflection (the caller keeps its broad
+    list). Otherwise only the contexts the input actually reached: on
+    ginandjuice.shop every search input was HTML-encoded, and sweeping all six
+    techniques over ~27 inputs spent the run's request ceiling on checks that
+    could not execute, while its AngularJS template injection was never tried.
+    """
+    if not isinstance(probe_result, dict):
+        return None
+    contexts = {str(item) for item in probe_result.get("reflection_contexts") or []}
+    if not contexts:
+        # No reflection at all: a filter may have dropped the first payload
+        # while another (no angle brackets) still gets through. Sweep broadly.
+        return None
+    html_reps = {
+        str(row.get("representation") or "")
+        for row in probe_result.get("reflection_observations") or []
+        if isinstance(row, dict) and row.get("context") == "html_text"
+    }
+    techniques: list[str] = []
+    if not post_xhr and probe_result.get("angular_scope_reflection") is True:
+        techniques.append(ANGULAR_TECHNIQUE)
+    if "html_text" in contexts and not (html_reps and html_reps <= _ENCODED_TEXT):
+        techniques.append("xss_browser_svg" if post_xhr else "html_body_svg")
+    if "html_attribute" in contexts:
+        techniques.extend(["xss_browser_attribute", "xss_browser_attribute_single"] if post_xhr
+                          else ["html_attribute", "html_attribute_single"])
+    if "javascript" in contexts:
+        techniques.extend(["xss_browser_js_single", "xss_browser_js_double"] if post_xhr
+                          else ["js_single", "js_double"])
+    return techniques
 
 
 def _proof_signal(result: dict[str, Any]) -> bool:
@@ -451,6 +492,11 @@ async def run_observed_input_batch(
         xss_attempted = list(cell.get("xss_techniques_attempted") or [])
         xss_pending = list(cell.get("xss_pending_techniques") or [])
         xss_variant_failures = dict(cell.get("xss_variant_failures") or {})
+        # Techniques that fit the input's observed render context, once known.
+        xss_scope: Optional[list[str]] = (
+            list(cell["xss_applicable_techniques"])
+            if isinstance(cell.get("xss_applicable_techniques"), list) else None
+        )
         first_technique = ""
 
         operation_name = ""
@@ -479,7 +525,7 @@ async def run_observed_input_batch(
                 and urlsplit(str(form.get("action") or "")).path == cell.get("path")
                 and parameter in (form.get("inputs") or []) and form.get("page")
                 for form in (cmap.get("forms") or [])[:80]
-            ) and (not xss_pending or xss_pending[0] in XSS_GET_TECHNIQUES):
+            ) and (not xss_pending or xss_pending[0] in (*XSS_GET_TECHNIQUES, ANGULAR_TECHNIQUE)):
                 operation_name = "scoped_input_probe_assigned"
                 first_technique = xss_pending[0] if xss_pending else "html_body"
                 probe_args["technique"] = first_technique
@@ -561,11 +607,21 @@ async def run_observed_input_batch(
                             result.get("operation") == "scoped_browser_check_form_xss"
                         ) else []
                         full_post = list(XSS_POST_XHR_TECHNIQUES[1:]) if post_xhr else []
+                        # Full-page renders only: an XHR response can be
+                        # rendered later or elsewhere than the DOM read sees.
+                        applicable = (applicable_xss_techniques(
+                            result.get("probe_result") or {}, post_xhr=False,
+                        ) if full_get and not post_xhr else None)
+                        if applicable is not None:
+                            # Render feedback says where the input landed: test
+                            # only those contexts (plus AngularJS templates).
+                            xss_scope = list(dict.fromkeys([*xss_attempted, *applicable]))
                         techniques = [
-                            technique for technique in dict.fromkeys([
-                                *(contextual if post_xhr or full_get else []),
-                                *full_post, *full_get,
-                            ])
+                            technique for technique in dict.fromkeys(
+                                applicable if applicable is not None else [
+                                    *(contextual if post_xhr or full_get else []),
+                                    *full_post, *full_get,
+                                ])
                             if technique not in xss_attempted
                             and int(xss_variant_failures.get(technique) or 0) < 2
                         ]
@@ -579,7 +635,11 @@ async def run_observed_input_batch(
                                 )
                             )
                         )
-                        for technique in ([] if breadth_pending else techniques):
+                        # Breadth first, except the AngularJS template check:
+                        # it is the one check that fits an encoded reflection
+                        # in an Angular app, so it is not left for a later batch.
+                        for technique in ([t for t in techniques if t == ANGULAR_TECHNIQUE]
+                                          if breadth_pending else techniques):
                             remaining = cell_deadline - time.monotonic()
                             if remaining < 5:
                                 break
@@ -799,6 +859,9 @@ async def run_observed_input_batch(
                     xss_techniques = XSS_GET_TECHNIQUES
                 elif method == "POST" and result.get("operation") == "scoped_browser_check_xhr_xss":
                     xss_techniques = XSS_POST_XHR_TECHNIQUES
+            if xss_scope is not None and xss_techniques:
+                current["xss_applicable_techniques"] = xss_scope
+                xss_techniques = tuple(xss_scope)
             if xss_techniques and result.get("first_pass_mode") != "sweep":
                 xss_pending = ([] if outcome == "proof_signal" else [
                     technique for technique in xss_techniques

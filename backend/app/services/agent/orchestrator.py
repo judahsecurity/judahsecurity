@@ -3016,6 +3016,7 @@ class AgentOrchestrator:
             "run_hunt_engine",
             "probe_observed_input_batch",
             "client_first_pass",
+            "recheck_prior_findings",
             "sync_engagement_brain",
             "compare_requests",
             "update_hypothesis",
@@ -3729,6 +3730,7 @@ class AgentOrchestrator:
             "run_hunt_engine",
             "probe_observed_input_batch",
             "client_first_pass",
+            "recheck_prior_findings",
             "get_engagement_brain",
             "get_methodology_progress",
             "ingest_urls_into_map",
@@ -4166,6 +4168,16 @@ class AgentOrchestrator:
             target_info=json_dumps_safe(state.get("target_info") or {}, indent=2),
             todo_list=format_todo_list(state.get("todo_list") or []),
         ) + settlement_note
+        try:
+            from app.services.agent.action_ledger import active_run_id
+            from app.services.agent.report_ledger import findings_ledger
+
+            report_prompt += findings_ledger(
+                {**state, "engagement_brain": settlement_brain or state.get("engagement_brain")},
+                active_run_id.get(),
+            )
+        except Exception:
+            logger.exception("findings ledger for the report failed")
         
         try:
             llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REPORT)

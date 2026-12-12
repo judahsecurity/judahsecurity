@@ -15,7 +15,8 @@ LOGIN = ('<form action="/login" method="post"><input name="username">'
          '<input type="password" name="password"></form>')
 
 
-def _site(manager, *, hsts=False, httponly=False, autocomplete_off=False, override=True):
+def _site(manager, *, hsts=False, httponly=False, autocomplete_off=False, override=True,
+          admin=False):
     """A fake site behind _http_exchange that records evidence like the real one."""
     calls = []
 
@@ -30,6 +31,10 @@ def _site(manager, *, hsts=False, httponly=False, autocomplete_off=False, overri
         if path == "/":
             cookies = ["session=abc123; Secure; Path=/" + ("; HttpOnly" if httponly else ""),
                        "TrackingId=xyz; Path=/; HttpOnly"]
+        elif path == "/admin" and admin:
+            # A front end refuses /admin; the application behind it serves it.
+            status, body = (200, "<html>admin panel</html>") if override and override_to \
+                else (403, "Forbidden")
         elif path == "/login":
             body = LOGIN.replace('name="password"', 'name="password" autocomplete="off"') \
                 if autocomplete_off else LOGIN
@@ -82,15 +87,40 @@ def test_checks_find_all_four_issues_and_submit_candidates():
     calls = _site(manager)
     result = asyncio.run(hc.run_hygiene_checks(manager, T + "/", manager._capability_map))
     found = {row["check"]: row["issue"] for row in result["issues"]}
-    assert set(found) == set(hc.HYGIENE_CLASSES)
+    # The override changes routing, but no restricted path exists here, so
+    # no access-control bypass is claimed.
+    assert set(found) == set(hc.HYGIENE_CLASSES) - {"url_override_access_bypass"}
     assert found["cookie_httponly"] == "cookies set without HttpOnly: session"
     assert "X-Original-URL" in found["request_url_override"]
     brain = engagement_brain_from_dict(manager._engagement_brain)
     classes = {c["vulnerability_class"] for c in brain.candidates}
-    assert classes == set(hc.HYGIENE_CLASSES)
+    assert classes == set(hc.HYGIENE_CLASSES) - {"url_override_access_bypass"}
     assert all(c["test_type"] == c["vulnerability_class"] for c in brain.candidates)
-    # About six anonymous GETs, never with cookies.
-    assert len(calls) <= 6 and not any("Cookie" in h for _, h in calls)
+    # About six anonymous GETs plus one per restricted path tried, never with cookies.
+    assert len(calls) <= 6 + hc.MAX_BYPASS_PATHS and not any("Cookie" in h for _, h in calls)
+
+
+def test_override_reaching_a_refused_admin_path_is_an_access_bypass():
+    manager = _manager()
+    _site(manager, admin=True)
+    result = asyncio.run(hc.run_hygiene_checks(manager, T + "/", manager._capability_map))
+    found = {row["check"]: row["issue"] for row in result["issues"]}
+    assert found["url_override_access_bypass"] == \
+        "GET /admin -> 403; GET / with X-Original-URL: /admin -> 200"
+    brain = engagement_brain_from_dict(manager._engagement_brain)
+    bypass = [c for c in brain.candidates
+              if c["vulnerability_class"] == "url_override_access_bypass"]
+    assert bypass and bypass[0]["severity"] == "high"
+    candidates = [candidate_from_dict(c) for c in bypass]
+    results = asyncio.run(run_independent_verifiers(candidates, llm=None, tools_manager=manager))
+    assert {r["status"] for r in results} == {"confirmed"}
+
+
+def test_no_bypass_is_claimed_when_the_override_is_not_honoured():
+    manager = _manager()
+    _site(manager, admin=True, override=False)
+    result = asyncio.run(hc.run_hygiene_checks(manager, T + "/", manager._capability_map))
+    assert "url_override_access_bypass" not in {row["check"] for row in result["issues"]}
 
 
 def test_a_hardened_site_has_no_issues():
@@ -152,10 +182,10 @@ def test_code_checks_submit_with_self_challenge_on_but_models_still_cannot(monke
 
     monkeypatch.setattr(settings, "AGENT_SELF_CHALLENGE", True, raising=False)
     manager = _manager()
-    _site(manager)
+    _site(manager, admin=True)
     result = asyncio.run(hc.run_hygiene_checks(manager, T + "/", manager._capability_map))
     assert {row["check"] for row in result["issues"]} == set(hc.HYGIENE_CLASSES)
-    assert len(engagement_brain_from_dict(manager._engagement_brain).candidates) == 4
+    assert len(engagement_brain_from_dict(manager._engagement_brain).candidates) == 5
 
     hit = {"name": "AngularJS", "version": "1.7.7", "banner": "AngularJS v1.7.7",
            "url": T + "/a.js", "evidence_id": result["issues"][0]["evidence_ids"][0],

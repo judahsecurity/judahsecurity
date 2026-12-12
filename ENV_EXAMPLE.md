@@ -90,6 +90,12 @@ AEGIS_EVIDENCE_RETENTION_SECONDS=86400
 # Record CLI scanner traffic (nuclei, sqlmap, ffuf, ...) through probe-egress
 # as http_exchange evidence, with scope enforced at the proxy. off | record
 # AGENT_SCANNER_TRAFFIC=off
+# Most of the testing budget the SQLi/XSS first pass may take before the
+# observed-input specialists get their turn (it resumes afterwards):
+# AGENT_FIRST_PASS_BUDGET_CAP=0.5
+# Replay the recorded proof of the target's open findings once per run, so the
+# report says whether each still reproduces (files nothing):
+# AGENT_PRIOR_RECHECK=true
 
 # =============================================================================
 # Auth hardening: CAPTCHA + rate limiting (brute-force / bot protection)

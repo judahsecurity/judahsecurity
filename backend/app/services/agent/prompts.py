@@ -294,6 +294,10 @@ Create a CONCISE report (not a template). Rules:
    not "admin access bypass" unless a request reached a restricted page that way.
    Say what would need to be shown next instead. Report one issue once, even if it
    was recorded at several URLs.
+6. **New versus pre-existing** — When a Findings ledger follows, label every finding
+   with it: only findings it lists as published in this run are new or filed. Label
+   the others "pre-existing (#id)" with the ledger's recheck result (for example
+   "still reproduces"), including known findings this run did not test again.
 
 Structure:
 1. **Summary** — 2-3 sentences: what was scanned, what was found
@@ -397,6 +401,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **list_created_records**: Every record this session created or changed on the target (each successful POST/PUT/PATCH is recorded automatically): method, path, status, returned ids, evidence id. Check it before any cleanup and cite it in reports.
 - **request_delete_approval**: Every DELETE is refused until the operator approves its exact path. Call request_delete_approval(url, reason) and wait; it always goes to a person. Give the full in-scope URL and why (normally removing a record you created, cited from list_created_records). After approval, send the DELETE with replay_http_request, sandbox_shell or the browser.
 - **client_first_pass**: Fetch first-party scripts once and flag library versions with known advisories (AngularJS, jQuery, lodash, Bootstrap, Moment.js, Handlebars), then probe the client cells from the JavaScript inventory in the browser with harmless markers (AngularJS template injection, DOM open redirect, prototype pollution). Hits become candidates. The pipeline runs it once per target by itself. Args: target (optional).
+- **recheck_prior_findings**: Replay the recorded proof (and baseline control) of this target's open findings from earlier runs, GET/HEAD/OPTIONS only, and record reproduced / fixed / inconclusive for the report. Files nothing and sends no new payloads. The pipeline runs it once per run by itself; report those findings as pre-existing with this verdict instead of re-proving them. Args: target (optional), max_findings (default 8).
 - **check_exposures**: Request well-known sensitive paths with an anonymous GET (/.git/config, /.env, OpenAPI/Swagger schemas, /actuator/env, /server-status, /phpinfo.php, /.aws/credentials, /debug/pprof/) plus matching paths already in the map, and submit each content-signature hit as an exposure candidate citing the recorded GET. The pipeline runs it once per target by itself. Args: target (optional).
 - **spawn_recon_workers**: Launch Copilot-style background recon streams (non-blocking). Packs: `early` (httpx/waf/whatweb — auto on URL paste), `enrich` (ferox_dirs+katana_urls), `nuclei_recon` (informational Nuclei only, optional after mapping), `full`. Or pass kinds=[...]. Results inject into the next think automatically. Example: spawn_recon_workers(pack="enrich", target="https://target.com")
 - **wait_recon_workers**: Soft-join parallel streams and return briefs. Args: timeout_sec (default 45), optional worker_ids.
@@ -675,7 +680,7 @@ Do not put credentials or bearer tokens in tool arguments. Use the service's art
             tools += """
 - **scoped_assessment_probe**: Bounded proof action. Args: operation (browser_check_xss, http_query_probe, http_body_probe, http_sqli_boolean, http_authz_owner_only), body (service JSON with captured artifact ID where required).
 - **scoped_assessment_probe_assigned**: Specialist replay of its exact leased, browser-captured parameter through PROWL. Args: coverage_cell_id, coverage_lease_id, technique ("captured" or context-selected "xss_browser", "xss_browser_attribute", "xss_browser_js_single", "xss_browser_js_double" for captured GET query XSS). First use a harmless canary to identify the reflection context; never infer execution from reflection alone. The backend chooses the operation, identity, parameter, and private capture; it rejects unrelated or expired leases. A differential is a lead; only nonce browser execution or numeric boolean proof may support a candidate.
-- **scoped_input_probe_assigned**: Probe an exact leased GET query input or an observed POST form XSS input. Args: coverage_cell_id, coverage_lease_id, technique (XSS: html_body|html_body_svg|html_attribute|html_attribute_single|js_single|js_double; string SQLi: omit), variant (base|mixed_case|url_double; optional). Read xss_trace for observed render context and bounded next_tests. POST form execution requires its observed source page and an operator-approved POST path. Reflection without browser execution stays inconclusive.
+- **scoped_input_probe_assigned**: Probe an exact leased GET query input or an observed POST form XSS input. Args: coverage_cell_id, coverage_lease_id, technique (XSS: html_body|html_body_svg|html_attribute|html_attribute_single|js_single|js_double|angular_template; string SQLi: omit; angular_template when xss_trace reports angular_scope_reflection: the input renders inside an AngularJS region even if HTML-encoded), variant (base|mixed_case|url_double; optional). Read xss_trace for observed render context and bounded next_tests. POST form execution requires its observed source page and an operator-approved POST path. Reflection without browser execution stays inconclusive.
 - **scoped_dom_xss_assigned**: Probe a leased DOM XSS JavaScript cell when its observed rendering page and location.hash source lead are present. Args: coverage_cell_id, coverage_lease_id, technique (html_body|html_body_svg|html_attribute|html_attribute_single|js_single|js_double), variant (base|mixed_case|url_double; optional). Read xss_trace after each probe; static sink leads and reflection remain hypotheses until a fresh nonce executes.
 - **scoped_client_probe_assigned**: Replay one leased client-side parser or DOM lead on its observed rendering page with a fixed nonce marker. Args: coverage_cell_id, coverage_lease_id. Returns bounded navigation, link, request, template, or prototype observations. A behavior signal needs impact analysis and independent verification.
 - **scoped_response_probe_assigned**: Probe one leased observed GET query input for CRLF response-header injection or open redirect with a fixed canary and inert control. Args: coverage_cell_id, coverage_lease_id. It never follows redirects and never returns raw headers or body.
@@ -722,6 +727,7 @@ TOOL_PHASE_MAP = {
     "scoped_stored_xss_assigned": ["exploitation", "post_exploitation"],
     "probe_observed_input_batch": ["exploitation", "post_exploitation"],
     "client_first_pass": ["informational", "exploitation", "post_exploitation"],
+    "recheck_prior_findings": ["informational", "exploitation", "post_exploitation"],
     "check_exposures": ["informational", "exploitation", "post_exploitation"],
     "request_delete_approval": ["informational", "exploitation", "post_exploitation"],
     "list_created_records": ["informational", "exploitation", "post_exploitation"],

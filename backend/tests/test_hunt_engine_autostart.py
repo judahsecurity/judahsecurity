@@ -132,3 +132,25 @@ def test_hunt_preempts_once_the_first_pass_used_its_budget_share(monkeypatch):
         assert forced_next_step(state)["tool_name"] == "run_hunt_engine"
     finally:
         rb.current_request_budget.reset(token)
+
+
+def test_first_pass_past_its_cap_hands_the_turn_to_the_input_wave(monkeypatch):
+    """On ginandjuice.shop batches resumed after the hunt and spent the whole
+    ceiling on XSS variants; the specialist wave never got a turn."""
+    from app.services.agent import request_budget as rb
+    from app.services.agent.tester_loop import forced_next_step
+
+    monkeypatch.setattr(settings, "AGENT_HUNT_ENGINE", False, raising=False)
+    monkeypatch.setattr(settings, "AGENT_FIRST_PASS_BUDGET_CAP", 0.5, raising=False)
+    budget = rb.RequestBudget(limit=1500, reserve=900)  # testing share 900
+    token = rb.current_request_budget.set(budget)
+    try:
+        budget.used, budget.discovery_used = 400, 300
+        state = _pending_state()
+        state["execution_trace"].append({"tool_name": "check_exposures", "success": True})
+        assert forced_next_step(state)["tool_name"] == "probe_observed_input_batch"
+        budget.used = 300 + 460  # 460 of 900 testing requests: past the 50% cap
+        step = forced_next_step(state)
+        assert step["tool_name"] == "fireteam_dispatch"
+    finally:
+        rb.current_request_budget.reset(token)

@@ -464,6 +464,33 @@ count, TTL, request count and recorded bytes. This change also fixed a leak:
 `probe-egress` now strips `Proxy-Authorization` before forwarding, which
 previously reached plain-http targets.
 
+**Fixes from the December ginandjuice.shop run.** That run used 4,940 of its
+5,000 requests on ~160 inconclusive XSS checks, never tested SQLi, open
+redirect or SSRF, skipped the known catalog SQLi without saying so, and called a
+pre-existing finding "filed".
+
+- *XSS follows the render context.* After the first probe, an input whose
+  reflection is HTML-encoded no longer gets the other HTML/JS techniques. If it
+  renders inside an AngularJS region (`angular_scope_reflection` from the
+  browser), it gets `angular_template`
+  (`{{constructor.constructor('alert(nonce)')()}}`), which runs right away rather
+  than in a later batch. An input that is not reflected at all still gets the
+  full sweep.
+- *First-pass cap.* Past `AGENT_FIRST_PASS_BUDGET_CAP` (0.5) of the testing
+  budget, batches wait until the observed-input specialist wave has been
+  dispatched.
+- *Known findings.* `recheck_prior_findings` runs once per run
+  (`AGENT_PRIOR_RECHECK`). It replays each open finding's recorded proof and
+  control, files nothing, and saves reproduced / fixed / inconclusive.
+- *Report ledger.* The final report prompt gets a ledger built in code that
+  lists what this run published and what was already open, with the recheck
+  result. The report must use those labels.
+- *X-Original-URL impact.* Once the override is honoured, the hygiene checks
+  try up to four restricted paths. A path refused directly (401/403 or a
+  redirect to a login page) that answers 2xx through `GET /` with the header is
+  submitted as `url_override_access_bypass` (high), which is verified by a fresh
+  recheck.
+
 **Still open.**
 
 - *Small decision model* (`agent/triage.go`) for closed-list judgements such

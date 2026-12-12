@@ -382,6 +382,7 @@ DETERMINISTIC_REPLAY_CLASSES = frozenset({
     "ssti", "command_injection", "path_traversal", "nosql", "csrf", "jwt",
     # Deterministic rechecks (hygiene_checks.py).
     "missing_hsts", "cookie_httponly", "password_autocomplete", "request_url_override",
+    "url_override_access_bypass",
 })
 
 
@@ -1477,6 +1478,44 @@ def _client_first_pass_step(
     }
 
 
+def _prior_recheck_step(
+    state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
+) -> Optional[Dict[str, Any]]:
+    """Once per run: replay the recorded proof of the target's open findings.
+
+    The first pass skips inputs that already have a published finding, so on
+    ginandjuice.shop the known catalog SQL injection was neither retested nor
+    mentioned. A replay is the recorded request plus its control, and files
+    nothing.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_PRIOR_RECHECK", True) or state.get("mode") == "pilot":
+        return None
+    from app.services.agent.request_budget import active as active_request_budget
+
+    budget = active_request_budget()
+    if budget is not None and budget.exhausted:
+        return None
+    if any(step.get("tool_name") == "recheck_prior_findings" for step in trace):
+        return None
+    from app.services.agent.exposure_check import _origin
+
+    origin = _origin(target)
+    if not origin or any(
+        isinstance(row, dict) and row.get("kind") == "prior_recheck"
+        and row.get("target") == origin
+        for row in ((state.get("engagement_brain") or {}).get("recon_observations") or [])
+    ):
+        return None
+    return {
+        "tool_name": "recheck_prior_findings",
+        "tool_args": {"target": target},
+        "thought": ("Prowl: replay the recorded proof of findings already open on this target, "
+                    "so the report says whether each still reproduces; files nothing."),
+    }
+
+
 def _exposure_check_step(
     state: Dict[str, Any], trace: List[Dict[str, Any]], target: str,
 ) -> Optional[Dict[str, Any]]:
@@ -1531,6 +1570,23 @@ def _first_pass_should_yield(trace: List[Dict[str, Any]], budget: Any) -> bool:
     testing_total = max(1, int(budget.limit) - int(budget.discovery_limit))
     testing_used = max(0, int(budget.used) - int(budget.discovery_used))
     return testing_used >= share * testing_total
+
+
+def _first_pass_capped(budget: Any) -> bool:
+    """True once the first pass has used its cap of the testing budget."""
+    from app.core.config import settings
+
+    if budget is None:
+        return False
+    try:
+        cap = float(getattr(settings, "AGENT_FIRST_PASS_BUDGET_CAP", 0.5))
+    except (TypeError, ValueError):
+        cap = 0.5
+    if cap <= 0 or cap >= 1:
+        return False
+    testing_total = max(1, int(budget.limit) - int(budget.discovery_limit))
+    testing_used = max(0, int(budget.used) - int(budget.discovery_used))
+    return testing_used >= cap * testing_total
 
 
 # The hunt engine starts by itself once there are leads: first-pass signals,
@@ -1857,6 +1913,12 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             "thought": "Prowl: capture browser actions, inputs, and first-party API traffic for specialist work.",
         }
 
+    # Known findings: replay their recorded proof once, before new testing,
+    # so the report says whether each still reproduces.
+    prior_recheck = _prior_recheck_step(state, trace, target)
+    if prior_recheck:
+        return prior_recheck
+
     # Client-side issues and vulnerable libraries, once, before the input
     # first pass: they used to wait for a specialist the time limit cut off.
     client_pass = _client_first_pass_step(state, trace, target)
@@ -1886,9 +1948,12 @@ def forced_next_step(state: Optional[Dict[str, Any]] = None) -> Optional[Dict[st
             hunt = _hunt_engine_step(state, trace, target)
             if hunt:
                 return hunt
-        batch = _observed_input_batch_step(state, trace, input_signature)
-        if batch:
-            return batch
+        # Past its cap, the first pass waits until the specialist wave has
+        # had its turn; batches resume below with what is left after it.
+        if not _first_pass_capped(budget):
+            batch = _observed_input_batch_step(state, trace, input_signature)
+            if batch:
+                return batch
 
     # Unauthenticated exposures: a dozen anonymous GETs, before enrichment.
     exposure = _exposure_check_step(state, trace, target)
