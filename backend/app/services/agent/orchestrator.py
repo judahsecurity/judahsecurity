@@ -633,6 +633,25 @@ class AgentOrchestrator:
     # STREAMING HELPERS
     # =========================================================================
 
+    async def _arm_operator_controls(self, organization_id: Optional[int], session_id: str) -> None:
+        """Per-run operator controls: specialist status events and saved identities."""
+        try:
+            from app.services.agent import specialist_control
+
+            specialist_control.set_status_sink(session_id, self._emit_status)
+        except Exception:
+            logger.debug("specialist status sink skipped", exc_info=True)
+        if not organization_id or not session_id or self.tool_manager is None:
+            return
+        try:
+            from app.services.agent.session_credentials import active_identities, load_into_registry
+
+            saved = await asyncio.to_thread(active_identities, organization_id, session_id)
+            if saved:
+                load_into_registry(self.tool_manager, saved)
+        except Exception:
+            logger.warning("saved test identities not loaded", exc_info=True)
+
     async def _emit_status(self, msg: Dict[str, Any]) -> None:
         """Send a status update to the WebSocket callback if one is registered."""
         callback = _status_callback_var.get(None)
@@ -1682,6 +1701,45 @@ class AgentOrchestrator:
         except Exception:
             logger.exception("external candidate inbox drain failed")
 
+        # Analyst "deepen this finding" requests (operator_deepen.py): durable,
+        # applied as critical follow-up cards, settled after the snapshot holds them.
+        try:
+            from app.services.agent.operator_deepen import drain_into_brain, settle
+
+            deepen_brain, deepened = await asyncio.to_thread(
+                drain_into_brain, org_id, session_id, state.get("engagement_brain"),
+            )
+            if deepened:
+                if deepen_brain is not None:
+                    state = {**state, "engagement_brain": deepen_brain}
+                    inbox_brain_update = deepen_brain
+                    if self.tool_manager is not None:
+                        self.tool_manager._engagement_brain = deepen_brain
+                    from app.services.agent.run_snapshot import save_run_snapshot
+
+                    await asyncio.to_thread(save_run_snapshot, org_id, session_id, state)
+                await asyncio.to_thread(settle, org_id, session_id, deepened)
+                deepen_note = "; ".join(
+                    f"{r['title'][:80]} -> {', '.join(r['result'].get('hypothesis_ids') or []) or 'failed'}"
+                    for r in deepened
+                )
+                inbox_trace.append(
+                    ExecutionStep(
+                        iteration=iteration,
+                        phase=phase,
+                        thought="Analyst asked to deepen findings; critical follow-up cards queued",
+                        reasoning="Operator-requested follow-up outranks agent-seeded cards",
+                        tool_name="operator_deepen_finding",
+                        tool_args={"count": len(deepened)},
+                        tool_output=f"Queued critical follow-up cards: {deepen_note}"[:4000],
+                        success=deepen_brain is not None,
+                    ).model_dump()
+                )
+                await self._emit_status({"type": "deepen_queued",
+                                         "message": deepen_note[:400], "count": len(deepened)})
+        except Exception:
+            logger.exception("operator deepen drain failed")
+
         # Operator-captured logged-in traffic (capture extension / HAR upload).
         try:
             from app.services.agent.operator_capture import apply_batches, drain as drain_captures
@@ -2202,6 +2260,17 @@ class AgentOrchestrator:
                 combined_knowledge = (
                     f"{combined_knowledge}\n\n## OPERATOR STEER — follow this now, before any other plan\n{steer_block}"
                 )
+            # Durable operator constraints and hints (operator_constraints.py):
+            # the same code-owned block every fireteam specialist receives.
+            try:
+                from app.services.agent.operator_constraints import constraints_block_async
+
+                constraints_text = await constraints_block_async(org_id, session_id)
+            except Exception:
+                logger.debug("operator constraints skipped", exc_info=True)
+                constraints_text = ""
+            if constraints_text:
+                combined_knowledge = f"{combined_knowledge}\n\n{constraints_text}"
 
             # Auto tool recommendations based on discovered state
             primary_target = target_info_raw.get("primary_target") or ""
@@ -3019,6 +3088,7 @@ class AgentOrchestrator:
             "sync_engagement_brain",
             "compare_requests",
             "update_hypothesis",
+            "add_hypothesis",
             "queue_finding_followups",
             "suggest_capability_chains",
             "add_engagement_credential",
@@ -3720,6 +3790,7 @@ class AgentOrchestrator:
         if tool_name in (
             "sync_engagement_brain",
             "update_hypothesis",
+            "add_hypothesis",
             "queue_finding_followups",
             "suggest_capability_chains",
             "add_engagement_credential",
@@ -4614,6 +4685,7 @@ class AgentOrchestrator:
             # Operator policy arrives through /agent, never through a model tool.
             # SessionValue then isolates it from other organizations and runs.
             set_tenant_context(int(user_id), organization_id, session_id)
+            await self._arm_operator_controls(organization_id, session_id)
             if mode != "pilot":
                 # The bounded pilot keeps its own Redis budget; every other run
                 # gets the operator's hard request ceiling, if one is set.
@@ -4958,6 +5030,7 @@ class AgentOrchestrator:
             pilot_token = await self._arm_autonomous_from_state(
                 config, organization_id, session_id,
             )
+            await self._arm_operator_controls(organization_id, session_id)
             
             update_data = {
                 "user_question_answer": answer,

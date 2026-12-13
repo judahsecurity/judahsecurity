@@ -64,6 +64,35 @@ class IdentityRegistry:
     def __init__(self):
         self.identities: dict[str, dict] = {}
         self._sessions: dict[tuple, dict] = {}
+        # Operator-saved identities (session_credentials.py) waiting for the
+        # engagement scope to include their origin. They never widen scope:
+        # each one registers on first use once its origin is in scope.
+        self.pending: dict[str, dict] = {}
+
+    def add_pending(self, name: str, material: dict) -> None:
+        self.pending[name] = deepcopy(material)
+
+    def activate_pending(self, name: str = "") -> list[str]:
+        """Register pending identities whose origin is now in scope."""
+        done = []
+        for key in ([name] if name else list(self.pending)):
+            item = self.pending.get(key)
+            if not item:
+                continue
+            try:
+                self.register(key, item["target"], cookies=item.get("cookies"),
+                              headers=item.get("headers"), role=item.get("role", ""),
+                              tenant=item.get("tenant", ""))
+            except (ValueError, KeyError):
+                continue
+            session = self._sessions[(key, origin(item["target"]))]
+            session["persisted"] = True
+            if item.get("username") or item.get("password"):
+                session["login"] = {"username": item.get("username", ""),
+                                    "password": item.get("password", "")}
+            self.pending.pop(key, None)
+            done.append(key)
+        return done
 
     def register(
         self,
@@ -109,6 +138,9 @@ class IdentityRegistry:
         if name == 'anonymous':
             return {'cookies': [], 'headers': {}, 'authenticated': False}
         session = self._sessions.get((name, origin(url)))
+        if session is None and name in self.pending:
+            self.activate_pending(name)
+            session = self._sessions.get((name, origin(url)))
         if session is None:
             raise ValueError(f"Unknown test identity: {name}")
         if origin(session["target"]) != origin(url):
@@ -117,11 +149,23 @@ class IdentityRegistry:
 
     def describe(self, name: str, target: str = '') -> dict:
         item = self.resolve(name, target) if target else self.identities[name]
-        return {'name': name, 'target': item['target'], 'role': item['role'],
-                'tenant': item['tenant'], 'authenticated': item['authenticated']}
+        out = {'name': name, 'target': item['target'], 'role': item['role'],
+               'tenant': item['tenant'], 'authenticated': item['authenticated']}
+        if item.get('persisted'):
+            out['saved_by_operator'] = True
+        if item.get('login'):
+            out['has_login'] = True
+        return out
 
     def describe_all(self) -> list[dict]:
-        return [self.describe(name, session['target']) for (name, _), session in self._sessions.items()]
+        if self.pending:
+            self.activate_pending()
+        rows = [self.describe(name, session['target']) for (name, _), session in self._sessions.items()]
+        rows.extend({'name': name, 'target': item.get('target', ''), 'role': item.get('role', ''),
+                     'tenant': item.get('tenant', ''), 'authenticated': False,
+                     'saved_by_operator': True, 'waiting_for_scope': True}
+                    for name, item in self.pending.items())
+        return rows
 
 
 def identity_registry(manager) -> IdentityRegistry:

@@ -1560,6 +1560,14 @@ _PEER_SEARCH_MAX = 4
 _PEER_BOARD_MAX = 400
 _PEER_SUMMARY_CHARS = 1500
 _PEER_RESULTS = 6
+ASK_OPERATOR_TOOL = "ask_operator"
+_ASK_OPERATOR_CONTRACT = (
+    f"  - {ASK_OPERATOR_TOOL}(question, screenshot_ref?) — pause and ask the human "
+    "operator one short question when you cannot proceed safely without them (an "
+    "account, an OTP, whether an action is in scope). Call it alone in its turn. "
+    "You wait for the answer; with no answer before the timeout you end as blocked. "
+    "Never use it for things you can test yourself."
+)
 _PEER_CONTRACT = (
     f"  - {PEER_SEARCH_TOOL}(q?) — read-only search of other specialists' tool "
     "results in this engagement (keywords, all must match; empty q lists the "
@@ -1761,9 +1769,94 @@ async def _run_specialist(
 ) -> SpecialistReport:
     """Run one specialist. Without a directive, ``time_budget_seconds`` sets the
     soft deadline that triggers the wrap-up turn (so a caller's hard timeout
-    does not discard the worker's leads) and ``turn_budget`` its turn limit."""
+    does not discard the worker's leads) and ``turn_budget`` its turn limit.
+
+    The run is registered with ``specialist_control`` so an operator can list,
+    steer, message or kill this one specialist without stopping the run. A
+    kill returns a blocked report instead of raising (see ``_killed_report``).
+    """
+    from app.services.agent import specialist_control
+    from app.services.agent.tools import current_session_id, get_tenant_context
+
+    target_list = list(targets) if targets else []
+    try:
+        _uid, org_id = get_tenant_context()
+    except Exception:
+        org_id = None
+    handle = specialist_control.register(
+        session_id=current_session_id.get() or "",
+        organization_id=org_id,
+        specialist=profile.name,
+        role=f"{profile.epithet}: {profile.role}" if profile.epithet else profile.role,
+        directive=directive,
+        target=str(getattr(directive, "target", "") or (target_list[0] if target_list else "")),
+        task=asyncio.current_task(),
+    )
+    token = specialist_control.current_handle.set(handle)
+    try:
+        return await _run_specialist_body(
+            profile, mission, target_list, llm, tools_manager, directive=directive,
+            execution_progress=execution_progress, time_budget_seconds=time_budget_seconds,
+            turn_budget=turn_budget,
+        )
+    except asyncio.CancelledError:
+        if not handle.killed:
+            raise
+        task = asyncio.current_task()
+        if task is not None and hasattr(task, "uncancel"):
+            task.uncancel()
+        return _killed_report(profile, mission, handle, directive, execution_progress)
+    finally:
+        specialist_control.current_handle.reset(token)
+        specialist_control.unregister(handle)
+
+
+def _killed_report(profile: SpecialistProfile, mission: str, handle: Any, directive: Any,
+                   execution_progress: Optional[Dict[str, Any]]) -> SpecialistReport:
+    """Receipt for a specialist the operator killed. Never an error: the run goes on."""
+    partial = getattr(handle, "report", None)
+    inflight = bool(handle.tool_inflight or (execution_progress or {}).get("tool_inflight"))
+    calls = list(getattr(partial, "tool_calls", None) or [])
+    if not calls and execution_progress:
+        calls = list(execution_progress.get("completed_calls") or [])
+    hypothesis_ids = list(getattr(directive, "hypothesis_ids", None) or [])
+    reason = handle.kill_reason or "stopped by operator"
+    return SpecialistReport(
+        specialist=profile.name,
+        role=f"{profile.epithet}: {profile.role}",
+        mission=mission,
+        summary=(f"Stopped by operator: {reason}. "
+                 + ("A tool call was in flight; reconcile its effect before retrying."
+                    if inflight else "No tool call was in flight.")),
+        verdict="blocked",
+        rewrite_hint="operator_killed_inflight" if inflight else "operator_killed",
+        stop_reason="blocked",
+        tool_calls=calls,
+        hypothesis_ids=hypothesis_ids,
+        assigned_hypothesis_id=hypothesis_ids[0] if len(hypothesis_ids) == 1 else "",
+        lease_id=str(getattr(directive, "lease_id", "") or ""),
+        coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
+        coverage_lease_id=str(getattr(directive, "coverage_lease_id", "") or ""),
+        model=str(getattr(partial, "model", "") or ""),
+        token_usage=dict(getattr(partial, "token_usage", None) or {}),
+        duration_seconds=max(0.0, time.time() - handle.started_at),
+    )
+
+
+async def _run_specialist_body(
+    profile: SpecialistProfile,
+    mission: str,
+    targets: Iterable[str],
+    llm: Any,
+    tools_manager: Any,
+    directive: Any = None,
+    execution_progress: Optional[Dict[str, Any]] = None,
+    time_budget_seconds: float = 0.0,
+    turn_budget: int = 0,
+) -> SpecialistReport:
     start = datetime.utcnow()
     target_list = list(targets) if targets else []
+    from app.services.agent import specialist_control
     from app.services.agent.model_router import resolved_model_label
 
     report = SpecialistReport(
@@ -1773,6 +1866,9 @@ async def _run_specialist(
         summary="",
         model=resolved_model_label(llm),
     )
+    control = specialist_control.current_handle.get()
+    if control is not None:
+        control.report = report
 
     from app.services.agent.operation_directive import (
         OperationDirective,
@@ -1969,6 +2065,10 @@ async def _run_specialist(
     peer_board = _peer_board(tools_manager) if pilot is None else None
     run_key = uuid.uuid4().hex
     peer_searches_left = _PEER_SEARCH_MAX
+    # Paused questions to a person only make sense when someone is watching:
+    # off by default, and never inside a bounded pilot.
+    ask_operator_on = (control is not None and control.session_id and pilot is None
+                       and specialist_control.ask_operator_enabled())
 
     sys_prompt = _SPECIALIST_SYSTEM_PROMPT.format(
         epithet=profile.epithet or profile.name,
@@ -1979,12 +2079,26 @@ async def _run_specialist(
         tool_list="\n".join(
             [_tool_contract(tools_manager, t) for t in allowed_tools]
             + ([_PEER_CONTRACT] if peer_board is not None else [])
+            + ([_ASK_OPERATOR_CONTRACT] if ask_operator_on else [])
         ),
         memory=memory_block,
         max_iter=max_iter,
         finish_rule=_specialist_finish_rule(),
         suffix=suffix,
     )
+
+    # Operator constraints and hints (durable, code-owned block). The same
+    # block the commander sees; re-sent below whenever the operator edits it.
+    from app.services.agent.operator_constraints import constraints_block_async
+
+    constraint_session = session_id or (control.session_id if control is not None else "")
+    constraints_seen = ""
+    try:
+        constraints_seen = await constraints_block_async(org_id, constraint_session)
+    except Exception:
+        logger.debug("specialist constraints skipped", exc_info=True)
+    if constraints_seen:
+        sys_prompt = f"{sys_prompt}\n\n{constraints_seen}"
 
     messages: list = [SystemMessage(content=sys_prompt)]
     messages.append(HumanMessage(content=_specialist_opening(tools_manager, profile.name)))
@@ -2028,6 +2142,20 @@ async def _run_specialist(
             exhausted_by = "time"
             break
         iteration += 1
+        try:
+            latest_constraints = await constraints_block_async(org_id, constraint_session)
+        except Exception:
+            latest_constraints = constraints_seen
+        if latest_constraints != constraints_seen:
+            constraints_seen = latest_constraints
+            messages.append(HumanMessage(content=(
+                "The operator changed this engagement's constraints. They replace any "
+                "earlier version:\n" + (latest_constraints or "(no constraints are active now)")
+            )))
+        operator_notes = specialist_control.drain_steers(control)
+        if operator_notes:
+            messages.append(HumanMessage(
+                content=specialist_control.steer_message(profile.name, operator_notes)))
         try:
             from app.services.agent.orchestrator import _ledger_llm_call
 
@@ -2090,6 +2218,37 @@ async def _run_specialist(
                     "matches": peer_board.search(query, exclude_run=run_key),
                 })
 
+        # ask_operator: pause this specialist until a person answers (or the
+        # timeout ends it as blocked). Handled here, never by tools_manager.
+        ask_call = next((tc for tc in tool_calls if isinstance(tc, dict)
+                         and tc.get("tool") == ASK_OPERATOR_TOOL), None)
+        if ask_call is not None:
+            if not ask_operator_on:
+                messages.append(HumanMessage(content=json.dumps({"tool_results": [{
+                    "tool": ASK_OPERATOR_TOOL, "success": False,
+                    "error": "ask_operator is not available in this run; decide yourself or "
+                             "finish with verdict blocked and say what you needed."}]})))
+                continue
+            ask_args = ask_call.get("args") or {}
+            reply = await specialist_control.ask(
+                control, str(ask_args.get("question") or ""),
+                screenshot_ref=str(ask_args.get("screenshot_ref") or ""),
+            )
+            if reply is None:
+                report.verdict = "blocked"
+                report.stop_reason = "blocked"
+                report.rewrite_hint = "operator_question_timeout"
+                report.summary = (
+                    "Waited for the operator and got no answer before the timeout. Question: "
+                    + str(ask_args.get("question") or "")[:500]
+                )
+                break
+            messages.append(HumanMessage(content=json.dumps({"tool_results": [{
+                "tool": ASK_OPERATOR_TOOL, "success": True,
+                "operator_answer": str(reply.get("answer") or "")[:4000],
+            }]})))
+            continue
+
         # Enforce allowlist + max parallelism per turn.
         tool_calls = [tc for tc in tool_calls if tc.get("tool") in allowed_tools][: profile.max_tools_per_iteration]
         if budget and directive.max_parallel_tool_calls:
@@ -2151,10 +2310,20 @@ async def _run_specialist(
             continue
         looped_turns = 0
 
+        # A steer that arrived while the model was choosing holds this batch:
+        # the specialist re-plans with the operator's message in view.
+        held_notes = specialist_control.drain_steers(control)
+        if held_notes:
+            messages.append(HumanMessage(content=specialist_control.steer_message(
+                profile.name, held_notes, held_tools=[str(tc.get("tool")) for tc in tool_calls])))
+            continue
+
         if execution_progress is not None:
             # Cancellation while a tool is in flight may leave an unknown
             # effect. Completed batches are safe to resume from the ledger.
             execution_progress["tool_inflight"] = True
+        if control is not None:
+            control.tool_inflight = True
         tool_results = await asyncio.gather(*(
             _safe_invoke(
                 tools_manager, tc.get("tool", ""), tc.get("args") or {},
@@ -2169,6 +2338,9 @@ async def _run_specialist(
 
         for tc, tr in zip(tool_calls, tool_results):
             report.tool_calls.append(tr)
+        if control is not None:
+            control.tool_inflight = False
+            control.tool_count = len(report.tool_calls)
         if peer_board is not None:
             peer_board.record(run_key, profile.name, tool_results)
 
@@ -2584,7 +2756,7 @@ async def run_fireteam(
                     pass
             await append_action_async(
                 run_id, action_id,
-                "interrupted" if rep.rewrite_hint.startswith("execution_timeout") else
+                "interrupted" if rep.rewrite_hint.startswith(("execution_timeout", "operator_killed")) else
                 "failed" if rep.error else "completed",
                 f"specialist:{p.name}", target=targets_list[0] if targets_list else "",
                 detail=rep.error or rep.verdict or "",

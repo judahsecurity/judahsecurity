@@ -50,6 +50,13 @@ class Hypothesis:
     owasp: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    # Why it was closed (proven/killed), and the gate for reopening it
+    # (see close/reopen helpers below and AGENT_HYPOTHESIS_REOPEN_GATE).
+    close_reason: str = ""
+    closed_at: str = ""
+    reopen_reason: str = ""
+    reopen_evidence: str = ""
+    reopen_count: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -2853,20 +2860,170 @@ def queue_followups_for_finding(
     return created
 
 
+CLOSED_STATUSES = ("proven", "killed")
+
+
+class HypothesisGateError(ValueError):
+    """A close without a reason, or a reopen without new evidence and a reason."""
+
+
+def reopen_gate_enabled() -> bool:
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_HYPOTHESIS_REOPEN_GATE", False))
+    except Exception:
+        return False
+
+
+def _tokens(text: str) -> set:
+    return {t for t in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+
+
+def _norm_target(value: str) -> str:
+    text = (value or "").strip().lower()
+    text = re.sub(r"^[a-z]+://", "", text)
+    return text.rstrip("/")
+
+
+def find_closed_variant(
+    brain: EngagementBrain,
+    *,
+    title: str,
+    specialist: str = "",
+    target: str = "",
+    parameter: str = "",
+    operation_id: str = "",
+    hypothesis_id: str = "",
+) -> Optional[Hypothesis]:
+    """A closed hypothesis this new one repeats, or None.
+
+    Same id; or same lane (specialist) and target with either the same
+    parameter/operation or a near-identical title (token Jaccard >= 0.6).
+    """
+    new_tokens = _tokens(title)
+    for h in brain.hypotheses:
+        if h.status not in CLOSED_STATUSES:
+            continue
+        if hypothesis_id and h.id == hypothesis_id:
+            return h
+        if specialist and h.specialist and h.specialist != specialist:
+            continue
+        if target and h.target and _norm_target(h.target) != _norm_target(target):
+            continue
+        if (parameter or operation_id) and (h.parameter or h.operation_id):
+            if (parameter or "") == (h.parameter or "") and (operation_id or "") == (h.operation_id or ""):
+                return h
+            continue
+        old_tokens = _tokens(h.title)
+        if new_tokens and old_tokens:
+            overlap = len(new_tokens & old_tokens) / len(new_tokens | old_tokens)
+            if overlap >= 0.6:
+                return h
+    return None
+
+
+def check_reopen(new_evidence: str, reopen_reason: str) -> Optional[str]:
+    """Error text when a reopen lacks what the gate needs, else None."""
+    if len((new_evidence or "").strip()) < 10:
+        return "new_evidence is required (what was observed since it was closed)"
+    if len((reopen_reason or "").strip()) < 10:
+        return "reopen_reason is required (why the earlier close no longer holds)"
+    return None
+
+
+def add_hypothesis_checked(
+    brain: EngagementBrain,
+    hyp: Hypothesis,
+    *,
+    new_evidence: str = "",
+    reopen_reason: str = "",
+    gate: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Add a card unless it repeats a closed one without new evidence.
+
+    Returns ``{"added": hyp}``, ``{"duplicate_of": id}`` for an open twin, or
+    ``{"error": ..., "closed_variant": id}`` when the gate refuses it.
+    """
+    gate = reopen_gate_enabled() if gate is None else gate
+    for h in brain.hypotheses:
+        if h.id == hyp.id and h.status not in CLOSED_STATUSES:
+            return {"duplicate_of": h.id}
+    closed = find_closed_variant(brain, title=hyp.title, specialist=hyp.specialist,
+                                 target=hyp.target, parameter=hyp.parameter,
+                                 operation_id=hyp.operation_id, hypothesis_id=hyp.id)
+    if closed is not None:
+        problem = check_reopen(new_evidence, reopen_reason) if gate else None
+        if problem:
+            return {"error": f"Variant of closed hypothesis {closed.id} ({closed.status}: "
+                             f"{closed.close_reason or 'no reason recorded'}). {problem}.",
+                    "closed_variant": closed.id}
+        hyp.reopen_reason = (reopen_reason or "")[:1000]
+        hyp.reopen_evidence = (new_evidence or "")[:2000]
+        hyp.parent_finding = hyp.parent_finding or f"reopens {closed.id}"
+    if any(h.id == hyp.id for h in brain.hypotheses):
+        # Same id as a closed card: a fresh id keeps the closed record intact.
+        hyp.id = _hyp_id(hyp.id, "reopen", str(sum(1 for h in brain.hypotheses
+                                                    if h.id.startswith(hyp.id))))
+    brain.hypotheses.append(hyp)
+    try:
+        from app.services.agent.penetration_task_graph import sync_graph_from_brain
+
+        sync_graph_from_brain(brain)
+    except Exception:
+        pass
+    brain.next_steps = _derive_next_steps(brain)
+    return {"added": hyp, "closed_variant": closed.id if closed is not None else ""}
+
+
 def update_hypothesis(
     brain: EngagementBrain,
     hypothesis_id: str,
     *,
     status: Optional[str] = None,
     evidence: Optional[str] = None,
+    close_reason: Optional[str] = None,
+    reopen_reason: Optional[str] = None,
+    new_evidence: Optional[str] = None,
+    gate: bool = False,
 ) -> Optional[Hypothesis]:
+    """Set status/evidence. Closing records ``close_reason``; reopening a closed
+    card records ``reopen_reason``/``new_evidence``. With ``gate`` (the agent
+    tool, when AGENT_HYPOTHESIS_REOPEN_GATE is on) a close without a reason or
+    a reopen without both raises :class:`HypothesisGateError`."""
     for h in brain.hypotheses:
         if h.id == hypothesis_id or h.title == hypothesis_id:
+            now = datetime.now(timezone.utc).isoformat()
+            if status in CLOSED_STATUSES and h.status not in CLOSED_STATUSES:
+                reason = (close_reason or "").strip()
+                if gate and len(reason) < 10:
+                    raise HypothesisGateError(
+                        "close_reason is required to close a hypothesis (what the evidence showed)")
+                h.close_reason = (reason or (evidence or "").strip()[:300]
+                                  or f"marked {status}")[:1000]
+                h.closed_at = now
+            elif status and status not in CLOSED_STATUSES and h.status in CLOSED_STATUSES:
+                if gate:
+                    problem = check_reopen(new_evidence or "", reopen_reason or "")
+                    if problem:
+                        raise HypothesisGateError(
+                            f"Hypothesis {h.id} is {h.status} ({h.close_reason or 'no reason'}); "
+                            f"{problem}")
+                h.reopen_reason = (reopen_reason or "")[:1000]
+                h.reopen_evidence = (new_evidence or "")[:2000]
+                h.reopen_count = int(h.reopen_count or 0) + 1
+                h.close_reason = ""
+                node = ((brain.task_graph or {}).get("nodes") or {}).get(h.id)
+                if isinstance(node, dict):
+                    # The scheduler keeps terminal nodes terminal; a gated
+                    # reopen is the one way back to the queue.
+                    node.update(status="pending", attempts=0, lease_id="",
+                                recovery_required=False, blocked_reason="")
             if status:
                 h.status = status
             if evidence is not None:
                 h.evidence = evidence[:2000]
-            h.updated_at = datetime.now(timezone.utc).isoformat()
+            h.updated_at = now
             if status in ("proven", "killed"):
                 cov_status = "finding" if status == "proven" else "tested_clean"
                 record_surface_coverage(

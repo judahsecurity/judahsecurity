@@ -38,6 +38,7 @@ import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
+import { RunControlPanel } from '@/components/agent/RunControlPanel';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -758,7 +759,7 @@ function AgentPageContent() {
   const [scenarioCollapsed, setScenarioCollapsed] = useState(false);
   // Right-hand run panel: application graph with findings, review queue, details.
   const [showRunPanel, setShowRunPanel] = useState(true);
-  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'details'>('graph');
+  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'control' | 'details'>('graph');
   const [runAsset, setRunAsset] = useState<{ asset_id: number; host: string; value: string } | null>(null);
   const [runAssetState, setRunAssetState] = useState<'idle' | 'loading' | 'missing'>('idle');
   const [capabilityMap, setCapabilityMap] = useState<CapabilityMapState | null>(null);
@@ -1087,6 +1088,13 @@ function AgentPageContent() {
       toast({
         title: 'Steer queued',
         description: String(data.message || 'Operator instruction will apply on the next think turn.'),
+      });
+    } else if (msgType === 'specialist_question') {
+      // A specialist paused on ask_operator: same flow as the lead agent's questions.
+      setRunPanelTab('control');
+      toast({
+        title: `${String(data.specialist || 'A specialist')} is waiting for you`,
+        description: String(data.question || 'Answer it in Run control.'),
       });
     } else if (msgType === 'compacted') {
       toast({
@@ -2825,12 +2833,13 @@ function AgentPageContent() {
             {/* ── Right panel: what this run found ── */}
             {panelOpen && (
               <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label="Run results">
-                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'details')} className="flex min-h-0 flex-1 flex-col">
+                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'details')} className="flex min-h-0 flex-1 flex-col">
                   <div className="flex h-11 shrink-0 items-center border-b px-3">
                     <TabsList className="h-8">
                       <TabsTrigger value="graph" className="text-xs">Graph &amp; findings</TabsTrigger>
                       <TabsTrigger value="review" className="text-xs">Review</TabsTrigger>
                       <TabsTrigger value="traffic" className="text-xs">Traffic</TabsTrigger>
+                      <TabsTrigger value="control" className="text-xs">Control</TabsTrigger>
                       <TabsTrigger value="details" className="text-xs">Details</TabsTrigger>
                     </TabsList>
                   </div>
@@ -2866,6 +2875,13 @@ function AgentPageContent() {
                       <TrafficPanel sessionId={sessionId} />
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Recorded traffic appears once the run starts.</p>
+                    )}
+                  </TabsContent>
+                  <TabsContent value="control" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {sessionId ? (
+                      <RunControlPanel sessionId={sessionId} runActive={loading} />
+                    ) : (
+                      <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
                     )}
                   </TabsContent>
                   <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
