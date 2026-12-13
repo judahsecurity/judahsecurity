@@ -98,3 +98,18 @@ def test_deep_presets_pass_the_assessment_mode_flag(tmp_path):
     # deep differs from model_led only in budget, so the A/B isolates it.
     assert ab_matrix.PRESETS["deep"] == ab_matrix.PRESETS["model_led"]
     assert ab_matrix.PRESETS["deep_sandbox"] == ab_matrix.PRESETS["model_led_sandbox"]
+
+
+def test_david_preset_matches_model_led_and_selects_david_mode(tmp_path):
+    david = dict(ab_matrix.PRESETS["david"])
+    assert david.pop("AGENT_DAVID_ENABLED") == "true"
+    assert david == ab_matrix.PRESETS["model_led"]  # only the agent differs
+    _argv, args = _args(tmp_path)
+    args.configs = ["model_led", "david"]
+    plan = ab_matrix.build_plan(args)
+    by_config = {s["config"]: ab_matrix._agent_command(args, s) for s in plan
+                 if s["case"]["id"] == "sqli-positive"}
+    assert by_config["david"][by_config["david"].index("--mode") + 1] == "david"
+    assert by_config["model_led"][by_config["model_led"].index("--mode") + 1] == "agent"
+    strip = lambda c: [x for x in c if "david" not in x and "model_led" not in x and x not in ("agent",)]
+    assert strip(by_config["david"]) == strip(by_config["model_led"])  # same budget flags

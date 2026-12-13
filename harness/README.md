@@ -121,6 +121,10 @@ python -m local_harness.benchmark.ab_matrix --out-dir runs/ab \
   --callback-suffix YOUR_CONTROLLED_OAST_SUFFIX   # optional; else SSRF positive is skipped
 ```
 
+To compare David with Prowl, add the `david` preset: it uses the
+`model_led` flags and only switches the agent (`--mode david`), e.g.
+`--configs model_led,david`.
+
 Results land in `runs/ab/<config>/report.json` and `runs/ab/comparison.json`.
 Re-running skips cases that already have findings; `--score-only` rescores and
 `--dry-run` prints the plan.

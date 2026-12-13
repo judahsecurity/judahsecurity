@@ -73,6 +73,11 @@ PRESETS["deep"] = dict(PRESETS["model_led"])
 PRESETS["deep_sandbox"] = dict(PRESETS["model_led_sandbox"])
 PRESET_ASSESSMENT_MODE: Dict[str, str] = {"deep": "deep", "deep_sandbox": "deep"}
 
+# David (the goal-driven planner/worker agent) on the same flags as model_led,
+# so a model_led vs david comparison isolates the agent, not the settings.
+PRESETS["david"] = {**PRESETS["model_led"], "AGENT_DAVID_ENABLED": "true"}
+PRESET_AGENT_MODE: Dict[str, str] = {"david": "david"}
+
 COMPARE_FIELDS = ("passed", "true_positives", "verified_true_positives", "false_positives",
                   "false_negatives", "recall", "verified_recall", "precision",
                   "incomplete_or_error", "cost_usd", "duration_seconds")
@@ -129,6 +134,7 @@ def _agent_command(args: argparse.Namespace, step: dict) -> List[str]:
     if case["bug_class"] == "ssrf" and case["polarity"] == "positive":
         command.append("--require-oast")
     command += ["--assessment-mode", PRESET_ASSESSMENT_MODE.get(step["config"], "standard")]
+    command += ["--mode", PRESET_AGENT_MODE.get(step["config"], "agent")]
     return command
 
 
