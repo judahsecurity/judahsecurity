@@ -1410,6 +1410,102 @@ async def extend_david_run(
             "resume_required": run.status == "interrupted"}
 
 
+class DavidControlRequest(BaseModel):
+    text: str = Field("", max_length=2000)
+
+
+def _david_run_for_user(session_id: str, current_user: User, db: Session):
+    from app.services.agent.david import graph_store as david_graph
+
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.user_id == current_user.id,
+    ).first()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    run = david_graph.latest_run_for_session(db, session_id, organization_id=conv.organization_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No David run for this session")
+    return run
+
+
+_DAVID_INTENT_ACTIONS = ("answer", "steer", "kill", "rerun")
+_DAVID_FINDING_ACTIONS = ("deepen", "retest")
+_DAVID_RUN_ACTIONS = ("pause", "resume", "cancel")
+
+
+@router.post("/david/{session_id}/intents/{intent_id}/{action}")
+async def control_david_intent(
+    session_id: str,
+    intent_id: str,
+    action: str,
+    body: DavidControlRequest = DavidControlRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Answer, steer, kill or rerun one intent of the session's latest David run."""
+    from app.services.agent.david import controls
+
+    if action not in _DAVID_INTENT_ACTIONS:
+        raise HTTPException(status_code=404, detail="Unknown action")
+    run = _david_run_for_user(session_id, current_user, db)
+    fn = {"answer": lambda: controls.answer_intent(db, run.id, intent_id, body.text),
+          "steer": lambda: controls.steer_intent(db, run.id, intent_id, body.text),
+          "kill": lambda: controls.kill_intent(db, run.id, intent_id, body.text),
+          "rerun": lambda: controls.rerun_intent(db, run.id, intent_id)}[action]
+    result = fn()
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.post("/david/{session_id}/findings/{node_id}/{action}")
+async def control_david_finding(
+    session_id: str,
+    node_id: str,
+    action: str,
+    body: DavidControlRequest = DavidControlRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Deepen or retest a finding of the session's latest David run."""
+    from app.services.agent.david import controls
+
+    if action not in _DAVID_FINDING_ACTIONS:
+        raise HTTPException(status_code=404, detail="Unknown action")
+    run = _david_run_for_user(session_id, current_user, db)
+    if action == "deepen":
+        result = controls.deepen_finding(db, run.id, node_id, body.text)
+    else:
+        result = controls.retest_finding(db, run.id, node_id)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.post("/david/{session_id}/run/{action}")
+async def control_david_run(
+    session_id: str,
+    action: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Pause, resume or cancel the session's latest David run."""
+    from app.services.agent.david import controls
+
+    if action not in _DAVID_RUN_ACTIONS:
+        raise HTTPException(status_code=404, detail="Unknown action")
+    run = _david_run_for_user(session_id, current_user, db)
+    result = {"pause": controls.pause_run, "resume": controls.resume_run,
+              "cancel": controls.cancel_run}[action](db, run.id)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
 @router.delete("/conversations/{session_id}")
 async def delete_conversation(
     session_id: str,

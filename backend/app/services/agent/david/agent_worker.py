@@ -431,6 +431,13 @@ async def run_generic_intent(
     turns = 0
     while not r.finished and turns < cfg.max_turns and not budget.exhausted():
         turns += 1
+        live = gs.get_node(db, run_id, intent.id)
+        if live is None or live.state != S.INTENT_RUNNING or live.unclaim_token != intent.unclaim_token:
+            # Killed, cancelled or reclaimed: stop without writing more.
+            r.finished = True
+            r.report.stop_reason = S.StopReason.OPERATOR.value
+            r.report.summary = "stopped: the intent was killed or reclaimed"
+            break
         for msg in gs.pop_steer(db, run_id, intent.id):
             r.transcript.append({"role": "user", "content": "OPERATOR STEERING (trusted): " + msg[:2000]})
         context = projection(db, run_id, intent, targets)

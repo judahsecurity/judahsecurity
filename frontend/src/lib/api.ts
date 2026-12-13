@@ -3032,6 +3032,30 @@ class ApiClient {
     return response.data;
   }
 
+  // David operator controls. Each returns {ok, message, resume_required, node_id, run_status}.
+  async controlDavidIntent(sessionId: string, intentId: string,
+    action: 'answer' | 'steer' | 'kill' | 'rerun', text = '') {
+    const response = await this.client.post(
+      `/agent/david/${sessionId}/intents/${encodeURIComponent(intentId)}/${action}`, { text });
+    return response.data;
+  }
+
+  async controlDavidFinding(sessionId: string, nodeId: string, action: 'deepen' | 'retest', text = '') {
+    const response = await this.client.post(
+      `/agent/david/${sessionId}/findings/${encodeURIComponent(nodeId)}/${action}`, { text });
+    return response.data;
+  }
+
+  async controlDavidRun(sessionId: string, action: 'pause' | 'resume' | 'cancel') {
+    const response = await this.client.post(`/agent/david/${sessionId}/run/${action}`);
+    return response.data;
+  }
+
+  async extendDavidRun(sessionId: string, seconds: number) {
+    const response = await this.client.post(`/agent/david/${sessionId}/extend`, { seconds });
+    return response.data;
+  }
+
   async deleteAgentConversation(sessionId: string) {
     const response = await this.client.delete(`/agent/conversations/${sessionId}`);
     return response.data;

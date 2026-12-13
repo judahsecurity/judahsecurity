@@ -289,6 +289,36 @@ Anything refused is fed back at the top of the next round's context
   (`AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS`, 600). The stop checks, time
   limit, spend cap and stall limit are shared with `waves`.
 
+## Operator controls
+
+`david/controls.py` holds the logic and `backend/app/api/routes/agent.py`
+serves it. Every control is authenticated to the conversation's owner,
+edits the graph only (no tool or model call), and is recorded as an
+operator hint node. The planner reads those hints as trusted notes.
+
+| Control | Route | Effect |
+|---|---|---|
+| answer | `POST /agent/david/{session}/intents/{id}/answer` `{text}` | A paused intent goes back to `open` with the answer. The generic worker resumes from its transcript with it. |
+| steer | `.../intents/{id}/steer` `{text}` | Queued on a live intent and injected at the worker's next turn. The generic worker only; a Prowl specialist ignores it. |
+| kill | `.../intents/{id}/kill` `{text}` | `stopped`, `cancel_cause: operator_kill`. The lease token is cleared, so the running worker's write-back is rejected, and the generic worker stops at its next turn. |
+| rerun | `.../intents/{id}/rerun` | A fresh copy of finished work. The operator may reopen its hypothesis without new evidence. |
+| deepen | `POST .../findings/{id}/deepen` `{text}` | An intent that builds on the finding to show more impact. |
+| retest | `.../findings/{id}/retest` | An intent that checks whether the finding still reproduces. Its verdict is stored on the finding (`payload.retest`). |
+| pause / resume / cancel | `POST .../run/{action}` | `paused` lets running workers finish. `cancel` stops the run and every live intent (`operator_cancel`). |
+| extend | `POST .../extend` `{seconds}` | See the wall-clock limit. |
+
+A control that adds work to a run that is not running marks the run
+`interrupted`, and its reply says `resume_required`. The session's next
+"continue" then resumes the run. If only paused intents are left, the run
+stops with the reason `waiting for the operator (n question(s)): ...`, not
+a generic stall.
+
+The **Graph & findings** tab shows these controls under the graph. Worker
+questions have an answer box. Clicking an intent or a finding shows its
+actions. A reply that needs a resume offers to fill "continue" into the
+chat input. The read API omits worker transcripts and queued steering from
+node payloads.
+
 ## Hostile target content
 
 Workers read tool output through `content_shield` (via `_run_specialist`).
@@ -440,9 +470,6 @@ discovery gate queues its two intents. The run then stops
 
 ## Not yet built (Phase 2 controls, Phase 3)
 
-- Operator controls API and UI: answer a paused worker, steer, kill, pause,
-  rerun, deepen a finding. The worker already honours `payload.steer`,
-  `payload.operator_answer` and the `paused` state.
 - Memory: trace search, task brief, cold-graph digests, cross-run lessons.
 
 ## Code map
@@ -464,6 +491,8 @@ backend/app/services/agent/david/
   judah.py        the Judah layer switches (mapping, worker path, publish)
   ledger.py       hypothesis ledger (reopen rule), capabilities, discovery
                   checklist
+  controls.py     operator controls (answer, steer, kill, rerun, deepen,
+                  retest, pause/resume/cancel)
   engine.py       the planner/worker loop
   roster.py       which Prowl specialists David dispatches, and when
   mapping.py      Prowl's deterministic mapping steps, before planning
@@ -478,10 +507,12 @@ backend/tests/test_david.py                tests
 backend/tests/test_david_parity.py         worker, detectors, leases, time limit
 backend/tests/test_david_planner_parity.py ledgers, planner validation, seed,
                                            discovery gate, event scheduler
+backend/tests/test_david_controls.py       operator controls
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)
   DavidExplorationGraph.tsx     polling React Flow panel
+  DavidControls.tsx             operator controls under the graph
 ```
 
 Read API: `GET /agent/david/{session_id}/graph`; time limit:

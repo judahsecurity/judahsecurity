@@ -14,6 +14,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { api } from '@/lib/api';
 import { layoutAttackGraph } from '@/components/attacks/layout';
+import { DavidControls } from './DavidControls';
 import {
   type DavidGraphResponse,
   nodeTitle,
@@ -109,12 +110,16 @@ export function DavidExplorationGraph({
   sessionId,
   active = true,
   refreshKey,
+  onResume,
 }: {
   sessionId: string;
   active?: boolean;
   refreshKey?: string;
+  /** Fill the chat input with "continue" (a control queued work on a stopped run). */
+  onResume?: () => void;
 }) {
   const [graph, setGraph] = useState<DavidGraphResponse | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const nodeTypes = useMemo(() => ({ david: DavidFlowNode }), []);
   const mounted = useRef(true);
@@ -141,7 +146,7 @@ export function DavidExplorationGraph({
 
   useEffect(() => {
     // Poll only while the run is live; a finished run's graph is static.
-    const live = active && (!graph?.run || graph.run.status === 'running');
+    const live = active && (!graph?.run || graph.run.status === 'running' || graph.run.status === 'paused');
     if (!live) return;
     const timer = setInterval(refresh, POLL_MS);
     return () => clearInterval(timer);
@@ -160,6 +165,7 @@ export function DavidExplorationGraph({
   }
 
   const run = graph.run;
+  const selected = graph.nodes.find((n) => n.id === selectedId) || null;
   return (
     <div className="flex h-full min-h-[360px] flex-col gap-2">
       {run ? (
@@ -185,12 +191,15 @@ export function DavidExplorationGraph({
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}
+          onNodeClick={(_, node) => setSelectedId(node.id)}
+          onPaneClick={() => setSelectedId(null)}
         >
           <Background gap={16} />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
       <Legend graph={graph} />
+      <DavidControls sessionId={sessionId} graph={graph} selected={selected} onChanged={refresh} onResume={onResume} />
     </div>
   );
 }

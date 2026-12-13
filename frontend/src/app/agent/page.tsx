@@ -2579,6 +2579,7 @@ function AgentPageContent() {
                         sessionId={sessionId}
                         active={runStatus === 'running' || runStatus === ''}
                         refreshKey={`${runLedger?.status || ''}`}
+                        onResume={() => setQuestion('continue')}
                       />
                     ) : runAsset ? (
                       <AppGraphView assetId={runAsset.asset_id} sessionId={sessionId || undefined} compact

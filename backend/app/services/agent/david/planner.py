@@ -237,6 +237,10 @@ def _planner_context(db: Session, run_id: str) -> str:
     hyp_text = _untrusted_hypotheses(db, run_id)
     findings_text = _untrusted_findings(db, run_id)
     out = json.dumps(ctx, indent=2)
+    notes = [str((h.payload or {}).get("text") or "") for h in gs.nodes_by_kind(db, run_id, S.KIND_HINT)
+             if h.origin == "operator"][-8:]
+    if notes:
+        out += "\n\nOperator actions (trusted):\n" + "\n".join(f"- {n[:300]}" for n in notes)
     if feedback:
         out += "\n\nYour last reply was partly refused (fix these):\n" + "\n".join(f"- {f}" for f in feedback)
     if hyp_text:
@@ -633,7 +637,9 @@ async def plan_round(
     discovery intent for any check still missing, at most
     ``DISCOVERY_GATE_MAX`` times, instead of ending the run early.
     """
-    settled = ledger.sync_hypotheses(db, run_id)
+    from app.services.agent.david import controls
+
+    settled = ledger.sync_hypotheses(db, run_id) + controls.sync_retests(db, run_id)
     proven = prove_open_goals(db, run_id)
     applied = PlanApply()
     if gs.open_goals(db, run_id):

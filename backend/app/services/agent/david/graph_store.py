@@ -604,7 +604,9 @@ def graph_snapshot(db: Session, run_id: str) -> Dict[str, Any]:
                 "owner": n.owner,
                 "vuln_class": n.vuln_class,
                 "blocked_reason": n.blocked_reason,
-                "payload": n.payload or {},
+                # Transcripts and queued steering are worker-internal and
+                # can be large: the read API omits them.
+                "payload": {k: v for k, v in (n.payload or {}).items() if k not in ("transcript", "steer")},
             }
             for n in nodes
         ],

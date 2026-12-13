@@ -545,7 +545,7 @@ def _progress_or_stop(
     # Stalled with nothing runnable: open intents that cannot be claimed
     # (waiting on a lease or a capability) count as stuck, not in flight.
     if loop.no_progress >= control.no_progress_limit and (not ran or not _work_in_flight(db_factory, run_id)):
-        reason = f"no progress for {loop.no_progress} rounds"
+        reason = _waiting_reason(db_factory, run_id) or f"no progress for {loop.no_progress} rounds"
         _set(db_factory, run_id, "needs_attention", reason)
         return _result(db_factory, run_id, "needs_attention", loop.rounds, reason)
     if round_no >= control.max_rounds:
@@ -648,6 +648,19 @@ async def _run_events(
             dirty = True
     finally:
         keepalive.cancel()
+
+
+def _waiting_reason(db_factory: DbFactory, run_id: str) -> str:
+    """'waiting for the operator: ...' when a paused intent is all that is left."""
+    db = db_factory()
+    try:
+        paused = gs.nodes_by_kind(db, run_id, S.KIND_INTENT, [S.INTENT_PAUSED])
+        if not paused:
+            return ""
+        q = str((paused[0].payload or {}).get("question") or "")[:200]
+        return f"waiting for the operator ({len(paused)} question(s)): {q}"
+    finally:
+        db.close()
 
 
 def _claimable(db_factory: DbFactory, run_id: str, control: EngineControl) -> bool:

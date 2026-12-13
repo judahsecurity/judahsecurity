@@ -1,0 +1,323 @@
+"""Operator controls for a David run (ARTEX's operator surface, our design).
+
+Every control acts on the graph only: it never calls a tool or a model. The
+engine and workers notice the change at their next step:
+
+* **answer** a paused intent: the answer is stored on the intent, which goes
+  back to ``open``; the generic worker resumes from its transcript with the
+  answer as a trusted message.
+* **steer** an intent: a message queued on the intent; the generic worker
+  reads it at the start of its next turn.
+* **kill** an intent: ``stopped`` with a named cause. Its lease token is
+  cleared, so the running worker's later write-back is rejected, and the
+  generic worker stops at its next turn.
+* **rerun** a finished intent: a fresh copy, its hypothesis reopened (the
+  operator is trusted; the planner would need new evidence).
+* **deepen** a finding: an intent to push its impact further.
+* **retest** a finding: an intent to reproduce it from scratch; its verdict is
+  recorded on the finding.
+* **pause / resume / cancel** the run.
+
+A control that adds work to a run that is not running marks the run
+``interrupted``, so the session's next "continue" resumes it (the result
+says ``resume_required``). Each control is recorded as an operator hint node
+for the audit trail; the planner sees those hints as trusted notes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from app.models.david_exploration import DavidNode
+from app.services.agent.david import graph_store as gs
+from app.services.agent.david import ledger
+from app.services.agent.david import state as S
+
+TEXT_MAX = 2000
+STEER_KEEP = 10
+
+# Named reasons a piece of work was stopped.
+CANCEL_OPERATOR_KILL = "operator_kill"
+CANCEL_OPERATOR_CANCEL = "operator_cancel"
+
+LIVE_INTENT_STATES = (S.INTENT_OPEN, S.INTENT_RUNNING, S.INTENT_PAUSED)
+
+
+@dataclass
+class ControlResult:
+    ok: bool
+    message: str
+    resume_required: bool = False
+    node_id: str = ""
+
+    def to_dict(self, run_status: str = "") -> Dict[str, Any]:
+        return {"ok": self.ok, "message": self.message, "resume_required": self.resume_required,
+                "node_id": self.node_id, "run_status": run_status}
+
+
+def _clean(text: Any) -> str:
+    return str(text or "").strip()[:TEXT_MAX]
+
+
+def _audit(db: Session, run_id: str, action: str, target_id: str, text: str = "") -> None:
+    gs.add_node(
+        db, run_id, kind=S.KIND_HINT, state="active", origin="operator",
+        payload={"text": f"operator {action}" + (f": {text}" if text else ""),
+                 "action": action, "target_id": target_id, "operator_text": text},
+    )
+
+
+def _node(db: Session, run_id: str, node_id: str, kind: str) -> Optional[DavidNode]:
+    node = gs.get_node(db, run_id, node_id)
+    return node if node is not None and node.kind == kind else None
+
+
+def _wake(db: Session, run_id: str, why: str) -> bool:
+    """Make a stopped run resumable for new work. Returns True if it must be resumed."""
+    run = gs.get_run(db, run_id)
+    if run is None or run.status == "running":
+        return False
+    if run.status in ("stopped", "error"):
+        return False
+    run.status = "interrupted"
+    run.reason = why[:300]
+    run.ended_at = None
+    db.commit()
+    return True
+
+
+def _set_intent(db: Session, node: DavidNode, **values: Any) -> None:
+    for k, v in values.items():
+        setattr(node, k, v)
+    node.updated_at = gs.utcnow()
+    db.commit()
+
+
+# --- intents ------------------------------------------------------------------
+
+
+def answer_intent(db: Session, run_id: str, intent_id: str, answer: str) -> ControlResult:
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    text = _clean(answer)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    if node.state != S.INTENT_PAUSED:
+        return ControlResult(False, f"intent is {node.state}, not waiting for an answer")
+    if not text:
+        return ControlResult(False, "the answer is empty")
+    payload = dict(node.payload or {})
+    payload["operator_answer"] = text
+    _set_intent(db, node, payload=payload, state=S.INTENT_OPEN, owner="", unclaim_token="", heartbeat=None)
+    _audit(db, run_id, "answered", intent_id, text)
+    resume = _wake(db, run_id, "operator answered a question")
+    return ControlResult(True, "answer queued; the worker resumes with it", resume, intent_id)
+
+
+def steer_intent(db: Session, run_id: str, intent_id: str, message: str) -> ControlResult:
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    text = _clean(message)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    if node.state not in LIVE_INTENT_STATES:
+        return ControlResult(False, f"intent is {node.state}; rerun it to give new direction")
+    if not text:
+        return ControlResult(False, "the steering message is empty")
+    payload = dict(node.payload or {})
+    queued: List[str] = [str(m) for m in payload.get("steer") or []]
+    payload["steer"] = (queued + [text])[-STEER_KEEP:]
+    _set_intent(db, node, payload=payload)
+    _audit(db, run_id, "steered", intent_id, text)
+    return ControlResult(True, "steering queued for the worker's next turn", False, intent_id)
+
+
+def kill_intent(db: Session, run_id: str, intent_id: str, reason: str = "") -> ControlResult:
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    if node.state not in LIVE_INTENT_STATES:
+        return ControlResult(False, f"intent is already {node.state}")
+    why = _clean(reason) or "killed by the operator"
+    payload = dict(node.payload or {})
+    payload["cancel_cause"] = CANCEL_OPERATOR_KILL
+    _set_intent(db, node, state=S.INTENT_STOPPED, unclaim_token="", heartbeat=None,
+                blocked_reason=why[:300], payload=payload)
+    _audit(db, run_id, "killed", intent_id, why)
+    return ControlResult(True, "intent stopped", False, intent_id)
+
+
+def _clone_intent(
+    db: Session, run_id: str, source: Dict[str, Any], *, summary: str, origin: str,
+    parent_goal: str, parent_ids: List[str], hypothesis: str, priority: int,
+    extra: Optional[Dict[str, Any]] = None,
+) -> DavidNode:
+    hyp, _ = ledger.open_hypothesis(db, run_id, hypothesis or summary,
+                                    vuln_class=str(source.get("vuln_class") or ""))
+    if hyp is None:  # a settled hypothesis: the operator may reopen it
+        variant = ledger.find_variant(db, run_id, hypothesis or summary)
+        if variant is not None:
+            gs.update_node_state(db, run_id, variant.id, S.HYP_OPEN, payload_updates={
+                "reopen_reason": f"operator {origin}", "close_reason": "", "closed_at": "",
+                "reopened": int((variant.payload or {}).get("reopened") or 0) + 1,
+            })
+            hyp = variant
+    payload = S.IntentPayload(
+        summary=summary[:900], specialist=str(source.get("specialist") or ""),
+        hypothesis=hypothesis[:500], goal_id=parent_goal, parent_ids=parent_ids,
+        hypothesis_id=hyp.id if hyp is not None else "",
+        vuln_class=str(source.get("vuln_class") or ""),
+        consumes=list(source.get("consumes") or []), gains=list(source.get("gains") or []),
+    ).to_dict()
+    payload.update(extra or {})
+    node = gs.add_node(
+        db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, payload=payload,
+        priority=priority, origin=origin, vuln_class=payload["vuln_class"],
+        parents=[parent_goal] if parent_goal else None, parent_edge=S.EDGE_SPAWNS,
+    )
+    if hyp is not None:
+        gs.add_edge(db, run_id, node.id, hyp.id, S.EDGE_TESTS)
+    for pid in parent_ids:
+        gs.add_edge(db, run_id, node.id, pid, S.EDGE_DERIVED_FROM)
+    return node
+
+
+def _any_goal(db: Session, run_id: str) -> str:
+    goals = gs.nodes_by_kind(db, run_id, S.KIND_GOAL)
+    open_goals = [g for g in goals if g.state == S.GOAL_OPEN]
+    pick = open_goals or goals
+    return pick[0].id if pick else ""
+
+
+def rerun_intent(db: Session, run_id: str, intent_id: str) -> ControlResult:
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    if node.state not in S.INTENT_TERMINAL:
+        return ControlResult(False, f"intent is {node.state}; only finished work can be rerun")
+    src: Dict[str, Any] = dict(node.payload or {})
+    goal = str(src.get("goal_id") or "") or _any_goal(db, run_id)
+    new = _clone_intent(
+        db, run_id, src, summary=str(src.get("summary") or ""), origin="operator_rerun",
+        parent_goal=goal, parent_ids=[str(p) for p in src.get("parent_ids") or []],
+        hypothesis=str(src.get("hypothesis") or src.get("summary") or ""), priority=max(node.priority, 8),
+        extra={"rerun_of": node.id},
+    )
+    _audit(db, run_id, "reran", intent_id)
+    resume = _wake(db, run_id, "operator reran an intent")
+    return ControlResult(True, f"queued a rerun as {new.id}", resume, new.id)
+
+
+# --- findings -----------------------------------------------------------------
+
+
+def _finding_goal(db: Session, run_id: str, finding_id: str) -> str:
+    for e in gs.edges_from(db, run_id, finding_id):
+        if e.type == S.EDGE_PROVES:
+            return e.dst_id
+    return _any_goal(db, run_id)
+
+
+def deepen_finding(db: Session, run_id: str, finding_id: str, note: str = "") -> ControlResult:
+    node = _node(db, run_id, finding_id, S.KIND_FINDING)
+    if node is None:
+        return ControlResult(False, f"no finding {finding_id!r} in this run")
+    p: Dict[str, Any] = dict(node.payload or {})
+    title, target = str(p.get("title") or "finding"), str(p.get("target") or "")
+    direction = _clean(note)
+    summary = (f"Deepen finding: {title} at {target}. Starting from its recorded exchanges, "
+               f"demonstrate further impact (data reached, privilege gained, what an attacker "
+               f"could chain next) without leaving scope." + (f" Operator direction: {direction}" if direction else ""))
+    new = _clone_intent(
+        db, run_id, p, summary=summary, origin="operator_deepen",
+        parent_goal=_finding_goal(db, run_id, finding_id), parent_ids=[finding_id],
+        hypothesis=f"The impact of {title} goes beyond its initial proof", priority=9,
+        extra={"deepen_of": finding_id},
+    )
+    _audit(db, run_id, "deepened", finding_id, direction)
+    resume = _wake(db, run_id, "operator asked to deepen a finding")
+    return ControlResult(True, f"queued {new.id} to deepen the finding", resume, new.id)
+
+
+def retest_finding(db: Session, run_id: str, finding_id: str) -> ControlResult:
+    node = _node(db, run_id, finding_id, S.KIND_FINDING)
+    if node is None:
+        return ControlResult(False, f"no finding {finding_id!r} in this run")
+    p: Dict[str, Any] = dict(node.payload or {})
+    title, target = str(p.get("title") or "finding"), str(p.get("target") or "")
+    summary = (f"Retest independently: {title} at {target}. Check whether it still reproduces "
+               f"using fresh requests, not earlier responses. Finish proven only if it reproduces, "
+               f"killed if it does not.")
+    new = _clone_intent(
+        db, run_id, p, summary=summary, origin="operator_retest",
+        parent_goal=_finding_goal(db, run_id, finding_id), parent_ids=[finding_id],
+        hypothesis=f"{title} still reproduces on {target}", priority=9,
+        extra={"retest_of": finding_id},
+    )
+    _audit(db, run_id, "retested", finding_id)
+    resume = _wake(db, run_id, "operator asked to retest a finding")
+    return ControlResult(True, f"queued {new.id} to retest the finding", resume, new.id)
+
+
+def sync_retests(db: Session, run_id: str) -> int:
+    """Record each finished retest's verdict on the finding it retested."""
+    changed = 0
+    for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, list(S.INTENT_TERMINAL)):
+        p: Dict[str, Any] = dict(n.payload or {})
+        fid = str(p.get("retest_of") or "")
+        if not fid or p.get("retest_synced"):
+            continue
+        finding = _node(db, run_id, fid, S.KIND_FINDING)
+        if finding is not None:
+            verdict = str((p.get("outcome") or {}).get("verdict") or n.state)
+            fp = dict(finding.payload or {})
+            fp["retest"] = {"verdict": verdict, "intent_id": n.id, "at": gs.utcnow().isoformat()}
+            finding.payload = fp
+        p["retest_synced"] = True
+        n.payload = p
+        db.commit()
+        changed += 1
+    return changed
+
+
+# --- the run ------------------------------------------------------------------
+
+
+def pause_run(db: Session, run_id: str) -> ControlResult:
+    run = gs.get_run(db, run_id)
+    if run is None or run.status != "running":
+        return ControlResult(False, f"run is {run.status if run else 'missing'}, not running")
+    run.status, run.reason = "paused", "paused by the operator"
+    db.commit()
+    _audit(db, run_id, "paused", run_id)
+    return ControlResult(True, "run pauses after its running workers finish")
+
+
+def resume_run(db: Session, run_id: str) -> ControlResult:
+    run = gs.get_run(db, run_id)
+    if run is None:
+        return ControlResult(False, "run missing")
+    if run.status == "running":
+        return ControlResult(True, "run is already running")
+    if run.status in ("stopped", "error"):
+        return ControlResult(False, f"run is {run.status}; start a new goal instead")
+    run.status, run.reason, run.ended_at = "interrupted", "resumed by the operator", None
+    db.commit()
+    _audit(db, run_id, "resumed", run_id)
+    return ControlResult(True, "send \"continue\" to resume the run", True)
+
+
+def cancel_run(db: Session, run_id: str) -> ControlResult:
+    run = gs.get_run(db, run_id)
+    if run is None:
+        return ControlResult(False, "run missing")
+    if run.status in ("stopped", "done", "error"):
+        return ControlResult(False, f"run is already {run.status}")
+    for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, list(LIVE_INTENT_STATES)):
+        p = dict(n.payload or {})
+        p["cancel_cause"] = CANCEL_OPERATOR_CANCEL
+        _set_intent(db, n, state=S.INTENT_STOPPED, unclaim_token="", heartbeat=None, payload=p)
+    gs.set_run_status(db, run_id, "stopped", "cancelled by the operator")
+    _audit(db, run_id, "cancelled", run_id)
+    return ControlResult(True, "run cancelled")

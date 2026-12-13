@@ -1,0 +1,158 @@
+'use client';
+
+import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { api, getApiErrorMessage } from '@/lib/api';
+import { type DavidGraphNode, type DavidGraphResponse, nodeTitle } from './davidGraph';
+
+const LIVE = new Set(['open', 'running', 'paused']);
+const TERMINAL = new Set(['done', 'blocked', 'exhausted', 'stopped']);
+
+interface ControlReply {
+  ok: boolean;
+  message: string;
+  resume_required?: boolean;
+}
+
+/**
+ * Operator controls for a David run: answer a paused worker's question, steer,
+ * kill or rerun an intent, deepen or retest a finding, and pause, resume,
+ * cancel or extend the run. Every action edits the run's graph; the engine
+ * picks it up at its next step.
+ */
+export function DavidControls({
+  sessionId,
+  graph,
+  selected,
+  onChanged,
+  onResume,
+}: {
+  sessionId: string;
+  graph: DavidGraphResponse;
+  selected: DavidGraphNode | null;
+  onChanged: () => void;
+  onResume?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ text: string; error?: boolean; resume?: boolean } | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [text, setText] = useState('');
+
+  const status = graph.run?.status || '';
+  const questions = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'paused');
+
+  const act = async (fn: () => Promise<ControlReply>) => {
+    setBusy(true);
+    try {
+      const res = await fn();
+      setNote({ text: res.message, resume: Boolean(res.resume_required) });
+      setText('');
+      onChanged();
+    } catch (err) {
+      setNote({ text: getApiErrorMessage(err, 'That control is not available right now.'), error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const payload = (selected?.payload || {}) as Record<string, unknown>;
+  const retest = payload.retest as { verdict?: string } | undefined;
+
+  return (
+    <div className="space-y-2 rounded-md border p-2 text-xs">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-medium">Run controls</span>
+        {status === 'running' ? (
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+            onClick={() => act(() => api.controlDavidRun(sessionId, 'pause'))}>Pause</Button>
+        ) : null}
+        {status && !['running', 'stopped', 'error'].includes(status) ? (
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+            onClick={() => act(() => api.controlDavidRun(sessionId, 'resume'))}>Resume</Button>
+        ) : null}
+        {status && !['stopped', 'done', 'error'].includes(status) ? (
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+            onClick={() => act(() => api.controlDavidRun(sessionId, 'cancel'))}>Cancel</Button>
+        ) : null}
+        {status === 'running' || (status === 'needs_attention' && graph.run?.reason === 'time limit reached') ? (
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+            onClick={() => act(async () => {
+              const r = await api.extendDavidRun(sessionId, 1800);
+              return { ok: true, message: 'Time limit extended by 30 minutes.', resume_required: r.resume_required };
+            })}>+30 min</Button>
+        ) : null}
+      </div>
+
+      {questions.map((q) => {
+        const p = (q.payload || {}) as Record<string, unknown>;
+        return (
+          <div key={q.id} className="space-y-1 rounded border border-amber-500/40 bg-amber-500/10 p-2">
+            <div className="text-amber-200">Worker question: {String(p.question || '')}</div>
+            <Textarea rows={2} className="text-xs" value={answers[q.id] || ''} placeholder="Your answer"
+              onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))} />
+            <Button size="sm" className="h-6 px-2 text-[11px]" disabled={busy || !(answers[q.id] || '').trim()}
+              onClick={() => act(() => api.controlDavidIntent(sessionId, q.id, 'answer', answers[q.id] || ''))}>
+              Answer
+            </Button>
+          </div>
+        );
+      })}
+
+      {selected ? (
+        <div className="space-y-1 border-t pt-2">
+          <div className="truncate"><span className="text-muted-foreground">{selected.kind}:</span> {nodeTitle(selected)}</div>
+          {selected.kind === 'intent' && LIVE.has(selected.state) ? (
+            <>
+              <Textarea rows={2} className="text-xs" value={text} placeholder="Direction for this worker"
+                onChange={(e) => setText(e.target.value)} />
+              <div className="flex gap-1.5">
+                <Button size="sm" className="h-6 px-2 text-[11px]" disabled={busy || !text.trim()}
+                  onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'steer', text))}>Steer</Button>
+                <Button size="sm" variant="destructive" className="h-6 px-2 text-[11px]" disabled={busy}
+                  onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'kill', text))}>Kill</Button>
+              </div>
+            </>
+          ) : null}
+          {selected.kind === 'intent' && TERMINAL.has(selected.state) ? (
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+              onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'rerun'))}>Rerun</Button>
+          ) : null}
+          {selected.kind === 'finding' ? (
+            <>
+              {retest?.verdict ? <div className="text-muted-foreground">Last retest: {retest.verdict}</div> : null}
+              <Textarea rows={2} className="text-xs" value={text} placeholder="Optional direction for deepening"
+                onChange={(e) => setText(e.target.value)} />
+              <div className="flex gap-1.5">
+                <Button size="sm" className="h-6 px-2 text-[11px]" disabled={busy}
+                  onClick={() => act(() => api.controlDavidFinding(sessionId, selected.id, 'deepen', text))}>Deepen</Button>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+                  onClick={() => act(() => api.controlDavidFinding(sessionId, selected.id, 'retest'))}>Retest</Button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <p className="text-muted-foreground">Select an intent or finding in the graph for more controls.</p>
+      )}
+
+      {note ? (
+        <div className={note.error ? 'text-red-400' : 'text-muted-foreground'}>
+          {note.text}
+          {note.resume ? (
+            <>
+              {' '}Send “continue” in the chat to resume the run.
+              {onResume ? (
+                <Button size="sm" variant="link" className="h-auto px-1 py-0 text-[11px]" onClick={onResume}>
+                  Fill in “continue”
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default DavidControls;
