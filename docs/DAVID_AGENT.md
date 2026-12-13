@@ -12,9 +12,13 @@ the approach already recorded in `PROWL_ARTEX_ALIGNMENT.md`, which bent Prowl's
 single orchestrator toward ARTEX's shape through feature flags. David instead
 *is* that shape, as a separate, selectable agent.
 
-David is off by default. Turn it on with `AGENT_DAVID_ENABLED=true`; it then
-appears as the **David** entry in the `/agent` page's agent picker (mode
-`david`).
+David is off by default. Turn it on with `AGENT_DAVID_ENABLED=true`; the
+**David** entry in the `/agent` page's agent picker (mode `david`) then becomes
+selectable. While it is off, `/agent/status` reports `agents.david: false` and
+the picker shows David greyed out as "not enabled". David runs on the same
+model router as Prowl, so it uses whichever providers the organization has
+keys for. To compare the two, run the same target once with **Prowl** and once
+with **David**, each in a new chat.
 
 ## What David borrows from ARTEX
 

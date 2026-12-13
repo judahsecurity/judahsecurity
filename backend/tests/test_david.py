@@ -1119,3 +1119,14 @@ def test_mapper_crawls_from_the_named_hosts_origin():
     assert _origin("http://127.0.0.1:8765/greeting?x=1") == "http://127.0.0.1:8765/"
     assert _origin("shop.test/api") == "https://shop.test/"
     assert _origin("") == ""
+
+
+@pytest.mark.asyncio
+async def test_agent_status_reports_whether_david_is_enabled(monkeypatch):
+    from app.api.routes import agent as agent_routes
+    from app.core.config import settings
+
+    for enabled in (False, True):
+        monkeypatch.setattr(settings, "AGENT_DAVID_ENABLED", enabled)
+        status = await agent_routes.get_agent_status()
+        assert status["agents"] == {"david": enabled}

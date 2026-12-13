@@ -1133,6 +1133,8 @@ async def get_agent_status():
             "custom_probe": True,
         } if available else {},
         "price_limit_usd": settings.AGENT_PRICE_LIMIT_USD if available else None,
+        # Which optional agents this server runs, so the picker can show them.
+        "agents": {"david": bool(settings.AGENT_DAVID_ENABLED)},
     }
 
 

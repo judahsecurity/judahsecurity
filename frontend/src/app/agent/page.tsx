@@ -692,6 +692,8 @@ function AgentPageContent() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [agentAvailable, setAgentAvailable] = useState<boolean | null>(null);
+  // Optional agents the server runs (from /agent/status); David is off unless enabled.
+  const [davidEnabled, setDavidEnabled] = useState(false);
   const [agentStatusHint, setAgentStatusHint] = useState<string | null>(null);
   const [pendingAnswer, setPendingAnswer] = useState(false);
   const [playbooks, setPlaybooks] = useState<{ id: string; name: string; description: string }[]>([]);
@@ -897,8 +899,9 @@ function AgentPageContent() {
   // ── Agent status + playbooks + conversations ───────────────────
   useEffect(() => {
     api.getAgentStatus()
-      .then((data: { available?: boolean; hint?: string; price_limit_usd?: number; request_timeout_seconds?: number }) => {
+      .then((data: { available?: boolean; hint?: string; price_limit_usd?: number; request_timeout_seconds?: number; agents?: { david?: boolean } }) => {
         setAgentAvailable(data?.available ?? false);
+        setDavidEnabled(Boolean(data?.agents?.david));
         setAgentStatusHint(data?.hint ?? null);
         if (typeof data?.price_limit_usd === 'number' && data.price_limit_usd > 0) {
           setSpendLimit(data.price_limit_usd);
@@ -1891,12 +1894,17 @@ function AgentPageContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {AGENTS.map((a) => (
-                  <SelectItem key={a.key} value={a.key}
-                    disabled={loading && a.key !== agentKey && a.key !== 'cve' && a.key !== 'opes'}>
-                    <span title={a.hint}>{a.label}</span>
-                  </SelectItem>
-                ))}
+                {AGENTS.map((a) => {
+                  const off = a.key === 'david' && !davidEnabled && agentKey !== 'david';
+                  return (
+                    <SelectItem key={a.key} value={a.key}
+                      disabled={off || (loading && a.key !== agentKey && a.key !== 'cve' && a.key !== 'opes')}>
+                      <span title={off ? 'Not enabled on this server (AGENT_DAVID_ENABLED)' : a.hint}>
+                        {a.label}{off ? ' (not enabled)' : ''}
+                      </span>
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
             <div className="ml-auto flex items-center gap-2">
