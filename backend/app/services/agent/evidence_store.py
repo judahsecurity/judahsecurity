@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from contextvars import ContextVar
@@ -21,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -505,6 +509,12 @@ class EvidenceStore:
                 ),
                 evidence_ids=[artifact_id],
             )
+            try:
+                from app.services.agent.constant_gate import observe_exchange
+
+                observe_exchange(self, clean, evidence_id=artifact_id)
+            except Exception:
+                logger.debug("constant gate observe failed", exc_info=True)
         return artifact_id
 
     def search(self, query: str, *, kind: str = "http_exchange", limit: int = 5,
@@ -735,4 +745,10 @@ def evidence_store(manager: Any) -> EvidenceStore:
             manager._evidence_namespace_seed = session
         namespace = session_namespace(current_organization_id.get(), session)
         manager._evidence_store = EvidenceStore(namespace=namespace)
-    return manager._evidence_store
+    store = manager._evidence_store
+    if getattr(store, "_manager_ref", None) is None:
+        try:
+            store._manager_ref = weakref.ref(manager)
+        except TypeError:
+            store._manager_ref = lambda: manager
+    return store

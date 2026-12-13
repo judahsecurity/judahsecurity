@@ -73,6 +73,7 @@ human_approved_tool: _ContextVar[str] = _ContextVar("human_approved_tool", defau
 
 READONLY_TOOLS = {
     "list_created_records",
+    "lease_status",
     "lookup_component_vulns",
     "record_recon_inventory",
     "get_parameter_inventory",

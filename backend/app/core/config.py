@@ -283,6 +283,42 @@ class Settings(BaseSettings):
     # as blocked).
     AGENT_LOOP_GUARD: bool = True
     AGENT_LOOP_GUARD_THRESHOLD: int = 3
+    # Engine efficiency (docs/parity/p4-engine.md).
+    # Constant-response gate (constant_gate.py): when N distinct inputs to one
+    # route (host + method + path) all get the same normalized response, record
+    # a gate_constant observation, block matching cells/hypotheses and refuse
+    # further probes of that route until a different response is seen.
+    AGENT_CONSTANT_RESPONSE_GATE: bool = False
+    AGENT_CONSTANT_RESPONSE_GATE_N: int = 6
+    # Hierarchical budgets (run_budget.py): clamp each specialist's spend,
+    # token and turn limits to what the run has left minus a wrap-up reserve,
+    # refuse to start a specialist the run cannot afford, and keep the reserve
+    # for the final commander/settlement round.
+    AGENT_HIERARCHICAL_BUDGET: bool = False
+    AGENT_BUDGET_WRAPUP_RESERVE: float = 0.1
+    # Per-host mutation leases (mutation_leases.py): state-changing tool calls
+    # from concurrent specialists on one host run one at a time per run.
+    AGENT_MUTATION_LEASES: bool = False
+    AGENT_MUTATION_LEASE_WAIT_SECONDS: float = 90.0
+    # Provider content refusal (stop_reason "refusal", finish_reason
+    # "content_filter") fails over to the next model in the chain for that
+    # call, without tripping the credential breaker.
+    AGENT_REFUSAL_FAILOVER: bool = True
+    # Also treat a short tool-less completion that only says "I can't help
+    # with that" as a refusal. Off: text heuristics can misfire.
+    AGENT_REFUSAL_TEXT_FAILOVER: bool = False
+    # Context-window guard (context_guard.py): drop the oldest middle turns,
+    # or refuse with a clear error, instead of sending a request whose
+    # protected part already exceeds the model's window minus its max output.
+    AGENT_CONTEXT_GUARD: bool = True
+    # 0 = per-model table; set to override the context window for every model.
+    AGENT_CONTEXT_WINDOW_TOKENS: int = 0
+    # Semantic duplicate triage (duplicate_triage.py): when the fingerprint has
+    # no match, a cheap model compares the new finding with the asset's most
+    # similar open agent findings. Advisory and fail-open; stored in metadata.
+    AGENT_FINDING_TRIAGE: bool = False
+    AGENT_FINDING_TRIAGE_TOP_N: int = 5
+    AGENT_FINDING_TRIAGE_CONFIDENCE: float = 0.8
     # Frame every target-content tool output (non-JSON) between nonce-tagged
     # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
     # Marker text inside the data is neutralised so it cannot close the frame.
