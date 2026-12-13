@@ -2,9 +2,11 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { Rocket } from 'lucide-react';
+import { ArrowDown, ArrowUp, Rocket } from 'lucide-react';
 
-import { api } from '@/lib/api';
+import { api, type LlmProfile } from '@/lib/api';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -56,13 +58,37 @@ export function LaunchAssessmentDialog({
   const [target, setTarget] = React.useState(defaultTarget);
   const [question, setQuestion] = React.useState('');
   const [mode, setMode] = React.useState<'assist' | 'agent'>('agent');
+  const [profiles, setProfiles] = React.useState<LlmProfile[]>([]);
+  // Ordered per-run model chain (profile ids); empty = org default routing.
+  const [chain, setChain] = React.useState<number[]>([]);
+  const [rotate, setRotate] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
     setTarget(defaultTarget);
     setPlaybookId(defaultPlaybookId);
     api.getAgentPlaybooks().then(setPlaybooks).catch(() => setPlaybooks([]));
+    api
+      .getLlmProfiles()
+      .then((res) => setProfiles(res.profiles.filter((p) => p.enabled)))
+      .catch(() => setProfiles([]));
   }, [open, defaultTarget, defaultPlaybookId]);
+
+  const toggleProfile = (id: number, on: boolean) =>
+    setChain((prev) => (on ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
+  const moveProfile = (id: number, delta: number) =>
+    setChain((prev) => {
+      const i = prev.indexOf(id);
+      const j = i + delta;
+      if (i < 0 || j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  const orderedProfiles = [
+    ...chain.map((id) => profiles.find((p) => p.id === id)).filter((p): p is LlmProfile => Boolean(p)),
+    ...profiles.filter((p) => !chain.includes(p.id)),
+  ];
 
   const isCustom = playbookId === CUSTOM;
   const selected = playbooks.find((p) => p.id === playbookId);
@@ -76,6 +102,10 @@ export function LaunchAssessmentDialog({
     if (!isCustom) params.set('playbook', playbookId);
     if (isCustom && question.trim()) params.set('question', question.trim());
     params.set('mode', mode);
+    if (chain.length) {
+      params.set('llm', chain.join(','));
+      if (rotate && chain.length > 1) params.set('llm_rotate', '1');
+    }
     params.set('autostart', '1');
     setOpen(false);
     router.push(`/agent?${params.toString()}`);
@@ -156,6 +186,54 @@ export function LaunchAssessmentDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {profiles.length > 0 && (
+            <div className="space-y-2">
+              <Label>Model chain</Label>
+              <p className="text-xs text-muted-foreground">
+                Optional. Tick LLM profiles in the order to use them; later ones take over when an
+                earlier one is out of quota or failing. Leave empty for the organization default.
+              </p>
+              <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 p-2">
+                {orderedProfiles.map((p) => {
+                  const pos = chain.indexOf(p.id);
+                  return (
+                    <div key={p.id} className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        id={`chain-${p.id}`}
+                        checked={pos >= 0}
+                        onCheckedChange={(v) => toggleProfile(p.id, v === true)}
+                      />
+                      <label htmlFor={`chain-${p.id}`} className="flex-1 truncate">
+                        {pos >= 0 && <span className="mr-1 text-xs text-muted-foreground">{pos + 1}.</span>}
+                        {p.name} <span className="text-xs text-muted-foreground">· {p.model}</span>
+                      </label>
+                      {pos >= 0 && (
+                        <>
+                          <Button type="button" variant="ghost" size="icon" className="h-6 w-6"
+                            disabled={pos === 0} onClick={() => moveProfile(p.id, -1)} aria-label="Move up">
+                            <ArrowUp className="h-3 w-3" />
+                          </Button>
+                          <Button type="button" variant="ghost" size="icon" className="h-6 w-6"
+                            disabled={pos === chain.length - 1} onClick={() => moveProfile(p.id, 1)} aria-label="Move down">
+                            <ArrowDown className="h-3 w-3" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {chain.length > 1 && (
+                <div className="flex items-center gap-2">
+                  <Switch id="chain-rotate" checked={rotate} onCheckedChange={setRotate} />
+                  <Label htmlFor="chain-rotate" className="text-xs font-normal">
+                    Rotate: successive specialist runs start on the next model in the chain
+                  </Label>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <DialogFooter>

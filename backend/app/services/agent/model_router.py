@@ -292,7 +292,9 @@ def is_llm_credit_or_quota_error(exc: BaseException) -> bool:
     name = type(exc).__name__.lower()
     if "authentication" in name or "permissiondenied" in name:
         return True
-    return False
+    from app.services.agent.llm_errors import classify_llm_error, is_hard_error
+
+    return is_hard_error(classify_llm_error(exc))
 
 
 def _default_model_for_provider(provider: str) -> str:
@@ -360,15 +362,23 @@ class _ProviderBreakers:
     rediscovering the failure on its own call. Breakers are keyed by provider,
     model and a hash of the key, so one organization's bad key never affects
     another organization's chain.
+
+    Each key also carries health metadata for the pool health view: a
+    non-secret label, the owning organization, consecutive failures, the last
+    error class and the last success/failure times. Transient failures open
+    the breaker only after ``LLM_SOFT_FAIL_TRIP_AFTER`` consecutive ones (0 =
+    never); quota/billing/auth failures open it at once.
     """
 
     # Cooling-off per consecutive trip: 1 min, 5 min, then 30 min.
     LADDER = (60.0, 300.0, 1800.0)
+    MAX_TRACKED = 4096
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._trips: dict[str, int] = {}
         self._open_until: dict[str, float] = {}
+        self._meta: "OrderedDict[str, dict]" = OrderedDict()
 
     def is_open(self, key: str) -> bool:
         if not key:
@@ -380,10 +390,13 @@ class _ProviderBreakers:
         if not key:
             return
         with self._lock:
-            trips = self._trips.get(key, 0)
-            self._trips[key] = trips + 1
-            cool = self.LADDER[min(trips, len(self.LADDER) - 1)]
-            self._open_until[key] = time.monotonic() + cool
+            self._trip_locked(key)
+
+    def _trip_locked(self, key: str) -> None:
+        trips = self._trips.get(key, 0)
+        self._trips[key] = trips + 1
+        cool = self.LADDER[min(trips, len(self.LADDER) - 1)]
+        self._open_until[key] = time.monotonic() + cool
 
     def reset(self, key: str) -> None:
         if not key:
@@ -391,11 +404,109 @@ class _ProviderBreakers:
         with self._lock:
             self._trips.pop(key, None)
             self._open_until.pop(key, None)
+            meta = self._meta.get(key)
+            if meta is not None:
+                meta["consecutive_failures"] = 0
 
     def clear(self) -> None:
         with self._lock:
             self._trips.clear()
             self._open_until.clear()
+            self._meta.clear()
+
+    def _meta_locked(self, key: str, label: str, org: Optional[int]) -> dict:
+        meta = self._meta.get(key)
+        if meta is None:
+            meta = {"label": label, "organization_id": org, "consecutive_failures": 0,
+                    "total_failures": 0, "total_successes": 0, "last_error_class": None,
+                    "last_error_at": None, "last_success_at": None}
+            self._meta[key] = meta
+            while len(self._meta) > self.MAX_TRACKED:
+                self._meta.popitem(last=False)
+        if label:
+            meta["label"] = label
+        if org is not None:
+            meta["organization_id"] = org
+        self._meta.move_to_end(key)
+        return meta
+
+    def record_success(self, key: str, *, label: str = "", org: Optional[int] = None) -> None:
+        if not key:
+            return
+        with self._lock:
+            self._trips.pop(key, None)
+            self._open_until.pop(key, None)
+            meta = self._meta_locked(key, label, org)
+            meta["consecutive_failures"] = 0
+            meta["total_successes"] += 1
+            meta["last_success_at"] = time.time()
+
+    def record_failure(self, key: str, *, label: str = "", org: Optional[int] = None,
+                       error_class: str = "unknown", hard: bool = False) -> bool:
+        """Count one failure; returns True when this failure opened the breaker."""
+        if not key:
+            return False
+        threshold = int(getattr(settings, "LLM_SOFT_FAIL_TRIP_AFTER", 0) or 0)
+        with self._lock:
+            meta = self._meta_locked(key, label, org)
+            meta["consecutive_failures"] += 1
+            meta["total_failures"] += 1
+            meta["last_error_class"] = error_class
+            meta["last_error_at"] = time.time()
+            if hard or (threshold > 0 and meta["consecutive_failures"] >= threshold):
+                self._trip_locked(key)
+                return True
+        return False
+
+    @staticmethod
+    def public_id(key: str) -> str:
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+    def snapshot(self, organization_id: Optional[int] = None, *, all_orgs: bool = False) -> List[dict]:
+        now = time.monotonic()
+        rows = []
+        with self._lock:
+            keys = list(self._meta.keys()) + [k for k in self._open_until if k not in self._meta]
+            for key in keys:
+                meta = self._meta.get(key) or {"label": key.split("|", 1)[0],
+                                               "organization_id": None}
+                if not all_orgs and meta.get("organization_id") != organization_id:
+                    continue
+                remaining = max(0.0, self._open_until.get(key, 0.0) - now)
+                rows.append({
+                    "id": self.public_id(key),
+                    "label": meta.get("label") or key.split("|", 1)[0],
+                    "organization_id": meta.get("organization_id"),
+                    "open": remaining > 0,
+                    "cooldown_remaining_s": round(remaining, 1),
+                    "trips": self._trips.get(key, 0),
+                    "consecutive_failures": meta.get("consecutive_failures", 0),
+                    "total_failures": meta.get("total_failures", 0),
+                    "total_successes": meta.get("total_successes", 0),
+                    "last_error_class": meta.get("last_error_class"),
+                    "last_error_at": meta.get("last_error_at"),
+                    "last_success_at": meta.get("last_success_at"),
+                })
+        return rows
+
+    def reset_public(self, ids: Optional[List[str]], organization_id: Optional[int],
+                     *, all_orgs: bool = False) -> int:
+        """Close breakers by public id (or every breaker of the org when ids is None)."""
+        count = 0
+        with self._lock:
+            keys = set(self._meta.keys()) | set(self._open_until.keys())
+            for key in keys:
+                meta = self._meta.get(key) or {}
+                if not all_orgs and meta.get("organization_id") != organization_id:
+                    continue
+                if ids is not None and self.public_id(key) not in ids:
+                    continue
+                self._trips.pop(key, None)
+                self._open_until.pop(key, None)
+                if key in self._meta:
+                    self._meta[key]["consecutive_failures"] = 0
+                count += 1
+        return count
 
 
 _PROVIDER_BREAKERS = _ProviderBreakers()
@@ -559,7 +670,10 @@ def rotation_pool_for_task(
 ) -> List[RotationCandidate]:
     """The org's keyed cloud providers that may serve ``task`` (bring-your-own-key)."""
     cfg = agent_config or {}
-    base_provider, base_model = parse_model_spec(resolve_model_spec_for_task(cfg, task))
+    spec = resolve_model_spec_for_task(cfg, task)
+    if spec.strip().lower().startswith("profile:"):
+        spec = _global_default_spec()
+    base_provider, base_model = parse_model_spec(spec)
     pool: List[RotationCandidate] = []
     for provider, model in _rotation_entries(cfg, task, base_provider, base_model):
         if provider in KEYLESS_LLM_PROVIDERS:
@@ -650,6 +764,26 @@ def per_model_kwargs(llm, kwargs: dict) -> dict:
     return out
 
 
+def _label_parts(label: str) -> tuple[str, str]:
+    provider, _, model = (label or "").partition(":")
+    if provider == "profile":
+        _, _, model = model.partition(":")
+    return provider, model
+
+
+def _affinity_digest(organization_id: Any, session_id: str) -> str:
+    """Stable, non-reversible per-session routing value (no prompt content)."""
+    return hashlib.sha256(f"{organization_id}:{session_id}".encode("utf-8")).hexdigest()
+
+
+def _is_openai_wire(llm: Any) -> bool:
+    try:
+        from langchain_openai import ChatOpenAI
+    except ImportError:  # pragma: no cover - dependency guard
+        return False
+    return isinstance(llm, ChatOpenAI)
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -658,6 +792,11 @@ class ResilientFallbackChatModel(BaseChatModel):
 
     If no fallbacks were attached at construction time (Ollama was still starting),
     we re-probe and lazily attach Ollama on the first credit/auth failure.
+
+    Every attempt is reported to ``llm_usage`` (tokens, cost, latency, error
+    class, context sizes) and to the breaker health registry. ``member_meta``
+    carries per-member profile id, prices and cache-affinity options;
+    ``usage_tags`` carries org / task / agent / session and the records policy.
     """
 
     primary: Any = Field(exclude=True)
@@ -666,6 +805,11 @@ class ResilientFallbackChatModel(BaseChatModel):
     primary_label: str = "cloud"
     # One breaker key per chain member (primary first); "" = not tracked.
     breaker_keys: List[str] = Field(default_factory=list, exclude=True)
+    member_meta: List[dict] = Field(default_factory=list, exclude=True)
+    usage_tags: dict = Field(default_factory=dict, exclude=True)
+    # Same-member retries for transient errors (after the SDK's own retries).
+    transient_retries: int = 0
+    backoff_seconds: float = 2.0
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -719,6 +863,18 @@ class ResilientFallbackChatModel(BaseChatModel):
             keys.append("")
         return keys
 
+    def _member(self, index: int) -> dict:
+        metas = list(self.member_meta or [])
+        if index < len(metas) and isinstance(metas[index], dict):
+            return metas[index]
+        label = self._labels()[index]
+        provider, model = _label_parts(label)
+        if not model:
+            from app.services.agent.observability import model_id
+
+            model = model_id(self._chain()[index])
+        return {"label": label, "provider": provider, "model": model}
+
     def _eligible(self) -> List[int]:
         """Chain positions to try, skipping members whose breaker is open.
 
@@ -736,6 +892,99 @@ class ResilientFallbackChatModel(BaseChatModel):
             )
         return eligible
 
+    def _call_kwargs(self, llm: Any, meta: dict, kwargs: dict) -> dict:
+        out = per_model_kwargs(llm, kwargs)
+        affinity = meta.get("affinity") or {}
+        if not affinity or not _is_openai_wire(llm):
+            return out
+        from app.services.agent.llm_usage import current_session_id
+
+        session_id = self.usage_tags.get("session_id") or current_session_id()
+        if not session_id:
+            return out
+        digest = _affinity_digest(self.usage_tags.get("organization_id"), str(session_id))
+        if affinity.get("prompt_cache_key"):
+            out["extra_body"] = {**(out.get("extra_body") or {}), "prompt_cache_key": digest[:64]}
+        header = affinity.get("session_header")
+        if header:
+            out["extra_headers"] = {**(out.get("extra_headers") or {}), header: digest[:32]}
+        return out
+
+    def _report(self, meta: dict, messages, kwargs, result, error, error_class, started) -> None:
+        from app.services.agent.llm_usage import report_call
+
+        report_call(
+            tags=self.usage_tags or {}, member=meta, messages=messages, kwargs=kwargs,
+            result=result, error=error, error_class=error_class,
+            latency_ms=int((time.monotonic() - started) * 1000),
+        )
+
+    def _attempt_sync(self, index, llm, messages, stop, run_manager, kwargs) -> ChatResult:
+        from app.services.agent.llm_errors import classify_llm_error, is_transient_error
+
+        meta = self._member(index)
+        attempt = 0
+        while True:
+            started = time.monotonic()
+            try:
+                result = llm._generate(
+                    adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                    **self._call_kwargs(llm, meta, kwargs)
+                )
+            except Exception as exc:
+                error_class = classify_llm_error(exc)
+                self._report(meta, messages, kwargs, None, exc, error_class, started)
+                if is_transient_error(error_class) and attempt < int(self.transient_retries or 0):
+                    time.sleep(float(self.backoff_seconds or 0) * (2 ** attempt))
+                    attempt += 1
+                    continue
+                raise
+            self._report(meta, messages, kwargs, result, None, None, started)
+            return result
+
+    async def _attempt_async(self, index, llm, messages, stop, run_manager, kwargs) -> ChatResult:
+        import asyncio
+
+        from app.services.agent.llm_errors import classify_llm_error, is_transient_error
+
+        meta = self._member(index)
+        attempt = 0
+        while True:
+            started = time.monotonic()
+            try:
+                result = await llm._agenerate(
+                    adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
+                    **self._call_kwargs(llm, meta, kwargs)
+                )
+            except Exception as exc:
+                error_class = classify_llm_error(exc)
+                self._report(meta, messages, kwargs, None, exc, error_class, started)
+                if is_transient_error(error_class) and attempt < int(self.transient_retries or 0):
+                    await asyncio.sleep(float(self.backoff_seconds or 0) * (2 ** attempt))
+                    attempt += 1
+                    continue
+                raise
+            self._report(meta, messages, kwargs, result, None, None, started)
+            return result
+
+    def _on_success(self, index: int) -> None:
+        _PROVIDER_BREAKERS.record_success(
+            self._breaker_keys()[index], label=self._labels()[index],
+            org=self.usage_tags.get("organization_id"),
+        )
+
+    def _on_failure(self, index: int, exc: BaseException) -> bool:
+        """Record the failure; True when the chain should advance past it."""
+        from app.services.agent.llm_errors import classify_llm_error
+
+        hard = is_llm_credit_or_quota_error(exc)
+        tripped = _PROVIDER_BREAKERS.record_failure(
+            self._breaker_keys()[index], label=self._labels()[index],
+            org=self.usage_tags.get("organization_id"),
+            error_class=classify_llm_error(exc), hard=hard,
+        )
+        return hard or tripped
+
     def _run_chain_sync(
         self,
         messages: List[BaseMessage],
@@ -748,22 +997,17 @@ class ResilientFallbackChatModel(BaseChatModel):
         while True:
             chain = self._chain()
             labels = self._labels()
-            keys = self._breaker_keys()
             order = self._eligible()
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
-                    result = llm._generate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
-                        **per_model_kwargs(llm, kwargs)
-                    )
-                    _PROVIDER_BREAKERS.reset(keys[i])
+                    result = self._attempt_sync(i, llm, messages, stop, run_manager, kwargs)
+                    self._on_success(i)
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    if not self._on_failure(i, exc):
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
                     # Last pre-built option failed — try lazy Ollama once.
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
@@ -802,22 +1046,17 @@ class ResilientFallbackChatModel(BaseChatModel):
         while True:
             chain = self._chain()
             labels = self._labels()
-            keys = self._breaker_keys()
             order = self._eligible()
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
-                    result = await llm._agenerate(
-                        adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
-                        **per_model_kwargs(llm, kwargs)
-                    )
-                    _PROVIDER_BREAKERS.reset(keys[i])
+                    result = await self._attempt_async(i, llm, messages, stop, run_manager, kwargs)
+                    self._on_success(i)
                     return result
                 except Exception as exc:
                     last_exc = exc
-                    if not is_llm_credit_or_quota_error(exc):
+                    if not self._on_failure(i, exc):
                         raise
-                    _PROVIDER_BREAKERS.trip(keys[i])
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
                             attempted_lazy = True
@@ -969,6 +1208,8 @@ def _attach_credit_fallback(
     organization_id: Optional[int] = None,
     model: Optional[str] = None,
     api_key: Optional[str] = None,
+    usage_tags: Optional[dict] = None,
+    retry: Optional[dict] = None,
 ) -> BaseChatModel:
     """Wrap ``primary`` so credit/auth failures cascade to other providers / Ollama.
 
@@ -995,13 +1236,176 @@ def _attach_credit_fallback(
         "Attached resilient LLM wrapper behind %s (prebuilt fallbacks=%s)",
         primary_label, labels or ["(lazy ollama on failure)"],
     )
+    retry = retry or {}
     return ResilientFallbackChatModel(
         primary=primary,
         fallbacks=fallbacks,
         fallback_labels=labels,
         primary_label=primary_label,
         breaker_keys=[provider_breaker_key(primary_label, api_key), *keys],
+        usage_tags=dict(usage_tags or {}),
+        transient_retries=int(retry.get("transient_retries") or 0),
+        backoff_seconds=float(retry.get("backoff_seconds") or 0.0),
     )
+
+
+# ── Retry policy, profiles and per-run chains ─────────────────────────────
+
+RETRY_CONFIG_KEY = "llm_retry"
+
+
+def retry_policy(agent_config: Optional[dict]) -> dict:
+    """Org retry policy (agent config ``llm_retry``) over global defaults.
+
+    ``max_retries`` is the SDK's own retry count per call; ``transient_retries``
+    re-sends to the same model after rate-limit / overload / timeout / network
+    errors with exponential ``backoff_seconds``; quota, billing and auth errors
+    are never retried on the same key (the chain advances instead).
+    """
+    raw = (agent_config or {}).get(RETRY_CONFIG_KEY) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    def _num(name, default, lo, hi, cast=int):
+        try:
+            value = cast(raw.get(name)) if raw.get(name) is not None else default
+        except (TypeError, ValueError):
+            value = default
+        return max(lo, min(hi, value))
+
+    return {
+        "max_retries": _num("max_retries", int(getattr(settings, "LLM_MAX_RETRIES", 2) or 0), 0, 10),
+        "transient_retries": _num("transient_retries", 0, 0, 5),
+        "backoff_seconds": _num("backoff_seconds", 2.0, 0.0, 60.0, float),
+    }
+
+
+def _usage_tags(db, organization_id, task, agent, session_id, agent_config) -> dict:
+    from app.services.agent.llm_usage import records_policy
+
+    return {
+        "organization_id": organization_id,
+        "task": task,
+        "agent": agent,
+        "session_id": session_id or None,
+        "records": records_policy(agent_config),
+    }
+
+
+def resolve_task_chain(db, organization_id: Optional[int], task: str,
+                       agent_config: Optional[dict], session_id: Optional[str]):
+    """``(source, profiles, rotate)`` for ``task``.
+
+    ``source`` is ``session_chain`` (the run's launch-time chain), ``profile``
+    (a ``task_models`` entry ``profile:<id>``) or ``spec`` (no profile: the
+    classic provider:model routing applies). Disabled profiles are skipped.
+    """
+    from app.services.agent.llm_chain import get_session_chain
+    from app.services.agent.llm_profiles import load_profiles, parse_profile_spec
+
+    if session_id and task != LLMTask.VISION:
+        chain = get_session_chain(db, session_id)
+        if chain and chain.get("profile_ids"):
+            profiles = [p for p in load_profiles(db, organization_id, chain["profile_ids"])
+                        if p.enabled]
+            if profiles:
+                return "session_chain", profiles, bool(chain.get("rotate"))
+    spec = resolve_model_spec_for_task(agent_config, task)
+    profile_id = parse_profile_spec(spec)
+    if profile_id is not None:
+        profiles = [p for p in load_profiles(db, organization_id, [profile_id]) if p.enabled]
+        if profiles:
+            return "profile", profiles, False
+        logger.warning("task_models %s=%s names a missing or disabled profile; using defaults",
+                       task, spec)
+    return "spec", [], False
+
+
+def _profile_breaker_key(profile) -> str:
+    return provider_breaker_key(profile.label, profile.get_api_key()) or profile.label
+
+
+def _order_chain(profiles, rotate: bool, organization_id, session_id, task, rotation_scope):
+    order = list(profiles)
+    if rotate and rotation_scope is not None and len(order) > 1:
+        available = [not _PROVIDER_BREAKERS.is_open(_profile_breaker_key(p)) for p in order]
+        index = _PROVIDER_ROTATION.pick(
+            (organization_id, f"chain:{session_id or rotation_scope}", task), available)
+        if index:
+            order = order[index:] + order[:index]
+    return order
+
+
+def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id, rotation_scope,
+                         temperature, max_tokens, timeout, retry, usage_tags):
+    from app.services.agent.llm_profiles import affinity_for, build_profile_chat_model
+    from app.services.agent.observability import register_model_pricing
+
+    models, labels, keys, metas = [], [], [], []
+    for profile in _order_chain(profiles, rotate, organization_id, session_id, task, rotation_scope):
+        try:
+            llm = build_profile_chat_model(
+                profile, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                max_retries=retry["max_retries"],
+            )
+        except Exception as exc:
+            logger.warning("LLM profile %s (%s) could not be built: %s",
+                           profile.id, profile.name, type(exc).__name__)
+            continue
+        prices = profile.prices()
+        register_model_pricing(profile.model, prices, profile.id)
+        models.append(llm)
+        labels.append(profile.label)
+        keys.append(_profile_breaker_key(profile))
+        metas.append({"label": profile.label, "provider": profile.provider, "model": profile.model,
+                      "profile_id": profile.id, "prices": prices, "affinity": affinity_for(profile)})
+    if not models:
+        return None
+    logger.info("Resolved LLM task=%s org=%s -> profile chain %s", task, organization_id, labels)
+    return ResilientFallbackChatModel(
+        primary=models[0], fallbacks=models[1:], fallback_labels=labels[1:],
+        primary_label=labels[0], breaker_keys=keys, member_meta=metas,
+        usage_tags=usage_tags, transient_retries=retry["transient_retries"],
+        backoff_seconds=retry["backoff_seconds"],
+    )
+
+
+def describe_task_resolution(db, organization_id: Optional[int], task: str, *,
+                             agent_config: Optional[dict] = None,
+                             session_id: Optional[str] = None) -> dict:
+    """What ``get_llm_for_task`` would use for ``task`` — without building models
+    or returning keys. Used by ``GET /agent/sessions/{id}/llm/resolution``."""
+    if agent_config is None:
+        agent_config = _load_agent_config(db, organization_id)
+    source, profiles, rotate = resolve_task_chain(db, organization_id, task, agent_config, session_id)
+    if profiles:
+        return {
+            "task": task, "source": source, "rotate": rotate,
+            "chain": [{"label": p.label, "profile_id": p.id, "name": p.name,
+                       "provider_format": p.provider_format, "model": p.model,
+                       "breaker_open": _PROVIDER_BREAKERS.is_open(_profile_breaker_key(p))}
+                      for p in profiles],
+        }
+    spec = resolve_model_spec_for_task(agent_config, task)
+    provider, model = parse_model_spec(spec)
+    key = resolve_llm_key(db, provider, organization_id) or _settings_key_for_provider(provider)
+    label = f"{provider}:{model}"
+    return {
+        "task": task, "source": "spec", "rotate": provider_rotation_enabled(),
+        "spec": spec,
+        "chain": [{"label": label, "profile_id": None, "name": label, "provider_format": provider,
+                   "model": model, "has_key": bool(key) or provider in KEYLESS_LLM_PROVIDERS,
+                   "breaker_open": _PROVIDER_BREAKERS.is_open(provider_breaker_key(label, key))}],
+    }
+
+
+def breaker_snapshot(organization_id: Optional[int], *, all_orgs: bool = False) -> List[dict]:
+    return _PROVIDER_BREAKERS.snapshot(organization_id, all_orgs=all_orgs)
+
+
+def reset_breakers(ids: Optional[List[str]], organization_id: Optional[int],
+                   *, all_orgs: bool = False) -> int:
+    return _PROVIDER_BREAKERS.reset_public(ids, organization_id, all_orgs=all_orgs)
 
 
 def get_llm_for_task(
@@ -1013,8 +1417,10 @@ def get_llm_for_task(
     temperature: Optional[float] = 0,
     max_tokens: Optional[int] = None,
     timeout: Optional[float] = 120,
-    max_retries: int = 2,
+    max_retries: Optional[int] = None,
     rotation_scope: Optional[str] = None,
+    session_id: Optional[str] = None,
+    agent: Optional[str] = None,
 ) -> BaseChatModel:
     """Resolve the model + key for ``task``/``organization_id`` and build it.
 
@@ -1029,11 +1435,46 @@ def get_llm_for_task(
     gets the next provider of the org's keyed pool for this task tier; the
     breakers and fallback chain stay as they are. Call once per run, not per
     model call, so a run keeps one model for its whole context.
+
+    ``max_retries`` defaults to the org retry policy (``llm_retry``), else
+    ``LLM_MAX_RETRIES``. ``session_id`` (default: the rotation scope or the
+    current agent session) selects the run's launch-time profile chain; a
+    ``task_models`` entry ``profile:<id>`` selects an org LLM profile.
     """
     if agent_config is None:
         agent_config = _load_agent_config(db, organization_id)
 
+    retry = retry_policy(agent_config)
+    if max_retries is None:
+        max_retries = retry["max_retries"]
+    retry = {**retry, "max_retries": max_retries}
+    if session_id is None:
+        if rotation_scope:
+            session_id = rotation_scope
+        else:
+            from app.services.agent.llm_usage import current_session_id
+
+            session_id = current_session_id()
+    tags = _usage_tags(db, organization_id, task, agent, session_id, agent_config)
+
+    try:
+        _source, profiles, chain_rotate = resolve_task_chain(
+            db, organization_id, task, agent_config, session_id)
+    except Exception:
+        logger.warning("LLM profile resolution failed; using task routing", exc_info=True)
+        _source, profiles, chain_rotate = "spec", [], False
+    if profiles:
+        built = _build_profile_chain(
+            profiles, rotate=chain_rotate, organization_id=organization_id, task=task,
+            session_id=session_id, rotation_scope=rotation_scope, temperature=temperature,
+            max_tokens=max_tokens, timeout=timeout, retry=retry, usage_tags=tags,
+        )
+        if built is not None:
+            return built
+
     spec = resolve_model_spec_for_task(agent_config, task)
+    if spec.strip().lower().startswith("profile:"):
+        spec = _global_default_spec()
     provider, model = parse_model_spec(spec)
 
     rotated = None
@@ -1085,6 +1526,8 @@ def get_llm_for_task(
         organization_id=organization_id,
         model=model,
         api_key=api_key,
+        usage_tags=tags,
+        retry=retry,
     )
 
 

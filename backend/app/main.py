@@ -45,6 +45,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_skills as agent_skills_router
+from app.api.routes import llm as llm_router
 from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
 from app.api.routes import ingestion as ingestion_router
@@ -69,6 +70,7 @@ from app.models.agent_autonomy_work import AgentAutonomyWork, AgentRunSnapshot  
 from app.models.scoped_assessment_run import ScopedAssessmentRun  # noqa: F401 — private service capabilities
 from app.models.prowl_publication import ProwlPublication  # noqa: F401 — finding idempotency
 from app.models.platform_audit import PlatformAuditLog  # noqa: F401 — platform audit log
+from app.models.llm_profile import LLMProfile, LLMUsage, LLMRecord  # noqa: F401 — LLM profiles, usage, records
 from app.models.org_role import OrgRole  # noqa: F401 — custom roles
 from app.models.saved_view import SavedView  # noqa: F401 — saved list views
 from app.models.workflow import (  # noqa: F401 — ensure workflow tables are created
@@ -218,6 +220,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skills_router.router, prefix=settings.API_PREFIX)
+app.include_router(llm_router.router, prefix=settings.API_PREFIX)
 app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
 app.include_router(ingestion_router.router, prefix=settings.API_PREFIX)
@@ -780,6 +783,7 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
+        "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS llm_chain JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",

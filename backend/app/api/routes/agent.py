@@ -163,6 +163,10 @@ class AgentQueryRequest(BaseModel):
     assessment_mode: Optional[Literal["standard", "deep"]] = None
     # Source checkout for a source-aware run, relative to AGENT_SOURCE_ROOT.
     source_ref: Optional[str] = None
+    # Per-run model chain: ordered org LLM profile ids (first = preferred) and
+    # whether successive worker runs rotate through them. Stored on the session.
+    llm_profile_ids: Optional[list[int]] = Field(default=None, max_length=8)
+    llm_rotate: bool = False
 
     @field_validator("question")
     @classmethod
@@ -207,6 +211,54 @@ def _pilot_launch_config(raw: Optional[dict], organization_id: int, session_id: 
         return PilotPolicy.from_config(config, organization_id, session_id).as_config()
     except PilotDenied as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate) -> Optional[dict]:
+    """Normalize a launch-time model chain; every id must be an enabled profile of the org."""
+    from app.services.agent.llm_chain import MAX_CHAIN, normalize_chain
+
+    if profile_ids is not None and not isinstance(profile_ids, (list, tuple)):
+        raise ValueError("llm_profile_ids must be a list of profile ids")
+    if profile_ids and len(profile_ids) > MAX_CHAIN:
+        raise ValueError(f"At most {MAX_CHAIN} LLM profiles per run")
+    chain = normalize_chain(profile_ids, bool(rotate))
+    if chain is None:
+        return None
+    from app.db.database import SessionLocal
+    from app.models.llm_profile import LLMProfile
+
+    own = db is None
+    session = SessionLocal() if own else db
+    try:
+        found = {
+            row[0] for row in session.query(LLMProfile.id).filter(
+                LLMProfile.organization_id == org_id,
+                LLMProfile.id.in_(chain["profile_ids"]),
+                LLMProfile.enabled.is_(True),
+            ).all()
+        }
+    finally:
+        if own:
+            session.close()
+    missing = [pid for pid in chain["profile_ids"] if pid not in found]
+    if missing:
+        raise ValueError(f"Unknown or disabled LLM profile(s): {', '.join(map(str, missing))}")
+    return chain
+
+
+def _store_llm_chain(session_id: str, chain: Optional[dict]) -> None:
+    """Persist the chain on the conversation row (written by _save_conversation)."""
+    if chain is None:
+        return
+    from app.db.database import SessionLocal
+    from app.services.agent.llm_chain import set_session_chain
+
+    try:
+        with SessionLocal() as session:
+            set_session_chain(session, session_id, chain)
+    except Exception:
+        logger.warning("Could not store the LLM chain for session %s", session_id, exc_info=True)
+        set_session_chain(None, session_id, chain)
 
 
 def _check_pilot_session(db: Session, session_id: str, user_id: int, mode: str) -> None:
@@ -606,9 +658,14 @@ async def query_agent(
             question = _agent_question_with_target(question, request.target)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        llm_chain = _validated_llm_chain(db, org_id, request.llm_profile_ids, request.llm_rotate)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     saved = _save_conversation(db, session_id, current_user.id, org_id, "user", question, mode=mode)
     if pilot_config is not None and not saved:
         raise HTTPException(status_code=503, detail="Pilot session could not be persisted")
+    _store_llm_chain(session_id, llm_chain)
 
     # Do not hold this HTTP request for the hunt. Playbooks against a live
     # target routinely exceed nginx/ALB idle timeouts; the UI then shows 504
@@ -1835,6 +1892,15 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         await websocket.send_json({"type": "error", "message": str(exc)})
                         continue
 
+                try:
+                    llm_chain = await asyncio.to_thread(
+                        _validated_llm_chain, None, org_id,
+                        data.get("llm_profile_ids"), data.get("llm_rotate"),
+                    )
+                except ValueError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    continue
+
                 # Persist the session before invoking so the authenticated
                 # ledger endpoint can show live receipts during a WebSocket run.
                 saved = _save_conversation(None, session_id, user_id, org_id,
@@ -1842,6 +1908,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 if pilot_config is not None and not saved:
                     await websocket.send_json({"type": "error", "message": "Pilot session could not be persisted"})
                     continue
+                if llm_chain is not None:
+                    await asyncio.to_thread(_store_llm_chain, session_id, llm_chain)
 
                 async def _run_query(
                     q=question,

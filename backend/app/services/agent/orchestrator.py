@@ -505,11 +505,13 @@ class AgentOrchestrator:
         the agent never hard-breaks on a misconfigured tenant.
         """
         org_id = state.get("organization_id")
+        session_id = state.get("session_id") or None
         # Resolution reads org config and provider keys from the DB (sync) on
         # every plan/analyze call; reuse the result briefly so a config change
-        # still lands within a minute.
+        # still lands within a minute. Keyed by session too: a run may carry its
+        # own launch-time model chain (llm_chain).
         cache = self.__dict__.setdefault("_llm_cache", {})
-        key = (org_id, str(task))
+        key = (org_id, str(task), session_id)
         hit = cache.get(key)
         now = time.monotonic()
         if hit and now - hit[0] < _LLM_RESOLVE_TTL_SECONDS:
@@ -525,7 +527,7 @@ class AgentOrchestrator:
                     temperature=0,
                     max_tokens=settings.AGENT_MAX_OUTPUT_TOKENS,
                     timeout=120,
-                    max_retries=2,
+                    session_id=session_id,
                 )
             finally:
                 db.close()

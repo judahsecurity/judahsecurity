@@ -55,6 +55,7 @@ ROUTE_PERMISSIONS: Tuple[Tuple[FrozenSet[str], "re.Pattern[str]", str], ...] = t
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/integrations(/|$)", "integrations.manage"),
         ({"PUT", "POST", "PATCH", "DELETE"}, r"^/organizations/[^/]+/(settings|discovery-settings"
          r"|notifications)(/|$)", "settings.edit"),
+        ({"POST", "PUT", "PATCH", "DELETE"}, r"^/llm(/|$)", "settings.edit"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(users|roles)(/|$)", "users.manage"),
         ({"GET"}, r"^/audit(/|$)", "audit.read"),
     )
