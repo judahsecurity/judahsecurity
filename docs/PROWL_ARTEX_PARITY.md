@@ -15,24 +15,19 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 59 | 16 | 41 | 1 | 0 | 1 |
+| Agent engine | 59 | 16 | 42 | 0 | 0 | 1 |
 | Traffic, evidence, control | 53 | 12 | 38 | 3 | 0 | 0 |
-| Platform, integrations | 51 | 5 | 43 | 3 | 0 | 0 |
-| **Total** | **163** | **33** | **122** | **7** | **0** | **1** |
+| Platform, integrations | 51 | 5 | 45 | 1 | 0 | 0 |
+| **Total** | **163** | **33** | **125** | **4** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-Seven rows are PARTIAL. Each has a written reason in its phase doc:
-
-- **Need a live Docker/Kubernetes host to finish:** T37 per-run containers, P22 MCP
-  containers and T13/T1 transparent proxy. Code is in and is tested against fakes only.
-- **Need data we can't ship offline:** E51 has no WSTG or ATT&CK data
-  (license-compatible sources were not available in the build environment).
-- **Small follow-ups:** P38 archive signing and scheduled archiving; P49 upstream
-  proxy for LLM clients.
+Four rows are PARTIAL: T37 per-run containers, P22 MCP containers and
+T13/T1 transparent proxy. The code is in and tested against fakes; live
+Docker verification is in progress (P14a).
 
 Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
 section of each `docs/parity/*.md`.
@@ -155,7 +150,7 @@ accepts target approvals).
 | E48 | Task outcome card | DONE | P9: outcome card endpoint + run details tab |
 | E49 | LLM resolution chain, rotation | HAVE | `model_router.py` |
 | E50 | Provider refusal → failover | DONE | P4: refusal failover in `model_router.py` (on) |
-| E51 | Knowledge pack (ATT&CK/WSTG/CWE lookup) | PARTIAL | P13a: `knowledge_lookup` over CWE + methodology catalog; no WSTG/ATT&CK data |
+| E51 | Knowledge pack (ATT&CK/WSTG/CWE lookup) | DONE | P13a + P14b: CWE, ATT&CK Enterprise and WSTG lookup (generated data, attribution in `knowledge_data/LICENSE.md`) |
 | E52 | VEDAS signature catalog | DONE | P13a: Nuclei template catalog SHA-256 manifest + pinned revision |
 | E53 | Offline identity diff | DONE | P13a: `diff_identity` over two recorded exchanges |
 | E54 | Noise profile prompt | HAVE | Egress governor |
@@ -264,7 +259,7 @@ accepts target approvals).
 | P35 | Task templates | DONE | P9: run templates in the launch dialog |
 | P36 | Task categories, batch control | DONE | P9: categories + batch control |
 | P37 | Task relations | DONE | P9: parent/child run relations |
-| P38 | Task archives | PARTIAL | P9: see T45; digests only (no signature), S3 untested, no scheduled archiving |
+| P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving |
 | P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |
 | P40 | bbot ingest | DONE | P13b: bbot NDJSON import, scope-filtered |
 | P41 | Async enrichment | HAVE | — |
@@ -275,7 +270,7 @@ accepts target approvals).
 | P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE |
 | P47 | Update check | DONE | P13b: opt-in GitHub release check |
 | P48 | Command history / tool stats | DONE | P13b: `/agent/analytics` tool stats + command history |
-| P49 | Proxy pool | PARTIAL | P11: proxy pool + health for assessment egress; not wired to LLM clients |
+| P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
 | P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
 
