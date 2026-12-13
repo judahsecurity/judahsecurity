@@ -260,6 +260,25 @@ async def cancel_run(run_id: str) -> int:
     return len(pending)
 
 
+async def cancel_session(session_id: str) -> int:
+    """Cancel every unfinished execution started by a session (kill switch).
+
+    Records stay readable (status ``cancelled``) until the run ends and
+    ``cancel_run`` forgets them.
+    """
+    if not session_id:
+        return 0
+    pending = [e.task for e in list(_executions.values())
+               if e.session_id == session_id and e.task is not None and not e.task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=5)
+        logger.info("Cancelled %d background tool execution(s) of session %s",
+                    len(pending), session_id)
+    return len(pending)
+
+
 def take_unannounced(run_id: str) -> List[ToolExecution]:
     """Backgrounded executions that finished since the agent last heard."""
     finished = [e for e in run_executions(run_id)

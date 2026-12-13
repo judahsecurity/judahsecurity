@@ -566,6 +566,25 @@ class Settings(BaseSettings):
     # script in headless Chromium inside probe-runner, every request through
     # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.
     AGENT_SANDBOX_BROWSER: bool = True
+    # Sandbox hardening (docs/parity/p12-sandbox.md).
+    # Isolation self-test at startup (isolated mode only): a sandbox job tries
+    # to reach the DB, Redis, the backend API and cloud metadata and to read a
+    # canary secret; every attempt must fail. Result: GET /admin/sandbox/health.
+    AGENT_SANDBOX_SELFTEST_ON_STARTUP: bool = True
+    # Refuse sandbox tools while the latest self-test result is "failed".
+    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = False
+    AGENT_SANDBOX_SELFTEST_BACKEND_URL: str = "http://backend:8000"
+    # Extra host:port pairs the runner must not reach (comma separated).
+    AGENT_SANDBOX_SELFTEST_EXTRA_TARGETS: str = ""
+    # Sandbox results and the planner prompt carry a compact note of refused
+    # egress (and hosts approved since, to retry). Additive.
+    AGENT_EGRESS_DENIAL_NOTES: bool = True
+    # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
+    # addresses of in-scope hosts in the allowlist (lab targets).
+    AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False
+    # Task-scoped stdio MCP servers in per-session containers (needs the
+    # runner's docker backend, PROBE_SANDBOX_BACKEND=docker). Off by default.
+    AGENT_MCP_CONTAINERS: bool = False
     # Long scanners (tool_executions.BACKGROUND_TOOLS) are waited on this many
     # seconds once running; if still running they continue in the background
     # under the hard cap and the agent gets an execution_id. 0 disables.

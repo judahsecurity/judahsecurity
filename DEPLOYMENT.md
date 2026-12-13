@@ -957,6 +957,32 @@ scanner:
 - [ ] **Backup database** - Set up automated backups
 - [ ] **Monitor resources** - Set up CloudWatch alarms
 
+### Agent sandbox (probe-egress / probe-runner)
+
+Model-written probes, `sandbox_shell` and `sandbox_browser` run in `probe-runner`, whose
+only route out is `probe-egress`'s scope-checking proxy. Hardening options
+(details: `docs/parity/p12-sandbox.md`):
+
+- **Isolation self-test** runs at backend startup (`AGENT_SANDBOX_SELFTEST_ON_STARTUP=true`):
+  a sandbox job must fail to reach the database, Redis, the backend API and
+  169.254.169.254, and must not see a canary secret. A failure is logged at CRITICAL
+  (`SANDBOX ISOLATION SELF-TEST FAILED`) and shown on **Settings → Sandbox safety**
+  (`GET /api/v1/admin/sandbox/health`). Set `AGENT_SANDBOX_REQUIRE_SELFTEST=true` to refuse
+  sandbox tools while it is failing.
+- **Emergency stop**: Settings → Sandbox safety → *Stop everything* (admin) stops every
+  running session and sandbox job of the organization and blocks new ones until cleared;
+  every page shows a red banner meanwhile. Audited as `agent.emergency_stop.*`.
+- **Per-session worker containers** (opt-in): `docker compose -f docker-compose.yml -f
+  docker-compose.sandbox-docker.yml up -d`. This mounts the Docker socket into
+  `probe-runner` (root-equivalent on the host); read the trade-off at the top of that file
+  before enabling it.
+- **Host egress guard** (opt-in, nftables): export the approved scope from Settings →
+  Sandbox safety and apply it with `deploy/egress-guard/docker-compose.egress-guard.yml`.
+  Prowl never changes host firewall rules on its own.
+- `PROBE_SOCKS_UDP=true` (probe-egress) enables SOCKS5 UDP ASSOCIATE for in-scope
+  destinations; `PROBE_TCP_PREVIEW_BYTES` (default 256, 0 = counts only) keeps the
+  redacted first bytes of each raw TCP stream as evidence.
+
 ### Security Group Best Practices
 
 | Port | Access |

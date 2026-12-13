@@ -52,6 +52,7 @@ from app.api.routes import admin_logs as admin_logs_router
 from app.api.routes import system_updates as system_updates_router
 from app.api.routes import agent_tool_stats as agent_tool_stats_router
 from app.api.routes import agent_workspace as agent_workspace_router
+from app.api.routes import sandbox_control as sandbox_control_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import agent_shared_browser as agent_shared_browser_router
@@ -83,6 +84,7 @@ from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, Agen
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
 from app.models.scopesentry_integration import ScopeSentryIntegration  # noqa: F401 — ScopeSentry connector (P13b)
 from app.models.backend_log import BackendLogRecord  # noqa: F401 — optional persisted backend logs (P13b)
+from app.models.sandbox_control import AgentEmergencyStop, McpContainerProfile  # noqa: F401 — emergency stop, MCP container profiles
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
 )
@@ -112,6 +114,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 _evidence_cleanup_task = None
+_sandbox_selftest_task = None
 
 # Backend log view (/admin/logs, superusers): masked in-process ring buffer.
 try:
@@ -258,6 +261,7 @@ app.include_router(admin_logs_router.router, prefix=settings.API_PREFIX)
 app.include_router(system_updates_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_workspace_router.router, prefix=settings.API_PREFIX)
+app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_shared_browser_router.router, prefix=settings.API_PREFIX)
@@ -444,6 +448,15 @@ async def startup_event():
         from app.services.chat_bridge import bridge_loop
 
         _chat_bridge_task = asyncio.create_task(bridge_loop())
+    # Isolation self-test of the probe runner (isolated mode only): logged
+    # loudly on failure, shown in GET /admin/sandbox/health.
+    from app.services.agent.custom_probe import custom_probe_mode
+
+    if settings.AGENT_SANDBOX_SELFTEST_ON_STARTUP and custom_probe_mode() == "isolated":
+        from app.services.agent.sandbox_selftest import run_on_startup
+
+        global _sandbox_selftest_task
+        _sandbox_selftest_task = asyncio.create_task(run_on_startup())
 
 
 @app.on_event("shutdown")
@@ -455,7 +468,7 @@ async def shutdown_event():
     await close_checkpointer()
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
-    for task in (_notification_task, _chat_bridge_task):
+    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task):
         if task is not None:
             task.cancel()
     try:

@@ -398,6 +398,17 @@ def _cap_persisted_tool_output(updates: dict) -> dict:
     return updates
 
 
+async def _emergency_stop_refusal(organization_id: Optional[int]) -> str:
+    """The refusal text while the organization's emergency stop is engaged."""
+    try:
+        from app.services.agent.kill_switch import refusal_for_org
+
+        return await asyncio.to_thread(refusal_for_org, organization_id)
+    except Exception:
+        logger.debug("emergency stop check failed", exc_info=True)
+        return ""
+
+
 async def _cancel_background_executions(run_id: str) -> None:
     """Stop background tool executions that outlive their agent run."""
     try:
@@ -2298,6 +2309,17 @@ class AgentOrchestrator:
                 constraints_text = ""
             if constraints_text:
                 combined_knowledge = f"{combined_knowledge}\n\n{constraints_text}"
+            # Refused egress since the last turn, and hosts approved since a
+            # refusal (retry them): egress_ledger.py.
+            if getattr(settings, "AGENT_EGRESS_DENIAL_NOTES", True):
+                try:
+                    from app.services.agent.egress_ledger import agent_note
+
+                    egress_text = agent_note(session_id)
+                except Exception:
+                    egress_text = ""
+                if egress_text:
+                    combined_knowledge = f"{combined_knowledge}\n\n## EGRESS\n{egress_text}"
 
             # Auto tool recommendations based on discovered state
             primary_target = target_info_raw.get("primary_target") or ""
@@ -4676,6 +4698,9 @@ class AgentOrchestrator:
         this_task = asyncio.current_task()
         if this_task is not None and this_task.cancelling():
             return self._stopped_response()
+        halted = await _emergency_stop_refusal(organization_id)
+        if halted:
+            return InvokeResponse(error=halted)
         clear_stop(session_id)
         from app.services.agent.action_ledger import active_run_id, finish_run, start_run
 
@@ -4698,7 +4723,7 @@ class AgentOrchestrator:
         effective_mode = assessment_mode or resolve_org_default_mode(organization_id)
         depth_token = set_assessment_depth(effective_mode)
         budget_token = None
-        register_run(session_id, this_task)
+        register_run(session_id, this_task, organization_id)
         try:
             pilot_policy = None
             if mode == "pilot":
@@ -4952,6 +4977,9 @@ class AgentOrchestrator:
         if not self._initialized:
             return InvokeResponse(error="Agent not initialized")
 
+        halted = await _emergency_stop_refusal(organization_id)
+        if halted:
+            return InvokeResponse(error=halted)
         self._start_turn_deadline()
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
@@ -4963,7 +4991,7 @@ class AgentOrchestrator:
             budget_seconds=max(int(getattr(settings, "AGENT_REQUEST_TIMEOUT_SECONDS", 3600)), 3600),
         )
         run_token = active_run_id.set(run_id)
-        register_run(session_id, this_task)
+        register_run(session_id, this_task, organization_id)
         pilot_token = None
         budget_token = None
         if status_callback:
@@ -5037,6 +5065,9 @@ class AgentOrchestrator:
         if not self._initialized:
             return InvokeResponse(error="Agent not initialized")
 
+        halted = await _emergency_stop_refusal(organization_id)
+        if halted:
+            return InvokeResponse(error=halted)
         self._start_turn_deadline()
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
@@ -5048,7 +5079,7 @@ class AgentOrchestrator:
             budget_seconds=max(int(getattr(settings, "AGENT_REQUEST_TIMEOUT_SECONDS", 3600)), 3600),
         )
         run_token = active_run_id.set(run_id)
-        register_run(session_id, this_task)
+        register_run(session_id, this_task, organization_id)
         pilot_token = None
         budget_token = None
         if status_callback:

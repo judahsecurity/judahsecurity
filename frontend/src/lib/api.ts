@@ -118,6 +118,93 @@ export interface McpServerInput {
   allowed_specialists: string[];
 }
 
+/** Per-session egress card (backend: services/agent/egress_ledger.py). */
+export interface SessionEgressDenial {
+  seq: number;
+  at: number;
+  host: string;
+  port: number | null;
+  reason: string;
+  source: string;
+  approved_now: boolean;
+}
+
+export interface SessionEgressHost {
+  host: string;
+  allowed: number;
+  denied: number;
+  last_reason: string;
+  last_at: number | null;
+  sources: string[];
+  approved_now: boolean;
+}
+
+export interface SessionEgress {
+  session_id: string;
+  allowlist: string[];
+  allowlist_at: number | null;
+  denials: SessionEgressDenial[];
+  hosts: SessionEgressHost[];
+  totals: { denied: number; allowed: number; hosts: number };
+  inflight_sandbox_jobs: { job_id: string; started_at: number }[];
+  agent_note_preview: string;
+}
+
+/** Organization emergency stop (backend: services/agent/kill_switch.py). */
+export interface EmergencyStopState {
+  organization_id: number;
+  engaged: boolean;
+  reason: string;
+  engaged_by: string | null;
+  engaged_at: string | null;
+  cleared_by: string | null;
+  cleared_at: string | null;
+  last_effect: Record<string, unknown>;
+  effect?: Record<string, unknown>;
+}
+
+export interface SandboxSelftestResult {
+  status: 'not_run' | 'passed' | 'failed' | 'unavailable' | 'skipped';
+  failures?: string[];
+  error?: string;
+  trigger?: string;
+  finished_at?: number;
+  checks?: { name: string; host: string; port: number; lane: string; reachable: boolean; detail?: string }[];
+}
+
+export interface SandboxHealth {
+  probe_mode: string;
+  sandbox_shell: boolean;
+  sandbox_browser: boolean;
+  require_selftest: boolean;
+  selftest: SandboxSelftestResult;
+  sandbox_tools_refused: boolean;
+  runner: Record<string, unknown> & { reachable: boolean; error?: string };
+  inflight_sandbox_jobs: number;
+  mcp_containers: boolean;
+}
+
+export interface McpContainerProfile {
+  id: number;
+  name: string;
+  server_name: string;
+  image: string;
+  command: string[];
+  memory_mb: number;
+  enabled: boolean;
+  allowed_specialists: string[];
+  created_by: string;
+}
+
+export interface McpContainerProfileInput {
+  name: string;
+  image: string;
+  command: string[];
+  memory_mb: number;
+  enabled: boolean;
+  allowed_specialists: string[];
+}
+
 /** Argument-aware approval rule (backend: services/agent/interception_rules.py). */
 export interface AgentInterceptionRule {
   id?: string;
@@ -2188,6 +2275,64 @@ class ApiClient {
   async testChatBridge(): Promise<{ ok: boolean; error?: string; bot_username?: string }> {
     const response = await this.client.post('/notifications/chat-bridge/test');
     return response.data;
+  }
+
+  // Sandbox hardening (docs/parity/p12-sandbox.md)
+  async getSessionEgress(sessionId: string): Promise<SessionEgress> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/egress`);
+    return response.data;
+  }
+
+  async getEmergencyStop(): Promise<EmergencyStopState> {
+    const response = await this.client.get('/agent/emergency-stop');
+    return response.data;
+  }
+
+  async engageEmergencyStop(reason: string): Promise<EmergencyStopState> {
+    const response = await this.client.post('/agent/emergency-stop', { reason });
+    return response.data;
+  }
+
+  async clearEmergencyStop(): Promise<EmergencyStopState> {
+    const response = await this.client.post('/agent/emergency-stop/clear');
+    return response.data;
+  }
+
+  async getSandboxHealth(): Promise<SandboxHealth> {
+    const response = await this.client.get('/admin/sandbox/health');
+    return response.data;
+  }
+
+  async runSandboxSelftest(): Promise<SandboxSelftestResult> {
+    const response = await this.client.post('/admin/sandbox/selftest');
+    return response.data;
+  }
+
+  async exportEgressGuard(params: { session_id?: string; format: 'json' | 'nft' | 'ipset';
+    source_cidr?: string; mode?: 'enforce' | 'log'; extra_hosts?: string }): Promise<string> {
+    const response = await this.client.get('/admin/sandbox/egress-guard', {
+      params, responseType: 'text', transformResponse: (data) => data,
+    });
+    return response.data as string;
+  }
+
+  async listMcpContainerProfiles(): Promise<McpContainerProfile[]> {
+    const response = await this.client.get('/admin/sandbox/mcp-profiles');
+    return response.data.profiles;
+  }
+
+  async createMcpContainerProfile(body: McpContainerProfileInput): Promise<McpContainerProfile> {
+    const response = await this.client.post('/admin/sandbox/mcp-profiles', body);
+    return response.data;
+  }
+
+  async updateMcpContainerProfile(id: number, body: McpContainerProfileInput): Promise<McpContainerProfile> {
+    const response = await this.client.put(`/admin/sandbox/mcp-profiles/${id}`, body);
+    return response.data;
+  }
+
+  async deleteMcpContainerProfile(id: number): Promise<void> {
+    await this.client.delete(`/admin/sandbox/mcp-profiles/${id}`);
   }
 
   // Registered MCP servers

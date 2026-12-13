@@ -40,6 +40,7 @@ import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
 import { BrowserPanel } from '@/components/agent/BrowserPanel';
+import { EgressCard } from '@/components/agent/EgressCard';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -2906,8 +2907,11 @@ function AgentPageContent() {
                   </TabsContent>
                   <TabsContent value="control" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                     {sessionId ? (
-                      <RunControlPanel sessionId={sessionId} runActive={loading}
-                        onTakeOverBrowser={() => { setRunPanelTab('browser'); setBrowserTakeOverNonce((n) => n + 1); }} />
+                      <>
+                        <RunControlPanel sessionId={sessionId} runActive={loading}
+                          onTakeOverBrowser={() => { setRunPanelTab('browser'); setBrowserTakeOverNonce((n) => n + 1); }} />
+                        <EgressCard sessionId={sessionId} runActive={loading} />
+                      </>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
                     )}

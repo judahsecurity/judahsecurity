@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { UpdateBanner } from './UpdateBanner';
 import { useAuth } from '@/store/auth';
+import { EmergencyStopBanner } from '@/components/sandbox/EmergencyStopBanner';
 
 interface MainLayoutProps {
   children: ReactNode;
@@ -46,6 +47,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       <Sidebar />
       <main className="flex-1 overflow-auto">
         {(user?.role === 'admin' || user?.is_superuser) && <UpdateBanner />}
+        <EmergencyStopBanner />
         {children}
       </main>
     </div>

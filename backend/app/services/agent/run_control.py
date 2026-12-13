@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 _stop_requested: set[str] = set()
 _running: dict[str, asyncio.Task] = {}
+# Organization of each registered run, for the org-wide emergency stop.
+_run_orgs: dict[str, int] = {}
 _steers: dict[str, List[str]] = {}
 _compact_requested: set[str] = set()
 _load_briefs: dict[str, List[str]] = {}
@@ -51,10 +53,13 @@ _MAX_INBOX_FILE_BYTES = 1_000_000
 _DEFAULT_CLAIM_STALE_SECONDS = 600
 
 
-def register_run(session_id: str, task: Optional[asyncio.Task]) -> None:
+def register_run(session_id: str, task: Optional[asyncio.Task],
+                 organization_id: Optional[int] = None) -> None:
     if not session_id or task is None:
         return
     _running[session_id] = task
+    if organization_id:
+        _run_orgs[session_id] = int(organization_id)
     _stop_requested.discard(session_id)
 
 
@@ -64,6 +69,23 @@ def unregister_run(session_id: str, task: Optional[asyncio.Task] = None) -> None
     current = _running.get(session_id)
     if task is None or current is task:
         _running.pop(session_id, None)
+        _run_orgs.pop(session_id, None)
+
+
+def run_organization(session_id: str) -> Optional[int]:
+    return _run_orgs.get(session_id)
+
+
+def running_sessions(organization_id: Optional[int] = None) -> List[str]:
+    """Session ids with an unfinished run task (optionally of one organization)."""
+    out = []
+    for session_id, task in list(_running.items()):
+        if task is None or task.done():
+            continue
+        if organization_id is not None and _run_orgs.get(session_id) != int(organization_id):
+            continue
+        out.append(session_id)
+    return out
 
 
 def request_stop(session_id: str) -> bool:
@@ -84,7 +106,21 @@ def request_stop(session_id: str) -> bool:
 def is_stop_requested(session_id: Optional[str]) -> bool:
     if not session_id:
         return False
-    return session_id in _stop_requested
+    if session_id in _stop_requested:
+        return True
+    # An org-wide emergency stop engaged in another process (or after this run
+    # started) stops the loop at its next checkpoint. Cached, never blocking.
+    org = _run_orgs.get(session_id)
+    if org:
+        try:
+            from app.services.agent.kill_switch import org_halted_cached
+
+            if org_halted_cached(org):
+                _stop_requested.add(session_id)
+                return True
+        except Exception:
+            return False
+    return False
 
 
 def clear_stop(session_id: str) -> None:
