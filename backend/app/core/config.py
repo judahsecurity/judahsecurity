@@ -145,6 +145,33 @@ class Settings(BaseSettings):
     LLM_RECORDS_MAX_BYTES: int = 262144
     LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
 
+    # ── P13b: integrations long tail ─────────────────────────────────────
+    # In-process ring buffer of backend log records for /admin/logs
+    # (superusers only). Secrets are masked before a record is stored.
+    LOG_VIEW_ENABLED: bool = True
+    LOG_VIEW_BUFFER_SIZE: int = 5000
+    LOG_VIEW_MIN_LEVEL: str = "INFO"
+    # Optional persistence of the same masked records to the database.
+    LOG_VIEW_PERSIST: bool = False
+    LOG_VIEW_PERSIST_MIN_LEVEL: str = "WARNING"
+    LOG_VIEW_RETENTION_DAYS: int = 7
+    # Opt-in check for a newer release (GitHub releases API). Off by default:
+    # no request is made at all unless enabled. Sends no identifiers.
+    UPDATE_CHECK_ENABLED: bool = False
+    UPDATE_CHECK_URL: str = "https://api.github.com/repos/judahsecurity/judahsecurity/releases/latest"
+    # Optional Ghidra headless REST sidecar (docker-compose.ghidra.yml). Empty
+    # = the ghidra_* agent tools are hidden.
+    GHIDRA_URL: str = ""
+    GHIDRA_API_KEY: str = ""
+    GHIDRA_TIMEOUT_SECONDS: int = 60
+    GHIDRA_MAX_UPLOAD_BYTES: int = 536870912
+    # Per-session file workspace (uploads the agent may hand to Ghidra).
+    AGENT_WORKSPACE_DIR: str = "/tmp/prowl-workspace"
+    AGENT_WORKSPACE_MAX_FILE_BYTES: int = 104857600
+    # bbot output import limits.
+    BBOT_IMPORT_MAX_BYTES: int = 52428800
+    BBOT_IMPORT_MAX_EVENTS: int = 200000
+
     @field_validator("AGENT_CHECKPOINTER")
     @classmethod
     def validate_agent_checkpointer(cls, v: str) -> str:
@@ -506,6 +533,19 @@ class Settings(BaseSettings):
     # unattended run must not wait for someone who is not watching.
     AGENT_SPECIALIST_ASK_OPERATOR: bool = False
     AGENT_SPECIALIST_ASK_TIMEOUT_SECONDS: int = 600
+    # Shared browser with live view and take-over (docs/parity/p10-browser.md).
+    # Off: execute_browser keeps a fresh private browser per call. On: one
+    # persistent context per agent session (profile under DATA_DIR, deleted
+    # when the session's browser closes), a CDP screencast for analysts, an
+    # operator lock that refuses agent browser actions while held, and a
+    # hand-off to ask_operator/ask_user on CAPTCHA/OTP/bot challenges.
+    AGENT_SHARED_BROWSER: bool = False
+    AGENT_SHARED_BROWSER_LOCK_TIMEOUT_SECONDS: int = 900
+    AGENT_SHARED_BROWSER_DATA_DIR: str = "/app/data/browser-profiles"
+    AGENT_SHARED_BROWSER_MAX_SESSIONS: int = 6
+    AGENT_SHARED_BROWSER_MAX_FPS: int = 4
+    AGENT_SHARED_BROWSER_MAX_VIEWERS: int = 5
+    AGENT_SHARED_BROWSER_IDLE_CLOSE_SECONDS: int = 3600
     # Side questions about a running session, answered by the recon-task
     # model from a read-only snapshot (never written into the run).
     AGENT_SIDE_QUESTIONS: bool = True
@@ -526,6 +566,25 @@ class Settings(BaseSettings):
     # script in headless Chromium inside probe-runner, every request through
     # probe-egress (scope, ceiling, recording). Needs the isolated sandbox.
     AGENT_SANDBOX_BROWSER: bool = True
+    # Sandbox hardening (docs/parity/p12-sandbox.md).
+    # Isolation self-test at startup (isolated mode only): a sandbox job tries
+    # to reach the DB, Redis, the backend API and cloud metadata and to read a
+    # canary secret; every attempt must fail. Result: GET /admin/sandbox/health.
+    AGENT_SANDBOX_SELFTEST_ON_STARTUP: bool = True
+    # Refuse sandbox tools while the latest self-test result is "failed".
+    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = False
+    AGENT_SANDBOX_SELFTEST_BACKEND_URL: str = "http://backend:8000"
+    # Extra host:port pairs the runner must not reach (comma separated).
+    AGENT_SANDBOX_SELFTEST_EXTRA_TARGETS: str = ""
+    # Sandbox results and the planner prompt carry a compact note of refused
+    # egress (and hosts approved since, to retry). Additive.
+    AGENT_EGRESS_DENIAL_NOTES: bool = True
+    # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
+    # addresses of in-scope hosts in the allowlist (lab targets).
+    AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False
+    # Task-scoped stdio MCP servers in per-session containers (needs the
+    # runner's docker backend, PROBE_SANDBOX_BACKEND=docker). Off by default.
+    AGENT_MCP_CONTAINERS: bool = False
     # Long scanners (tool_executions.BACKGROUND_TOOLS) are waited on this many
     # seconds once running; if still running they continue in the background
     # under the hard cap and the agent gets an execution_id. 0 disables.
@@ -590,13 +649,12 @@ class Settings(BaseSettings):
     AGENT_SKILL_USAGE_ENABLED: bool = True
     AGENT_CUSTOM_TOOLS_ENABLED: bool = True
     AGENT_CUSTOM_PROMPTS_ENABLED: bool = True
-    # Backend session workspace: chat uploads, scripts the agent ran, mirrored
-    # sandbox task files, saved artifacts (session_workspace.py).
+    # Workspace browser on top of the P13b session workspace
+    # (AGENT_WORKSPACE_DIR, services/agent/workspace.py): chat attachments,
+    # scripts the agent ran, mirrored sandbox task files, saved artifacts
+    # (session_workspace.py). Per-file cap: AGENT_WORKSPACE_MAX_FILE_BYTES.
     AGENT_WORKSPACE_ENABLED: bool = True
-    AGENT_WORKSPACE_ROOT: str = "data/agent_workspaces"
-    AGENT_WORKSPACE_MAX_FILE_BYTES: int = 5 * 1024 * 1024
-    AGENT_WORKSPACE_MAX_SESSION_BYTES: int = 50 * 1024 * 1024
-    AGENT_UPLOAD_MAX_BYTES: int = 5 * 1024 * 1024
+    AGENT_WORKSPACE_MAX_SESSION_BYTES: int = 1024 * 1024 * 1024
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

@@ -229,7 +229,7 @@ export interface PromptDetail extends PromptRole {
 }
 
 /** Session workspace file (backend: services/agent/session_workspace.py). */
-export interface WorkspaceFile {
+export interface WorkspaceEntry {
   path: string;
   name: string;
   section: 'uploads' | 'sandbox' | 'scripts' | 'artifacts';
@@ -239,7 +239,7 @@ export interface WorkspaceFile {
 }
 
 export interface WorkspaceListing {
-  files: WorkspaceFile[];
+  files: WorkspaceEntry[];
   total_bytes: number;
   truncated: boolean;
   max_session_bytes: number;
@@ -249,18 +249,15 @@ export interface WorkspacePreview {
   path: string;
   size: number;
   truncated: boolean;
-  preview: WorkspaceFile['preview'];
+  preview: WorkspaceEntry['preview'];
   binary: boolean;
   text: string | null;
 }
 
-export interface WorkspaceUpload {
+/** POST /agent/sessions/{id}/files: an upload; ``path`` goes in a message's attachments. */
+export interface WorkspaceUpload extends WorkspaceFile {
   path: string;
-  name: string;
-  size: number;
-  sha256: string;
-  content_type: string;
-  preview: WorkspaceFile['preview'];
+  preview: WorkspaceEntry['preview'];
 }
 
 export interface MentionResult {
@@ -268,6 +265,93 @@ export interface MentionResult {
   id: number | string;
   label: string;
   detail: string;
+}
+
+/** Per-session egress card (backend: services/agent/egress_ledger.py). */
+export interface SessionEgressDenial {
+  seq: number;
+  at: number;
+  host: string;
+  port: number | null;
+  reason: string;
+  source: string;
+  approved_now: boolean;
+}
+
+export interface SessionEgressHost {
+  host: string;
+  allowed: number;
+  denied: number;
+  last_reason: string;
+  last_at: number | null;
+  sources: string[];
+  approved_now: boolean;
+}
+
+export interface SessionEgress {
+  session_id: string;
+  allowlist: string[];
+  allowlist_at: number | null;
+  denials: SessionEgressDenial[];
+  hosts: SessionEgressHost[];
+  totals: { denied: number; allowed: number; hosts: number };
+  inflight_sandbox_jobs: { job_id: string; started_at: number }[];
+  agent_note_preview: string;
+}
+
+/** Organization emergency stop (backend: services/agent/kill_switch.py). */
+export interface EmergencyStopState {
+  organization_id: number;
+  engaged: boolean;
+  reason: string;
+  engaged_by: string | null;
+  engaged_at: string | null;
+  cleared_by: string | null;
+  cleared_at: string | null;
+  last_effect: Record<string, unknown>;
+  effect?: Record<string, unknown>;
+}
+
+export interface SandboxSelftestResult {
+  status: 'not_run' | 'passed' | 'failed' | 'unavailable' | 'skipped';
+  failures?: string[];
+  error?: string;
+  trigger?: string;
+  finished_at?: number;
+  checks?: { name: string; host: string; port: number; lane: string; reachable: boolean; detail?: string }[];
+}
+
+export interface SandboxHealth {
+  probe_mode: string;
+  sandbox_shell: boolean;
+  sandbox_browser: boolean;
+  require_selftest: boolean;
+  selftest: SandboxSelftestResult;
+  sandbox_tools_refused: boolean;
+  runner: Record<string, unknown> & { reachable: boolean; error?: string };
+  inflight_sandbox_jobs: number;
+  mcp_containers: boolean;
+}
+
+export interface McpContainerProfile {
+  id: number;
+  name: string;
+  server_name: string;
+  image: string;
+  command: string[];
+  memory_mb: number;
+  enabled: boolean;
+  allowed_specialists: string[];
+  created_by: string;
+}
+
+export interface McpContainerProfileInput {
+  name: string;
+  image: string;
+  command: string[];
+  memory_mb: number;
+  enabled: boolean;
+  allowed_specialists: string[];
 }
 
 /** Argument-aware approval rule (backend: services/agent/interception_rules.py). */
@@ -299,13 +383,60 @@ export interface AgentOperatorConstraint {
   updated_at: string | null;
 }
 
+export interface AgentBrowserChallenge {
+  kind: 'captcha' | 'otp' | 'bot_challenge' | string;
+  provider: string | null;
+  url: string;
+  reason: string;
+  detected_at?: number;
+}
+
+export interface AgentBrowserHold {
+  challenge: AgentBrowserChallenge | null;
+  operator_holding: boolean;
+  url: string;
+}
+
 export interface AgentSpecialistQuestion {
   question_id: string;
   question: string;
   screenshot_ref: string;
   asked_at: number;
   timeout_seconds: number;
+  /** P10: asked while the shared browser needs a human; offer "Take over". */
+  browser_hold?: AgentBrowserHold | null;
 }
+
+export interface AgentSharedBrowserState {
+  session_id: string;
+  enabled: boolean;
+  active: boolean;
+  url: string;
+  viewers: number;
+  agent_busy: boolean;
+  lock: {
+    held: boolean;
+    holder: string;
+    holder_user_id: number | null;
+    acquired_at: number;
+    idle_seconds: number;
+    expires_in_seconds: number;
+  } | null;
+  challenge: AgentBrowserChallenge | null;
+  allowed_origins: string[];
+  lock_timeout_seconds: number;
+  max_fps: number;
+  viewport: { width: number; height: number };
+  history: Array<{ event: string; detail: string; at: number }>;
+  answered_questions?: number;
+}
+
+export type AgentBrowserInputEvent =
+  | { kind: 'mouse'; type: 'click' | 'down' | 'up' | 'move' | 'wheel'; x: number; y: number;
+      button?: 'left' | 'middle' | 'right' | 'none'; click_count?: number;
+      delta_x?: number; delta_y?: number; modifiers?: string[] }
+  | { kind: 'key'; type: 'press' | 'down' | 'up'; key: string; code?: string; modifiers?: string[] }
+  | { kind: 'text'; text: string };
 
 export interface AgentRunningSpecialist {
   id: string;
@@ -438,6 +569,151 @@ export interface AuditLogEntry {
   ip: string;
   user_agent: string;
   detail: Record<string, unknown>;
+}
+
+// ── P13b: integrations long tail ──────────────────────────────────────
+export interface BbotImportResult {
+  dry_run: boolean;
+  events_total: number;
+  imported: number;
+  invalid_lines: number;
+  unsupported: Record<string, number>;
+  out_of_scope_count: number;
+  out_of_scope: { type: string; host: string; scope_distance: number | null; reason: string }[];
+  by_type: Record<string, number>;
+  truncated: boolean;
+  assets_created: number;
+  assets_updated: number;
+  ports_created: number;
+  ports_updated: number;
+  technologies_linked: number;
+  urls_created: number;
+  urls_updated: number;
+  findings_created: number;
+  findings_duplicate: number;
+}
+
+export type ScopeSentryAssetType = 'subdomain' | 'asset' | 'url';
+
+export interface ScopeSentryConnection {
+  id: number;
+  name: string;
+  base_url: string;
+  api_key_masked: string;
+  auth_header: string;
+  dimension: 'project' | 'task';
+  targets: string[];
+  asset_types: ScopeSentryAssetType[];
+  page_size: number;
+  max_items_per_type: number;
+  is_active: boolean;
+  last_tested_at: string | null;
+  last_test_ok: boolean | null;
+  last_sync_at: string | null;
+  last_sync_ok: boolean | null;
+  last_sync_stats: Record<string, unknown>;
+  last_error: string | null;
+  test_message?: string;
+}
+
+export interface ScopeSentryConnectionInput {
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+  auth_header?: string;
+  dimension?: 'project' | 'task';
+  targets?: string[];
+  asset_types?: ScopeSentryAssetType[];
+  page_size?: number;
+  max_items_per_type?: number;
+  is_active?: boolean;
+}
+
+export interface ScopeSentrySyncReport {
+  ok: boolean;
+  error: string | null;
+  imported: number;
+  skipped: number;
+  out_of_scope_count: number;
+  out_of_scope: { type: string; host: string; reason: string }[];
+  fetched: Record<string, number>;
+  truncated: string[];
+  assets_created: number;
+  ports_created: number;
+  urls_created: number;
+  technologies_linked: number;
+}
+
+export interface BackendLogItem {
+  seq: number;
+  ts: string;
+  level: string;
+  levelno: number;
+  logger: string;
+  message: string;
+  exc: string;
+  where: string;
+  thread: string;
+}
+
+export interface BackendLogFilters {
+  level?: string;
+  logger?: string;
+  q?: string;
+}
+
+export interface UpdateCheckStatus {
+  enabled: boolean;
+  current: string;
+  latest: string;
+  update_available: boolean;
+  checked_at: number | null;
+  release_url: string;
+  error: string;
+}
+
+export interface ToolStatRow {
+  tool: string;
+  calls: number;
+  errors: number;
+  interrupted: number;
+  skipped: number;
+  running: number;
+  error_rate: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
+}
+
+export interface ToolStatsResponse {
+  since: string;
+  period: string;
+  totals: { calls: number; errors: number; tools: number; runs: number };
+  tools: ToolStatRow[];
+  timeline: { period: string; calls: number; errors: number; tools: Record<string, { calls: number; errors: number }> }[];
+  organizations: { organization_id: number; calls: number; errors: number }[];
+}
+
+export interface CommandHistoryItem {
+  run_id: string;
+  action_id: string;
+  tool: string;
+  target: string;
+  phase: string;
+  organization_id: number;
+  session_id: string;
+  user_id: number;
+  started_at: string | null;
+  ended_at: string | null;
+  status: string;
+  detail: string;
+  duration_ms: number | null;
+}
+
+export interface WorkspaceFile {
+  name: string;
+  size: number;
+  modified_at: string;
 }
 
 /** One bound evidence snapshot on a finding (GET /vulnerabilities/{id}/evidence). */
@@ -1965,6 +2241,131 @@ class ApiClient {
     return response.data;
   }
 
+  // ── P13b: bbot import, ScopeSentry, backend logs, update check, tool stats ──
+  async importBbot(file: File, opts: { dryRun?: boolean; organizationId?: number } = {}): Promise<BbotImportResult> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('dry_run', String(Boolean(opts.dryRun)));
+    if (opts.organizationId) form.append('organization_id', String(opts.organizationId));
+    const response = await this.client.post('/imports/bbot', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+    });
+    return response.data;
+  }
+
+  async listScopeSentryConnections(): Promise<ScopeSentryConnection[]> {
+    return (await this.client.get('/integrations/scopesentry')).data;
+  }
+
+  async createScopeSentryConnection(data: ScopeSentryConnectionInput): Promise<ScopeSentryConnection> {
+    return (await this.client.post('/integrations/scopesentry', data)).data;
+  }
+
+  async updateScopeSentryConnection(id: number, data: ScopeSentryConnectionInput): Promise<ScopeSentryConnection> {
+    return (await this.client.put(`/integrations/scopesentry/${id}`, data)).data;
+  }
+
+  async deleteScopeSentryConnection(id: number): Promise<void> {
+    await this.client.delete(`/integrations/scopesentry/${id}`);
+  }
+
+  async testScopeSentryConnection(id: number): Promise<{ ok: boolean; message: string }> {
+    return (await this.client.post(`/integrations/scopesentry/${id}/test`)).data;
+  }
+
+  async listScopeSentryProjects(id: number, search = ''): Promise<{ projects: { id: string; name: string; asset_count: number; tag: string }[] }> {
+    return (await this.client.get(`/integrations/scopesentry/${id}/projects`, { params: { search, size: 100 } })).data;
+  }
+
+  async listScopeSentryTasks(id: number, search = ''): Promise<{ tasks: { id: string; name: string; status: string; created: string }[] }> {
+    return (await this.client.get(`/integrations/scopesentry/${id}/tasks`, { params: { search, size: 100 } })).data;
+  }
+
+  async syncScopeSentryConnection(id: number): Promise<ScopeSentrySyncReport> {
+    return (await this.client.post(`/integrations/scopesentry/${id}/sync`, undefined, { timeout: 600000 })).data;
+  }
+
+  async getAdminLogs(params: BackendLogFilters & { since_seq?: number; limit?: number; source?: 'memory' | 'db'; before_id?: number }): Promise<{ items: BackendLogItem[]; latest_seq?: number }> {
+    return (await this.client.get('/admin/logs', { params })).data;
+  }
+
+  async getAdminLogsMeta(): Promise<{ enabled: boolean; persist: boolean; retention_days: number; buffer_size: number; min_level: string; loggers: string[]; dropped: number }> {
+    return (await this.client.get('/admin/logs/meta')).data;
+  }
+
+  /** Live tail of backend logs over server-sent events (superusers). */
+  async streamAdminLogs(
+    filters: BackendLogFilters & { since_seq?: number },
+    onItems: (items: BackendLogItem[]) => void,
+    signal: AbortSignal,
+  ) {
+    const token = await this.ensureFreshToken();
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') params.set(k, String(v));
+    });
+    const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
+    const response = await fetch(`${base}/admin/logs/stream?${params}`, {
+      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`Live tail failed (${response.status})`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf('\n\n');
+      while (split >= 0) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        if (block.includes('event: logs')) {
+          const data = block.split('\n').find((line) => line.startsWith('data: '));
+          if (data) {
+            try {
+              onItems((JSON.parse(data.slice(6)) as { items: BackendLogItem[] }).items);
+            } catch {
+              // ignore a malformed event
+            }
+          }
+        }
+        split = buffer.indexOf('\n\n');
+      }
+    }
+  }
+
+  async getUpdateCheck(): Promise<UpdateCheckStatus> {
+    return (await this.client.get('/system/update-check')).data;
+  }
+
+  async getAgentToolStats(params: { days?: number; period?: 'hour' | 'day' | 'week'; organization_id?: number; all_orgs?: boolean }): Promise<ToolStatsResponse> {
+    return (await this.client.get('/agent/analytics/tools', { params })).data;
+  }
+
+  async getAgentCommandHistory(params: { days?: number; tool?: string; status?: string; session_id?: string; target?: string; limit?: number; offset?: number; organization_id?: number; all_orgs?: boolean }): Promise<{ total: number; items: CommandHistoryItem[]; tools: string[] }> {
+    return (await this.client.get('/agent/analytics/commands', { params })).data;
+  }
+
+  async listAgentWorkspaceFiles(sessionId: string): Promise<{ files: WorkspaceFile[] }> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/files`)).data;
+  }
+
+  async uploadAgentWorkspaceFile(sessionId: string, file: File): Promise<WorkspaceUpload> {
+    const form = new FormData();
+    form.append('file', file);
+    return (await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/files`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+    })).data;
+  }
+
+  async deleteAgentWorkspaceFile(sessionId: string, name: string): Promise<void> {
+    await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(name)}`);
+  }
+
   async sendTestNotification(organizationId: number): Promise<{ results: Record<string, string> }> {
     const response = await this.client.post(`/organizations/${organizationId}/notifications/test`);
     return response.data;
@@ -2023,6 +2424,64 @@ class ApiClient {
   async testChatBridge(): Promise<{ ok: boolean; error?: string; bot_username?: string }> {
     const response = await this.client.post('/notifications/chat-bridge/test');
     return response.data;
+  }
+
+  // Sandbox hardening (docs/parity/p12-sandbox.md)
+  async getSessionEgress(sessionId: string): Promise<SessionEgress> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/egress`);
+    return response.data;
+  }
+
+  async getEmergencyStop(): Promise<EmergencyStopState> {
+    const response = await this.client.get('/agent/emergency-stop');
+    return response.data;
+  }
+
+  async engageEmergencyStop(reason: string): Promise<EmergencyStopState> {
+    const response = await this.client.post('/agent/emergency-stop', { reason });
+    return response.data;
+  }
+
+  async clearEmergencyStop(): Promise<EmergencyStopState> {
+    const response = await this.client.post('/agent/emergency-stop/clear');
+    return response.data;
+  }
+
+  async getSandboxHealth(): Promise<SandboxHealth> {
+    const response = await this.client.get('/admin/sandbox/health');
+    return response.data;
+  }
+
+  async runSandboxSelftest(): Promise<SandboxSelftestResult> {
+    const response = await this.client.post('/admin/sandbox/selftest');
+    return response.data;
+  }
+
+  async exportEgressGuard(params: { session_id?: string; format: 'json' | 'nft' | 'ipset';
+    source_cidr?: string; mode?: 'enforce' | 'log'; extra_hosts?: string }): Promise<string> {
+    const response = await this.client.get('/admin/sandbox/egress-guard', {
+      params, responseType: 'text', transformResponse: (data) => data,
+    });
+    return response.data as string;
+  }
+
+  async listMcpContainerProfiles(): Promise<McpContainerProfile[]> {
+    const response = await this.client.get('/admin/sandbox/mcp-profiles');
+    return response.data.profiles;
+  }
+
+  async createMcpContainerProfile(body: McpContainerProfileInput): Promise<McpContainerProfile> {
+    const response = await this.client.post('/admin/sandbox/mcp-profiles', body);
+    return response.data;
+  }
+
+  async updateMcpContainerProfile(id: number, body: McpContainerProfileInput): Promise<McpContainerProfile> {
+    const response = await this.client.put(`/admin/sandbox/mcp-profiles/${id}`, body);
+    return response.data;
+  }
+
+  async deleteMcpContainerProfile(id: number): Promise<void> {
+    await this.client.delete(`/admin/sandbox/mcp-profiles/${id}`);
   }
 
   // Registered MCP servers
@@ -2193,15 +2652,6 @@ class ApiClient {
 
   async deleteWorkspaceFile(sessionId: string, path: string): Promise<void> {
     await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, { params: { path } });
-  }
-
-  async uploadAgentFile(sessionId: string, file: File): Promise<WorkspaceUpload> {
-    const form = new FormData();
-    form.append('file', file);
-    const response = await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/uploads`, form, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
-    return response.data;
   }
 
   async searchMentions(q: string): Promise<MentionResult[]> {
@@ -4304,6 +4754,36 @@ class ApiClient {
   // ---------------------------------------------------------------------------
   // Run control: constraints, specialists, deepen, side questions, credentials
   // ---------------------------------------------------------------------------
+
+  // Shared browser (P10): live view, take-over, hand-back
+  getAgentBrowserStreamUrl(sessionId: string): string {
+    return `${browserWebSocketOrigin()}/api/v1/agent/ws/browser/${sessionId}`;
+  }
+
+  async getAgentSharedBrowser(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/browser`);
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async takeOverAgentBrowser(sessionId: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/takeover`);
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async handBackAgentBrowser(sessionId: string, note = '', force = false) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/handback`, { note, force });
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async navigateAgentBrowser(sessionId: string, url: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/navigate`, { url });
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async sendAgentBrowserInput(sessionId: string, event: AgentBrowserInputEvent) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/input`, { event });
+    return response.data as { ok: boolean; sent: number };
+  }
 
   async getAgentRunControl(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/run-control`);

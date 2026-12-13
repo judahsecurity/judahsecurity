@@ -1,0 +1,131 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import { FileJson, Loader2, Upload } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import { api, getApiErrorMessage, type BbotImportResult } from '@/lib/api';
+import { useToast } from '@/hooks/use-toast';
+
+const COUNTS: [keyof BbotImportResult, string][] = [
+  ['assets_created', 'Hosts created'],
+  ['assets_updated', 'Hosts merged'],
+  ['ports_created', 'Ports created'],
+  ['urls_created', 'URLs created'],
+  ['technologies_linked', 'Technologies linked'],
+  ['findings_created', 'Findings created'],
+  ['findings_duplicate', 'Findings already known'],
+];
+
+/**
+ * Import a bbot output.json (NDJSON events). Shows a dry-run summary first;
+ * only in-scope events (bbot scope_distance 0 and the org's scope rules) are
+ * written. Imported text is rendered as plain text.
+ */
+export function BbotImportButton({ organizationId, onImported }: { organizationId?: number; onImported: () => void }) {
+  const { toast } = useToast();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [result, setResult] = useState<BbotImportResult | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const run = async (selected: File, dryRun: boolean) => {
+    setBusy(true);
+    try {
+      const data = await api.importBbot(selected, { dryRun, organizationId });
+      setResult(data);
+      if (!dryRun) {
+        toast({ title: 'bbot output imported', description: `${data.imported} events imported, ${data.out_of_scope_count} out of scope` });
+        onImported();
+      }
+    } catch (error) {
+      toast({ title: 'bbot import failed', description: getApiErrorMessage(error, 'Import failed'), variant: 'destructive' });
+      if (dryRun) setFile(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const close = () => { setFile(null); setResult(null); };
+
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={busy}>
+        <Upload className="h-4 w-4 mr-1" /> Import bbot
+      </Button>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".json,.ndjson,.jsonl,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const selected = e.target.files?.[0];
+          e.target.value = '';
+          if (selected) {
+            setFile(selected);
+            setResult(null);
+            run(selected, true);
+          }
+        }}
+      />
+      <Dialog open={!!file} onOpenChange={(open) => { if (!open) close(); }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><FileJson className="h-5 w-5" /> Import {file?.name}</DialogTitle>
+            <DialogDescription>
+              bbot DNS_NAME, IP_ADDRESS, OPEN_TCP_PORT, URL, TECHNOLOGY, FINDING and VULNERABILITY events.
+              Only events bbot marked in scope (scope distance 0) that also match this organization&apos;s
+              scope are imported; the rest are listed below and skipped.
+            </DialogDescription>
+          </DialogHeader>
+          {busy && !result && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Reading file...</div>
+          )}
+          {result && (
+            <div className="space-y-3 text-sm">
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="secondary">{result.events_total} events</Badge>
+                <Badge variant="secondary">{result.imported} {result.dry_run ? 'would import' : 'imported'}</Badge>
+                <Badge variant={result.out_of_scope_count ? 'destructive' : 'outline'}>{result.out_of_scope_count} out of scope</Badge>
+                {result.invalid_lines > 0 && <Badge variant="outline">{result.invalid_lines} unreadable</Badge>}
+                {result.truncated && <Badge variant="destructive">truncated at the event limit</Badge>}
+              </div>
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1">
+                {COUNTS.map(([key, label]) => (
+                  <div key={key} className="flex justify-between"><span className="text-muted-foreground">{label}</span><span>{String(result[key] ?? 0)}</span></div>
+                ))}
+              </div>
+              {Object.keys(result.unsupported).length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Skipped event types: {Object.entries(result.unsupported).map(([t, n]) => `${t} (${n})`).join(', ')}
+                </p>
+              )}
+              {result.out_of_scope.length > 0 && (
+                <div className="max-h-48 overflow-auto rounded border border-border p-2 font-mono text-xs">
+                  {result.out_of_scope.map((row, i) => (
+                    <div key={i} className="flex gap-2">
+                      <span className="text-muted-foreground w-28 shrink-0">{row.type}</span>
+                      <span className="truncate">{row.host}</span>
+                      <span className="ml-auto text-muted-foreground shrink-0">{row.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={close}>{result && !result.dry_run ? 'Close' : 'Cancel'}</Button>
+            {result?.dry_run && (
+              <Button onClick={() => file && run(file, false)} disabled={busy || result.imported === 0}>
+                {busy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Import {result.imported} events
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

@@ -4,7 +4,8 @@
 FROM python:3.11-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY probe_sandbox/egress.py probe_sandbox/runner.py /app/
+COPY probe_sandbox/egress.py probe_sandbox/runner.py probe_sandbox/container_backend.py \
+     probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress
@@ -43,4 +44,10 @@ RUN pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
     && mkdir -p /opt/pw-browsers && chmod -R a+rX /opt/pw-browsers
 RUN test -x /usr/bin/chromium
 COPY probe_sandbox/prowl_browser.py /usr/local/lib/python3.11/site-packages/prowl_browser.py
+# Transparent capture (PROBE_TRANSPARENT=1) needs iptables in the image; off by
+# default. Build with --build-arg PROBE_WITH_IPTABLES=1 to include it.
+ARG PROBE_WITH_IPTABLES=0
+RUN if [ "$PROBE_WITH_IPTABLES" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends iptables \
+      && rm -rf /var/lib/apt/lists/*; fi
 CMD ["python", "-I", "/app/runner.py"]

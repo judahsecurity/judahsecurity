@@ -12,7 +12,9 @@ Registry URLs pass the SSRF guard with private networks allowed (a local Burp
 or Caido is the common case) but link-local / cloud-metadata addresses
 refused; redirects are never followed.
 
-Stdio servers and per-task MCP containers are out of scope (parity row P22).
+Task-scoped stdio servers in per-session containers (P22) are added by
+``services/agent/mcp_containers.py`` as ``ctr-<profile>`` rows when
+``AGENT_MCP_CONTAINERS`` is on.
 """
 
 from __future__ import annotations
@@ -81,6 +83,10 @@ def validate(name: str, url: str, transport: str, headers: Any,
 def headers_of(row: Any) -> Dict[str, str]:
     from app.services.secret_box import decrypt_json
 
+    plain = getattr(row, "_plain_headers", None)
+    if plain is not None:  # container rows (mcp_containers.py): never stored
+        return dict(plain)
+
     return {str(k): str(v) for k, v in decrypt_json(row.headers_encrypted or "").items()}
 
 
@@ -140,6 +146,12 @@ def servers_for(organization_id: int, specialist: str = "") -> List[Any]:
             McpServerRegistration.enabled.is_(True)).order_by(McpServerRegistration.name).all()
         for row in rows:
             db.expunge(row)
+    try:
+        from app.services.agent import mcp_containers
+
+        rows = list(rows) + mcp_containers.session_rows(int(organization_id))
+    except Exception:
+        pass
     return [row for row in rows if specialist_allowed(row, specialist)]
 
 
@@ -182,6 +194,13 @@ def call(organization_id: int, server: str, tool: str, arguments: Optional[dict]
     if cached and tool not in cached:
         raise RegistryError(f"'{tool}' is not a tool of '{name}'. Tools: {', '.join(sorted(cached))[:800]}")
     check_url(row.url, allow_private=True)
+    if getattr(row, "_container_profile", None):
+        from app.services.agent import mcp_containers
+
+        try:
+            mcp_containers.ensure_started(row)
+        except Exception as exc:
+            raise RegistryError(_safe_error(exc, row)) from None
     try:
         return mcp_client.call_registered(organization_id, _reg_key(row), row.name, row.url,
                                           row.transport, headers_of(row), tool, arguments or {})

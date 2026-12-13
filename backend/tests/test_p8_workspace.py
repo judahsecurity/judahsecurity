@@ -25,8 +25,8 @@ from app.services.agent import session_workspace as ws
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "AGENT_WORKSPACE_ROOT", str(tmp_path / "ws"), raising=False)
-    monkeypatch.setattr(settings, "AGENT_UPLOAD_MAX_BYTES", 1024, raising=False)
+    monkeypatch.setattr(settings, "AGENT_WORKSPACE_DIR", str(tmp_path / "ws"))
+    monkeypatch.setattr(settings, "AGENT_WORKSPACE_MAX_FILE_BYTES", 1024)
     return tmp_path / "ws"
 
 
@@ -34,8 +34,9 @@ def root(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("path", [
-    "../x", "uploads/../../x", "/etc/passwd", "uploads/.hidden", "uploads\\x", "uploads/a\x00b",
-    "other/x.txt", "uploads//x", "", "uploads/" + "a" * 400,
+    "../x", "artifacts/../../x", "/etc/passwd", "artifacts/.hidden", "artifacts\\x", "artifacts/a\x00b",
+    "other/x.txt", "uploads/x.txt", "artifacts//x", "", "artifacts/" + "a" * 400, ".hidden",
+    "sandbox", "scripts",
 ])
 def test_paths_that_could_escape_are_refused(root, path):
     with pytest.raises(ws.WorkspaceError):
@@ -48,11 +49,16 @@ def test_symlinks_are_never_followed(root, tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("top secret")
     os.symlink(secret, os.path.join(base, "artifacts", "link.txt"))
-    os.symlink(tmp_path, os.path.join(base, "uploads"))
+    os.symlink(tmp_path, os.path.join(base, "scripts"))
+    os.symlink(secret, os.path.join(base, "top.txt"))
     with pytest.raises(ws.WorkspaceError):
         ws.read_file(7, "s1", "artifacts/link.txt")
     with pytest.raises(ws.WorkspaceError):
-        ws.read_file(7, "s1", "uploads/secret.txt")
+        ws.read_file(7, "s1", "scripts/secret.txt")
+    with pytest.raises(ws.WorkspaceError):
+        ws.read_file(7, "s1", "top.txt")
+    with pytest.raises(ws.WorkspaceError):
+        ws.attachment_manifest(7, "s1", ["top.txt"])
     assert [f["path"] for f in ws.list_files(7, "s1")["files"]] == ["artifacts/a.txt"]
 
 
@@ -65,21 +71,22 @@ def test_workspaces_are_keyed_by_org_and_session(root):
         ws.session_dir(7, "../s1")
 
 
-def test_upload_caps_types_and_sanitizing(root):
-    saved = ws.save_upload(7, "s1", "../../My Report (1).md", b"# hi")
-    assert saved["path"] == "uploads/My_Report_1.md" and saved["preview"] == "markdown"
-    again = ws.save_upload(7, "s1", "My Report (1).md", b"# again")
-    assert again["path"] == "uploads/My_Report_1-1.md"
-    with pytest.raises(ws.WorkspaceError, match="exceeds"):
-        ws.save_upload(7, "s1", "big.txt", b"a" * 2048)
-    with pytest.raises(ws.WorkspaceError, match="not accepted"):
-        ws.save_upload(7, "s1", "run.exe", b"MZ")
-    with pytest.raises(ws.WorkspaceError, match="not text"):
-        ws.save_upload(7, "s1", "x.txt", b"a\x00b")
-    with pytest.raises(ws.WorkspaceError, match="image"):
-        ws.save_upload(7, "s1", "x.png", b"not a png")
-    with pytest.raises(ws.WorkspaceError, match="empty"):
-        ws.save_upload(7, "s1", "x.txt", b"")
+def test_uploads_share_the_p13b_workspace(root):
+    from app.services.agent import workspace
+
+    saved = workspace.save(7, "s1", "../../My Report (1).md", b"# hi")
+    name = saved["name"]
+    listing = ws.list_files(7, "s1")["files"]
+    assert [(f["path"], f["section"], f["preview"]) for f in listing] == [(name, "uploads", "markdown")]
+    assert ws.read_text(7, "s1", name)["text"] == "# hi"
+    # Agent-written sections live in the same session directory but are not uploads.
+    ws.write_file(7, "s1", "artifacts/poc.py", b"print(1)")
+    assert [f["name"] for f in workspace.list_files(7, "s1")] == [name]
+    with pytest.raises(workspace.WorkspaceError, match="larger"):
+        workspace.save(7, "s1", "big.bin", b"a" * 2048)
+    for reserved in ("artifacts", "sandbox", "scripts", "uploads"):
+        with pytest.raises(workspace.WorkspaceError, match="reserved"):
+            workspace.save(7, "s1", reserved, b"x")
 
 
 def test_session_quota(root, monkeypatch):
@@ -87,20 +94,26 @@ def test_session_quota(root, monkeypatch):
     ws.write_file(7, "s1", "artifacts/a.txt", b"12345678")
     with pytest.raises(ws.WorkspaceError, match="full"):
         ws.write_file(7, "s1", "artifacts/b.txt", b"12345")
+    from app.services.agent import workspace
+
+    with pytest.raises(workspace.WorkspaceError, match="full"):
+        workspace.save(7, "s1", "upload.txt", b"12345")
 
 
 def test_attachment_manifest_only_accepts_existing_uploads(root):
-    ws.save_upload(7, "s1", "notes.txt", b"hello")
+    from app.services.agent import workspace
+
+    workspace.save(7, "s1", "notes.txt", b"hello")
     ws.write_file(7, "s1", "artifacts/poc.py", b"print(1)")
-    manifest = ws.attachment_manifest(7, "s1", ["uploads/notes.txt"])
+    manifest = ws.attachment_manifest(7, "s1", ["notes.txt"])
     assert manifest[0]["size"] == 5 and len(manifest[0]["sha256"]) == 64
-    assert "uploads/notes.txt" in ws.manifest_block(manifest)
+    assert "- notes.txt (" in ws.manifest_block(manifest)
     with pytest.raises(ws.WorkspaceError):
         ws.attachment_manifest(7, "s1", ["artifacts/poc.py"])
     with pytest.raises(ws.WorkspaceError):
-        ws.attachment_manifest(7, "s1", ["uploads/missing.txt"])
+        ws.attachment_manifest(7, "s1", ["missing.txt"])
     with pytest.raises(ws.WorkspaceError):
-        ws.attachment_manifest(8, "s1", ["uploads/notes.txt"])
+        ws.attachment_manifest(8, "s1", ["notes.txt"])
 
 
 def test_mirror_sandbox_snapshot_skips_unsafe_paths(root):
@@ -142,6 +155,7 @@ def env(root, monkeypatch):
     import app.services.platform_audit as platform_audit
     audits = []
     monkeypatch.setattr(platform_audit, "record", lambda action, **k: audits.append(action))
+    monkeypatch.setattr(agent_workspace, "audit", lambda action, **k: audits.append(action))
     user = SimpleNamespace(id=1, email="a@example.test", organization_id=7, is_superuser=False)
 
     def session_org(db, current_user, session_id):
@@ -184,11 +198,11 @@ def env(root, monkeypatch):
 
 
 def test_upload_list_preview_download_delete(env):
-    resp = env.client.post("/agent/sessions/s7/uploads",
+    resp = env.client.post("/agent/sessions/s7/files",
                            files={"file": ("../report.json", b'{"a": 1}', "application/json")})
     assert resp.status_code == 201, resp.text
     path = resp.json()["path"]
-    assert path == "uploads/report.json"
+    assert path == "report.json" and resp.json()["preview"] == "json"
     listing = env.client.get("/agent/sessions/s7/workspace").json()
     assert [f["path"] for f in listing["files"]] == [path]
     preview = env.client.get("/agent/sessions/s7/workspace/file", params={"path": path}).json()
@@ -197,22 +211,26 @@ def test_upload_list_preview_download_delete(env):
     assert download.headers["content-disposition"].startswith("attachment")
     assert download.headers["x-content-type-options"] == "nosniff"
     assert env.client.get("/agent/sessions/s7/workspace/file",
-                          params={"path": "uploads/../../etc/passwd"}).status_code == 400
+                          params={"path": "../../etc/passwd"}).status_code == 400
     assert env.client.delete("/agent/sessions/s7/workspace/file", params={"path": path}).status_code == 204
     assert env.client.delete("/agent/sessions/s7/workspace/file", params={"path": path}).status_code == 404
-    assert "agent.workspace.upload" in env.audits and "agent.workspace.delete" in env.audits
+    assert "agent.workspace_upload" in env.audits and "agent.workspace.delete" in env.audits
 
 
-def test_upload_size_and_type_caps(env):
-    big = env.client.post("/agent/sessions/s7/uploads", files={"file": ("a.txt", b"a" * 2000, "text/plain")})
+def test_upload_size_cap_and_binary_files(env):
+    big = env.client.post("/agent/sessions/s7/files", files={"file": ("a.txt", b"a" * 2000, "text/plain")})
     assert big.status_code == 413
-    exe = env.client.post("/agent/sessions/s7/uploads", files={"file": ("a.exe", b"MZ", "application/x-msdownload")})
-    assert exe.status_code == 400
+    # Binaries are accepted (Ghidra); the browser never previews them as text.
+    exe = env.client.post("/agent/sessions/s7/files",
+                          files={"file": ("a.exe", b"MZ\x00\x01", "application/x-msdownload")})
+    assert exe.status_code == 201
+    preview = env.client.get("/agent/sessions/s7/workspace/file", params={"path": "a.exe"}).json()
+    assert preview["binary"] is True and preview["text"] is None
 
 
 def test_other_tenant_session_is_refused(env):
     assert env.client.get("/agent/sessions/s8/workspace").status_code == 404
-    assert env.client.post("/agent/sessions/s8/uploads",
+    assert env.client.post("/agent/sessions/s8/files",
                            files={"file": ("a.txt", b"x", "text/plain")}).status_code == 404
     # A file in org 8's workspace is invisible to org 7 even for a session id it guesses.
     ws.write_file(8, "fresh", "artifacts/x.txt", b"eight")
@@ -253,9 +271,11 @@ def test_mentions_search_and_validation(env):
 
 
 def test_chat_context_block_combines_attachments_and_mentions(env):
-    ws.save_upload(7, "s7", "scope.txt", b"in scope: app.acme.test")
+    from app.services.agent import workspace
+
+    workspace.save(7, "s7", "scope.txt", b"in scope: app.acme.test")
     db = env.factory()
-    block = agent_workspace.chat_context_block(db, 7, "s7", ["uploads/scope.txt"],
+    block = agent_workspace.chat_context_block(db, 7, "s7", ["scope.txt"],
                                                [{"type": "asset", "id": env.ids.a7}])
     assert "<attachments>" in block and "<mentioned_context>" in block
     with pytest.raises(HTTPException) as err:

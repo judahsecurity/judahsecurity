@@ -5,7 +5,7 @@ import { Download, FileText, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  api, getApiErrorMessage, type WorkspaceFile, type WorkspaceListing, type WorkspacePreview,
+  api, getApiErrorMessage, type WorkspaceEntry, type WorkspaceListing, type WorkspacePreview,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
@@ -49,7 +49,7 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
   useEffect(() => { load(); }, [load, refreshKey]);
   useEffect(() => { setSelected(null); }, [sessionId]);
 
-  const open = async (file: WorkspaceFile) => {
+  const open = async (file: WorkspaceEntry) => {
     setOpening(file.path);
     try {
       setSelected(await api.previewWorkspaceFile(sessionId, file.path));
@@ -85,7 +85,7 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
     }
   };
 
-  const groups = (listing?.files || []).reduce<Record<string, WorkspaceFile[]>>((acc, file) => {
+  const groups = (listing?.files || []).reduce<Record<string, WorkspaceEntry[]>>((acc, file) => {
     (acc[file.section] = acc[file.section] || []).push(file);
     return acc;
   }, {});
@@ -114,7 +114,7 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
             <div key={file.path} className={`flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted ${selected?.path === file.path ? 'bg-muted' : ''}`}>
               <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => open(file)}>
                 {opening === file.path ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileText className="h-3 w-3 shrink-0" />}
-                <span className="truncate font-mono" title={file.path}>{file.path.split('/').slice(1).join('/')}</span>
+                <span className="truncate font-mono" title={file.path}>{file.section === 'uploads' ? file.path : file.path.split('/').slice(1).join('/')}</span>
               </button>
               <span className="text-muted-foreground whitespace-nowrap">{formatBytes(file.size)}</span>
               <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => download(file.path)} title="Download"><Download className="h-3 w-3" /></Button>

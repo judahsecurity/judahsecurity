@@ -167,7 +167,7 @@ class AgentQueryRequest(BaseModel):
     # whether successive worker runs rotate through them. Stored on the session.
     llm_profile_ids: Optional[list[int]] = Field(default=None, max_length=8)
     llm_rotate: bool = False
-    # Session workspace uploads (uploads/<name>) and @mentions, expanded into
+    # Session workspace uploads (top-level file names) and @mentions, expanded into
     # framed context blocks for the agent (agent_workspace.chat_context_block).
     attachments: Optional[list[str]] = Field(default=None, max_length=10)
     mentions: Optional[list[dict]] = Field(default=None, max_length=10)
@@ -393,6 +393,8 @@ def _resolve_agent_organization_id(current_user: User, db: Session):
 def _handle_agent_error(result_error: str):
     """Raise appropriate HTTP exception for agent errors."""
     err = result_error.lower()
+    if "emergency stop is engaged" in err:
+        raise HTTPException(status_code=423, detail=result_error)
     if "529" in result_error or "overloaded" in err or "overloaded_error" in err:
         raise HTTPException(
             status_code=503,
@@ -886,14 +888,28 @@ async def stop_agent_run(
     if not session_id or not session_id.strip():
         raise HTTPException(status_code=400, detail="session_id is required")
     _require_session_org(db, current_user, session_id)
+    # Run task and recon workers now; background tool executions and in-flight
+    # sandbox jobs (probe-runner kills them, a per-session container is
+    # reaped) in the cleanup it schedules, awaited here for the report.
     cancelled = _stop_agent_session(session_id)
+    effect: dict = {"task_cancelled": cancelled}
+    cleanup = _stop_cleanups.get(session_id)
+    if cleanup is not None:
+        try:
+            done = await asyncio.wait_for(asyncio.shield(cleanup), timeout=20)
+            effect.update(done or {})
+        except Exception:
+            logger.debug("stop cleanup did not finish in time", exc_info=True)
+        effect["task_cancelled"] = cancelled or bool(effect.get("task_cancelled"))
+        cancelled = effect["task_cancelled"]
     logger.info(
-        "Agent stop requested by user %s for session %s (task_cancelled=%s)",
+        "Agent stop requested by user %s for session %s (task_cancelled=%s effect=%s)",
         current_user.id,
         session_id,
         cancelled,
+        effect,
     )
-    return {"ok": True, "cancelled": cancelled, "session_id": session_id}
+    return {"ok": True, "cancelled": cancelled, "session_id": session_id, "stopped": effect}
 
 
 @router.post("/sessions/{session_id}/steer")
@@ -1507,6 +1523,10 @@ async def delete_conversation(
     manager = getattr(active_orchestrator, "tool_manager", None)
     if manager is not None:
         clear_session_runtime(manager, conv.organization_id, session_id)
+    # P10: the session's shared browser and its profile directory go with it.
+    from app.services.agent.shared_browser import schedule_close
+
+    schedule_close(session_id, reason="session deleted")
     return {"ok": True}
 
 
@@ -1611,7 +1631,26 @@ def _stop_agent_session(session_id: str) -> bool:
         recon_workers.clear_session(session_id)
     except Exception:
         logger.debug("recon worker clear on stop failed", exc_info=True)
+    # Background tool executions and sandbox jobs need awaiting; do it on the
+    # running loop so sync callers (chat bridge) stop them too.
+    try:
+        from app.services.agent.kill_switch import stop_session
+
+        task = asyncio.get_running_loop().create_task(stop_session(session_id))
+    except RuntimeError:
+        return cancelled
+    _stop_cleanups[session_id] = task
+
+    def _forget(done: asyncio.Task, sid: str = session_id) -> None:
+        if _stop_cleanups.get(sid) is done:
+            _stop_cleanups.pop(sid, None)
+
+    task.add_done_callback(_forget)
     return cancelled
+
+
+# Kill-switch cleanup scheduled by _stop_agent_session, per session.
+_stop_cleanups: dict = {}
 
 
 def _ws_response_payload(result) -> dict:

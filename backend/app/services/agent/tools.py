@@ -970,6 +970,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         tools["search_vulnx"] = self.search_vulnx       # single CVE deep-dive by ID
         tools["vulnx_query"] = self.vulnx_query         # search CVEs by technology/query
         tools.update({name: getattr(self, name) for name in CAPABILITY_TOOLS})
+        # Optional Ghidra sidecar: hidden unless GHIDRA_URL is set.
+        from app.services.agent import ghidra_tools
+        tools.update(ghidra_tools.tool_map())
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:

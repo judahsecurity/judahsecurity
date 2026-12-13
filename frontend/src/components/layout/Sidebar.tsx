@@ -32,6 +32,8 @@ import {
   Workflow,
   ScrollText,
   KeyRound,
+  Activity,
+  Terminal,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/store/auth';
@@ -70,16 +72,18 @@ const navigationGroups = [
       { name: 'Ports', href: '/ports', icon: Network },
       { name: 'Discovery', href: '/discovery', icon: Search },
       { name: 'Agents', href: '/agent', icon: MessageSquare },
+      { name: 'Tool Analytics', href: '/agent/analytics', icon: Activity },
       { name: 'Pentest', href: '/pentest', icon: Crosshair },
       { name: 'Integrations', href: '/integrations', icon: Plug },
     ],
   },
 ];
 
-const adminNavigation = [
+const adminNavigation: { name: string; href: string; icon: typeof Users; superuserOnly?: boolean }[] = [
   { name: 'Users', href: '/users', icon: Users },
   { name: 'Roles', href: '/roles', icon: KeyRound },
   { name: 'Audit Log', href: '/audit', icon: ScrollText },
+  { name: 'Backend Logs', href: '/admin/logs', icon: Terminal, superuserOnly: true },
   { name: 'Settings', href: '/settings', icon: Settings },
 ];
 
@@ -150,7 +154,8 @@ export function Sidebar() {
             ) : null}
             <div className="space-y-1">
               {group.items.map((item) => {
-                const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
+                const isActive = pathname === item.href
+                  || (pathname.startsWith(`${item.href}/`) && !(item.href === '/agent' && pathname.startsWith('/agent/analytics')))
                   || (item.href === '/agent' && (pathname === '/prowl' || pathname === '/oracle'));
                 return (
                   <Link
@@ -183,7 +188,7 @@ export function Sidebar() {
               )}
               {collapsed && <div className="border-t border-border" />}
             </div>
-            {adminNavigation.map((item) => {
+            {adminNavigation.filter((item) => !item.superuserOnly || user?.is_superuser).map((item) => {
               const isActive = pathname === item.href;
               return (
                 <Link

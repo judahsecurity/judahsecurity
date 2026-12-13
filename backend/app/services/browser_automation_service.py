@@ -19,7 +19,6 @@ import json
 import logging
 import os
 import re
-import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -196,16 +195,34 @@ async def execute_browser_actions(
     if len(actions) > MAX_ACTIONS:
         actions = actions[:MAX_ACTIONS]
 
+    # Shared browser (P10, AGENT_SHARED_BROWSER): one persistent context per
+    # agent session, with operator take-over. Same scope gating per call.
+    if not isinstance(spec, list):
+        from app.services.agent import shared_browser
+
+        try:
+            shared = await shared_browser.session_for_agent_call()
+        except shared_browser.SharedBrowserError as exc:
+            return {"success": False, "output": str(exc), "error": "shared_browser_unavailable",
+                    "exit_code": 1}
+        except Exception:
+            logger.exception("Shared browser launch failed; using a private browser for this call")
+            shared = None
+        if shared is not None:
+            async def chain(context, page, call_spec, call_actions, *, configure_scope, listen, interrupted):
+                session, exported, authenticated = await _run_action_chain(
+                    context, page, call_spec, call_actions, capture_callback=capture_callback,
+                    capture_non_2xx=capture_non_2xx, configure_scope=configure_scope,
+                    listen=listen, interrupted=interrupted,
+                )
+                return _session_result(session, exported, authenticated)
+
+            return await shared_browser.run_agent_call(shared, spec, actions, chain)
+
     # Auth handoff from deep_crawl / prior browser session
     storage_state = None if isinstance(spec, list) else spec.get("storage_state")
-    seed_cookies = None if isinstance(spec, list) else spec.get("cookies")
-    login_spec = None if isinstance(spec, list) else spec.get("login")
 
     from playwright.async_api import async_playwright
-
-    session = BrowserSessionResult(success=True, actions_executed=0)
-    exported_storage_state = None
-    login_authenticated = False
 
     async with async_playwright() as pw:
         browser_args = ["--disable-dev-shm-usage", "--disable-gpu"]
@@ -233,146 +250,183 @@ async def execute_browser_actions(
             if allowed_origin:
                 ctx_kwargs["service_workers"] = "block"
             context = await browser.new_context(**ctx_kwargs)
-            if allowed_origin:
-                from app.services.agent.assessment_sessions import configure_browser_origin
-                await configure_browser_origin(
-                    context, allowed_origin,
-                    allowed_methods=spec.get("allowed_methods"),
-                    approved_post_paths=spec.get("approved_post_paths"),
-                    approved_delete_paths=spec.get("approved_delete_paths"),
-                    identity=str(spec.get("identity") or "") if isinstance(spec, dict) else "",
-                )
-            if isinstance(seed_cookies, list) and seed_cookies and not storage_state:
-                try:
-                    await context.add_cookies(seed_cookies)
-                except Exception as e:
-                    session.errors.append(f"cookies: {str(e)[:120]}")
             page = await context.new_page()
-
-            from app.services.agent.runtime_mapper import normalize_request, merge_operations
-            request_rows: Dict[int, int] = {}
-
-            def capture_request(req):
-                try:
-                    metadata = _request_metadata(req, allowed_origin)
-                    if metadata is None:
-                        return
-                    session.network_requests_total += 1
-                    if metadata["in_scope"]:
-                        request = dict(method=req.method, url=req.url,
-                                       headers=req.headers, body=req.post_data)
-                        identity = "anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous")
-                        operations = normalize_request(request, identity=identity, source="browser")
-                        session.application_operations = merge_operations(session.application_operations, operations)
-                    if len(session.network_requests) < MAX_NETWORK_REQUESTS:
-                        request_rows[id(req)] = len(session.network_requests)
-                        session.network_requests.append(metadata)
-                    else:
-                        session.network_requests_dropped += 1
-                except Exception:
-                    session.errors.append("Request metadata capture failed")
-            page.on("request", capture_request)
-
-            def capture_response(response):
-                try:
-                    req = response.request
-                    index = request_rows.get(id(req))
-                    if index is not None:
-                        session.network_requests[index]["status"] = int(response.status)
-                    metadata = _request_metadata(req, allowed_origin)
-                    if metadata is not None and metadata["in_scope"]:
-                        request = dict(method=req.method, url=req.url,
-                                       headers=req.headers, body=req.post_data)
-                        identity = "anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous")
-                        operations = normalize_request(request, identity=identity, source="browser")
-                        for operation in operations:
-                            operation["status"] = int(response.status)
-                            content_type = response.headers.get("content-type") if response.headers else None
-                            if content_type:
-                                operation["content_type"] = str(content_type)[:100]
-                        session.application_operations = merge_operations(
-                            session.application_operations, operations
-                        )
-                    if capture_callback is None or (not capture_non_2xx
-                                                    and not 200 <= response.status < 300):
-                        return
-                    capture_callback(dict(method=req.method, url=req.url,
-                                          headers=req.headers, body=req.post_data,
-                                          resource_type=req.resource_type,
-                                          status=int(response.status)))
-                except Exception:
-                    session.errors.append("Replay template capture failed")
-            page.on("response", capture_response)
-
-            def capture_request_failed(request):
-                index = request_rows.get(id(request))
-                if index is not None:
-                    session.network_requests[index]["failed"] = True
-            page.on("requestfailed", capture_request_failed)
-            def capture_socket(socket):
-                operations = normalize_request(dict(url=socket.url),
-                    identity="anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous"), source="browser")
-                session.application_operations = merge_operations(session.application_operations, operations)
-            page.on("websocket", capture_socket)
-
-
-            # Optional self-service login before the action chain
-            if isinstance(login_spec, dict) and login_spec:
-                try:
-                    from app.services.deep_crawl_service import _perform_login
-                    login_result = type("R", (), {"errors": []})()
-                    ok = await _perform_login(page, login_spec, 25000, login_result)
-                    login_authenticated = bool(ok)
-                    session.results.append(asdict(ActionResult(
-                        action="login",
-                        success=bool(ok),
-                        data={"authenticated": bool(ok)},
-                        error=None if ok else "; ".join(getattr(login_result, "errors", [])[:3]),
-                    )))
-                    session.actions_executed += 1
-                except Exception as e:
-                    session.errors.append(f"login: {str(e)[:200]}")
-
-            page.on("console", lambda msg: session.console_logs.append(
-                f"[{msg.type}] {msg.text}"
-            ))
-
-
-            for action_spec in actions:
-                if not isinstance(action_spec, dict):
-                    session.errors.append(f"Invalid action (not a dict): {action_spec}")
-                    continue
-                action_type = action_spec.get("action", "").lower()
-                try:
-                    result = await _execute_action(page, context, action_type, action_spec, session)
-                    session.results.append(asdict(result))
-                    session.actions_executed += 1
-                except Exception as e:
-                    err_msg = f"Action '{action_type}' failed: {str(e)[:500]}"
-                    session.results.append(asdict(ActionResult(
-                        action=action_type, success=False, error=err_msg
-                    )))
-                    session.errors.append(err_msg)
-                    session.actions_executed += 1
-
-            session.final_url = page.url
-            try:
-                cookies = await context.cookies()
-                session.final_cookies = [
-                    {"name": c["name"], "value": c["value"], "domain": c.get("domain", "")}
-                    for c in cookies
-                ]
-            except Exception:
-                pass
-            try:
-                exported_storage_state = await context.storage_state()
-            except Exception:
-                exported_storage_state = None
-
+            session, exported_storage_state, login_authenticated = await _run_action_chain(
+                context, page, spec, actions, capture_callback=capture_callback,
+                capture_non_2xx=capture_non_2xx,
+                seed_cookies_allowed=not storage_state,
+            )
             await context.close()
         finally:
             await browser.close()
 
+    return _session_result(session, exported_storage_state, login_authenticated)
+
+
+async def _run_action_chain(
+    context, page, spec, actions, *, capture_callback=None, capture_non_2xx: bool = False,
+    configure_scope: bool = True, seed_cookies_allowed: bool = True, listen=None,
+    interrupted=None,
+):
+    """Run one action chain in an open context and page.
+
+    Ephemeral calls own the context; shared-browser calls (P10) pass
+    ``listen`` so every listener registered here can be removed afterwards,
+    ``configure_scope=False`` for a read-only call during an operator hold,
+    and ``interrupted`` so an operator take-over stops the chain.
+    """
+    listen = listen or (lambda target: target)
+    seed_cookies = None if isinstance(spec, list) else spec.get("cookies")
+    login_spec = None if isinstance(spec, list) else spec.get("login")
+    allowed_origin = None if isinstance(spec, list) else spec.get("allowed_origin")
+    session = BrowserSessionResult(success=True, actions_executed=0)
+    exported_storage_state = None
+    login_authenticated = False
+
+    if allowed_origin and configure_scope:
+        from app.services.agent.assessment_sessions import configure_browser_origin
+        await configure_browser_origin(
+            listen(context), allowed_origin,
+            allowed_methods=spec.get("allowed_methods"),
+            approved_post_paths=spec.get("approved_post_paths"),
+            approved_delete_paths=spec.get("approved_delete_paths"),
+            identity=str(spec.get("identity") or "") if isinstance(spec, dict) else "",
+        )
+    if (configure_scope and seed_cookies_allowed and isinstance(seed_cookies, list)
+            and seed_cookies):
+        try:
+            await context.add_cookies(seed_cookies)
+        except Exception as e:
+            session.errors.append(f"cookies: {str(e)[:120]}")
+    page_events = listen(page)
+
+    from app.services.agent.runtime_mapper import normalize_request, merge_operations
+    request_rows: Dict[int, int] = {}
+
+    def capture_request(req):
+        try:
+            metadata = _request_metadata(req, allowed_origin)
+            if metadata is None:
+                return
+            session.network_requests_total += 1
+            if metadata["in_scope"]:
+                request = dict(method=req.method, url=req.url,
+                               headers=req.headers, body=req.post_data)
+                identity = "anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous")
+                operations = normalize_request(request, identity=identity, source="browser")
+                session.application_operations = merge_operations(session.application_operations, operations)
+            if len(session.network_requests) < MAX_NETWORK_REQUESTS:
+                request_rows[id(req)] = len(session.network_requests)
+                session.network_requests.append(metadata)
+            else:
+                session.network_requests_dropped += 1
+        except Exception:
+            session.errors.append("Request metadata capture failed")
+    page_events.on("request", capture_request)
+
+    def capture_response(response):
+        try:
+            req = response.request
+            index = request_rows.get(id(req))
+            if index is not None:
+                session.network_requests[index]["status"] = int(response.status)
+            metadata = _request_metadata(req, allowed_origin)
+            if metadata is not None and metadata["in_scope"]:
+                request = dict(method=req.method, url=req.url,
+                               headers=req.headers, body=req.post_data)
+                identity = "anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous")
+                operations = normalize_request(request, identity=identity, source="browser")
+                for operation in operations:
+                    operation["status"] = int(response.status)
+                    content_type = response.headers.get("content-type") if response.headers else None
+                    if content_type:
+                        operation["content_type"] = str(content_type)[:100]
+                session.application_operations = merge_operations(
+                    session.application_operations, operations
+                )
+            if capture_callback is None or (not capture_non_2xx
+                                            and not 200 <= response.status < 300):
+                return
+            capture_callback(dict(method=req.method, url=req.url,
+                                  headers=req.headers, body=req.post_data,
+                                  resource_type=req.resource_type,
+                                  status=int(response.status)))
+        except Exception:
+            session.errors.append("Replay template capture failed")
+    page_events.on("response", capture_response)
+
+    def capture_request_failed(request):
+        index = request_rows.get(id(request))
+        if index is not None:
+            session.network_requests[index]["failed"] = True
+    page_events.on("requestfailed", capture_request_failed)
+    def capture_socket(socket):
+        operations = normalize_request(dict(url=socket.url),
+            identity="anonymous" if isinstance(spec, list) else spec.get("identity", "anonymous"), source="browser")
+        session.application_operations = merge_operations(session.application_operations, operations)
+    page_events.on("websocket", capture_socket)
+
+
+    # Optional self-service login before the action chain
+    if configure_scope and isinstance(login_spec, dict) and login_spec:
+        try:
+            from app.services.deep_crawl_service import _perform_login
+            login_result = type("R", (), {"errors": []})()
+            ok = await _perform_login(page, login_spec, 25000, login_result)
+            login_authenticated = bool(ok)
+            session.results.append(asdict(ActionResult(
+                action="login",
+                success=bool(ok),
+                data={"authenticated": bool(ok)},
+                error=None if ok else "; ".join(getattr(login_result, "errors", [])[:3]),
+            )))
+            session.actions_executed += 1
+        except Exception as e:
+            session.errors.append(f"login: {str(e)[:200]}")
+
+    page_events.on("console", lambda msg: session.console_logs.append(
+        f"[{msg.type}] {msg.text}"
+    ))
+
+
+    for action_spec in actions:
+        if interrupted is not None and interrupted():
+            session.errors.append("Stopped: an operator took over the shared browser")
+            break
+        if not isinstance(action_spec, dict):
+            session.errors.append(f"Invalid action (not a dict): {action_spec}")
+            continue
+        action_type = action_spec.get("action", "").lower()
+        try:
+            result = await _execute_action(page, context, action_type, action_spec, session)
+            session.results.append(asdict(result))
+            session.actions_executed += 1
+        except Exception as e:
+            err_msg = f"Action '{action_type}' failed: {str(e)[:500]}"
+            session.results.append(asdict(ActionResult(
+                action=action_type, success=False, error=err_msg
+            )))
+            session.errors.append(err_msg)
+            session.actions_executed += 1
+
+    session.final_url = page.url
+    try:
+        cookies = await context.cookies()
+        session.final_cookies = [
+            {"name": c["name"], "value": c["value"], "domain": c.get("domain", "")}
+            for c in cookies
+        ]
+    except Exception:
+        pass
+    try:
+        exported_storage_state = await context.storage_state()
+    except Exception:
+        exported_storage_state = None
+    return session, exported_storage_state, login_authenticated
+
+
+def _session_result(session: BrowserSessionResult, exported_storage_state,
+                    login_authenticated: bool) -> Dict[str, Any]:
     output = _format_session_output(session)
     auth_session = None
     if isinstance(exported_storage_state, dict) and exported_storage_state:
@@ -524,11 +578,22 @@ async def _execute_action(
             return ActionResult(action="check_xss", success=False, error="'url' required")
 
         dialog_triggered = []
-        page.on("dialog", lambda d: _handle_dialog(d, dialog_triggered))
+        def on_dialog(d):
+            return _handle_dialog(d, dialog_triggered)
 
-        resp = await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-        await asyncio.sleep(1)
-        source = await page.content()
+        page.on("dialog", on_dialog)
+        try:
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            await asyncio.sleep(1)
+            source = await page.content()
+        finally:
+            # A shared-browser page (P10) outlives this call: drop the handler.
+            remover = getattr(page, "remove_listener", None)
+            if callable(remover):
+                try:
+                    remover("dialog", on_dialog)
+                except Exception:
+                    pass
 
         reflected = False
         if payload:

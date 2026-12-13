@@ -63,6 +63,7 @@ import { WizSection } from '@/components/integrations/WizSection';
 import { TenableSection } from '@/components/integrations/TenableSection';
 import { CrowdStrikeSection } from '@/components/integrations/CrowdStrikeSection';
 import { NetBrainSection } from '@/components/integrations/NetBrainSection';
+import { ScopeSentrySection } from '@/components/integrations/ScopeSentrySection';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 
@@ -3210,6 +3211,9 @@ export default function IntegrationsPage() {
 
         {/* Censys ASM Integration Card */}
         <CensysSection />
+
+        {/* ScopeSentry asset sync (projects / tasks, scope-filtered) */}
+        <ScopeSentrySection />
 
         {/* Wiz cloud exposure integration */}
         <WizSection />

@@ -57,7 +57,7 @@ def main() -> None:
 
     evidence_directory = Path(os.environ.get("AEGIS_EVIDENCE_DIR") or "/app/data/evidence")
     # Agent session workspaces (uploads, scripts, sandbox files): a named volume.
-    workspace_directory = Path(os.environ.get("AGENT_WORKSPACE_ROOT") or "/app/data/agent_workspaces")
+    workspace_directory = Path(os.environ.get("AGENT_WORKSPACE_DIR") or "/app/data/agent_workspaces")
     writable_directories = {
         Path(os.environ.get("DELPHI_CACHE_DIR") or "/app/data/delphi_cache"),
         evidence_directory,

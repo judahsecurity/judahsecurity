@@ -112,53 +112,86 @@ for behavior only.
 
 ### Workspace browser (P28): where the files live
 
-Investigation: the sandbox workspace (`current_sandbox_workspace`) lives in the
-probe-runner container, one directory per hunt task, owned by a per-task uid that root
-in the runner cannot read (no DAC_OVERRIDE), deleted after 30 min idle. The backend only
-reaches the probe-egress relay, and only to run scope-checked jobs. Adding a file-read
-path through the relay would widen the one component that enforces network scope.
+One workspace per session, shared with P13b. P13b (merged into the base branch while
+P8 was in progress) added `services/agent/workspace.py`: a per-session directory
+`AGENT_WORKSPACE_DIR/<org_id>/<session_id>/` with confined paths, the upload API
+`POST/GET /agent/sessions/{id}/files` and `DELETE /agent/sessions/{id}/files/{name}`,
+used by the Ghidra tools. P8 reuses that directory and those routes. It does not add a
+second root or a second upload route. The overlap was resolved like this:
 
-Chosen path: a backend-side session workspace
-(`AGENT_WORKSPACE_ROOT/org_<id>/<sha256(session)[:32]>/`, `session_workspace.py`), fed
-by the existing job channel:
+- Operator uploads stay where P13b puts them: top-level files of the session directory.
+  Their workspace path is the bare file name (`report.har`), which is also the path
+  `ghidra_analyze` takes.
+- P8 adds three agent-written sections under the same directory: `sandbox/`,
+  `scripts/` and `artifacts/` (`services/agent/session_workspace.py`, which calls
+  `workspace.session_dir`). `workspace.save` refuses uploads named after a section
+  (`sandbox`, `scripts`, `artifacts`, `uploads`). It also enforces the new per-session
+  quota.
+- The P13b `/files` routes are unchanged (an analyst lists, uploads and deletes uploads).
+  The upload response also gains `path` and `preview` for chat attachments. The P8
+  browser routes (`/workspace`, `/workspace/file`, `/workspace/download`, `DELETE
+  /workspace/file?path=`) are new paths that cover every section.
+- An earlier P8 draft had its own root (`AGENT_WORKSPACE_ROOT`), its own
+  `POST /uploads` route, a 5 MB upload cap and an extension allowlist. All of these were
+  dropped. Uploads now use P13b's cap (`AGENT_WORKSPACE_MAX_FILE_BYTES`, 100 MiB) and
+  accept any file type, because Ghidra needs binaries.
+
+Investigation of the runner side: the sandbox workspace (`current_sandbox_workspace`)
+lives in the probe-runner container. There is one directory per hunt task, owned by a
+per-task uid that root in the runner cannot read (no DAC_OVERRIDE), and it is deleted
+after 30 min idle. The backend can reach only the probe-egress relay, and only to run
+scope-checked jobs. A file-read path through the relay would widen the one component
+that enforces network scope. So the existing job channel feeds the backend workspace:
 
 - `sandbox/<workspace id>/...`: after each job that uses a task workspace, the runner
-  returns a bounded snapshot of the workspace's text files (`snapshot_workspace`, read
-  as the workspace uid; 40 files, 64 KB each, 512 KB total, no hidden files, no
-  symlinks, depth 4); the relay passes it through; `custom_probe` exposes it as
-  `workspace_files`; the tool manager mirrors it and drops it from the model's copy.
+  returns a bounded snapshot of the workspace's text files (`snapshot_workspace`). It
+  reads them as the workspace uid, with limits of 40 files, 64 KB each and 512 KB in
+  total, and it skips hidden files, symlinks and anything deeper than 4 levels. The relay
+  passes the snapshot through. `custom_probe` exposes it as `workspace_files`, and the
+  tool manager mirrors it into the backend workspace and drops it from the model's copy.
 - `scripts/`: every custom probe, sandbox_shell command and sandbox_browser script the
   agent ran, with its stdout (`.out`).
 - `artifacts/`: files the agent saves with the new tool `workspace_write_file` (PoCs,
-  notes; 1 MB per call).
-- `uploads/`: chat uploads.
+  notes), up to 1 MB per call.
 
-Safety: org in the path and hashed session id; every relative path validated part by
-part (no `..`, absolute, backslash, NUL, hidden parts; first part must be a section),
-no symlink component allowed, resolved path re-checked under the base, writes with
-`O_NOFOLLOW`; 5 MB per file, 50 MB per session. The session must not belong to another
-org (`_require_session_org`). Previews (text, markdown, json) are capped at 256 KB;
-downloads are always `attachment` with `nosniff` and a sandboxing CSP. Delete is
-analyst-only and audited. `docker-compose.yml` mounts a named volume
-(`agent_workspaces`) on the backend and the autonomy worker; the entrypoint chowns it.
+Safety:
 
-UI: a "Files" tab in the agent run panel (`WorkspacePanel`): grouped list, preview,
-download, delete.
+- The org id is part of the path, and P13b validates the session id.
+- Every relative path is checked part by part. `..`, absolute paths, backslashes, NUL
+  and hidden parts are refused. A bare name must be an upload; any other path must start
+  with a section.
+- No path component may be a symlink. The resolved path is checked again under the base
+  directory, and writes use `O_NOFOLLOW`.
+- Agent writes are capped per call (1 MB, or 64 KB per mirrored file), and the whole
+  workspace is capped by `AGENT_WORKSPACE_MAX_SESSION_BYTES` (1 GiB).
+- The session must not belong to another org (`_require_session_org`).
+- Previews of text, markdown and JSON are capped at 256 KB, and binaries are never
+  previewed. Downloads are always `attachment`, with `nosniff` and a sandboxing CSP.
+- Delete is analyst-only and audited.
+
+`docker-compose.yml` sets `AGENT_WORKSPACE_DIR=/app/data/agent_workspaces` on the
+backend and the autonomy worker and mounts a named volume (`agent_workspaces`) there.
+The entrypoint chowns it. P13b's code default (`/tmp/prowl-workspace`) still applies
+outside compose.
+
+UI: a "Files" tab in the agent run panel (`WorkspacePanel`). It lists files grouped by
+section and supports preview, download and delete.
 
 ### Chat uploads (P29)
 
-- `POST /agent/sessions/{id}/uploads` (analyst, multipart): 5 MB cap
-  (`AGENT_UPLOAD_MAX_BYTES`), extension allowlist (text, JSON, HAR, YAML, code, logs,
-  PNG/JPEG/GIF/WebP, PDF), text must be UTF-8 without NUL, images and PDFs must match
-  their magic bytes; filename reduced to `[A-Za-z0-9._-]`, de-duplicated; audited.
-- A message carries `attachments: ["uploads/<name>", ...]` (REST `POST /agent/query`
-  and the WebSocket `query`). The server checks each is an existing upload of this
-  session and appends an `<attachments>` manifest (path, size, kind, sha256 prefix)
-  labelled as data. The agent reads files with the new read-only tools
-  `workspace_list_files` / `workspace_read_file` (binary files are reported, not
-  shown).
-- UI: paperclip button and chips in the chat composer (uploading before the first
-  message creates the session id).
+- Files go up through P13b's `POST /agent/sessions/{id}/files` (analyst, multipart).
+  The cap is `AGENT_WORKSPACE_MAX_FILE_BYTES`, with at most 200 entries and the session
+  quota. The name is reduced to `[A-Za-z0-9._-]`; a second upload with the same name
+  replaces the first (P13b behavior). Uploads are audited (`agent.workspace_upload`).
+- A message carries `attachments: ["<file name>", ...]` in REST `POST /agent/query` and
+  in the WebSocket `query`. The server checks that each one is an existing top-level
+  upload of this session (not an agent-written file and not a symlink). It then appends
+  an `<attachments>` manifest (path, size, kind, sha256 prefix) labelled as data.
+- The agent reads the files with the new read-only tools `workspace_list_files` and
+  `workspace_read_file`. Binary files are reported but not shown; they can go to
+  `ghidra_analyze` when Ghidra is configured.
+- UI: a paperclip button and chips in the chat composer. Uploading before the first
+  message creates the session id.
 
 ### @mentions (P30)
 
@@ -180,11 +213,12 @@ download, delete.
 | `AGENT_SKILL_USAGE_ENABLED` | true | Bookkeeping only (one row per load/miss) |
 | `AGENT_CUSTOM_TOOLS_ENABLED` | true | Additive: needs an admin-registered tool; calls default to confirm |
 | `AGENT_CUSTOM_PROMPTS_ENABLED` | true | Additive: no effect without an admin override |
-| `AGENT_WORKSPACE_ENABLED` | true | Uploads, script capture, sandbox mirroring, workspace tools |
-| `AGENT_WORKSPACE_ROOT` | `data/agent_workspaces` | Backend workspace root |
-| `AGENT_WORKSPACE_MAX_FILE_BYTES` | 5 MB | Per file |
-| `AGENT_WORKSPACE_MAX_SESSION_BYTES` | 50 MB | Per session |
-| `AGENT_UPLOAD_MAX_BYTES` | 5 MB | Per upload |
+| `AGENT_WORKSPACE_ENABLED` | true | Browser routes, script capture, sandbox mirroring, workspace tools (P13b `/files` uploads are not gated by it) |
+| `AGENT_WORKSPACE_MAX_SESSION_BYTES` | 1 GiB | Per-session total, also enforced on P13b uploads |
+
+Reused from P13b, not added here: `AGENT_WORKSPACE_DIR` (`/tmp/prowl-workspace`;
+compose sets `/app/data/agent_workspaces`) and `AGENT_WORKSPACE_MAX_FILE_BYTES`
+(100 MiB per upload; also the download cap).
 
 Probe runner env: `PROBE_SNAPSHOT_MAX_FILES` (40), `PROBE_SNAPSHOT_MAX_FILE_BYTES`
 (64 KB), `PROBE_SNAPSHOT_MAX_TOTAL_BYTES` (512 KB).
@@ -208,17 +242,19 @@ POST   /agent/custom-tools/{id}/test             {target, params}
 GET    /agent/tool-catalog                       PUT  /agent/tool-catalog/policy {tool, decision|null}
 GET    /agent/prompts                            POST /agent/prompts/preview
 GET    /agent/prompts/{role}                     PUT/DELETE /agent/prompts/{role}
+GET    /agent/sessions/{id}/files                (P13b: uploads)
+POST   /agent/sessions/{id}/files                (P13b: multipart upload; now returns path, preview)
+DELETE /agent/sessions/{id}/files/{name}         (P13b)
 GET    /agent/sessions/{id}/workspace
 GET    /agent/sessions/{id}/workspace/file?path=     (preview JSON)
 GET    /agent/sessions/{id}/workspace/download?path=
 DELETE /agent/sessions/{id}/workspace/file?path=
-POST   /agent/sessions/{id}/uploads              (multipart)
 GET    /agent/mentions?q=
 POST   /agent/query   + attachments[], mentions[]   (WebSocket query: same fields)
 ```
 
-Roles: reads analyst (workspace reads and mentions: viewer); writes admin (workspace
-delete and uploads: analyst). Superusers may pass `?organization_id=` on the skill, tool
+Roles: reads need analyst (workspace browser reads and mentions need viewer); writes
+need admin (uploads and workspace deletes need analyst). Superusers may pass `?organization_id=` on the skill, tool
 and prompt routes.
 
 New agent tools: `load_skill`, `custom_tool_list`, `custom_tool_call`,
@@ -237,7 +273,9 @@ New agent tools: `load_skill`, `custom_tool_list`, `custom_tool_call`,
 - Org skills have no version history; each save replaces the previous content (audited).
 - Mentions cover findings (vulnerabilities), assets and agent sessions; not users,
   scans or reports.
-- Upload content is not virus-scanned; files are only ever offered back as downloads,
-  never rendered as HTML.
+- Upload content is not scanned; files are only offered back as downloads, never
+  rendered as HTML. Uploads accept any type (P13b, for Ghidra). The earlier P8 text-only
+  allowlist and image/PDF magic checks were dropped when the workspaces merged.
+- Downloads read the file into memory, up to `AGENT_WORKSPACE_MAX_FILE_BYTES`.
 - Prompt overrides do not apply to the bounded pilot, the finding judge's code-owned
   review rules, or report-generation prompts.

@@ -1,0 +1,260 @@
+"""Kill switch: stop one session completely, or every run of an organization.
+
+``stop_session`` is what ``POST /agent/sessions/{id}/stop`` does: cancel the
+run task, its recon workers, its background tool executions and its in-flight
+sandbox jobs (probe-egress drops the job credentials and probe-runner kills
+the processes; ``end_session`` also reaps a per-session worker container).
+
+The organization emergency stop (``engage``/``clear``) is stored in
+``agent_emergency_stops``. While engaged:
+
+* every running session of the organization in this process is stopped
+  (``engage`` does it at once); runs in other processes (the autonomy worker)
+  stop at their next loop checkpoint, because ``run_control.is_stop_requested``
+  consults ``org_halted_cached``;
+* new runs are refused (orchestrator entry points, ``refusal_for_org``);
+* new sandbox jobs are refused (``custom_probe._post_to_relay``).
+
+The cache keeps hot paths off the database: a stale entry is refreshed on a
+background thread and the previous value is used meanwhile.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+CACHE_TTL_SECONDS = 5.0
+
+_cache: Dict[int, tuple] = {}  # org -> (halted, reason, fetched_monotonic)
+_cache_lock = threading.Lock()
+_refreshing: set = set()
+_pool: Optional[ThreadPoolExecutor] = None
+_session = None  # session factory override (tests)
+
+
+def _db():
+    if _session is not None:
+        return _session()
+    from app.db.database import SessionLocal
+
+    return SessionLocal()
+
+
+def _executor() -> ThreadPoolExecutor:
+    global _pool
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kill-switch")
+    return _pool
+
+
+def _row(db, organization_id: int):
+    from app.models.sandbox_control import AgentEmergencyStop
+
+    return (db.query(AgentEmergencyStop)
+            .filter(AgentEmergencyStop.organization_id == int(organization_id)).first())
+
+
+def _serialize(row, organization_id: int) -> Dict[str, Any]:
+    if row is None:
+        return {"organization_id": organization_id, "engaged": False, "reason": "",
+                "engaged_by": None, "engaged_at": None, "cleared_by": None,
+                "cleared_at": None, "last_effect": {}}
+
+    def iso(value):
+        return value.isoformat() + "Z" if value else None
+
+    return {"organization_id": organization_id, "engaged": bool(row.engaged),
+            "reason": row.reason or "", "engaged_by": row.engaged_by,
+            "engaged_at": iso(row.engaged_at), "cleared_by": row.cleared_by,
+            "cleared_at": iso(row.cleared_at), "last_effect": row.last_effect or {}}
+
+
+def _remember(organization_id: int, halted: bool, reason: str) -> None:
+    with _cache_lock:
+        _cache[int(organization_id)] = (bool(halted), reason or "", time.monotonic())
+
+
+def status(organization_id: int) -> Dict[str, Any]:
+    """Current state from the database (refreshes the cache)."""
+    db = _db()
+    try:
+        row = _row(db, organization_id)
+        out = _serialize(row, organization_id)
+    finally:
+        db.close()
+    _remember(organization_id, out["engaged"], out["reason"])
+    return out
+
+
+def is_halted(organization_id: Optional[int]) -> bool:
+    """Blocking check (use from a thread). A database error keeps the cached value."""
+    if not organization_id:
+        return False
+    try:
+        return bool(status(int(organization_id))["engaged"])
+    except Exception:
+        logger.debug("emergency stop read failed", exc_info=True)
+        with _cache_lock:
+            cached = _cache.get(int(organization_id))
+        return bool(cached and cached[0])
+
+
+def _refresh(organization_id: int) -> None:
+    try:
+        is_halted(organization_id)
+    finally:
+        with _cache_lock:
+            _refreshing.discard(organization_id)
+
+
+def org_halted_cached(organization_id: Optional[int]) -> bool:
+    """Non-blocking check for hot paths (loop checkpoints)."""
+    if not organization_id:
+        return False
+    org = int(organization_id)
+    with _cache_lock:
+        cached = _cache.get(org)
+        stale = cached is None or time.monotonic() - cached[2] > CACHE_TTL_SECONDS
+        if stale and org not in _refreshing:
+            _refreshing.add(org)
+            schedule = True
+        else:
+            schedule = False
+    if schedule:
+        try:
+            _executor().submit(_refresh, org)
+        except RuntimeError:  # interpreter shutting down
+            with _cache_lock:
+                _refreshing.discard(org)
+    return bool(cached and cached[0])
+
+
+def refusal_for_org(organization_id: Optional[int]) -> str:
+    """Blocking: the error text for a refused run, or "" when not halted."""
+    if not organization_id or not is_halted(organization_id):
+        return ""
+    with _cache_lock:
+        reason = (_cache.get(int(organization_id)) or (True, ""))[1]
+    return ("Emergency stop is engaged for this organization: no agent runs or sandbox jobs "
+            "may start until an admin clears it." + (f" Reason: {reason}" if reason else ""))
+
+
+async def stop_session(session_id: str, *, end_session: bool = True) -> Dict[str, Any]:
+    """Stop a session's run, recon workers, background tools and sandbox jobs."""
+    from app.services.agent import recon_workers, sandbox_jobs, tool_executions
+    from app.services.agent.run_control import request_stop
+
+    cancelled = request_stop(session_id)
+    recon = 0
+    try:
+        recon = len(getattr(recon_workers, "_registry", {}).get((session_id or "").strip() or "default", {}))
+        recon_workers.clear_session(session_id)
+    except Exception:
+        logger.debug("recon worker clear on stop failed", exc_info=True)
+    executions = 0
+    try:
+        executions = await tool_executions.cancel_session(session_id)
+    except Exception:
+        logger.debug("tool execution cancel on stop failed", exc_info=True)
+    sandbox: Dict[str, Any] = {"jobs": 0}
+    try:
+        sandbox = await sandbox_jobs.cancel(session_id=session_id, end_session=end_session)
+    except Exception:
+        logger.debug("sandbox cancel on stop failed", exc_info=True)
+    return {"session_id": session_id, "task_cancelled": cancelled, "recon_workers": recon,
+            "tool_executions": executions, "sandbox_jobs": int(sandbox.get("jobs") or 0)}
+
+
+def _write(organization_id: int, *, engaged: bool, actor: str, reason: str = "",
+           effect: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from app.models.sandbox_control import AgentEmergencyStop
+
+    db = _db()
+    try:
+        row = _row(db, organization_id)
+        if row is None:
+            row = AgentEmergencyStop(organization_id=int(organization_id), last_effect={})
+            db.add(row)
+        now = datetime.utcnow()
+        row.engaged = engaged
+        if engaged:
+            row.reason = (reason or "")[:2000]
+            row.engaged_by = actor[:255]
+            row.engaged_at = now
+            row.cleared_by = None
+            row.cleared_at = None
+        else:
+            row.cleared_by = actor[:255]
+            row.cleared_at = now
+        if effect is not None:
+            row.last_effect = effect
+        row.updated_at = now
+        db.commit()
+        db.refresh(row)
+        out = _serialize(row, organization_id)
+    finally:
+        db.close()
+    _remember(organization_id, out["engaged"], out["reason"])
+    return out
+
+
+async def engage(organization_id: int, *, actor: str, reason: str = "", user: Any = None,
+                 request: Any = None) -> Dict[str, Any]:
+    """Engage the emergency stop and stop everything running for the org."""
+    from app.services.agent import run_control, sandbox_jobs
+
+    state = await asyncio.to_thread(_write, organization_id, engaged=True, actor=actor, reason=reason)
+    sessions = set(run_control.running_sessions(organization_id))
+    sessions.update(sandbox_jobs.sessions_with_jobs(organization_id))
+    results = []
+    for session_id in sorted(sessions):
+        results.append(await stop_session(session_id))
+    # Jobs whose session is unknown (no session context) but tagged with the org.
+    leftover = await sandbox_jobs.cancel(organization_id=organization_id)
+    effect = {
+        "sessions": len(results),
+        "tasks_cancelled": sum(1 for r in results if r["task_cancelled"]),
+        "tool_executions": sum(r["tool_executions"] for r in results),
+        "recon_workers": sum(r["recon_workers"] for r in results),
+        "sandbox_jobs": sum(r["sandbox_jobs"] for r in results) + int(leftover.get("jobs") or 0),
+        "session_ids": sorted(sessions)[:50],
+    }
+    state = await asyncio.to_thread(_write, organization_id, engaged=True, actor=actor,
+                                    reason=reason, effect=effect)
+    logger.critical("EMERGENCY STOP engaged for organization %s by %s: %s (effect=%s)",
+                    organization_id, actor, reason or "-", effect)
+    _audit("agent.emergency_stop.engage", organization_id, user, request,
+           {"reason": reason, **{k: v for k, v in effect.items() if k != "session_ids"}})
+    return {**state, "effect": effect}
+
+
+async def clear(organization_id: int, *, actor: str, user: Any = None, request: Any = None) -> Dict[str, Any]:
+    state = await asyncio.to_thread(_write, organization_id, engaged=False, actor=actor)
+    logger.warning("Emergency stop cleared for organization %s by %s", organization_id, actor)
+    _audit("agent.emergency_stop.clear", organization_id, user, request, {})
+    return state
+
+
+def _audit(action: str, organization_id: int, user: Any, request: Any, detail: Dict[str, Any]) -> None:
+    try:
+        from app.services.platform_audit import record
+
+        record(action, user=user, organization_id=organization_id,
+               target=f"organization:{organization_id}", request=request, detail=detail)
+    except Exception:
+        logger.debug("emergency stop audit failed", exc_info=True)
+
+
+def reset_cache() -> None:
+    """Tests only."""
+    with _cache_lock:
+        _cache.clear()
+        _refreshing.clear()

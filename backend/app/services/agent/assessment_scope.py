@@ -18,7 +18,27 @@ def register_scope(manager, *targets: str) -> set[str]:
         host = _host(str(target or ""))
         if host:
             scope.add(host)
+    _note_allowlist(manager)
     return set(scope)
+
+
+def _note_allowlist(manager, scope=None) -> None:
+    """Keep the session egress ledger's allowlist current (egress card, retry note)."""
+    try:
+        from app.services.agent import egress_ledger
+
+        egress_ledger.note_allowlist(None, scope if scope is not None else allowed_hosts(manager))
+    except Exception:
+        pass
+
+
+def _note_denial(host: str, reason: str) -> None:
+    try:
+        from app.services.agent import egress_ledger
+
+        egress_ledger.record_denial(None, host, reason=reason, source="scope_guard")
+    except Exception:
+        pass
 
 
 def allowed_hosts(manager) -> set[str]:
@@ -59,13 +79,16 @@ def assert_url_in_scope(manager, url: str) -> str:
     host = parsed.hostname.lower().rstrip(".")
     scope = allowed_hosts(manager)
     if not scope:
+        _note_denial(host, "no assessment scope registered")
         raise ValueError("No assessment network scope is registered")
+    _note_allowlist(manager, scope)
     exact = host in scope
     wildcard = any(
         item.startswith("*.") and host.endswith(item[1:]) and host != item[2:]
         for item in scope
     )
     if not exact and not wildcard:
+        _note_denial(host, "host not in assessment scope")
         raise ValueError(f"Out-of-scope network destination blocked: {host}")
     # Literal special-use addresses are usable only when the operator registered
     # that exact address. This avoids suffix tricks while keeping local labs usable.
@@ -75,6 +98,7 @@ def assert_url_in_scope(manager, url: str) -> str:
         pass
     else:
         if not exact:
+            _note_denial(host, "IP destinations need an exact scope entry")
             raise ValueError("IP address destinations require an exact scope entry")
     return host
 

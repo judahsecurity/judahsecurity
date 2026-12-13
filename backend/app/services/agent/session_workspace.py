@@ -1,38 +1,42 @@
-"""Per-session agent workspace on the backend (parity P28, P29).
+"""Workspace browser over the per-session workspace (parity P28, P29).
 
-Where files live
-----------------
-The probe runner's per-task sandbox workspaces (``probe_sandbox/runner.py``)
-are owned by per-task uids in a separate container that the backend cannot
-reach directly (only the probe-egress relay can, and only to run jobs); they
-expire after 30 minutes of idleness. Reading them in place would need a new
-file-transfer path through the relay that enforces network scope, so instead:
+One workspace per session: the P13b module ``workspace.py`` owns the
+directory (``AGENT_WORKSPACE_DIR/<org_id>/<session_id>/``) and operator
+uploads (``POST /agent/sessions/{id}/files``), which sit at the top of it.
+This module adds, under the same directory:
 
-* the runner returns a bounded snapshot of the text files in a task workspace
-  with each job result (``workspace_files``), and the backend mirrors them
-  here under ``sandbox/<workspace id>/``;
-* scripts the agent ran (custom probes, sandbox_shell commands, custom
-  sandbox tools) are written here under ``scripts/``;
-* files the agent saves with ``workspace_write_file`` go under ``artifacts/``;
-* chat uploads go under ``uploads/``.
+* ``sandbox/<workspace id>/``: the probe runner's per-task sandbox workspaces
+  are owned by per-task uids in a separate container the backend cannot reach
+  directly (only the probe-egress relay can, and only to run jobs), and expire
+  after 30 minutes idle. Instead of a file-transfer path through the relay,
+  the runner returns a bounded snapshot of a task workspace's text files with
+  each job result (``workspace_files``), mirrored here;
+* ``scripts/``: scripts the agent ran (custom probes, sandbox_shell commands,
+  custom sandbox tools) and their output;
+* ``artifacts/``: files the agent saves with ``workspace_write_file``.
 
-Layout: ``AGENT_WORKSPACE_ROOT/org_<id>/<sha256(session_id)[:32]>/``. The org
-is part of the path and the session id is hashed, so a request can only ever
-address its own org's tree. Every relative path is validated part by part and
-re-checked after resolution; symlinks are never followed or created.
+Paths are relative to the session directory: a bare file name is an upload,
+anything else must start with one of :data:`SECTIONS`. The org is part of the
+path and the session id is validated by ``workspace.session_dir``. Every path
+is validated part by part and re-checked after resolution; symlinks are never
+followed or created.
 """
 
 from __future__ import annotations
 
 import hashlib
-import mimetypes
 import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-SECTIONS = ("uploads", "sandbox", "scripts", "artifacts")
-_SESSION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+from app.services.agent import workspace as _base_ws
+from app.services.agent.workspace import WorkspaceError
+
+__all__ = ["WorkspaceError"]
+
+SECTIONS = ("sandbox", "scripts", "artifacts")
+UPLOADS = "uploads"  # label for top-level files (operator uploads)
 _PART_RE = re.compile(r"^[A-Za-z0-9._ +=@,-]{1,120}$")
 MAX_PATH_CHARS = 300
 MAX_LIST = 500
@@ -43,11 +47,6 @@ TEXT_EXTENSIONS = {
     ".toml", ".cfg", ".conf", ".http", ".graphql", ".go", ".rb", ".php", ".java", ".env.example",
     ".out", ".req", ".resp", "",
 }
-UPLOAD_EXTENSIONS = TEXT_EXTENSIONS | {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"}
-
-
-class WorkspaceError(ValueError):
-    pass
 
 
 def _settings():
@@ -60,32 +59,16 @@ def enabled() -> bool:
     return bool(getattr(_settings(), "AGENT_WORKSPACE_ENABLED", True))
 
 
-def root() -> str:
-    return os.path.abspath(str(getattr(_settings(), "AGENT_WORKSPACE_ROOT", "") or "data/agent_workspaces"))
-
-
 def max_file_bytes() -> int:
-    return int(getattr(_settings(), "AGENT_WORKSPACE_MAX_FILE_BYTES", 5 * 1024 * 1024))
+    return int(getattr(_settings(), "AGENT_WORKSPACE_MAX_FILE_BYTES", 100 * 1024 * 1024))
 
 
 def max_session_bytes() -> int:
-    return int(getattr(_settings(), "AGENT_WORKSPACE_MAX_SESSION_BYTES", 50 * 1024 * 1024))
-
-
-def max_upload_bytes() -> int:
-    return int(getattr(_settings(), "AGENT_UPLOAD_MAX_BYTES", 5 * 1024 * 1024))
+    return int(getattr(_settings(), "AGENT_WORKSPACE_MAX_SESSION_BYTES", 1024 * 1024 * 1024))
 
 
 def session_dir(organization_id: int, session_id: str, *, create: bool = False) -> str:
-    if not isinstance(organization_id, int) or organization_id <= 0:
-        raise WorkspaceError("organization required")
-    if not _SESSION_RE.match(str(session_id or "")):
-        raise WorkspaceError("invalid session id")
-    digest = hashlib.sha256(session_id.encode()).hexdigest()[:32]
-    path = os.path.join(root(), f"org_{organization_id}", digest)
-    if create:
-        os.makedirs(path, mode=0o750, exist_ok=True)
-    return path
+    return str(_base_ws.session_dir(organization_id, str(session_id or ""), create=create))
 
 
 def clean_relative(path: Any) -> str:
@@ -99,9 +82,17 @@ def clean_relative(path: Any) -> str:
     for part in parts:
         if part in ("", ".", "..") or part.startswith(".") or not _PART_RE.match(part):
             raise WorkspaceError("path not allowed")
-    if parts[0] not in SECTIONS:
-        raise WorkspaceError(f"path must start with one of: {', '.join(SECTIONS)}")
+    if len(parts) == 1:
+        if parts[0].lower() in _base_ws.RESERVED_NAMES:
+            raise WorkspaceError("path not allowed")
+    elif parts[0] not in SECTIONS:
+        raise WorkspaceError(
+            f"path must be an uploaded file name or start with one of: {', '.join(SECTIONS)}")
     return "/".join(parts)
+
+
+def section_of(rel: str) -> str:
+    return rel.split("/", 1)[0] if "/" in rel else UPLOADS
 
 
 def _resolve(base: str, rel: str) -> str:
@@ -159,10 +150,11 @@ def list_files(organization_id: int, session_id: str) -> Dict[str, Any]:
     truncated = False
     if os.path.isdir(base):
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".")
+                                 and not os.path.islink(os.path.join(dirpath, d)))
             for name in sorted(filenames):
                 full = os.path.join(dirpath, name)
-                if os.path.islink(full):
+                if name.startswith(".") or os.path.islink(full):
                     continue
                 try:
                     st = os.lstat(full)
@@ -174,7 +166,7 @@ def list_files(organization_id: int, session_id: str) -> Dict[str, Any]:
                     truncated = True
                     continue
                 files.append({
-                    "path": rel, "name": name, "section": rel.split("/", 1)[0],
+                    "path": rel, "name": name, "section": section_of(rel),
                     "size": st.st_size,
                     "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)),
                     "preview": preview_kind(name),
@@ -243,75 +235,26 @@ def delete_file(organization_id: int, session_id: str, rel: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Uploads
+# Chat attachments
 # ---------------------------------------------------------------------------
 
 
-def sanitize_filename(name: Any) -> str:
-    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
-    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-")
-    if not base:
-        base = "upload"
-    stem, ext = os.path.splitext(base)
-    stem = stem.strip("._-")[:90].strip("._-")
-    return (stem or "upload") + ext[:16].lower()
-
-
-def save_upload(organization_id: int, session_id: str, filename: Any, data: bytes,
-                content_type: str = "") -> Dict[str, Any]:
-    if not data:
-        raise WorkspaceError("empty file")
-    if len(data) > max_upload_bytes():
-        raise WorkspaceError(f"file exceeds {max_upload_bytes() // (1024 * 1024)} MB")
-    name = sanitize_filename(filename)
-    ext = os.path.splitext(name)[1].lower()
-    if ext not in UPLOAD_EXTENSIONS:
-        raise WorkspaceError(f"file type {ext or '(none)'} is not accepted")
-    kind = preview_kind(name)
-    if kind in ("text", "markdown", "json"):
-        if b"\x00" in data[:8192]:
-            raise WorkspaceError("file is not text")
-        try:
-            data.decode("utf-8")
-        except UnicodeDecodeError:
-            raise WorkspaceError("text files must be UTF-8") from None
-    elif kind == "image" and not _looks_like_image(data):
-        raise WorkspaceError("file content does not match its image type")
-    elif ext == ".pdf" and not data.startswith(b"%PDF-"):
-        raise WorkspaceError("file content is not a PDF")
-    base = session_dir(organization_id, session_id, create=True)
-    stem, ext = os.path.splitext(name)
-    candidate = name
-    for index in range(1, 200):
-        if not os.path.exists(os.path.join(base, "uploads", candidate)):
-            break
-        candidate = f"{stem}-{index}{ext}"
-    else:
-        raise WorkspaceError("too many files with this name")
-    saved = write_file(organization_id, session_id, f"uploads/{candidate}", data, overwrite=False)
-    return {**saved, "name": candidate, "content_type": (content_type or
-            mimetypes.guess_type(candidate)[0] or "application/octet-stream")[:100],
-            "preview": kind}
-
-
-def _looks_like_image(data: bytes) -> bool:
-    return (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")
-            or data[:6] in (b"GIF87a", b"GIF89a") or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
-
-
 def attachment_manifest(organization_id: int, session_id: str, paths: List[Any]) -> List[Dict[str, Any]]:
-    """Validate chat attachments (must be existing upload files) and describe them."""
+    """Validate chat attachments (existing uploaded files: top-level names) and describe them."""
     out: List[Dict[str, Any]] = []
     for raw in list(dict.fromkeys(str(p) for p in (paths or [])))[:10]:
         rel = clean_relative(raw)
-        if not rel.startswith("uploads/"):
+        if "/" in rel:
             raise WorkspaceError("attachments must be uploaded files")
         base = session_dir(organization_id, session_id)
         target = _resolve(base, rel)
         if not os.path.isfile(target):
             raise WorkspaceError(f"attachment not found: {rel}")
+        hasher = hashlib.sha256()
         with open(target, "rb") as handle:
-            digest = hashlib.sha256(handle.read()).hexdigest()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
         out.append({"path": rel, "size": os.lstat(target).st_size, "sha256": digest,
                     "preview": preview_kind(rel)})
     return out

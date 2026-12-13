@@ -52,7 +52,7 @@ const FORMATS: { value: LlmProviderFormat; label: string; hint: string }[] = [
   { value: 'openai', label: 'OpenAI', hint: 'api.openai.com unless a base URL is set.' },
   { value: 'openai_compatible', label: 'OpenAI-compatible', hint: 'OpenRouter, vLLM, LiteLLM, DeepSeek, Groq… Base URL required.' },
   { value: 'ollama', label: 'Ollama', hint: 'Leave base URL empty for the platform Ollama; LAN hosts need the operator allowlist.' },
-  { value: 'bedrock_gateway', label: 'Bedrock gateway', hint: 'Converse JSON with a bearer token (gateway or Bedrock API key). Base URL required.' },
+  { value: 'bedrock_gateway', label: 'Bedrock (gateway or native)', hint: 'Converse JSON. Key: a bearer token (gateway or Bedrock API key), or AWS credentials as ACCESS_KEY_ID:SECRET_ACCESS_KEY[:SESSION_TOKEN] for native SigV4 signing (base URL https://bedrock-runtime.<region>.amazonaws.com). Base URL required.' },
 ];
 
 type Draft = {

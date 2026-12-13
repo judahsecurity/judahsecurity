@@ -1,0 +1,1 @@
+{"code": 200, "data": {"result": {"All": [{"id": "65f0a1", "name": "Acme", "logo": "", "AssetCount": 12, "tag": "prod"}, {"id": "65f0a2", "name": "Lab", "AssetCount": 3, "tag": ""}], "prod": [{"id": "65f0a1", "name": "Acme", "AssetCount": 12, "tag": "prod"}]}, "tag": {"All": 2, "prod": 1}}}

@@ -40,6 +40,190 @@ SHELL = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
+# In-flight jobs, so the kill switch can stop them: job id -> process, and the
+# session key each job belongs to. A cancelled job's process group is killed.
+_JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+_procs: dict = {}
+_proc_sessions: dict = {}
+_cancelled: set = set()
+_procs_lock = threading.Lock()
+
+# PROBE_SANDBOX_BACKEND=docker: this runner dispatches each session's jobs to
+# its own worker container (container_backend.py); "shared" runs them here.
+SANDBOX_BACKEND = os.environ.get("PROBE_SANDBOX_BACKEND", "shared").strip().lower()
+WORKER_MODE = os.environ.get("PROBE_WORKER_MODE", "") == "1"
+_containers = None
+_mcp_bridges: dict = {}
+_mcp_lock = threading.Lock()
+MCP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def _sibling(name: str):
+    """Import a module next to this file (python -I leaves /app off sys.path)."""
+    import importlib.util
+
+    module = sys.modules.get(f"probe_{name}")
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(
+        f"probe_{name}", os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[f"probe_{name}"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# PROBE_TRANSPARENT=1 (experimental, needs NET_ADMIN and iptables): TCP from
+# job uids that ignores the proxy settings is redirected to a local listener
+# and sent through the job's SOCKS lane (transparent.py). Every job then runs
+# as its own uid, so a redirected connection maps to exactly one job.
+TRANSPARENT = os.environ.get("PROBE_TRANSPARENT", "") == "1"
+_transparent_active = False
+_uid_jobs: dict = {}  # uid -> {"socks_host", "socks_port", "socks_token"}
+_uid_lock = threading.Lock()
+
+
+def _socks_parts(socks_url: str) -> dict:
+    from urllib.parse import urlsplit
+    import socket as _socket
+
+    parts = urlsplit(socks_url or "")
+    if parts.scheme != "socks5" or not parts.hostname or not parts.port or not parts.password:
+        return {}
+    try:
+        host = _socket.gethostbyname(parts.hostname)
+    except OSError:
+        return {}
+    return {"socks_host": host, "socks_port": parts.port, "socks_token": parts.password}
+
+
+def _claim_uid(socks_url: str, uid=None):
+    """Register the uid a job runs as (allocating one when uid is None)."""
+    if not _transparent_active:
+        return uid
+    mod = _sibling("transparent")
+    with _uid_lock:
+        if uid is None:
+            for offset in range(mod.TRANSPARENT_UID_RANGE):
+                candidate = mod.TRANSPARENT_UID_BASE + offset
+                if candidate not in _uid_jobs:
+                    uid = candidate
+                    break
+            else:
+                return None
+        _uid_jobs[uid] = _socks_parts(socks_url)
+    return uid
+
+
+def _release_uid(uid) -> None:
+    if uid is not None:
+        with _uid_lock:
+            _uid_jobs.pop(uid, None)
+
+
+def start_transparent() -> bool:
+    """Install the REDIRECT rules and start the listener; False if not possible."""
+    global _transparent_active
+    if not TRANSPARENT:
+        return False
+    mod = _sibling("transparent")
+    import socket as _socket
+
+    try:
+        egress_ip = _socket.gethostbyname(os.environ.get("PROBE_EGRESS_HOST", "probe-egress"))
+        ranges = [(mod.TRANSPARENT_UID_BASE, mod.TRANSPARENT_UID_BASE + mod.TRANSPARENT_UID_RANGE - 1),
+                  (WS_UID_BASE, WS_UID_BASE + WS_UID_RANGE - 1)]
+        for argv in mod.iptables_rules(egress_ip, ranges):
+            done = subprocess.run(argv, capture_output=True, timeout=10)  # noqa: S603 - fixed argv
+            if done.returncode != 0 and "-N" not in argv:
+                raise OSError(done.stderr.decode("utf-8", "replace")[:200])
+        listener = mod.TransparentListener(lambda uid: _uid_jobs.get(uid) or None,
+                                           relay=lambda a, b: _pipe(a, b))
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"probe-runner: transparent capture disabled: {exc}", file=sys.stderr, flush=True)
+        return False
+    threading.Thread(target=listener.serve_forever, daemon=True, name="transparent").start()
+    _transparent_active = True
+    return True
+
+
+def _pipe(a, b, idle: float = 60.0) -> None:
+    import select
+
+    last = time.time()
+    while time.time() - last < idle:
+        readable, _, _ = select.select([a, b], [], [], 5)
+        for sock in readable:
+            data = sock.recv(65536)
+            if not data:
+                return
+            (b if sock is a else a).sendall(data)
+            last = time.time()
+
+
+def containers():
+    """The per-session container manager (docker backend only)."""
+    global _containers
+    if _containers is None and SANDBOX_BACKEND == "docker" and not WORKER_MODE:
+        backend = _sibling("container_backend")
+        settings = backend.Settings()
+        _containers = backend.SessionContainers(backend.DockerEngine(settings.socket_path), settings)
+    return _containers
+
+
+def _register_proc(job_id: str, session_key: str, process) -> bool:
+    """Track a running job; False if it was cancelled before it started."""
+    if not job_id:
+        return True
+    with _procs_lock:
+        _procs[job_id] = process
+        _proc_sessions[job_id] = session_key
+        return job_id not in _cancelled
+
+
+def _forget_proc(job_id: str) -> bool:
+    """Stop tracking; True if the job had been cancelled."""
+    if not job_id:
+        return False
+    with _procs_lock:
+        _procs.pop(job_id, None)
+        _proc_sessions.pop(job_id, None)
+        was = job_id in _cancelled
+        _cancelled.discard(job_id)
+        return was
+
+
+def _kill(process) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+def cancel_jobs(job_ids: list, session_keys: list) -> int:
+    """SIGKILL the process groups of these jobs (or of these sessions' jobs)."""
+    wanted = {j for j in job_ids or [] if isinstance(j, str) and _JOB_ID.match(j)}
+    keys = {k for k in session_keys or [] if isinstance(k, str) and k}
+    killed = 0
+    with _procs_lock:
+        for job_id in wanted:
+            if job_id not in _procs:
+                _cancelled.add(job_id)  # not started yet: refused when it starts
+        targets = [(job_id, proc) for job_id, proc in _procs.items()
+                   if job_id in wanted or _proc_sessions.get(job_id) in keys]
+        for job_id, _proc in targets:
+            _cancelled.add(job_id)
+        # Bounded: forget stale ids that never started.
+        if len(_cancelled) > 4096:
+            _cancelled.clear()
+    for _job_id, proc in targets:
+        _kill(proc)
+        killed += 1
+    return killed
+
 # Per-task workspaces: a hunt task's sandbox_shell calls share one directory,
 # so scripts, cookies and downloaded files survive between commands (each
 # call used to start empty). Each workspace runs as its own uid in a 0700
@@ -340,7 +524,7 @@ def _proxychains_conf(socks_url: str) -> str:
 
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False) -> dict:
+               browser: bool = False, job_id: str = "", session_key: str = "") -> dict:
     """Run a Python probe (script) or a shell command (command) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
@@ -362,6 +546,15 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         jobdir = workdir
     run_uid = uid if uid is not None else PROBE_UID
     run_gid = gid if gid is not None else PROBE_GID
+    claimed = None
+    if _transparent_active:
+        claimed = _claim_uid(socks_url, uid)
+        if claimed is None:
+            _remove(jobdir)  # equals workdir unless a workspace is used
+            return {"ok": False, "error": "runner busy (no free job uid)",
+                    "runner_identity": RUNNER_IDENTITY}
+        if uid is None:
+            run_uid = run_gid = claimed
     try:
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
@@ -407,15 +600,21 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
                                                 cwd=workdir),
         )
+        if not _register_proc(job_id, session_key, process):
+            _kill(process)
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                process.kill()
+            _kill(process)
             process.communicate()
+            _forget_proc(job_id)
             return {"ok": False, "error": f"probe timed out after {timeout}s",
+                    "runner_identity": RUNNER_IDENTITY}
+        if _forget_proc(job_id):
+            return {"ok": False, "cancelled": True, "exit_code": process.returncode,
+                    "error": "job cancelled by the kill switch",
+                    "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
+                    "stderr": stderr.decode("utf-8", "replace")[:2000],
                     "runner_identity": RUNNER_IDENTITY}
         return {
             "ok": process.returncode == 0,
@@ -428,6 +627,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                if workspace else {}),
         }
     finally:
+        if claimed is not None and claimed != uid:
+            _release_uid(claimed)
         _remove(jobdir)  # the workspace (if any) stays; the per-job files do not
 
 
@@ -449,15 +650,108 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/identity":
             self._json(200, {"ok": True, "runner_identity": RUNNER_IDENTITY})
             return
+        if self.path == "/backend":
+            if not self._authorized():
+                return
+            manager = containers()
+            with _procs_lock:
+                running = len(_procs)
+            self._json(200, {"ok": True, "backend": SANDBOX_BACKEND, "worker_mode": WORKER_MODE,
+                             "running_jobs": running,
+                             **({"containers": manager.status()} if manager else {}),
+                             "mcp_bridges": sorted("/".join(k) for k in _mcp_bridges)})
+            return
         self._json(200 if self.path == "/healthz" else 404, {"ok": self.path == "/healthz"})
 
-    def do_POST(self) -> None:
-        if self.path != "/run":
-            self._json(404, {"error": "not found"})
-            return
+    def _authorized(self) -> bool:
         supplied = self.headers.get("Authorization", "")
         if not hmac.compare_digest(supplied.encode(), f"Bearer {RUNNER_TOKEN}".encode()):
             self._json(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def _body(self, limit: int = 64_000):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > limit:
+            self._json(413, {"error": "bad request size"})
+            return None
+        try:
+            return json.loads(self.rfile.read(length))
+        except ValueError:
+            self._json(400, {"error": "invalid JSON"})
+            return None
+
+    def _cancel(self) -> None:
+        req = self._body()
+        if not isinstance(req, dict):
+            if req is not None:
+                self._json(400, {"error": "invalid cancel"})
+            return
+        job_ids = [str(j) for j in req.get("job_ids") or []][:500]
+        keys = [str(k) for k in req.get("session_keys") or []][:100]
+        killed = cancel_jobs(job_ids, keys)
+        ended = []
+        manager = containers()
+        if manager is not None:
+            try:
+                killed += manager.cancel(job_ids, keys)
+                if req.get("end_session"):
+                    ended = [k for k in keys if manager.end(k)]
+            except Exception as exc:  # docker errors must not hide the local kill
+                self._json(200, {"ok": False, "killed": killed, "error": str(exc)[:200]})
+                return
+        if req.get("end_session"):
+            for key in keys:
+                for name in [n for (k, n) in list(_mcp_bridges) if k == key]:
+                    bridge = _mcp_bridges.pop((key, name), None)
+                    if bridge is not None:
+                        bridge.close()
+        self._json(200, {"ok": True, "killed": killed, "ended_sessions": ended})
+
+    def _mcp(self) -> None:
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 2 and parts[1] == "start":
+            req = self._body()
+            if not isinstance(req, dict):
+                return
+            self._json(*mcp_start(str(req.get("session_key") or ""), req.get("profile") or {}))
+            return
+        if len(parts) != 3:
+            self._json(404, {"error": "not found"})
+            return
+        key, name = parts[1], parts[2]
+        bridge = _mcp_bridges.get((key, name))
+        if bridge is None:
+            self._json(404, {"error": "MCP server not started for this session"})
+            return
+        body = self._body(1_000_000)
+        if body is None:
+            return
+        try:
+            reply = bridge.handle(body, timeout=60)
+        except Exception as exc:
+            self._json(502, {"error": f"bridge: {exc}"[:200]})
+            return
+        if reply is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json(200, reply)
+
+    def do_POST(self) -> None:
+        if self.path == "/cancel":
+            if self._authorized():
+                self._cancel()
+            return
+        if self.path.startswith("/mcp/"):
+            if self._authorized():
+                self._mcp()
+            return
+        if self.path != "/run":
+            self._json(404, {"error": "not found"})
+            return
+        if not self._authorized():
             return
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > MAX_SCRIPT_BYTES + 4096:
@@ -474,6 +768,12 @@ class Handler(BaseHTTPRequestHandler):
             ca_pem = str(req.get("ca_pem") or "")
             socks_url = str(req.get("socks_url") or "")
             workspace = str(req.get("workspace") or "")
+            job_id = str(req.get("job_id") or "")
+            session_key = str(req.get("session_key") or "")
+            if job_id and not _JOB_ID.match(job_id):
+                raise ValueError("invalid job id")
+            if session_key and not _WORKSPACE_ID.match(session_key):
+                raise ValueError("invalid session key")
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -483,20 +783,60 @@ class Handler(BaseHTTPRequestHandler):
         if ca_pem and not ca_pem.startswith("-----BEGIN CERTIFICATE-----"):
             self._json(400, {"error": "invalid CA certificate"})
             return
+        manager = containers()
+        if manager is not None and session_key:
+            # Per-session worker container: same job, same proxy credential.
+            try:
+                result = manager.run(session_key, req, timeout)
+            except Exception as exc:
+                result = {"ok": False, "error": f"sandbox worker unavailable: {exc}"[:300],
+                          "runner_identity": RUNNER_IDENTITY}
+            self._json(200, result)
+            return
         if not _slots.acquire(timeout=30):
             self._json(503, {"error": "runner busy"})
             return
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser))
+                                       browser=browser, job_id=job_id, session_key=session_key))
         finally:
             _slots.release()
+
+
+def mcp_start(session_key: str, profile: dict) -> tuple:
+    """Start a task-scoped stdio MCP container and its bridge (docker backend)."""
+    manager = containers()
+    if manager is None:
+        return 409, {"error": "MCP containers need PROBE_SANDBOX_BACKEND=docker"}
+    name = str(profile.get("name") or "")
+    if not _WORKSPACE_ID.match(session_key) or not MCP_NAME.match(name) or not profile.get("image"):
+        return 400, {"error": "invalid MCP profile"}
+    with _mcp_lock:
+        if (session_key, name) in _mcp_bridges and not _mcp_bridges[(session_key, name)].closed:
+            return 200, {"ok": True, "started": False}
+        bridge_mod = _sibling("mcp_bridge")
+        try:
+            _container_id, stream = manager.start_mcp(session_key, profile)
+        except Exception as exc:
+            return 502, {"error": f"MCP container failed: {exc}"[:300]}
+        key = (session_key, name)
+        _mcp_bridges[key] = bridge_mod.StdioBridge(
+            bridge_mod.DockerAttachChannel(stream), on_close=lambda: _mcp_bridges.pop(key, None))
+    return 200, {"ok": True, "started": True}
 
 
 def main() -> None:
     if len(RUNNER_TOKEN) < 24:
         sys.exit("PROBE_RUNNER_TOKEN must be at least 24 characters")
+    if WORKER_MODE:
+        # The token stays only in this process; jobs get a constructed env.
+        os.environ.pop("PROBE_RUNNER_TOKEN", None)
+    start_transparent()
+    manager = containers()
+    if manager is not None:
+        manager.reap()  # orphans from a previous dispatcher
+        manager.start_reaper()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     server.serve_forever()

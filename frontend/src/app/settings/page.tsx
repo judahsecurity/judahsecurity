@@ -611,6 +611,25 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
+        {/* Sandbox safety (docs/parity/p12-sandbox.md) */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5" />
+              Sandbox safety
+            </CardTitle>
+            <CardDescription>
+              Organization emergency stop, probe-runner isolation self-test, host egress-guard export and
+              task-scoped MCP container profiles.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex gap-2">
+            <Button asChild variant="outline">
+              <a href="/settings/sandbox">Open sandbox safety</a>
+            </Button>
+          </CardContent>
+        </Card>
+
         {/* Discovery Configuration */}
         <Card>
           <CardHeader>

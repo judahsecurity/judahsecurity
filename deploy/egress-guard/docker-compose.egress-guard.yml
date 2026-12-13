@@ -1,0 +1,38 @@
+# Example host egress guard (opt-in, Linux, nftables). Prowl never changes host
+# firewall rules by itself: you export the allowlist, review it, then bring
+# this service up. Stopping the service removes the table.
+#
+#   # 1. probe-egress is the only sandbox component with a route out; find its IP
+#   docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+#     $(docker compose ps -q probe-egress)
+#   # 2. export the approved scope (admin JWT) for that source address
+#   curl -fsS -H "Authorization: Bearer $JWT" \
+#     "https://prowl.example.com/api/v1/admin/sandbox/egress-guard?format=nft&source_cidr=<ip>/32&mode=log" \
+#     -o deploy/egress-guard/rules/prowl-egress.nft
+#   # 3. read the file, then apply it
+#   docker compose -f docker-compose.yml -f deploy/egress-guard/docker-compose.egress-guard.yml \
+#     --profile egress-guard up -d egress-guard
+#
+# Start with mode=log (logs "PROWL-EGRESS-DENY" in the kernel log, blocks
+# nothing), check `journalctl -k | grep PROWL-EGRESS`, then export mode=enforce.
+# Re-export and restart when the scope or the targets' DNS changes.
+
+services:
+  egress-guard:
+    image: ${EGRESS_GUARD_IMAGE:-alpine:3.20}
+    profiles: ["egress-guard"]
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./deploy/egress-guard/rules:/rules:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        apk add --no-cache nftables >/dev/null &&
+        nft -c -f /rules/prowl-egress.nft &&
+        nft -f /rules/prowl-egress.nft &&
+        trap 'nft delete table inet prowl_egress; exit 0' TERM INT &&
+        echo "prowl egress guard applied" && while :; do sleep 3600 & wait $$!; done
+    restart: "no"

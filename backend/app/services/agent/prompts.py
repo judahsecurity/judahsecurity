@@ -418,7 +418,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **custom_tool_list**: List the tools an admin registered for this organization (templated HTTP requests to in-scope hosts, or scripts in the isolated sandbox) with their parameter schemas. No args.
 - **custom_tool_call**: Run one organization custom tool (see custom_tool_list); waits for operator approval unless policy allows it. Args: **tool**, **params** (object matching the schema).
 - **load_skill**: Load an organization or bundled SKILL.md playbook by name before following it (no name lists what exists). Args: name.
-- **workspace_list_files** / **workspace_read_file** / **workspace_write_file**: This session's workspace: operator uploads (uploads/), scripts you ran (scripts/), sandbox task files (sandbox/) and files you save (artifacts/). Read attachments named in a message with workspace_read_file(path). workspace_write_file(path under artifacts/, content) saves a PoC, notes or output for the operator. Never a substitute for evidence.
+- **workspace_list_files** / **workspace_read_file** / **workspace_write_file**: This session's workspace: operator uploads (bare file names), scripts you ran (scripts/), sandbox task files (sandbox/) and files you save (artifacts/). Read attachments named in a message with workspace_read_file(path). workspace_write_file(path under artifacts/, content) saves a PoC, notes or output for the operator. Never a substitute for evidence.
 - **run_custom_probe** / **run_poc_python**: Sandboxed Python HTTP PoC (json/re/httpx only). In-scope hosts plus Interactsh/OAST. Never metadata/localhost. Args: **source** (Python that prints results), allowed_hosts (optional), timeout_sec (default 20). Not a shell.
 - **sandbox_browser**: Run a Playwright (Python sync API) script in headless Chromium inside the isolated probe runner when enabled. `from prowl_browser import open_page; with open_page() as (page, dialogs): page.goto(url)`; dialogs lists alert/confirm/prompt messages. Every request goes through the scope-checking proxy, counts against the request ceiling and is recorded as evidence. For exploring DOM sinks, client-side template injection, prototype pollution and client-side redirects; prove findings with the structured browser checks. Args: script, allowed_hosts (optional), timeout_sec (default 90, max 120). Inside a hunt task it shares the task's persistent workspace.
 - **sandbox_shell**: Run a shell command in the isolated probe runner when enabled (bash, curl, jq, sqlmap, ffuf, python with requests/httpx/pyjwt). Args: command, allowed_hosts (optional), timeout_sec (default 60, max 120). Only in-scope hosts and OAST are reachable, over HTTP(S); every exchange is recorded as evidence. Pass ffuf -x "$PROBE_PROXY" and sqlmap --proxy="$PROBE_PROXY". For non-HTTP TCP prefix with proxychains4 (e.g. proxychains4 nmap -sT -Pn -sV -p 22,6379 host; connect scans only, logged under tcp). Destructive flags (--os-shell, --dump-all, --risk=3, brute/dos/exploit NSE scripts, brute-force tools) are refused.
@@ -665,6 +665,11 @@ These tools implement specialized offensive test workflows and require the explo
 
     tools = informational_tools
 
+    # Ghidra sidecar tools exist only when GHIDRA_URL is set.
+    from app.services.agent import ghidra_tools
+    if ghidra_tools.tool_map():
+        tools += "\n### Static binary analysis (Ghidra sidecar)" + ghidra_tools.TOOL_DOCS
+
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
     from app.core.config import settings
@@ -862,6 +867,11 @@ TOOL_PHASE_MAP = {
     "mcp_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_call": ["informational", "exploitation", "post_exploitation"],
     "mcp_disconnect": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_analyze": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_functions": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_decompile": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_strings": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_attack_surface": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_call": ["informational", "exploitation", "post_exploitation"],
     "custom_tool_list": ["informational", "exploitation", "post_exploitation"],
