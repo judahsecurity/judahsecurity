@@ -1414,7 +1414,9 @@ class ScannerWorker:
                         "replays": [{k: r.get(k) for k in ("method", "url", "status", "verdict", "reason")}
                                     for r in (retest.get("proofs") or []) + (retest.get("controls") or [])][:10],
                     })
-                    vuln.metadata_ = retest_meta
+                    from app.services.finding_proof import refresh_poe
+
+                    vuln.metadata_ = refresh_poe(retest_meta, vuln)
                     current = vuln.status.value if vuln.status else ""
                     new_status = status_change(current, retest["verdict"]) if retest_updates_status() else None
                     if new_status:

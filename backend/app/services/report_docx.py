@@ -23,6 +23,8 @@ SEVERITY_RGB = {
 SECTIONS = (
     ("description", "Description"),
     ("impact", "Impact"),
+    ("confidence_rationale", "Confidence rationale"),
+    ("counterevidence", "Counterevidence (tried and failed)"),
     ("affected_component", "Affected component"),
     ("steps_to_reproduce", "Steps to reproduce"),
     ("evidence", "Evidence"),
@@ -76,6 +78,31 @@ def _add_text_block(document, text: str, monospace: bool) -> None:
             run.font.size = Pt(9)
 
 
+def _poe_text(finding: Dict[str, Any]) -> Optional[str]:
+    level = finding.get("poe_level")
+    if level is None:
+        return None
+    return f"L{level} {finding.get('poe_label') or ''} ({finding.get('poe_basis') or ''})".replace(" ()", "")
+
+
+def _coverage_section(document, coverage: Dict[str, Any]) -> None:
+    document.add_heading("Evidence coverage", level=1)
+    _key_value_table(document, [(f"L{row['level']} {row['label']}", str(row["count"]))
+                                for row in coverage.get("levels") or []])
+    gaps = coverage.get("gaps") or []
+    if gaps:
+        document.add_paragraph("Medium or higher findings without a bound HTTP response (POE below L2):")
+        for gap in gaps[:100]:
+            document.add_paragraph(_clean(f"#{gap.get('id')} {gap.get('title')} ({gap.get('severity')}, "
+                                          f"L{gap.get('poe_level')})"), style="List Bullet")
+    stale = coverage.get("stale") or []
+    if stale:
+        document.add_paragraph("Findings whose evidence may be stale:")
+        for item in stale[:100]:
+            document.add_paragraph(_clean(f"#{item.get('id')} {item.get('title')}: "
+                                          + " ".join(item.get("reasons") or [])), style="List Bullet")
+
+
 def build_findings_docx(
     *,
     findings: List[Dict[str, Any]],
@@ -84,6 +111,7 @@ def build_findings_docx(
     report_title: Optional[str] = None,
     organization_name: Optional[str] = None,
     asset: Optional[Dict[str, Any]] = None,
+    evidence_coverage: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     try:
         from docx import Document
@@ -125,6 +153,9 @@ def build_findings_docx(
         summary.rows[1].cells[index].text = str(severity_counts.get(severity, 0))
     document.add_paragraph(f"{len(findings)} finding(s) in this report.")
 
+    if evidence_coverage:
+        _coverage_section(document, evidence_coverage)
+
     if not findings:
         document.add_paragraph("No findings matched this report.")
 
@@ -149,7 +180,20 @@ def build_findings_docx(
             ("Detected by", finding.get("detected_by")),
             ("First detected", finding.get("first_detected")),
             ("Last detected", finding.get("last_detected")),
+            ("Verification level", finding.get("verification_level")),
+            ("Proof of exploit", _poe_text(finding)),
+            ("Last retest", " ".join(str(x) for x in (finding.get("last_replay_verdict"),
+                                                       finding.get("last_replay_at")) if x)),
+            ("Evidence digest", finding.get("evidence_digest")),
+            ("Report state", finding.get("report_state")
+             if finding.get("report_state") not in (None, "none") else None),
         ))
+        stale = finding.get("evidence_stale") or []
+        if stale:
+            warning = document.add_paragraph()
+            run = warning.add_run("Stale evidence: " + " ".join(_clean(r) for r in stale))
+            run.bold = True
+            run.font.color.rgb = RGBColor(0xA1, 0x62, 0x07)
         for field_name, label in SECTIONS:
             value = finding.get(field_name)
             if not value:

@@ -8,7 +8,6 @@ Provides functionality to generate professional PDF reports for:
 """
 
 import logging
-import os
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from io import BytesIO
@@ -82,7 +81,26 @@ class ReportService:
             "tags": finding.tags or [],
             "oracle": oracle,
             "delphi": delphi,
+            # Proof strength: verification level, POE 0-4, last replay verdict,
+            # bound-evidence digest, stale-evidence reasons, report state.
+            **self._proof_fields(finding),
         }
+
+    @staticmethod
+    def _proof_fields(finding: Vulnerability) -> Dict[str, Any]:
+        try:
+            from app.services.finding_proof import proof_fields
+
+            return proof_fields(finding, finding.metadata_ or {})
+        except Exception:
+            logger.warning("proof fields unavailable for finding %s", finding.id, exc_info=True)
+            return {"poe_level": None, "evidence_stale": []}
+
+    @staticmethod
+    def _coverage(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+        from app.services.finding_proof import coverage_summary
+
+        return coverage_summary(findings)
     
     def _prepare_asset_data(self, asset: Asset) -> Dict[str, Any]:
         """Prepare asset data for template rendering."""
@@ -157,6 +175,7 @@ class ReportService:
             "asset": self._prepare_asset_data(asset),
             "findings": findings,
             "severity_counts": self._count_severities(findings),
+            "evidence_coverage": self._coverage(findings),
             "generated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
             "organization_name": organization_name,
         }
@@ -179,6 +198,7 @@ class ReportService:
             organization_name=organization_name,
             asset=context["asset"],
             report_title=f"Security Findings Report: {context['asset']['value']}",
+            evidence_coverage=context["evidence_coverage"],
         )
     
     def generate_asset_report_pdf(
@@ -199,7 +219,7 @@ class ReportService:
             PDF bytes
         """
         try:
-            from weasyprint import HTML, CSS
+            from weasyprint import HTML
         except ImportError:
             logger.error("WeasyPrint not installed. Install with: pip install weasyprint")
             raise ImportError("WeasyPrint is required for PDF generation. Install with: pip install weasyprint")
@@ -267,6 +287,7 @@ class ReportService:
             "asset": first_asset,
             "findings": findings,
             "severity_counts": self._count_severities(findings),
+            "evidence_coverage": self._coverage(findings),
             "generated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
             "organization_name": organization_name,
             "report_title": report_title or "Security Findings Report",
@@ -290,6 +311,7 @@ class ReportService:
             organization_name=organization_name,
             asset=None if multi_asset else context["asset"],
             report_title=context["report_title"],
+            evidence_coverage=context["evidence_coverage"],
         )
     
     def generate_findings_report_pdf(

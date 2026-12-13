@@ -64,6 +64,19 @@ export interface FindingRecord {
     evaluated_at?: string;
   };
   oracle?: { opes_score?: number; opes_category?: string; opes_confidence?: string; opes_label?: string };
+  // Proof strength (backend finding_proof.proof_fields)
+  verification_level?: string | null;
+  poe_level?: number | null;
+  poe_label?: string | null;
+  poe_basis?: string | null;
+  last_replay_verdict?: string | null;
+  last_replay_at?: string | null;
+  evidence_count?: number | null;
+  evidence_digest?: string | null;
+  evidence_stale?: string[];
+  report_state?: string | null;
+  confidence_rationale?: string | null;
+  counterevidence?: string | null;
 }
 
 export interface ReviewDecision {

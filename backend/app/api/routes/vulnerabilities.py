@@ -200,6 +200,14 @@ def build_vuln_response(
     if not d.get("matched_at"):
         d["matched_at"] = (vuln.evidence[:200] if vuln.evidence else None)
 
+    # Proof strength. Detail views re-hash bound snapshots; list views trust them.
+    try:
+        from app.services.finding_proof import proof_fields
+
+        d.update(proof_fields(vuln, vuln.metadata_ or {}, verify_hashes=include_detection_dumps))
+    except Exception:
+        logger.debug("proof fields unavailable for finding %s", vuln.id, exc_info=True)
+
     from app.services.nuclei_detection import scanner_detection_for_vulnerability
     detection = scanner_detection_for_vulnerability(
         vuln, include_dumps=include_detection_dumps
@@ -554,18 +562,13 @@ def _review_finding(db, current_user, vuln_id, *, lock=False):
 @router.get("/{vuln_id}/evidence")
 def get_finding_evidence(vuln_id: int, db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_active_user)):
-    """Bound evidence snapshots, their roles, and whether every hash still verifies."""
-    from app.services.agent.finding_evidence import summary, verify_bindings
+    """Bound evidence snapshots (redacted request/response), roles, indicator
+    checks, hash status, proof-of-exploit level, retest history and the
+    binding audit trail."""
+    from app.services.finding_evidence_view import evidence_view
 
     vuln = _review_finding(db, current_user, vuln_id)
-    meta = vuln.metadata_ or {}
-    return {
-        "finding_id": vuln.id,
-        **summary(meta),
-        "problems": verify_bindings(meta),
-        "retest_status": meta.get("retest_status"),
-        "retests": (meta.get("retests") or [])[-5:],
-    }
+    return evidence_view(vuln)
 
 
 @router.get("/{vuln_id}/evidence-bundle")
@@ -578,7 +581,8 @@ def download_finding_evidence_bundle(vuln_id: int, db: Session = Depends(get_db)
 
     from fastapi.responses import Response
 
-    from app.services.agent.finding_evidence import build_bundle, verify_bindings
+    from app.services.agent.finding_evidence import verify_bindings
+    from app.services.finding_evidence_view import finding_bundle
 
     vuln = _review_finding(db, current_user, vuln_id)
     meta = vuln.metadata_ or {}
@@ -587,18 +591,7 @@ def download_finding_evidence_bundle(vuln_id: int, db: Session = Depends(get_db)
         raise HTTPException(status_code=409, detail={"error": "stored evidence failed its hash check",
                                                      "problems": problems})
     asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
-    finding = {
-        "id": vuln.id,
-        "title": vuln.title,
-        "severity": str(getattr(vuln.severity, "value", vuln.severity)),
-        "status": str(getattr(vuln.status, "value", vuln.status)),
-        "asset": asset.value if asset else None,
-        "verification_level": getattr(vuln, "verification_level", None),
-        "description": vuln.description,
-        "impact": getattr(vuln, "impact", None),
-        "retest_status": meta.get("retest_status"),
-    }
-    data = build_bundle(finding, meta)
+    data = finding_bundle(vuln, asset.value if asset else None)
     digest = hashlib.sha256(data).hexdigest()
     return Response(
         content=data,
@@ -677,8 +670,15 @@ def update_vulnerability(
     if new_status == VulnerabilityStatus.RESOLVED and vuln.status != VulnerabilityStatus.RESOLVED:
         vuln.resolved_at = datetime.utcnow()
 
+    from app.services.finding_proof import CONTENT_FIELDS, mark_content_edited
+    edited = [field for field in CONTENT_FIELDS
+              if field in update_data and update_data[field] != getattr(vuln, field, None)]
+
     for field, value in update_data.items():
         setattr(vuln, field, value)
+    if edited:
+        # Evidence bound before this edit no longer necessarily supports the text.
+        vuln.metadata_ = mark_content_edited(vuln.metadata_, edited)
 
     db.commit()
     db.refresh(vuln)
