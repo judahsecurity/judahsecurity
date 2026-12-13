@@ -1,0 +1,11 @@
+# Lab overlay for test_live_docker_sandbox.py (PROWL_LIVE_DOCKER=1) only.
+# The lab targets live on private Docker addresses; workers are reaped fast.
+services:
+  probe-egress:
+    environment:
+      - PROBE_ALLOW_PRIVATE_TARGETS=true
+  probe-runner:
+    environment:
+      - PROBE_WORKER_IDLE_SECONDS=${PROBE_WORKER_IDLE_SECONDS:-8}
+      - PROBE_WORKER_REAP_SECONDS=2
+      - PROBE_WORKER_OWNER=prowl-livetest

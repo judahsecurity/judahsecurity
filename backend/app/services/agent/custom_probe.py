@@ -694,4 +694,7 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "allowed_hosts": hosts,
         "runner_identity": result.get("runner_identity")
             if isinstance(result.get("runner_identity"), dict) else {},
+        # "docker" when the job ran in the session's own worker container.
+        **({"sandbox_backend": str(result["sandbox_backend"])[:16]}
+           if result.get("sandbox_backend") else {}),
     }

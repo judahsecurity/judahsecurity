@@ -975,7 +975,22 @@ only route out is `probe-egress`'s scope-checking proxy. Hardening options
 - **Per-session worker containers** (opt-in): `docker compose -f docker-compose.yml -f
   docker-compose.sandbox-docker.yml up -d`. This mounts the Docker socket into
   `probe-runner` (root-equivalent on the host); read the trade-off at the top of that file
-  before enabling it.
+  before enabling it. Every job then runs in a worker container (sessionless jobs share an
+  `s-unscoped` worker); the dispatcher itself never runs model code. Verified against a live
+  daemon; `PROWL_LIVE_DOCKER=1 pytest backend/tests/test_live_docker_sandbox.py` repeats the
+  checks on a disposable host (details: `docs/parity/p14a-containers.md`).
+- **Transparent capture** (opt-in, shared runner only): `docker compose -f docker-compose.yml
+  -f docker-compose.sandbox-transparent.yml build probe-runner && ... up -d`. Tools that
+  ignore the proxy settings (raw sockets, `curl --noproxy '*'`) are redirected through the
+  job's SOCKS lane and job DNS goes to probe-egress's scope-checking resolver
+  (`PROBE_DNS_RESOLVER=true`), which only answers for in-scope names. Costs: `NET_ADMIN`
+  on probe-runner and iptables in its image.
+- **MCP container profiles** (`AGENT_MCP_CONTAINERS=true`, needs the docker overlay): stdio MCP
+  servers run per session with no network, read-only, all capabilities dropped; removed on
+  stop, after `PROBE_WORKER_IDLE_SECONDS` without a call, or when the dispatcher restarts.
+- Build args for `backend/probe_sandbox/Dockerfile`: `PYTHON_IMAGE` (pin a digest or use a
+  mirror), `PROBE_TOOLBOX=full|minimal` (minimal = Python-only runner for CI),
+  `PROBE_WITH_IPTABLES=1` (transparent capture).
 - **Host egress guard** (opt-in, nftables): export the approved scope from Settings →
   Sandbox safety and apply it with `deploy/egress-guard/docker-compose.egress-guard.yml`.
   Prowl never changes host firewall rules on its own.

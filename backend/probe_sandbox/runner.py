@@ -56,6 +56,7 @@ _containers = None
 _mcp_bridges: dict = {}
 _mcp_lock = threading.Lock()
 MCP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+UNSCOPED_SESSION_KEY = "s-unscoped"
 
 
 def _sibling(name: str):
@@ -121,6 +122,9 @@ def _release_uid(uid) -> None:
             _uid_jobs.pop(uid, None)
 
 
+TRANSPARENT_DNS = os.environ.get("PROBE_TRANSPARENT_DNS", "1") != "0"
+
+
 def start_transparent() -> bool:
     """Install the REDIRECT rules and start the listener; False if not possible."""
     global _transparent_active
@@ -131,19 +135,29 @@ def start_transparent() -> bool:
 
     try:
         egress_ip = _socket.gethostbyname(os.environ.get("PROBE_EGRESS_HOST", "probe-egress"))
+        # probe_net has no default route: connect() to an outside address
+        # fails before the nat hook. Add an on-link one (never via egress).
+        if not mod.has_default_route():
+            mod.add_onlink_default_route(mod.interface_for(egress_ip))
         ranges = [(mod.TRANSPARENT_UID_BASE, mod.TRANSPARENT_UID_BASE + mod.TRANSPARENT_UID_RANGE - 1),
                   (WS_UID_BASE, WS_UID_BASE + WS_UID_RANGE - 1)]
-        for argv in mod.iptables_rules(egress_ip, ranges):
+        for argv in mod.iptables_rules(egress_ip, ranges,
+                                       dns_port=mod.DNS_PORT if TRANSPARENT_DNS else None):
             done = subprocess.run(argv, capture_output=True, timeout=10)  # noqa: S603 - fixed argv
-            if done.returncode != 0 and "-N" not in argv:
+            if done.returncode != 0 and not mod.rule_may_fail(argv):
                 raise OSError(done.stderr.decode("utf-8", "replace")[:200])
         listener = mod.TransparentListener(lambda uid: _uid_jobs.get(uid) or None,
                                            relay=lambda a, b: _pipe(a, b))
+        stub = mod.DnsStub(lambda uid: _uid_jobs.get(uid) or None) if TRANSPARENT_DNS else None
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"probe-runner: transparent capture disabled: {exc}", file=sys.stderr, flush=True)
         return False
     threading.Thread(target=listener.serve_forever, daemon=True, name="transparent").start()
+    if stub is not None:
+        threading.Thread(target=stub.serve_forever, daemon=True, name="transparent-dns").start()
     _transparent_active = True
+    print(f"probe-runner: transparent capture on (dns={'on' if stub else 'off'})",
+          file=sys.stderr, flush=True)
     return True
 
 
@@ -727,6 +741,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body(1_000_000)
         if body is None:
             return
+        manager = containers()
+        if manager is not None:
+            manager.touch_mcp(key, name)  # idle reaping counts from the last call
         try:
             reply = bridge.handle(body, timeout=60)
         except Exception as exc:
@@ -784,10 +801,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid CA certificate"})
             return
         manager = containers()
-        if manager is not None and session_key:
+        if manager is not None:
             # Per-session worker container: same job, same proxy credential.
+            # A job without a session (self-test, API probes) goes to a shared
+            # "unscoped" worker: model-written code never runs in the
+            # dispatcher, which holds the Docker socket.
             try:
-                result = manager.run(session_key, req, timeout)
+                result = manager.run(session_key or UNSCOPED_SESSION_KEY, req, timeout)
             except Exception as exc:
                 result = {"ok": False, "error": f"sandbox worker unavailable: {exc}"[:300],
                           "runner_identity": RUNNER_IDENTITY}

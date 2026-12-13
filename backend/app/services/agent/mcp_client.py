@@ -409,6 +409,20 @@ def call_registered(org_id: int, reg_key: str, name: str, url: str, transport: s
     return _call_session(session, name, tool_name, arguments)
 
 
+def forget_registered(org_id: int, reg_key: str) -> None:
+    """Drop one cached registered session (the next call handshakes again)."""
+    with _lock:
+        session = _registered.pop(f"{int(org_id)}:{reg_key}", None)
+    if session is not None:
+        session.close()
+
+
+def registered_tools(org_id: int, reg_key: str) -> List[Dict[str, Any]]:
+    with _lock:
+        session = _registered.get(f"{int(org_id)}:{reg_key}")
+    return list(session.tools) if session is not None else []
+
+
 def drop_registered(org_id: int, reg_id: int) -> None:
     prefix = f"{int(org_id)}:{int(reg_id)}:"
     with _lock:

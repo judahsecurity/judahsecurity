@@ -16,7 +16,9 @@ specialist checks apply.
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -25,6 +27,13 @@ _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,59}$")
 _IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 _SPECIALIST = re.compile(r"^(\*|[a-z0-9_]{1,64})$")
 PREFIX = "ctr-"
+
+# Tool lists seen on a live handshake, per (org, profile, image, command), so
+# the agent sees tool names before the first call of a new session. In
+# memory: refilled by the first call after a restart.
+_TOOLS: Dict[tuple, List[Dict[str, Any]]] = {}
+_TOOLS_LOCK = threading.Lock()
+MAX_TOOLS_CACHED = 200
 
 
 class ProfileError(ValueError):
@@ -103,24 +112,52 @@ def session_rows(organization_id: int, session_id: Optional[str] = None) -> List
         return []
     rows = []
     for profile in _profiles(organization_id):
+        spec = {"name": profile.name, "image": profile.image,
+                "command": list(profile.command or []),
+                "memory_mb": int(profile.memory_mb or 256)}
         rows.append(SimpleNamespace(
             id=f"ctr{profile.id}-{key}", name=PREFIX + profile.name,
             url=f"{base}/mcp/{key}/{profile.name}", transport="http",
             enabled=True, allowed_specialists=list(profile.allowed_specialists or []),
-            tools_cache=[], tools_refreshed_at=None, last_error="",
+            tools_cache=cached_tools(int(organization_id), spec), tools_refreshed_at=None,
+            last_error="",
             created_at=profile.created_at or datetime.utcnow(),
             updated_at=profile.updated_at or profile.created_at or datetime.utcnow(),
             headers_encrypted="", _plain_headers={"Authorization": f"Bearer {token}"},
-            _container_profile={"name": profile.name, "image": profile.image,
-                                "command": list(profile.command or []),
-                                "memory_mb": int(profile.memory_mb or 256)},
+            _container_profile=spec,
             _session_key=key,
         ))
     return rows
 
 
-def ensure_started(row: Any, post: Any = None) -> None:
-    """Start the row's container (idempotent on the runner)."""
+def _tools_key(organization_id: int, spec: Dict[str, Any]) -> tuple:
+    return (int(organization_id), spec.get("name"), spec.get("image"),
+            json.dumps(spec.get("command") or []))
+
+
+def cached_tools(organization_id: int, spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    with _TOOLS_LOCK:
+        return list(_TOOLS.get(_tools_key(organization_id, spec)) or [])
+
+
+def remember_tools(organization_id: int, row: Any, tools: Any) -> None:
+    """Keep the tool list a live handshake returned (name, description, schema)."""
+    spec = getattr(row, "_container_profile", None)
+    if not spec or not isinstance(tools, list):
+        return
+    clean = [{"name": str(t["name"])[:128], "description": str(t.get("description") or "")[:500],
+              "inputSchema": t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}}
+             for t in tools[:MAX_TOOLS_CACHED] if isinstance(t, dict) and t.get("name")]
+    with _TOOLS_LOCK:
+        _TOOLS[_tools_key(organization_id, spec)] = clean
+
+
+def ensure_started(row: Any, post: Any = None) -> bool:
+    """Start the row's container (idempotent on the runner).
+
+    True when a new container was started: a client session cached for an
+    earlier container of this row must then handshake again.
+    """
     import httpx
 
     from app.core.config import settings
@@ -137,3 +174,4 @@ def ensure_started(row: Any, post: Any = None) -> None:
         status, data = post(payload)
     if status != 200 or not (data or {}).get("ok"):
         raise RuntimeError(f"MCP container did not start: {(data or {}).get('error') or status}")
+    return bool((data or {}).get("started"))
