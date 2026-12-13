@@ -147,6 +147,10 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
     db.add(AgentEmergencyStop(organization_id=12, engaged=True, reason="x", last_effect={}))
     db.commit()
     db.close()
+    # Drop anything another test's background checkpoint cached for org 12
+    # before the row existed; the next call must schedule a fresh refresh.
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
+    kill_switch.reset_cache()
     assert kill_switch.org_halted_cached(12) is False
     kill_switch._executor().submit(lambda: None).result(timeout=5)
     assert kill_switch.org_halted_cached(12) is True
