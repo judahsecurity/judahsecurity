@@ -42,6 +42,7 @@ MAX_PENDING_BATCHES = 200
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}\Z")
 _SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _MAGIC = b"JUDAH_OPCAPTURE_1\0"
+_REDACTED = "[redacted]"
 # Request headers that carry the logged-in session, replayed for the identity.
 _SESSION_HEADERS = ("authorization", "x-csrf-token", "x-xsrf-token", "x-api-key", "x-auth-token")
 _SKIP_MIME = ("image/", "font/", "video/", "audio/", "application/octet-stream",
@@ -156,7 +157,7 @@ def normalize_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         status = 0
     request_body = str(raw.get("request_body") or "")
     response_body = str(raw.get("response_body") or "")
-    return {
+    entry = {
         "request": {"method": method, "url": url, "headers": req_headers,
                     "body": request_body[:MAX_BODY_CHARS], "body_len": len(request_body)},
         "response": {"status": status, "url": url, "headers": resp_headers,
@@ -165,6 +166,12 @@ def normalize_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                      "truncated": len(response_body) > MAX_BODY_CHARS},
         "captured_at": raw.get("captured_at") or time.time(),
     }
+    # A Prowl HAR export carries each exchange's evidence id; keep it as
+    # provenance (never as an id of this session's records).
+    origin_id = str(raw.get("prowl_evidence_id") or "")
+    if re.fullmatch(r"[0-9a-f]{32}", origin_id):
+        entry["origin_evidence_id"] = origin_id
+    return entry
 
 
 def har_entries(har: Any) -> List[Dict[str, Any]]:
@@ -198,6 +205,7 @@ def har_entries(har: Any) -> List[Dict[str, Any]]:
             "response_headers": response.get("headers"),
             "response_body": text, "mime_type": content.get("mimeType") or "",
             "captured_at": entry.get("startedDateTime"),
+            "prowl_evidence_id": entry.get("_prowl_evidence_id"),
         })
     return out
 
@@ -294,13 +302,15 @@ def _session_material(entries: List[Dict[str, Any]]) -> Tuple[List[Dict[str, str
     headers: Dict[str, str] = {}
     for entry in sorted(entries, key=lambda e: str(e.get("captured_at") or "")):
         req_headers = entry["request"]["headers"]
+        # A redacted export (Prowl's own HAR) carries "[redacted]" in place of
+        # secrets: never register that as a credential.
         for pair in _header(req_headers, "cookie").split(";"):
             name, sep, value = pair.strip().partition("=")
-            if sep and name:
+            if sep and name and _REDACTED not in value.lower():
                 cookies[name] = value
         for name in _SESSION_HEADERS:
             value = _header(req_headers, name)
-            if value:
+            if value and _REDACTED not in value.lower():
                 headers[name.title() if name == "authorization" else name] = value
     return [{"name": k, "value": v} for k, v in cookies.items()], headers
 

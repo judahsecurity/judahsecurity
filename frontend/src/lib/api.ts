@@ -894,6 +894,73 @@ export interface NetBrainAssessmentResult {
   unknown: number;
 }
 
+export interface AgentTrafficItem {
+  cursor: number;
+  evidence_id: string;
+  created_at: number;
+  method: string;
+  url: string;
+  host: string;
+  path: string;
+  status: number | null;
+  length: number | null;
+  identity: string;
+  source: string;
+  test_type: string;
+}
+
+export interface AgentTrafficFilters {
+  q?: string;
+  host?: string;
+  method?: string;
+  status?: string;
+  path?: string;
+  identity?: string;
+  source?: string;
+  since?: number;
+  until?: number;
+}
+
+export interface AgentTrafficPage {
+  total: number;
+  items: AgentTrafficItem[];
+  cursor: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AgentTrafficMessage {
+  headers: Record<string, string>;
+  body: string;
+  truncated: boolean;
+}
+
+export interface AgentTrafficDetail {
+  evidence_id: string;
+  created_at: number;
+  identity: string;
+  source: string;
+  test_type: string;
+  finding_id: string;
+  replay_of: string;
+  success: boolean;
+  timing: { elapsed_s: number | null; created_at: number };
+  request: AgentTrafficMessage & { method: string; url: string; body_length: number };
+  response: AgentTrafficMessage & { status: number | null; url: string; length: number };
+  bound_findings?: { id: number; title: string }[];
+  bound_to_finding?: boolean;
+  dropped_headers?: string[];
+}
+
+export interface AgentTrafficReplayRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  identity?: string;
+  allow_state_change?: boolean;
+}
+
 class ApiClient {
   private client: AxiosInstance;
   private token: string | null = null;
@@ -3031,6 +3098,83 @@ class ApiClient {
   async getCaptureStatus(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/captures`);
     return response.data as { pending_batches: number };
+  }
+
+  async listAgentTraffic(sessionId: string, filters: AgentTrafficFilters = {}, limit = 50, offset = 0) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic`, {
+      params: { ...filters, limit, offset },
+    });
+    return response.data as AgentTrafficPage;
+  }
+
+  async getAgentTrafficHosts(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/hosts`);
+    return response.data as { hosts: { host: string; count: number }[]; identities: string[]; total: number };
+  }
+
+  async getAgentTrafficDetail(sessionId: string, evidenceId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}`);
+    return response.data as AgentTrafficDetail;
+  }
+
+  async replayAgentTraffic(sessionId: string, evidenceId: string, body: AgentTrafficReplayRequest) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/traffic/${evidenceId}/replay`, body);
+    return response.data as AgentTrafficDetail;
+  }
+
+  async downloadAgentTrafficHar(sessionId: string, filters: AgentTrafficFilters = {}) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/har`, {
+      params: filters,
+      responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
+  /**
+   * Live tail over server-sent events (fetch, so the bearer token is sent).
+   * Resolves when the stream ends; abort the signal to stop it.
+   */
+  async streamAgentTraffic(
+    sessionId: string,
+    filters: AgentTrafficFilters,
+    onItems: (items: AgentTrafficItem[]) => void,
+    signal: AbortSignal,
+  ) {
+    const token = await this.ensureFreshToken();
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') params.set(k, String(v));
+    });
+    const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
+    const response = await fetch(`${base}/agent/sessions/${sessionId}/traffic/stream?${params}`, {
+      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`Live tail failed (${response.status})`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf('\n\n');
+      while (split >= 0) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        if (block.includes('event: exchanges')) {
+          const data = block.split('\n').find((line) => line.startsWith('data: '));
+          if (data) {
+            try {
+              onItems((JSON.parse(data.slice(6)) as { items: AgentTrafficItem[] }).items);
+            } catch {
+              // ignore a malformed event
+            }
+          }
+        }
+        split = buffer.indexOf('\n\n');
+      }
+    }
   }
 
   async listAgentCandidates(sessionId: string) {
