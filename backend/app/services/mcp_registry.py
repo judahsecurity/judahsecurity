@@ -194,15 +194,23 @@ def call(organization_id: int, server: str, tool: str, arguments: Optional[dict]
     if cached and tool not in cached:
         raise RegistryError(f"'{tool}' is not a tool of '{name}'. Tools: {', '.join(sorted(cached))[:800]}")
     check_url(row.url, allow_private=True)
-    if getattr(row, "_container_profile", None):
+    container = bool(getattr(row, "_container_profile", None))
+    if container:
         from app.services.agent import mcp_containers
 
         try:
-            mcp_containers.ensure_started(row)
+            if mcp_containers.ensure_started(row):
+                # A new container (first call, or the old one was reaped): a
+                # cached client session would skip the MCP initialize.
+                mcp_client.forget_registered(organization_id, _reg_key(row))
         except Exception as exc:
             raise RegistryError(_safe_error(exc, row)) from None
     try:
-        return mcp_client.call_registered(organization_id, _reg_key(row), row.name, row.url,
-                                          row.transport, headers_of(row), tool, arguments or {})
+        result = mcp_client.call_registered(organization_id, _reg_key(row), row.name, row.url,
+                                            row.transport, headers_of(row), tool, arguments or {})
     except Exception as exc:
         raise RegistryError(_safe_error(exc, row)) from None
+    if container:
+        mcp_containers.remember_tools(organization_id, row,
+                                      mcp_client.registered_tools(organization_id, _reg_key(row)))
+    return result

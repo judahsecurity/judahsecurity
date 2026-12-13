@@ -66,6 +66,13 @@ MAX_STREAMS_PER_JOB = 200
 SOCKS_UDP = os.environ.get("PROBE_SOCKS_UDP", "").lower() in ("1", "true", "yes")
 MAX_UDP_PER_JOB = int(os.environ.get("PROBE_MAX_UDP_PER_JOB", "2000"))
 MAX_UDP_LOG = 500
+# Scope-checking DNS resolver for transparent capture (runner PROBE_TRANSPARENT=1):
+# a job's SOCKS UDP datagram to RESOLVER_NAME:53 is answered here, A/AAAA only
+# for in-scope names, REFUSED otherwise. Off by default; works without
+# PROBE_SOCKS_UDP (the association then reaches only the resolver).
+DNS_RESOLVER = os.environ.get("PROBE_DNS_RESOLVER", "").lower() in ("1", "true", "yes")
+RESOLVER_NAME = "dns.prowl-egress.internal"
+DNS_TTL = 30
 MAX_SCRIPT_BYTES = 200_000
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
@@ -956,8 +963,8 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 return
             port = int.from_bytes(_recv_exact(client, 2), "big")
             host = _norm_host(host)
-            if cmd == 3 and SOCKS_UDP:
-                _udp_associate(client, job)
+            if cmd == 3 and (SOCKS_UDP or DNS_RESOLVER):
+                _udp_associate(client, job, resolver_only=not SOCKS_UDP)
                 return
             if cmd != 1:
                 client.sendall(_socks_reply(7))  # CONNECT (and UDP behind a flag); no BIND
@@ -1106,7 +1113,75 @@ def udp_check(job: dict, host: str, port: int) -> tuple:
     return addresses, ""
 
 
-def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0) -> None:
+def scoped_dns_answer(job: dict, query: bytes) -> tuple:
+    """(response, qname, allowed, reason) for one DNS query from a job.
+
+    In-scope A/AAAA questions are resolved here (same address policy as
+    connections); other types of an in-scope name get an empty answer; names
+    outside the scope get REFUSED. Never forwards the query itself.
+    """
+    if len(query) < 17:
+        return b"", "", False, "malformed query"
+    flags = int.from_bytes(query[2:4], "big")
+    qdcount = int.from_bytes(query[4:6], "big")
+    labels, pos = [], 12
+    try:
+        while True:
+            length = query[pos]
+            if length == 0:
+                pos += 1
+                break
+            if length & 0xC0 or len(labels) > 64:
+                raise ValueError("compressed or long name")
+            labels.append(query[pos + 1:pos + 1 + length].decode("ascii"))
+            pos += 1 + length
+        qtype = int.from_bytes(query[pos:pos + 2], "big")
+        qclass = int.from_bytes(query[pos + 2:pos + 4], "big")
+        if len(query) < pos + 4:
+            raise ValueError("truncated question")
+    except (IndexError, ValueError, UnicodeDecodeError):
+        return b"", "", False, "malformed query"
+    question = query[12:pos + 4]
+    qname = _norm_host(".".join(labels))
+
+    def build(rcode: int, records: list | None = None) -> bytes:
+        out_flags = 0x8000 | (flags & 0x7800) | (flags & 0x0100) | 0x0080 | rcode
+        answers = b"".join(b"\xc0\x0c" + qtype.to_bytes(2, "big") + b"\x00\x01"
+                           + DNS_TTL.to_bytes(4, "big") + len(raw).to_bytes(2, "big") + raw
+                           for raw in records or [])
+        return (query[:2] + out_flags.to_bytes(2, "big") + b"\x00\x01"
+                + len(records or []).to_bytes(2, "big") + b"\x00\x00\x00\x00" + question + answers)
+
+    if qdcount != 1 or flags & 0x8000:
+        return build(1), qname, False, "malformed query"  # FORMERR
+    if (flags >> 11) & 0xF:
+        return build(4), qname, False, "only standard queries"  # NOTIMP
+    if not qname or not host_in_scope(qname, job["allowed"], job["oob"]):
+        return build(5), qname, False, "host not in scope"  # REFUSED
+    if qclass != 1 or qtype not in (1, 28):
+        return build(0), qname, True, "no data for this type"
+    family = socket.AF_INET if qtype == 1 else socket.AF_INET6
+    try:
+        infos = socket.getaddrinfo(qname, None, family, socket.SOCK_STREAM)
+    except OSError:
+        try:
+            socket.getaddrinfo(qname, None, 0, socket.SOCK_STREAM)
+            return build(0), qname, True, "no data for this type"
+        except OSError:
+            return build(3), qname, True, "no such name"  # NXDOMAIN
+    records, seen = [], set()
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (_public(ip) or ALLOW_PRIVATE) and ip not in seen:
+            seen.add(ip)
+            records.append(ip.packed)
+    if infos and not records:
+        return build(5), qname, False, "resolves only to non-public addresses"
+    return build(0, records[:16]), qname, True, "resolved"
+
+
+def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0,
+                   resolver_only: bool = False) -> None:
     """Serve one UDP association for as long as the control connection lives."""
     import select
 
@@ -1138,6 +1213,27 @@ def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0) -> None
                          "at": round(time.time(), 3)}
                 if port == 53:
                     entry["dns"] = dns_question(payload)
+                if DNS_RESOLVER and host == RESOLVER_NAME and port == 53:
+                    with _jobs_lock:
+                        job["udp_count"] += 1
+                        over = job["udp_count"] > MAX_UDP_PER_JOB
+                    if over:
+                        entry.update(allowed=False, reason="datagram budget exhausted")
+                        _udp_note(job, entry, host, port, False, "datagram budget exhausted")
+                        continue
+                    answer, qname, ok, why = scoped_dns_answer(job, payload)
+                    entry.update(allowed=ok, reason=why, resolver=True)
+                    # Keyed by the name asked for, so a refused name shows as
+                    # a denial of that host (egress card, ledger).
+                    _udp_note(job, entry, qname or host, port, ok, why)
+                    if answer:
+                        relay.sendto(udp_reply_header(bound_ip, 53) + answer, client_addr)
+                    continue
+                if resolver_only:
+                    reason = "UDP is off (PROBE_SOCKS_UDP); only the scope resolver answers"
+                    entry.update(allowed=False, reason=reason)
+                    _udp_note(job, entry, host, port, False, reason)
+                    continue
                 addresses, reason = udp_check(job, host, port)
                 if not addresses:
                     entry.update(allowed=False, reason=reason)

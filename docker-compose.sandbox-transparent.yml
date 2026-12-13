@@ -1,0 +1,33 @@
+# Transparent capture for the shared probe-runner (PROBE_TRANSPARENT=1), opt-in.
+# =============================================================================
+# Tools that ignore HTTP_PROXY / proxychains (raw sockets, curl --noproxy '*',
+# custom clients) still leave only through probe-egress: the runner redirects
+# TCP from job uids to a local listener that hands each connection to the job's
+# SOCKS lane (scope check by TLS SNI / HTTP Host / the name the job resolved),
+# and job DNS (UDP/53) to probe-egress's scope-checking resolver, which answers
+# only for in-scope names. Other UDP is not captured and has no route out.
+#
+# Cost: probe-runner keeps NET_ADMIN for its lifetime (jobs still drop every
+# capability with their uid) and the image needs iptables. The per-session
+# docker backend (docker-compose.sandbox-docker.yml) does not use this: its
+# workers hold no capabilities.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox-transparent.yml build probe-runner
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox-transparent.yml up -d
+#
+# See docs/parity/p14a-containers.md.
+# =============================================================================
+
+services:
+  probe-egress:
+    environment:
+      - PROBE_DNS_RESOLVER=true
+
+  probe-runner:
+    build:
+      args:
+        PROBE_WITH_IPTABLES: "1"
+    cap_add: [SETUID, SETGID, CHOWN, KILL, NET_ADMIN]
+    environment:
+      - PROBE_TRANSPARENT=1
+      - PROBE_TRANSPARENT_DNS=${PROBE_TRANSPARENT_DNS:-1}

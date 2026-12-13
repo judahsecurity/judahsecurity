@@ -7,7 +7,9 @@
 # network whose single exit is probe-egress). Workers are removed when the
 # session stops, after PROBE_WORKER_IDLE_SECONDS idle, or as orphans when the
 # dispatcher restarts. The same backend starts task-scoped stdio MCP
-# containers (AGENT_MCP_CONTAINERS=true on the backend; no network).
+# containers (AGENT_MCP_CONTAINERS=true on the backend; no network). A job
+# without a session runs in a shared "s-unscoped" worker, never in the
+# dispatcher. Verified against a live daemon: docs/parity/p14a-containers.md.
 #
 # SECURITY TRADE-OFF: this mounts the Docker socket into probe-runner. Access
 # to the socket is root on the host. probe-runner never runs model-written code
@@ -30,15 +32,17 @@ services:
     environment:
       - PROBE_SANDBOX_BACKEND=docker
       - PROBE_WORKER_IMAGE=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
-      - PROBE_DOCKER_NETWORK=prowl_probe_net
+      - PROBE_DOCKER_NETWORK=${PROBE_DOCKER_NETWORK:-prowl_probe_net}
       - PROBE_WORKER_MEMORY_MB=${PROBE_WORKER_MEMORY_MB:-1024}
       - PROBE_WORKER_CPUS=${PROBE_WORKER_CPUS:-1.0}
       - PROBE_WORKER_PIDS=${PROBE_WORKER_PIDS:-256}
       - PROBE_WORKER_TMPFS_MB=${PROBE_WORKER_TMPFS_MB:-256}
       - PROBE_WORKER_IDLE_SECONDS=${PROBE_WORKER_IDLE_SECONDS:-900}
+      - PROBE_WORKER_REAP_SECONDS=${PROBE_WORKER_REAP_SECONDS:-30}
+      - PROBE_WORKER_OWNER=${PROBE_WORKER_OWNER:-prowl}
       - PROBE_MAX_WORKERS=${PROBE_MAX_WORKERS:-16}
 
 networks:
   probe_net:
     # A fixed name, so the dispatcher can attach workers to it.
-    name: prowl_probe_net
+    name: ${PROBE_DOCKER_NETWORK:-prowl_probe_net}

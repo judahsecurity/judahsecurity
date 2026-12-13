@@ -54,6 +54,7 @@ class Settings:
         self.pids = _env_int("PROBE_WORKER_PIDS", 256)
         self.tmpfs_mb = _env_int("PROBE_WORKER_TMPFS_MB", 256)
         self.idle_seconds = _env_int("PROBE_WORKER_IDLE_SECONDS", 900)
+        self.reap_seconds = max(1, _env_int("PROBE_WORKER_REAP_SECONDS", 30))
         self.max_workers = _env_int("PROBE_MAX_WORKERS", 16)
         self.uid = os.environ.get("PROBE_WORKER_USER", "65534:65534")
         # Distinguishes this dispatcher's containers from another deployment's.
@@ -76,21 +77,57 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
+def _version_tuple(value: str) -> Tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in str(value).split("."))
+    except ValueError:
+        return (0,)
+
+
 class DockerEngine:
     """Minimal Docker Engine API client over the unix socket."""
 
-    API = "/v1.41"
+    # The API version the request bodies are written against. A daemon whose
+    # minimum is newer is spoken to at its minimum (fields used here are stable).
+    API_VERSION = "1.41"
 
     def __init__(self, socket_path: str) -> None:
         self.socket_path = socket_path
+        self._api: Optional[str] = None
+
+    def _raw(self, method: str, path: str, payload: Optional[bytes], timeout: float) -> Tuple[int, bytes]:
+        conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
+        try:
+            headers = {"Content-Type": "application/json"} if payload is not None else {}
+            conn.request(method, path, body=payload, headers=headers)
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+
+    @property
+    def API(self) -> str:  # noqa: N802 - kept for callers that build paths
+        if self._api is None:
+            version = self.API_VERSION
+            try:
+                status, raw = self._raw("GET", "/version", None, 10)
+                info = json.loads(raw) if status == 200 and raw else {}
+                minimum = str(info.get("MinAPIVersion") or "")
+                if minimum and _version_tuple(minimum) > _version_tuple(version):
+                    version = minimum
+            except (OSError, ValueError):
+                pass
+            self._api = f"/v{version}"
+        return self._api
 
     def request(self, method: str, path: str, body: Optional[dict] = None,
                 timeout: float = 30.0) -> Tuple[int, Any]:
+        api = self.API
         conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
         try:
             payload = json.dumps(body).encode() if body is not None else None
             headers = {"Content-Type": "application/json"} if payload is not None else {}
-            conn.request(method, self.API + path, body=payload, headers=headers)
+            conn.request(method, api + path, body=payload, headers=headers)
             response = conn.getresponse()
             raw = response.read()
             try:
@@ -137,7 +174,7 @@ def worker_spec(settings: Settings, session_key: str, token: str) -> Dict[str, A
             "NetworkMode": settings.network,
             "ReadonlyRootfs": True,
             "CapDrop": ["ALL"],
-            "SecurityOpt": ["no-new-privileges:true"],
+            "SecurityOpt": ["no-new-privileges"],
             "Privileged": False,
             "Tmpfs": {"/tmp": f"rw,nosuid,nodev,size={settings.tmpfs_mb}m,mode=1777"},
             "Memory": memory,
@@ -167,7 +204,7 @@ def mcp_spec(settings: Settings, session_key: str, profile: Dict[str, Any]) -> D
             "NetworkMode": "none",
             "ReadonlyRootfs": True,
             "CapDrop": ["ALL"],
-            "SecurityOpt": ["no-new-privileges:true"],
+            "SecurityOpt": ["no-new-privileges"],
             "Privileged": False,
             "Tmpfs": {"/tmp": "rw,nosuid,nodev,size=64m,mode=1777"},
             "Memory": memory, "MemorySwap": memory,
@@ -204,6 +241,8 @@ class SessionContainers:
         self.engine = engine
         self.settings = settings or Settings()
         self._workers: Dict[str, Worker] = {}
+        # Task-scoped MCP containers: (session key, profile name) -> [id, last use].
+        self._mcp: Dict[Tuple[str, str], List[Any]] = {}
         self._lock = threading.RLock()
         self._starting: Dict[str, threading.Event] = {}
         self._http_post = http_post or _http_post
@@ -310,10 +349,19 @@ class SessionContainers:
             self.engine.request("DELETE", f"/containers/{worker.container_id}?force=1")
             removed = True
         # Task-scoped MCP containers of the session go with it.
+        with self._lock:
+            for key in [k for k in self._mcp if k[0] == session_key]:
+                self._mcp.pop(key, None)
         for container in self._labelled(session_key=session_key, kind="mcp"):
             self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
             removed = True
         return removed
+
+    def touch_mcp(self, session_key: str, name: str) -> None:
+        with self._lock:
+            entry = self._mcp.get((session_key, name))
+            if entry is not None:
+                entry[1] = self._clock()
 
     def start_mcp(self, session_key: str, profile: Dict[str, Any]) -> Tuple[str, Any]:
         """Create, attach and start a stdio MCP container; (container id, stream)."""
@@ -329,6 +377,8 @@ class SessionContainers:
         except Exception:
             self.engine.request("DELETE", f"/containers/{container_id}?force=1")
             raise
+        with self._lock:
+            self._mcp[(session_key, str(profile.get("name") or ""))] = [container_id, self._clock()]
         return container_id, stream
 
     def _labelled(self, session_key: str = "", kind: str = "") -> List[Dict[str, Any]]:
@@ -346,7 +396,7 @@ class SessionContainers:
         return data if status < 300 and isinstance(data, list) else []
 
     def reap(self) -> List[str]:
-        """Remove idle workers and orphans (containers this dispatcher does not know)."""
+        """Remove idle workers and MCP containers, and orphans this dispatcher does not know."""
         now = self._clock()
         removed: List[str] = []
         with self._lock:
@@ -356,13 +406,28 @@ class SessionContainers:
             if self.end(key):
                 removed.append(key)
         with self._lock:
+            idle_mcp = [(k, v[0]) for k, v in self._mcp.items() if now - v[1] > self.settings.idle_seconds]
+            for key, _cid in idle_mcp:
+                self._mcp.pop(key, None)
+        for (key, name), container_id in idle_mcp:
+            self.engine.request("DELETE", f"/containers/{container_id}?force=1")
+            removed.append(f"{key}/{name}")
+        with self._lock:
             known = {w.container_id for w in self._workers.values()}
+            known_mcp = {v[0] for v in self._mcp.values()}
             starting = set(self._starting)
         for container in self._labelled(kind="worker"):
             key = (container.get("Labels") or {}).get(LABEL_SESSION, "")
             if container.get("Id") not in known and key not in starting:
                 self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
                 removed.append(key or container.get("Id", "")[:12])
+        # An MCP container whose stdio bridge this dispatcher does not hold (it
+        # restarted) can never be reached again.
+        for container in self._labelled(kind="mcp"):
+            if container.get("Id") not in known_mcp:
+                self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
+                removed.append((container.get("Labels") or {}).get(LABEL_SESSION, "")
+                               or container.get("Id", "")[:12])
         return removed
 
     def status(self) -> Dict[str, Any]:
@@ -371,9 +436,13 @@ class SessionContainers:
                 {"session_key": w.session_key, "container": w.container_id[:12], "busy": w.busy,
                  "idle_seconds": round(self._clock() - w.last_used, 1)}
                 for w in self._workers.values()], "max_workers": self.settings.max_workers,
-                "image": self.settings.image, "network": self.settings.network}
+                "image": self.settings.image, "network": self.settings.network,
+                "mcp_containers": [{"session_key": k, "name": n, "container": v[0][:12],
+                                    "idle_seconds": round(self._clock() - v[1], 1)}
+                                   for (k, n), v in self._mcp.items()]}
 
-    def start_reaper(self, interval: float = 30.0) -> threading.Thread:
+    def start_reaper(self, interval: Optional[float] = None) -> threading.Thread:
+        interval = interval or self.settings.reap_seconds
         def loop() -> None:
             while True:
                 time.sleep(interval)

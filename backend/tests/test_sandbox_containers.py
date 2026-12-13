@@ -84,7 +84,7 @@ def _settings(**over):
 def test_worker_spec_is_hardened():
     spec = backend.worker_spec(_settings(memory_mb=512, cpus=0.5, pids=99, tmpfs_mb=64), "s-key", "tok")
     host = spec["HostConfig"]
-    assert host["CapDrop"] == ["ALL"] and "no-new-privileges:true" in host["SecurityOpt"]
+    assert host["CapDrop"] == ["ALL"] and host["SecurityOpt"] == ["no-new-privileges"]
     assert host["ReadonlyRootfs"] is True and host["Privileged"] is False
     assert host["Tmpfs"] == {"/tmp": "rw,nosuid,nodev,size=64m,mode=1777"}
     assert host["Memory"] == host["MemorySwap"] == 512 * 1024 * 1024
@@ -299,7 +299,8 @@ def test_transparent_helpers():
     flat = [" ".join(r) for r in rules]
     assert "iptables -t nat -A PROWL_TRANSPARENT -d 172.30.0.2/32 -j RETURN" in flat
     assert any("--uid-owner 63000-63999 -j REDIRECT --to-ports 15001" in r for r in flat)
-    assert flat[-1] == "iptables -t nat -A OUTPUT -j PROWL_TRANSPARENT"
+    assert flat[-1] == "iptables -t nat -I OUTPUT 1 -j PROWL_TRANSPARENT"
+    assert not any("udp" in r for r in flat)
 
 
 def test_transparent_socks_connect_uses_the_job_credential():
