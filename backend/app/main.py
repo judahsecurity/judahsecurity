@@ -46,6 +46,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import sandbox_control as sandbox_control_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import notification_channels as notification_channels_router
@@ -74,6 +75,7 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.sandbox_control import AgentEmergencyStop, McpContainerProfile  # noqa: F401 — emergency stop, MCP container profiles
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
 )
@@ -103,6 +105,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 _evidence_cleanup_task = None
+_sandbox_selftest_task = None
 
 
 async def _evidence_cleanup_loop() -> None:
@@ -235,6 +238,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)
@@ -419,6 +423,15 @@ async def startup_event():
         from app.services.chat_bridge import bridge_loop
 
         _chat_bridge_task = asyncio.create_task(bridge_loop())
+    # Isolation self-test of the probe runner (isolated mode only): logged
+    # loudly on failure, shown in GET /admin/sandbox/health.
+    from app.services.agent.custom_probe import custom_probe_mode
+
+    if settings.AGENT_SANDBOX_SELFTEST_ON_STARTUP and custom_probe_mode() == "isolated":
+        from app.services.agent.sandbox_selftest import run_on_startup
+
+        global _sandbox_selftest_task
+        _sandbox_selftest_task = asyncio.create_task(run_on_startup())
 
 
 @app.on_event("shutdown")
@@ -430,7 +443,7 @@ async def shutdown_event():
     await close_checkpointer()
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
-    for task in (_notification_task, _chat_bridge_task):
+    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task):
         if task is not None:
             task.cancel()
     logger.info("Shutting down application")

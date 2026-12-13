@@ -58,6 +58,14 @@ MAX_REQUESTS_PER_JOB = int(os.environ.get("PROBE_MAX_REQUESTS_PER_JOB", "300"))
 SOCKS_PORT = int(os.environ.get("PROBE_SOCKS_PORT", "1080"))
 # Raw TCP connections (port scans) per job, logged but counted separately.
 MAX_TCP_PER_JOB = int(os.environ.get("PROBE_MAX_TCP_PER_JOB", "4000"))
+# SOCKS evidence: first bytes of each TCP stream per direction (redacted),
+# kept for at most MAX_STREAMS_PER_JOB connections.
+TCP_PREVIEW_BYTES = max(0, min(int(os.environ.get("PROBE_TCP_PREVIEW_BYTES", "256")), 4096))
+MAX_STREAMS_PER_JOB = 200
+# UDP ASSOCIATE (DNS and other datagrams to in-scope hosts); off by default.
+SOCKS_UDP = os.environ.get("PROBE_SOCKS_UDP", "").lower() in ("1", "true", "yes")
+MAX_UDP_PER_JOB = int(os.environ.get("PROBE_MAX_UDP_PER_JOB", "2000"))
+MAX_UDP_LOG = 500
 MAX_SCRIPT_BYTES = 200_000
 MAX_TIMEOUT = 45.0
 MAX_SHELL_TIMEOUT = 120.0
@@ -704,8 +712,53 @@ class ProxyHandler(BaseHTTPRequestHandler):
 def _tcp_summary(job: dict) -> dict:
     """Per-destination connection counts; a port scan would flood the log."""
     rows = sorted(job["tcp"].values(), key=lambda r: (-r["allowed"], r["host"], r["port"]))
-    return {"connections": job["tcp_count"], "destinations": rows[:300],
-            "truncated": len(rows) > 300}
+    out = {"connections": job["tcp_count"], "destinations": rows[:300],
+           "truncated": len(rows) > 300}
+    if job.get("streams"):
+        out["streams"] = job["streams"]
+        out["streams_dropped"] = job.get("streams_dropped", 0)
+    return out
+
+
+_REDACTIONS = (
+    (re.compile(r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)"
+                r"(\s*:\s*)[^\r\n]*"), r"\1\2[redacted]"),
+    (re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [redacted]"),
+    (re.compile(r"(?im)^(pass|user|auth(?:\s+(?:plain|login))?|login)\b[ \t]+[^\r\n]+"), r"\1 [redacted]"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|secret|api_?key|access_?token)=[^&\s]+"), r"\1=[redacted]"),
+    (re.compile(r"[A-Za-z0-9+/_-]{40,}={0,2}"), "[redacted-long-token]"),
+)
+
+
+def stream_preview(data: bytes) -> dict:
+    """First bytes of a stream as evidence: printable text, secrets masked.
+
+    Mostly-binary data is reported as its length and a short hex prefix only.
+    """
+    if not data:
+        return {"bytes": 0}
+    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
+    if printable / len(data) < 0.7:
+        return {"bytes": len(data), "binary": True, "hex": data[:32].hex()}
+    text = data.decode("latin-1")
+    text = "".join(c if (32 <= ord(c) < 127 or c in "\r\n\t") else "." for c in text)
+    for pattern, repl in _REDACTIONS:
+        text = pattern.sub(repl, text)
+    return {"bytes": len(data), "text": text}
+
+
+def _note_stream(job: dict, host: str, port: int, ip: str, stats: dict, started: float) -> None:
+    record = {"host": host, "port": port, "ip": ip,
+              "bytes_up": stats["up"], "bytes_down": stats["down"],
+              "duration_s": round(time.monotonic() - started, 3)}
+    if TCP_PREVIEW_BYTES:
+        record["first_up"] = stream_preview(stats["first_up"])
+        record["first_down"] = stream_preview(stats["first_down"])
+    with _jobs_lock:
+        if len(job["streams"]) < MAX_STREAMS_PER_JOB:
+            job["streams"].append(record)
+        else:
+            job["streams_dropped"] = job.get("streams_dropped", 0) + 1
 
 
 def _tcp_note(job: dict, host: str, port: int, allowed: bool, reason: str = "") -> None:
@@ -726,21 +779,39 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return data
 
 
-def _relay_tcp(a: socket.socket, b: socket.socket, idle: float = 60.0) -> None:
+def _relay_tcp(a: socket.socket, b: socket.socket, idle: float = 60.0,
+               preview: int = 0) -> dict:
+    """Pipe a<->b until either side closes; return byte counts and first bytes.
+
+    ``a`` is the client: "up" is client -> target.
+    """
     import select
 
+    stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b""}
     sockets = [a, b]
     last = time.monotonic()
     while time.monotonic() - last < idle:
         readable, _, errored = select.select(sockets, [], sockets, 5)
         if errored:
-            return
+            return stats
         for sock in readable:
-            data = sock.recv(65536)
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                return stats
             if not data:
-                return
-            (b if sock is a else a).sendall(data)
+                return stats
+            direction = "up" if sock is a else "down"
+            stats[direction] += len(data)
+            first = "first_" + direction
+            if preview and len(stats[first]) < preview:
+                stats[first] += data[: preview - len(stats[first])]
+            try:
+                (b if sock is a else a).sendall(data)
+            except OSError:
+                return stats
             last = time.monotonic()
+    return stats
 
 
 def _socks_reply(code: int) -> bytes:
@@ -787,8 +858,11 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 return
             port = int.from_bytes(_recv_exact(client, 2), "big")
             host = _norm_host(host)
+            if cmd == 3 and SOCKS_UDP:
+                _udp_associate(client, job)
+                return
             if cmd != 1:
-                client.sendall(_socks_reply(7))  # only CONNECT; no BIND/UDP
+                client.sendall(_socks_reply(7))  # CONNECT (and UDP behind a flag); no BIND
                 return
             with _jobs_lock:
                 job["tcp_count"] += 1
@@ -818,7 +892,7 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 client.sendall(_socks_reply(2))
                 return
             try:
-                upstream, _address = connect_checked(addresses, port, 10)
+                upstream, address = connect_checked(addresses, port, 10)
             except ConnectionRefusedError:
                 _tcp_note(job, host, port, True, "refused")
                 client.sendall(_socks_reply(5))
@@ -829,12 +903,169 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 return
             _tcp_note(job, host, port, True, "open")
             client.sendall(_socks_reply(0))
+            started = time.monotonic()
+            stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b""}
             try:
-                _relay_tcp(client, upstream)
+                stats = _relay_tcp(client, upstream, preview=TCP_PREVIEW_BYTES)
             finally:
                 upstream.close()
+                _note_stream(job, host, port, address, stats, started)
         except (OSError, ValueError, IndexError):
             return
+
+
+# --------------------------------------------------------------------------
+# SOCKS5 UDP ASSOCIATE (PROBE_SOCKS_UDP): scope-checked datagrams, each logged
+# --------------------------------------------------------------------------
+
+def dns_question(payload: bytes) -> dict:
+    """qname/qtype of a DNS query or answer, for the datagram log."""
+    try:
+        if len(payload) < 17:
+            return {}
+        pos, labels = 12, []
+        while True:
+            length = payload[pos]
+            if length == 0:
+                pos += 1
+                break
+            if length & 0xC0 or len(labels) > 64:
+                return {}
+            labels.append(payload[pos + 1: pos + 1 + length].decode("ascii", "replace"))
+            pos += 1 + length
+        qtype = int.from_bytes(payload[pos:pos + 2], "big")
+        flags = int.from_bytes(payload[2:4], "big")
+        out = {"qname": ".".join(labels)[:253], "qtype": qtype, "response": bool(flags & 0x8000)}
+        if flags & 0x8000:
+            out["answers"] = int.from_bytes(payload[6:8], "big")
+            out["rcode"] = flags & 0xF
+        return out
+    except (IndexError, ValueError):
+        return {}
+
+
+def parse_udp_request(data: bytes) -> tuple:
+    """(host, port, payload) of a client datagram; raises ValueError."""
+    if len(data) < 10 or data[0:2] != b"\x00\x00":
+        raise ValueError("bad UDP header")
+    if data[2] != 0:
+        raise ValueError("fragmented datagrams are not supported")
+    atyp, pos = data[3], 4
+    if atyp == 1:
+        host, pos = socket.inet_ntoa(data[4:8]), 8
+    elif atyp == 3:
+        length = data[4]
+        host, pos = data[5:5 + length].decode("ascii"), 5 + length
+    elif atyp == 4:
+        host, pos = socket.inet_ntop(socket.AF_INET6, data[4:20]), 20
+    else:
+        raise ValueError("bad address type")
+    if len(data) < pos + 2:
+        raise ValueError("truncated header")
+    return _norm_host(host), int.from_bytes(data[pos:pos + 2], "big"), data[pos + 2:]
+
+
+def udp_reply_header(ip: str, port: int) -> bytes:
+    try:
+        return b"\x00\x00\x00\x01" + socket.inet_aton(ip) + port.to_bytes(2, "big")
+    except OSError:
+        return b"\x00\x00\x00\x04" + socket.inet_pton(socket.AF_INET6, ip) + port.to_bytes(2, "big")
+
+
+def _udp_note(job: dict, entry: dict, host: str, port: int, allowed: bool, reason: str) -> None:
+    key = f"{host}:{port}"
+    with _jobs_lock:
+        row = job["udp"].setdefault(key, {"host": host, "port": port, "allowed": allowed,
+                                          "count": 0, "reason": reason})
+        row["count"] += 1
+        if len(job["udp_log"]) < MAX_UDP_LOG:
+            job["udp_log"].append(entry)
+
+
+def _udp_summary(job: dict) -> dict:
+    rows = sorted(job["udp"].values(), key=lambda r: (-r["allowed"], r["host"], r["port"]))
+    return {"datagrams": job["udp_count"], "destinations": rows[:300], "log": job["udp_log"],
+            "log_truncated": job["udp_count"] > len(job["udp_log"])}
+
+
+def udp_check(job: dict, host: str, port: int) -> tuple:
+    """(addresses, "") when a datagram to host:port may be sent, else ([], reason)."""
+    with _jobs_lock:
+        job["udp_count"] += 1
+        over = job["udp_count"] > MAX_UDP_PER_JOB
+    if over:
+        return [], "datagram budget exhausted"
+    ok, why = tcp_allowed(job.get("policy"), port)
+    if not ok:
+        return [], why.replace("raw TCP", "UDP")
+    if not host_in_scope(host, job["allowed"], job["oob"]):
+        return [], "host not in scope"
+    addresses, reason = resolve_checked_all(host, port, job["allowed"])
+    if not addresses:
+        return [], reason
+    if not _reserve_sent(job):
+        return [], "run request ceiling reached"
+    return addresses, ""
+
+
+def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0) -> None:
+    """Serve one UDP association for as long as the control connection lives."""
+    import select
+
+    relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        relay.bind((client.getsockname()[0], 0))
+        bound_ip, bound_port = relay.getsockname()[:2]
+        client.sendall(b"\x05\x00\x00\x01" + socket.inet_aton(bound_ip) + bound_port.to_bytes(2, "big"))
+        client_ip = client.getpeername()[0]
+        client_addr = None
+        sent_to: dict = {}  # (ip, port) -> host, so replies come only from contacted peers
+        last = time.monotonic()
+        while time.monotonic() - last < idle:
+            readable, _, _ = select.select([client, relay], [], [], 5)
+            if client in readable:
+                if not client.recv(1):
+                    return  # association ends with the control connection
+            if relay not in readable:
+                continue
+            data, source = relay.recvfrom(65535)
+            last = time.monotonic()
+            if source[0] == client_ip and (client_addr is None or source == client_addr):
+                client_addr = source
+                try:
+                    host, port, payload = parse_udp_request(data)
+                except (ValueError, UnicodeDecodeError, OSError):
+                    continue
+                entry = {"dir": "out", "host": host, "port": port, "bytes": len(payload),
+                         "at": round(time.time(), 3)}
+                if port == 53:
+                    entry["dns"] = dns_question(payload)
+                addresses, reason = udp_check(job, host, port)
+                if not addresses:
+                    entry.update(allowed=False, reason=reason)
+                    _udp_note(job, entry, host, port, False, reason)
+                    continue
+                entry.update(allowed=True, ip=addresses[0])
+                _udp_note(job, entry, host, port, True, "sent")
+                sent_to[(addresses[0], port)] = host
+                try:
+                    relay.sendto(payload, (addresses[0], port))
+                except OSError:
+                    entry["reason"] = "send failed"
+            elif (source[0], source[1]) in sent_to and client_addr is not None:
+                host = sent_to[(source[0], source[1])]
+                entry = {"dir": "in", "host": host, "port": source[1], "bytes": len(data),
+                         "at": round(time.time(), 3), "allowed": True, "ip": source[0]}
+                if source[1] == 53:
+                    entry["dns"] = dns_question(data)
+                with _jobs_lock:
+                    if len(job["udp_log"]) < MAX_UDP_LOG:
+                        job["udp_log"].append(entry)
+                relay.sendto(udp_reply_header(source[0], source[1]) + data, client_addr)
+    except OSError:
+        return
+    finally:
+        relay.close()
 
 
 class _SocksServer(socketserver.ThreadingTCPServer):
@@ -860,19 +1091,83 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:
-        if self.path == "/healthz":
-            self._json(200, {"ok": True})
-        else:
-            self._json(404, {"error": "not found"})
-
-    def do_POST(self) -> None:
-        if self.path != "/run":
-            self._json(404, {"error": "not found"})
-            return
+    def _authorized(self) -> bool:
         supplied = self.headers.get("Authorization", "")
         if not hmac.compare_digest(supplied.encode(), f"Bearer {RELAY_TOKEN}".encode()):
             self._json(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def do_GET(self) -> None:
+        if self.path == "/healthz":
+            self._json(200, {"ok": True})
+        elif self.path == "/status":
+            if not self._authorized():
+                return
+            with _jobs_lock:
+                active = len(_jobs)
+            runner = _runner_call("GET", "/backend", None, 10)
+            self._json(200, {"ok": True, "active_jobs": active, "runner": runner,
+                             "socks_udp": SOCKS_UDP, "tcp_stream_bytes": TCP_PREVIEW_BYTES})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def _cancel(self) -> None:
+        """Kill switch: drop job credentials now, then have the runner kill the jobs."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 64_000:
+            self._json(413, {"error": "bad request size"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length))
+            job_ids = [str(j) for j in req.get("job_ids") or []][:500]
+            keys = [str(k) for k in req.get("session_keys") or []][:100]
+        except (ValueError, TypeError, AttributeError):
+            self._json(400, {"error": "invalid cancel"})
+            return
+        revoked = revoke_jobs(job_ids, keys)
+        runner = _runner_call("POST", "/cancel", {"job_ids": job_ids, "session_keys": keys,
+                                                 "end_session": bool(req.get("end_session"))}, 20)
+        self._json(200, {"ok": True, "revoked": revoked, "runner": runner})
+
+    def _mcp(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 1_000_000:
+            self._json(413, {"error": "bad request size"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            self._json(400, {"error": "invalid JSON"})
+            return
+        parts = self.path.strip("/").split("/")
+        if not (len(parts) == 2 and parts[1] == "start") and not (
+                len(parts) == 3 and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", parts[1])
+                and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", parts[2])):
+            self._json(404, {"error": "not found"})
+            return
+        reply = _runner_call("POST", self.path, body, 75, raw=True)
+        code, payload = reply
+        if code == 202:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json(code, payload)
+
+    def do_POST(self) -> None:
+        if self.path == "/cancel":
+            if self._authorized():
+                self._cancel()
+            return
+        if self.path.startswith("/mcp/"):
+            if self._authorized():
+                self._mcp()
+            return
+        if self.path != "/run":
+            self._json(404, {"error": "not found"})
+            return
+        if not self._authorized():
             return
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000:
@@ -897,6 +1192,12 @@ class RelayHandler(BaseHTTPRequestHandler):
             browser = bool(req.get("browser")) and not command
             ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
+            job_id = str(req.get("job_id") or "")
+            session_key = str(req.get("session_key") or "")
+            if job_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", job_id):
+                raise ValueError("invalid job id")
+            if session_key and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", session_key):
+                raise ValueError("invalid session key")
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -906,7 +1207,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy, "max_requests": max_requests, "sent": 0}
+               "policy": policy, "max_requests": max_requests, "sent": 0,
+               "job_id": job_id, "session_key": session_key, "streams": [],
+               "udp": {}, "udp_log": [], "udp_count": 0}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -914,7 +1217,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 script, timeout, f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
-                workspace=workspace, browser=browser,
+                workspace=workspace, browser=browser, job_id=job_id, session_key=session_key,
             )
         finally:
             with _jobs_lock:
@@ -926,15 +1229,59 @@ class RelayHandler(BaseHTTPRequestHandler):
         # the backend charges exactly that against the run's ceiling.
         result["requests_sent"] = int(job.get("sent") or 0)
         result["tcp"] = _tcp_summary(job)
+        if job["udp_count"] or job["udp"]:
+            result["udp"] = _udp_summary(job)
+        if job.get("revoked"):
+            result["cancelled"] = True
+            result["ok"] = False
+            result.setdefault("error", "job cancelled by the kill switch")
         self._json(200, result)
+
+
+def revoke_jobs(job_ids: list, session_keys: list) -> int:
+    """Drop the proxy credentials of these jobs (or of these sessions' jobs)."""
+    wanted, keys = set(job_ids or []), {k for k in session_keys or [] if k}
+    revoked = 0
+    with _jobs_lock:
+        for token, job in list(_jobs.items()):
+            if (job.get("job_id") and job["job_id"] in wanted) or (
+                    job.get("session_key") and job["session_key"] in keys):
+                _jobs.pop(token, None)
+                job["revoked"] = True
+                revoked += 1
+    return revoked
+
+
+def _runner_call(method: str, path: str, body, timeout: float, raw: bool = False):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(
+        f"{RUNNER_URL}{path}", data=data, method=method,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            text = response.read()
+            payload = json.loads(text) if text else {}
+            return (response.status, payload) if raw else payload
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = json.loads(exc.read() or b"{}")
+        except ValueError:
+            payload = {"error": f"HTTP {exc.code}"}
+        return (exc.code, payload) if raw else {"ok": False, **payload}
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        failure = {"ok": False, "error": f"runner failed: {type(exc).__name__}"}
+        return (502, failure) if raw else failure
 
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
-                   browser: bool = False) -> dict:
+                   browser: bool = False, job_id: str = "", session_key: str = "") -> dict:
     payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
                           "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
-                          "workspace": workspace, "browser": browser}).encode()
+                          "workspace": workspace, "browser": browser,
+                          "job_id": job_id, "session_key": session_key}).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},

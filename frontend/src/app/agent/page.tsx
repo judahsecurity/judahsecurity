@@ -39,6 +39,7 @@ import { FindingValidationPanel } from '@/components/agent/FindingValidationPane
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
+import { EgressCard } from '@/components/agent/EgressCard';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -2894,7 +2895,10 @@ function AgentPageContent() {
                   </TabsContent>
                   <TabsContent value="control" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                     {sessionId ? (
-                      <RunControlPanel sessionId={sessionId} runActive={loading} />
+                      <>
+                        <RunControlPanel sessionId={sessionId} runActive={loading} />
+                        <EgressCard sessionId={sessionId} runActive={loading} />
+                      </>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
                     )}

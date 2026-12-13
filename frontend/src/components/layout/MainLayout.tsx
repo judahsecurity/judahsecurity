@@ -4,6 +4,7 @@ import { ReactNode, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { useAuth } from '@/store/auth';
+import { EmergencyStopBanner } from '@/components/sandbox/EmergencyStopBanner';
 
 interface MainLayoutProps {
   children: ReactNode;
@@ -43,7 +44,10 @@ export function MainLayout({ children }: MainLayoutProps) {
   return (
     <div className="flex h-screen bg-background">
       <Sidebar />
-      <main className="flex-1 overflow-auto">{children}</main>
+      <main className="flex-1 overflow-auto">
+        <EmergencyStopBanner />
+        {children}
+      </main>
     </div>
   );
 }

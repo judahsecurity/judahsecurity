@@ -519,6 +519,9 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
     """
     from app.services.agent.request_budget import SANDBOX_JOB_REQUESTS, active
 
+    refusal = await _sandbox_gate()
+    if refusal:
+        return refusal
     budget = active()
     granted = None
     if budget is not None:
@@ -541,7 +544,60 @@ async def _post_to_relay(job: dict[str, Any], hosts: List[str], timeout_sec: flo
         sent = granted if not isinstance(sent, int) else max(0, min(sent, granted))
         budget.refund(granted - sent)
         result["requests_metered"] = sent
+    _note_egress(result, hosts)
     return result
+
+
+def _session_context() -> tuple:
+    try:
+        from app.services.agent.tools import current_organization_id, current_session_id
+
+        org = current_organization_id.get()
+        return str(current_session_id.get() or ""), (int(org) if org else None)
+    except Exception:
+        return "", None
+
+
+async def _sandbox_gate() -> dict[str, Any] | None:
+    """Refuse a job under an emergency stop or a failed isolation self-test."""
+    import asyncio
+
+    _session_id, org = _session_context()
+    if org:
+        from app.services.agent.kill_switch import refusal_for_org
+
+        try:
+            refusal = await asyncio.to_thread(refusal_for_org, org)
+        except Exception:
+            refusal = ""
+        if refusal:
+            return {"ok": False, "requests_sent": 0, "error": "emergency_stop", "detail": refusal}
+    from app.services.agent.sandbox_selftest import sandbox_refusal
+
+    refusal = sandbox_refusal()
+    if refusal:
+        return {"ok": False, "requests_sent": 0, "error": "sandbox_isolation_unverified",
+                "detail": refusal}
+    return None
+
+
+def _note_egress(result: dict[str, Any], hosts: List[str]) -> None:
+    """Feed the session egress ledger; attach the compact denial note."""
+    from app.core.config import settings
+
+    session_id, _org = _session_context()
+    if not session_id:
+        return
+    try:
+        from app.services.agent import egress_ledger
+
+        egress_ledger.ingest_sandbox_result(session_id, result, hosts)
+        if getattr(settings, "AGENT_EGRESS_DENIAL_NOTES", True):
+            note = egress_ledger.agent_note(session_id)
+            if note:
+                result["egress_note"] = note
+    except Exception:
+        pass
 
 
 async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec: float, *,
@@ -556,16 +612,29 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
     if not url or not token:
         return {"ok": False, "requests_sent": 0, "error": "probe runner is not configured "
                 "(AGENT_PROBE_RUNNER_URL / AGENT_PROBE_RUNNER_TOKEN)"}
+    import asyncio
+    import secrets as _secrets
+
+    from app.services.agent import sandbox_jobs
+
+    session_id, org = _session_context()
+    job_id = "job-" + _secrets.token_hex(12)
     payload = {
         **job,
         "allowed_hosts": hosts,
         "oob_suffixes": list(OOB_HOST_SUFFIXES) if oob_allowed else [],
         "timeout_sec": timeout_sec,
+        # Lets the kill switch cancel this job, and the docker backend pick
+        # the session's worker container. The key is a hash, not the id.
+        "job_id": job_id,
+        "session_key": job.get("session_key") or sandbox_jobs.session_key(session_id),
     }
     if method_policy is not None:
         # probe-egress enforces it on every decrypted request and closes the
         # raw-TCP lane, so the sandbox cannot send an unapproved write.
         payload["method_policy"] = method_policy
+    sandbox_jobs.register(job_id, session_id=session_id, organization_id=org,
+                          task=asyncio.current_task())
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(
@@ -574,6 +643,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
             )
     except httpx.HTTPError as exc:
         return {"ok": False, "error": f"probe runner unreachable: {type(exc).__name__}"}
+    finally:
+        sandbox_jobs.unregister(job_id)
     if response.status_code != 200:
         return {"ok": False, "error": f"probe runner returned HTTP {response.status_code}"}
     try:
@@ -597,6 +668,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "exchanges_dropped": int(result.get("exchanges_dropped") or 0)
             + max(0, len(result.get("exchanges") or []) - MAX_JOB_EXCHANGES),
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
+        **({"udp": result["udp"]} if isinstance(result.get("udp"), dict) else {}),
+        **({"cancelled": True} if result.get("cancelled") else {}),
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,
         "workspace_bytes": result.get("workspace_bytes")

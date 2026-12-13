@@ -1,0 +1,44 @@
+# Per-session sandbox worker containers (SANDBOX_BACKEND=docker), opt-in.
+# =============================================================================
+# probe-runner becomes a dispatcher: each agent session's sandbox jobs run in
+# that session's own worker container (runner image, unprivileged uid,
+# no-new-privileges, all capabilities dropped, read-only root filesystem with a
+# tmpfs /tmp, memory/CPU/pids limits, attached only to the internal probe
+# network whose single exit is probe-egress). Workers are removed when the
+# session stops, after PROBE_WORKER_IDLE_SECONDS idle, or as orphans when the
+# dispatcher restarts. The same backend starts task-scoped stdio MCP
+# containers (AGENT_MCP_CONTAINERS=true on the backend; no network).
+#
+# SECURITY TRADE-OFF: this mounts the Docker socket into probe-runner. Access
+# to the socket is root on the host. probe-runner never runs model-written code
+# as root (jobs run as unprivileged uids, and in this mode only inside the
+# workers, which get no socket), but a container escape or a runner bug would
+# now reach the host's Docker daemon instead of an isolated container. Prefer
+# the default shared runner unless per-session isolation matters more to you,
+# or run the dispatcher against a rootless Docker / a socket proxy that only
+# allows container create/start/delete/attach on the labelled containers.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d
+#
+# See docs/parity/p12-sandbox.md.
+# =============================================================================
+
+services:
+  probe-runner:
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    environment:
+      - PROBE_SANDBOX_BACKEND=docker
+      - PROBE_WORKER_IMAGE=${PROBE_RUNNER_IMAGE:-asm-probe-runner:latest}
+      - PROBE_DOCKER_NETWORK=prowl_probe_net
+      - PROBE_WORKER_MEMORY_MB=${PROBE_WORKER_MEMORY_MB:-1024}
+      - PROBE_WORKER_CPUS=${PROBE_WORKER_CPUS:-1.0}
+      - PROBE_WORKER_PIDS=${PROBE_WORKER_PIDS:-256}
+      - PROBE_WORKER_TMPFS_MB=${PROBE_WORKER_TMPFS_MB:-256}
+      - PROBE_WORKER_IDLE_SECONDS=${PROBE_WORKER_IDLE_SECONDS:-900}
+      - PROBE_MAX_WORKERS=${PROBE_MAX_WORKERS:-16}
+
+networks:
+  probe_net:
+    # A fixed name, so the dispatcher can attach workers to it.
+    name: prowl_probe_net
