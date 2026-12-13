@@ -146,8 +146,10 @@ async def test_no_budget_means_no_counting_hooks():
     options = assessment_httpx_options()
     hooks = options.get("event_hooks") or {}
     # Nothing counts requests without a budget; writes are still recorded.
-    assert "request" not in hooks
-    assert [hook.__name__ for hook in hooks.get("response", [])] == ["_record_write_response"]
+    # (The traffic shaping hooks are not counters: test_traffic_shaping.py.)
+    assert [h.__name__ for h in hooks.get("request", [])] in ([], ["httpx_request_hook"])
+    assert [hook.__name__ for hook in hooks.get("response", [])
+            if hook.__name__ != "httpx_response_hook"] == ["_record_write_response"]
 
 
 def test_urllib_requests_are_counted(budget):

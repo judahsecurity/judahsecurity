@@ -366,10 +366,10 @@ def api(monkeypatch, tmp_path):
     db.close()
 
     # Persist two records under the session's namespace, as a run would.
-    store = EvidenceStore(namespace=session_namespace(1, "s-mine"))
+    store = EvidenceStore(namespace=session_namespace(1, "s-mine"), organization_id=1)
     proof_id = store.record("http_exchange", RECORDS[A]["payload"], target="https://app.test/orders/7")
     other_id = store.record("http_exchange", RECORDS[B]["payload"], target="https://app.test/orders/1")
-    foreign = EvidenceStore(namespace=session_namespace(2, "s-theirs"))
+    foreign = EvidenceStore(namespace=session_namespace(2, "s-theirs"), organization_id=2)
     foreign_id = foreign.record("http_exchange", RECORDS[B]["payload"], target="https://x.test/")
 
     user = SimpleNamespace(id=1, organization_id=1, is_superuser=False, email="ana@acme.test",

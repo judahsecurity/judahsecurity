@@ -566,6 +566,17 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         # probe-egress enforces it on every decrypted request and closes the
         # raw-TCP lane, so the sandbox cannot send an unapproved write.
         payload["method_policy"] = method_policy
+    # Header rewrite rules and engagement identification for the sandbox's
+    # egress MITM (P11). An older egress image ignores the field.
+    try:
+        from app.services.agent import traffic_shaping
+
+        await traffic_shaping.prime()
+        shaping = traffic_shaping.sandbox_spec(hosts)
+    except Exception:
+        shaping = None
+    if shaping:
+        payload["shaping"] = shaping
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(

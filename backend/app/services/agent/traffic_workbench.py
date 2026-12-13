@@ -44,6 +44,8 @@ from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 from app.services.agent.evidence_store import EvidenceStore, session_namespace
+from app.services.agent.signing_hooks import SigningRefused
+from app.services.agent.traffic_shaping import PinMismatch, provenance_of
 
 DEFAULT_BODY_CHARS = 256 * 1024
 MAX_BODY_CHARS = 2 * 1024 * 1024
@@ -97,7 +99,7 @@ _disk_cache: "OrderedDict[str, tuple]" = OrderedDict()
 _disk_lock = threading.Lock()
 
 
-def _disk_store(namespace: str) -> Optional[EvidenceStore]:
+def _disk_store(namespace: str, organization_id: Any = None) -> Optional[EvidenceStore]:
     directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
     if not directory:
         return None
@@ -124,7 +126,8 @@ def _disk_store(namespace: str) -> Optional[EvidenceStore]:
                 store._index.close()
         if stat is None:
             return None
-        store = EvidenceStore(namespace=namespace, preload=False)
+        store = EvidenceStore(namespace=namespace, preload=False,
+                              organization_id=organization_id)
         _disk_cache[key] = (store, stat.st_ino)
         while len(_disk_cache) > _DISK_CACHE_SIZE:
             _, (old, _inode) = _disk_cache.popitem(last=False)
@@ -139,7 +142,7 @@ def session_store(organization_id: int, session_id: str, manager: Any = None) ->
     store = bucket.get("_evidence_store") if bucket else None
     if isinstance(store, EvidenceStore):
         return store
-    return _disk_store(session_namespace(organization_id, session_id))
+    return _disk_store(session_namespace(organization_id, session_id), organization_id)
 
 
 @contextlib.contextmanager
@@ -175,6 +178,9 @@ def _clean_filters(filters: Dict[str, Any]) -> Dict[str, Any]:
             out["status"] = text
         else:
             raise TrafficError(422, "status must be a code such as 404 or a class such as 4xx")
+    rewritten = filters.get("rewritten")
+    if rewritten not in (None, ""):
+        out["rewritten"] = str(rewritten).strip().lower() in ("1", "true", "yes")
     for key in ("since", "until"):
         if filters.get(key) not in (None, ""):
             try:
@@ -276,7 +282,53 @@ def exchange_detail(store: Optional[EvidenceStore], evidence_id: str, *,
             "length": length if isinstance(length, int) else len(resp_text),
             "truncated": resp_cut or stored_partial,
         },
+        "rewritten_by": list(payload.get("rewritten_by") or []),
+        "signed_by": list(payload.get("signed_by") or []),
+        "signing_errors": list(payload.get("signing_errors") or []),
+        "websocket": _websocket_view(payload.get("websocket")),
+        "sse_events": _sse_events(_dict(response.get("headers")), resp_text),
     }
+
+
+def _websocket_view(value: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    frames = [f for f in (value.get("frames") or []) if isinstance(f, dict)][:2000]
+    return {"url": str(value.get("url") or ""), "frames": frames,
+            "frames_dropped": int(value.get("frames_dropped") or 0),
+            "closed": bool(value.get("closed")), "error": str(value.get("error") or "")}
+
+
+MAX_SSE_EVENTS = 500
+
+
+def _sse_events(headers: Dict[str, Any], body: str) -> Optional[List[Dict[str, Any]]]:
+    """Server-sent events parsed from a text/event-stream response (T14)."""
+    content_type = next((str(v) for k, v in headers.items()
+                         if str(k).lower() == "content-type"), "")
+    if "text/event-stream" not in content_type.lower():
+        return None
+    events: List[Dict[str, Any]] = []
+    current: Dict[str, Any] = {}
+    for line in body.replace("\r\n", "\n").split("\n"):
+        if not line:
+            if current:
+                events.append(current)
+                current = {}
+                if len(events) >= MAX_SSE_EVENTS:
+                    break
+            continue
+        if line.startswith(":"):
+            continue
+        name, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if name == "data":
+            current["data"] = (current["data"] + "\n" + value) if "data" in current else value
+        elif name in ("event", "id", "retry"):
+            current[name] = value
+    if current and len(events) < MAX_SSE_EVENTS:
+        events.append(current)
+    return events
 
 
 # --------------------------------------------------------------------------
@@ -492,6 +544,8 @@ async def replay_exchange(
                 resp._content = b"".join(chunks)
         except AssessmentProxyAnswered as exc:
             raise TrafficError(502, str(exc)) from None
+        except (SigningRefused, PinMismatch) as exc:
+            raise TrafficError(409, str(exc)[:500]) from None
         except httpx.HTTPError as exc:
             raise TrafficError(502, f"Replay failed: {type(exc).__name__}: {exc}"[:500]) from None
         text = resp.text or ""
@@ -508,6 +562,7 @@ async def replay_exchange(
             "replay_of": original_id,
             "replayed_by": actor,
             "dropped_headers": dropped,
+            **provenance_of(resp),
         }
         evidence_id = await asyncio.to_thread(
             store.record, "http_exchange", exchange, target=url, identity=label,

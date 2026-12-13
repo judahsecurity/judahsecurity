@@ -334,8 +334,13 @@ async def check_browser(
     xhr_baseline_request_sha256: str = "",
     readback_url: str = "", cleanup_url_template: str = "",
     client_test_type: str = "",
+    websocket_sessions: list | None = None,
 ) -> tuple[dict, bytes | None]:
-    """Execute one bounded browser check with HTTP and WebSocket origin routing."""
+    """Execute one bounded browser check with HTTP and WebSocket origin routing.
+
+    ``websocket_sessions`` collects the frames of same-origin WebSockets the
+    page opens (websocket_recording.py); the caller stores them as evidence.
+    """
     if operation not in ("map", "check_xss", "check_form_xss", "check_xhr_xss", "check_stored_xss", "check_client", "crawl", "inspect_js"):
         raise ValueError("Unsupported browser operation")
     if operation == "inspect_js":
@@ -481,6 +486,15 @@ async def check_browser(
     async with shared_browser() as browser:
         try:
             context_args = {"service_workers": "block", "ignore_https_errors": False}
+            # Engagement identification (P11): the organization's User-Agent
+            # and identification header, for this in-scope origin only.
+            from app.services.agent.traffic_shaping import identification_for
+
+            identification = identification_for(final_target)
+            if identification.get("user_agent"):
+                context_args["user_agent"] = identification["user_agent"]
+            if identification.get("headers"):
+                context_args["extra_http_headers"] = dict(identification["headers"])
             scoped_state = _storage_for_origin(storage_state, final_target)
             if scoped_state:
                 context_args["storage_state"] = scoped_state
@@ -621,6 +635,16 @@ async def check_browser(
 
             await context.route_web_socket("**/*", route_socket)
             page = await context.new_page()
+            if websocket_sessions is not None:
+                from app.services.agent.websocket_recording import attach_playwright, http_url
+
+                def same_origin_socket(value: str) -> bool:
+                    try:
+                        return origin(http_url(value)) == expected_origin
+                    except ValueError:
+                        return False
+
+                attach_playwright(page, websocket_sessions, allowed=same_origin_socket)
 
             def record_request(request):
                 nonlocal marker_request

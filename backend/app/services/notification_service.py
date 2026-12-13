@@ -47,7 +47,8 @@ from app.services.net_guard import UnsafeURL, allow_private_targets, check_url
 logger = logging.getLogger(__name__)
 
 CHANNEL_TYPES = ("slack", "teams", "discord", "webhook", "email", "telegram")
-EVENT_KINDS = ("finding.created", "run.finished", "run.failed", "approval.pending", "retest.verdict")
+EVENT_KINDS = ("finding.created", "run.finished", "run.failed", "approval.pending", "retest.verdict",
+               "scope.request")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 SEVERITY_RANK = {name: rank for rank, name in enumerate(SEVERITIES)}
 SEVERITY_FILTERED_KINDS = {"finding.created", "retest.verdict"}
@@ -57,6 +58,7 @@ ORG_SWITCH = {
     "run.finished": "notify_run_finished",
     "run.failed": "notify_run_finished",
     "approval.pending": "notify_approvals",
+    "scope.request": "notify_approvals",
     "retest.verdict": "notify_retests",
 }
 SECRET_FIELDS = {

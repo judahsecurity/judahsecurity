@@ -531,3 +531,47 @@ def _cached_urllib_response(url: str, entry: _CacheEntry, *, hit: bool = True):
     response.egress_cache_hit = hit
     response.egress_wait_s = 0.0
     return response
+
+
+# -- noise status (T48) -------------------------------------------------------
+def snapshot(organization_id, session_id) -> dict:
+    """The active profile and live per-host counters of a session's governors."""
+    profile = active_profile()
+    now = time.monotonic()
+    runs = []
+    with _registry_lock:
+        governors = [(key, g) for key, g in _registry.items()
+                     if len(key) >= 3 and str(key[1]) == str(organization_id)
+                     and str(key[2]) == str(session_id)]
+    for key, governor in governors:
+        with governor._lock:
+            hosts = []
+            for host, state in governor._hosts.items():
+                tokens = state.tokens
+                if governor.profile.rate_per_second > 0:
+                    tokens = min(float(governor.profile.burst),
+                                 tokens + (now - state.updated) * governor.profile.rate_per_second)
+                hosts.append({
+                    "host": host, "in_flight": state.in_flight,
+                    "tokens": round(tokens, 2),
+                    "cooldown_seconds": round(max(0.0, state.blocked_until - now), 2),
+                    "consecutive_backoffs": state.failures,
+                })
+            stats = dict(governor.stats)
+            events = list(governor.events)[-20:]
+            idle = now - governor.last_used
+            cache_entries = len(governor._cache)
+        stats["waited_seconds"] = round(float(stats.get("waited_seconds") or 0.0), 3)
+        runs.append({"run_id": key[3] if len(key) > 3 else None, "profile": key[0],
+                     "stats": stats, "hosts": sorted(hosts, key=lambda h: h["host"]),
+                     "recent_backoffs": events, "idle_seconds": round(idle, 1),
+                     "cache_entries": cache_entries})
+    return {
+        "profile": {"name": profile.name, "enabled": profile.enabled,
+                    "rate_per_second": profile.rate_per_second, "burst": profile.burst,
+                    "max_concurrent": profile.max_concurrent, "jitter_ms": profile.jitter_ms,
+                    "backoff_base_seconds": profile.backoff_base_seconds,
+                    "backoff_cap_seconds": profile.backoff_cap_seconds,
+                    "cache_ttl_seconds": profile.cache_ttl_seconds},
+        "runs": runs,
+    }

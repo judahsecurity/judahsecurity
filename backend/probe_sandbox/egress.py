@@ -240,6 +240,98 @@ def _job_for(header: str | None) -> tuple[str, dict] | tuple[None, None]:
 
 
 # --------------------------------------------------------------------------
+# header shaping (rewrite rules and engagement identification from the backend)
+# --------------------------------------------------------------------------
+
+_PROTECTED = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "te",
+              "trailer", "upgrade", "expect"}
+
+
+def _header_ok(name: str) -> bool:
+    lowered = str(name).strip().lower()
+    return (bool(re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}", str(name)))
+            and lowered not in _PROTECTED and not lowered.startswith("proxy-"))
+
+
+def _value_ok(value: str) -> bool:
+    return len(value) <= 4096 and not any(ch in value for ch in "\r\n\0")
+
+
+def parse_shaping(raw) -> dict | None:
+    """Header-only rules + identification; anything malformed is dropped."""
+    if not isinstance(raw, dict):
+        return None
+    rules = []
+    for rule in (raw.get("rules") or [])[:200]:
+        if not isinstance(rule, dict):
+            continue
+        match = rule.get("match") if isinstance(rule.get("match"), dict) else {}
+        try:
+            path = re.compile(match["path_regex"]) if match.get("path_regex") else None
+        except (re.error, TypeError):
+            continue
+        actions = []
+        for action in rule.get("actions") or []:
+            if (isinstance(action, dict) and action.get("type") in ("set_header", "remove_header")
+                    and _header_ok(action.get("name", ""))
+                    and _value_ok(str(action.get("value") or ""))):
+                actions.append({"type": action["type"], "name": str(action["name"]),
+                                "value": str(action.get("value") or "")})
+        if actions:
+            rules.append({"id": rule.get("id"), "priority": int(rule.get("priority") or 0),
+                          "host": str(match.get("host") or "").lower(), "path": path,
+                          "methods": [str(m).upper() for m in match.get("methods") or []],
+                          "actions": actions})
+    rules.sort(key=lambda r: (r["priority"], str(r["id"])))
+    ua = str(raw.get("user_agent") or "")
+    name = str(raw.get("header_name") or "")
+    value = str(raw.get("header_value") or "")
+    return {"rules": rules,
+            "user_agent": ua if _value_ok(ua) else "",
+            "header_name": name if name and _header_ok(name) else "",
+            "header_value": value if _value_ok(value) else "",
+            "defaults": [str(v).lower() for v in raw.get("default_user_agents") or []]}
+
+
+def shape_headers(shaping: dict | None, host: str, method: str, target: str,
+                  headers: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list]:
+    """Apply header rules and identification; returns (headers, rule ids applied)."""
+    import fnmatch
+
+    if not shaping:
+        return headers, []
+    applied = []
+    host = _norm_host(host)
+    path = target.split("?", 1)[0] or "/"
+
+    def without(items, name):
+        return [(k, v) for k, v in items if k.lower() != name.lower()]
+
+    for rule in shaping["rules"]:
+        if rule["host"] and not fnmatch.fnmatchcase(host, rule["host"]):
+            continue
+        if rule["path"] is not None and not rule["path"].search(path):
+            continue
+        if rule["methods"] and method.upper() not in rule["methods"]:
+            continue
+        before = list(headers)
+        for action in rule["actions"]:
+            headers = without(headers, action["name"])
+            if action["type"] == "set_header":
+                headers.append((action["name"], action["value"]))
+        if headers != before:
+            applied.append(rule["id"])
+    current = next((v for k, v in headers if k.lower() == "user-agent"), "").strip().lower()
+    if shaping["user_agent"] and (not current or current in shaping["defaults"]
+                                  or current.startswith(("python-", "curl/", "go-http-client/"))):
+        headers = without(headers, "User-Agent") + [("User-Agent", shaping["user_agent"])]
+    if shaping["header_name"] and shaping["header_value"]:
+        headers = without(headers, shaping["header_name"]) + [
+            (shaping["header_name"], shaping["header_value"])]
+    return headers, applied
+
+
+# --------------------------------------------------------------------------
 # certificate authority
 # --------------------------------------------------------------------------
 
@@ -647,6 +739,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     self._deny(502, entry["reason"], wfile)
                     return
             upstream.settimeout(SOCKET_TIMEOUT)
+            request.headers, entry["rewritten_by"] = shape_headers(
+                job.get("shaping"), host, method, target, request.headers)
+            if not entry["rewritten_by"]:
+                entry.pop("rewritten_by")
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
                 response = read_message(upstream.makefile("rb"), response=True, request_method=method)
@@ -686,6 +782,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         }
         if decode_note:
             exchange["response"]["decode_note"] = decode_note
+        if entry.get("rewritten_by"):
+            exchange["rewritten_by"] = list(entry["rewritten_by"])
         size = len(json.dumps(exchange, default=str))
         with _jobs_lock:
             if job["recorded_bytes"] + size > MAX_RECORDED_PER_JOB:
@@ -863,6 +961,19 @@ class RelayHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/healthz":
             self._json(200, {"ok": True})
+        elif self.path == "/ca.pem":
+            # Public certificate only, for operator browsers (the key never
+            # leaves this process). Same bearer token as /run.
+            supplied = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(supplied.encode(), f"Bearer {RELAY_TOKEN}".encode()):
+                self._json(401, {"error": "unauthorized"})
+                return
+            body = certificate_authority().cert_pem.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-pem-file")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._json(404, {"error": "not found"})
 
@@ -885,6 +996,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
+            shaping = parse_shaping(req.get("shaping"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             max_requests = req.get("max_requests")
@@ -906,7 +1018,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy, "max_requests": max_requests, "sent": 0}
+               "policy": policy, "max_requests": max_requests, "sent": 0,
+               "shaping": shaping}
         with _jobs_lock:
             _jobs[token] = job
         try:

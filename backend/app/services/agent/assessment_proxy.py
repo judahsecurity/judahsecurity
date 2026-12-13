@@ -146,6 +146,8 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     from app.services.agent.egress_governor import GovernedAsyncTransport, active_profile
     from app.services.agent.request_budget import httpx_event_hooks
 
+    from app.services.agent import traffic_shaping
+
     proxy_url = assessment_proxy_url()
     verify = assessment_ca_bundle(proxy_url)
     options = {"verify": verify, "trust_env": False}
@@ -154,22 +156,31 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     hooks = httpx_event_hooks()
     if proxy_url:
         hooks["response"] = [_reject_proxy_error_page]
+    if traffic_shaping.enabled():
+        # Rewrite rules, identification and signing hooks (traffic_shaping.py)
+        # run last on the request, so signatures cover the final request.
+        hooks.setdefault("request", []).append(traffic_shaping.httpx_request_hook)
+        hooks.setdefault("response", []).append(traffic_shaping.httpx_response_hook)
     # Any write another tool sends through this client is recorded too
     # (no body here; the agent's own exchanges record theirs with it).
     hooks.setdefault("response", []).append(_record_write_response)
     if hooks:
         options["event_hooks"] = hooks
+    # Without a recording proxy, the organization's selected upstream proxy
+    # (proxy pool, P49) carries assessment egress.
+    upstream = "" if proxy_url else traffic_shaping.peek_upstream_proxy()
+    route = proxy_url or upstream
 
     if governed and GovernedAsyncTransport is not None and active_profile().enabled:
         inner = httpx.AsyncHTTPTransport(
             verify=verify, trust_env=False,
-            proxy=httpx.Proxy(proxy_url) if proxy_url else None,
+            proxy=httpx.Proxy(route) if route else None,
         )
         options["transport"] = GovernedAsyncTransport(inner)
         return options
-    if proxy_url:
+    if route:
         argument = "proxy" if "proxy" in inspect.signature(httpx.AsyncClient).parameters else "proxies"
-        options[argument] = proxy_url
+        options[argument] = route
     return options
 
 
@@ -217,6 +228,10 @@ def assessment_urllib_handlers() -> list:
     budget_handler = urllib_handler()
     if budget_handler is not None:
         handlers.append(budget_handler)
+    from app.services.agent import traffic_shaping
+
+    if traffic_shaping.enabled():
+        handlers.append(traffic_shaping.urllib_handler())
     return handlers
 
 

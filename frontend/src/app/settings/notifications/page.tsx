@@ -40,6 +40,7 @@ const EVENT_LABEL: Record<string, string> = {
   'run.failed': 'Run failed',
   'approval.pending': 'Approval needed',
   'retest.verdict': 'Retest verdict',
+  'scope.request': 'Network access request',
 };
 const DEFAULT_META: NotificationsMeta = {
   channel_types: ['slack', 'teams', 'discord', 'webhook', 'email', 'telegram'],

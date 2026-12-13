@@ -1193,6 +1193,7 @@ export interface AgentTrafficItem {
   identity: string;
   source: string;
   test_type: string;
+  rewritten?: boolean;
 }
 
 export interface AgentTrafficFilters {
@@ -1205,6 +1206,7 @@ export interface AgentTrafficFilters {
   source?: string;
   since?: number;
   until?: number;
+  rewritten?: boolean;
 }
 
 export interface AgentTrafficPage {
@@ -1236,6 +1238,184 @@ export interface AgentTrafficDetail {
   bound_findings?: { id: number; title: string }[];
   bound_to_finding?: boolean;
   dropped_headers?: string[];
+  rewritten_by?: (number | string)[];
+  signed_by?: { hook: number; version: number }[];
+  signing_errors?: { hook: number; version: number; error: string }[];
+  websocket?: AgentWebSocketView | null;
+  sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
+}
+
+export interface AgentWebSocketFrame {
+  direction: 'sent' | 'received';
+  opcode: number;
+  size: number;
+  payload?: string;
+  payload_b64?: string;
+  truncated: boolean;
+  t_ms: number;
+}
+
+export interface AgentWebSocketView {
+  url: string;
+  frames: AgentWebSocketFrame[];
+  frames_dropped: number;
+  closed: boolean;
+  error: string;
+}
+
+// --- P11 traffic shaping and network controls ---------------------------
+
+export interface TrafficRuleMatch {
+  host?: string;
+  path_regex?: string;
+  methods?: string[];
+  status?: string[];
+}
+
+export interface TrafficRuleAction {
+  type: 'set_header' | 'remove_header' | 'replace_body' | 'set_query_param' | 'remove_query_param';
+  name?: string;
+  value?: string;
+  pattern?: string;
+}
+
+export interface TrafficRule {
+  id?: number;
+  session_id?: string | null;
+  name: string;
+  enabled: boolean;
+  phase: 'request' | 'response';
+  priority: number;
+  match: TrafficRuleMatch;
+  actions: TrafficRuleAction[];
+  note?: string;
+  created_by?: string | null;
+  updated_at?: string | null;
+}
+
+export interface SigningHookVersion {
+  version: number;
+  note: string;
+  created_by: string | null;
+  created_at: string | null;
+  spec: { steps: Record<string, unknown>[] };
+  secret_names: string[];
+}
+
+export interface SigningHook {
+  id?: number;
+  session_id?: string | null;
+  name: string;
+  enabled: boolean;
+  fail_mode: 'open' | 'closed';
+  priority: number;
+  match: TrafficRuleMatch;
+  current_version?: number;
+  spec: { steps: Record<string, unknown>[] };
+  secrets: Record<string, string>;
+  versions?: SigningHookVersion[];
+  version_note?: string;
+}
+
+export interface TrafficSample {
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  status?: number;
+  response_headers?: Record<string, string>;
+  response_body?: string;
+}
+
+export interface ShapedMessage {
+  method: string;
+  url: string;
+  headers: [string, string][];
+  body: string;
+  status: number | null;
+}
+
+export interface SigningPreview {
+  ok: boolean;
+  error?: string;
+  request?: ShapedMessage;
+  trace?: { steps: Record<string, unknown>[]; headers_set: string[]; variables: Record<string, string> };
+}
+
+export interface AgentTrafficSettings {
+  retention_seconds: number | null;
+  effective_retention_seconds: number;
+  retention_min_seconds: number;
+  retention_max_seconds: number;
+  keep_bound_evidence: boolean;
+  identification_user_agent: string;
+  identification_header_name: string;
+  identification_header_value: string;
+  identify_cli_tools: boolean;
+  assessment_proxy_id: number | null;
+  llm_proxy_id: number | null;
+  search_backend: string;
+  search_keys: Record<string, string>;
+}
+
+export interface UpstreamProxy {
+  id: number;
+  name: string;
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  enabled: boolean;
+  url: string;
+  last_health: { ok: boolean; status: number | null; latency_ms: number; error: string; checked_at: string } | null;
+}
+
+export interface UpstreamProxyInput {
+  name: string;
+  scheme: string;
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  enabled?: boolean;
+}
+
+export interface ScopeRequest {
+  id: number;
+  session_id: string;
+  host: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'denied';
+  pinned_addresses: string[];
+  decided_by: string | null;
+  decision_note: string;
+  created_at: string | null;
+  decided_at: string | null;
+}
+
+export interface NoiseStatus {
+  session_id: string;
+  profile: {
+    name: string; enabled: boolean; rate_per_second: number; burst: number; max_concurrent: number;
+    jitter_ms: number; backoff_base_seconds: number; backoff_cap_seconds: number; cache_ttl_seconds: number;
+  };
+  runs: {
+    run_id: string | null;
+    profile: string;
+    stats: { requests: number; waited_seconds: number; backoffs: number; cache_hits: number };
+    hosts: { host: string; in_flight: number; tokens: number; cooldown_seconds: number; consecutive_backoffs: number }[];
+    recent_backoffs: { host: string; status: number; delay_seconds: number; source: string; at: number }[];
+    idle_seconds: number;
+    cache_entries: number;
+  }[];
+  shaping: {
+    enabled: boolean;
+    rewrite_rules: number | null;
+    signing_hooks: number | null;
+    identification_user_agent: string | null;
+    upstream_proxy: string | null;
+  };
 }
 
 export interface AgentTrafficReplayRequest {
@@ -3825,6 +4005,133 @@ class ApiClient {
   async replayAgentTraffic(sessionId: string, evidenceId: string, body: AgentTrafficReplayRequest) {
     const response = await this.client.post(`/agent/sessions/${sessionId}/traffic/${evidenceId}/replay`, body);
     return response.data as AgentTrafficDetail;
+  }
+
+  // --- P11 traffic shaping and network controls ---
+
+  async listTrafficRules(sessionId?: string) {
+    const response = await this.client.get('/agent/traffic-rules', { params: sessionId ? { session_id: sessionId } : {} });
+    return (response.data as { rules: TrafficRule[] }).rules;
+  }
+
+  async createTrafficRule(rule: TrafficRule) {
+    const response = await this.client.post('/agent/traffic-rules', rule);
+    return response.data as TrafficRule;
+  }
+
+  async updateTrafficRule(id: number, rule: TrafficRule) {
+    const response = await this.client.put(`/agent/traffic-rules/${id}`, rule);
+    return response.data as TrafficRule;
+  }
+
+  async deleteTrafficRule(id: number) {
+    await this.client.delete(`/agent/traffic-rules/${id}`);
+  }
+
+  async testTrafficRule(rule: TrafficRule, sample: TrafficSample) {
+    const response = await this.client.post('/agent/traffic-rules/test', { rule, sample });
+    return response.data as { matched: boolean; applied: boolean; before: ShapedMessage; after: ShapedMessage };
+  }
+
+  async listSigningHooks() {
+    const response = await this.client.get('/agent/signing-hooks');
+    return (response.data as { hooks: SigningHook[] }).hooks;
+  }
+
+  async getSigningHook(id: number) {
+    const response = await this.client.get(`/agent/signing-hooks/${id}`);
+    return response.data as SigningHook;
+  }
+
+  async createSigningHook(hook: SigningHook) {
+    const response = await this.client.post('/agent/signing-hooks', hook);
+    return response.data as SigningHook;
+  }
+
+  async updateSigningHook(id: number, hook: SigningHook) {
+    const response = await this.client.put(`/agent/signing-hooks/${id}`, hook);
+    return response.data as SigningHook;
+  }
+
+  async deleteSigningHook(id: number) {
+    await this.client.delete(`/agent/signing-hooks/${id}`);
+  }
+
+  async rollbackSigningHook(id: number, version: number) {
+    const response = await this.client.post(`/agent/signing-hooks/${id}/rollback`, { version });
+    return response.data as SigningHook;
+  }
+
+  async previewSigningHook(body: {
+    spec?: SigningHook['spec']; secrets?: Record<string, string>; hook_id?: number; sample: TrafficSample;
+    now?: number; nonce_hex?: string;
+  }) {
+    const response = await this.client.post('/agent/signing-hooks/preview', body);
+    return response.data as SigningPreview;
+  }
+
+  async getAgentTrafficSettings() {
+    const response = await this.client.get('/agent/traffic-settings');
+    return response.data as AgentTrafficSettings;
+  }
+
+  async updateAgentTrafficSettings(body: Partial<AgentTrafficSettings>) {
+    const response = await this.client.put('/agent/traffic-settings', body);
+    return response.data as AgentTrafficSettings;
+  }
+
+  async listUpstreamProxies() {
+    const response = await this.client.get('/agent/proxies');
+    return (response.data as { proxies: UpstreamProxy[] }).proxies;
+  }
+
+  async createUpstreamProxy(body: UpstreamProxyInput) {
+    const response = await this.client.post('/agent/proxies', body);
+    return response.data as UpstreamProxy;
+  }
+
+  async updateUpstreamProxy(id: number, body: UpstreamProxyInput) {
+    const response = await this.client.put(`/agent/proxies/${id}`, body);
+    return response.data as UpstreamProxy;
+  }
+
+  async deleteUpstreamProxy(id: number) {
+    await this.client.delete(`/agent/proxies/${id}`);
+  }
+
+  async checkUpstreamProxy(id: number) {
+    const response = await this.client.post(`/agent/proxies/${id}/check`);
+    return response.data as UpstreamProxy;
+  }
+
+  async testWebSearch(backend?: string, query?: string) {
+    const response = await this.client.post('/agent/web-search/test', { backend, query });
+    return response.data as { ok: boolean; backend?: string; error?: string; results?: number; latency_ms?: number };
+  }
+
+  async listScopeRequests(params: { status?: string; session_id?: string } = {}) {
+    const response = await this.client.get('/agent/scope-requests', { params });
+    return (response.data as { requests: ScopeRequest[] }).requests;
+  }
+
+  async decideScopeRequest(id: number, approve: boolean, note = '') {
+    const response = await this.client.post(`/agent/scope-requests/${id}/decide`, { approve, note });
+    return response.data as ScopeRequest;
+  }
+
+  async getNoiseStatus(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/noise`);
+    return response.data as NoiseStatus;
+  }
+
+  async listCaSources() {
+    const response = await this.client.get('/agent/network/ca-sources');
+    return (response.data as { sources: { id: string; label: string; available: boolean }[] }).sources;
+  }
+
+  async downloadCaCertificate(source: string) {
+    const response = await this.client.get('/agent/network/ca.pem', { params: { source }, responseType: 'blob' });
+    return response.data as Blob;
   }
 
   async downloadAgentTrafficHar(sessionId: string, filters: AgentTrafficFilters = {}) {

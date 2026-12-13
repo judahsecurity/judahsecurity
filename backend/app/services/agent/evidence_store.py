@@ -68,13 +68,58 @@ def purge_session_evidence(organization_id: int, session_id: str) -> None:
         root.rmdir()
 
 
-def evidence_retention_seconds() -> int:
-    """How long persisted evidence is kept (AEGIS_EVIDENCE_RETENTION_SECONDS, one hour minimum)."""
+RETENTION_MIN_SECONDS = 3600
+RETENTION_MAX_SECONDS = 365 * 86400
+OWNER_FILE = "_owner.json"
+
+
+def evidence_retention_seconds(organization_id: Any = None) -> int:
+    """How long persisted evidence is kept.
+
+    The organization's setting (agent_traffic_settings.retention_seconds)
+    when one is stored, else AEGIS_EVIDENCE_RETENTION_SECONDS; always within
+    one hour and one year. Evidence bound to a finding is never pruned,
+    whatever this says (see prune_expired_evidence).
+    """
+    stored = None
+    if organization_id not in (None, ""):
+        try:
+            from app.services.agent.traffic_shaping_store import org_retention_seconds
+
+            stored = org_retention_seconds(organization_id)
+        except Exception:
+            stored = None
+    return evidence_retention_seconds_from(stored)
+
+
+def evidence_retention_seconds_from(stored: Any) -> int:
+    """Bounded retention from an org's stored value (None: the environment default)."""
     try:
         configured = int(os.environ.get("AEGIS_EVIDENCE_RETENTION_SECONDS", "86400"))
     except ValueError:
         configured = 86400
-    return max(3600, configured)
+    if stored:
+        configured = int(stored)
+    return max(RETENTION_MIN_SECONDS, min(RETENTION_MAX_SECONDS, configured))
+
+
+def namespace_owner(root: Path) -> Any:
+    """The organization id written beside a namespace's evidence, or None (legacy)."""
+    try:
+        data = json.loads((root / OWNER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data.get("organization_id") if isinstance(data, dict) else None
+
+
+def _read_record_file(path: Path, *, organization_id: Any, namespace: str,
+                      artifact_id: str) -> Any:
+    """A record file's record: decrypted when it is an envelope, legacy plaintext as is."""
+    from app.services.agent.evidence_crypto import open_record
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return open_record(data, organization_id=organization_id, namespace=namespace,
+                       artifact_id=artifact_id)
 
 
 def session_namespace(organization_id: Any, session_id: str) -> str:
@@ -90,22 +135,29 @@ def prune_expired_evidence() -> int:
     root = Path(directory)
     if not root.is_dir():
         return 0
-    retention = evidence_retention_seconds()
-    cutoff = time.time() - retention
     removed = 0
+    bound_cache: dict = {}
     for namespace in root.iterdir():
         if namespace.is_symlink() or not namespace.is_dir():
             continue
+        owner = namespace_owner(namespace)
+        cutoff = time.time() - evidence_retention_seconds(owner)
+        if owner is not None and owner not in bound_cache:
+            bound_cache[owner] = _bound_evidence_ids(owner)
+        bound = bound_cache.get(owner) or set()
         for artifact in (*namespace.glob("*.json"), *namespace.glob("*.capture")):
+            if artifact.name == OWNER_FILE or artifact.stem in bound:
+                continue  # bound to a finding: kept for good
             try:
                 if not artifact.is_symlink() and artifact.stat().st_mtime < cutoff:
                     artifact.unlink(missing_ok=True)
                     removed += 1
             except OSError:
                 continue
-        if not any(namespace.glob("*.json")):
+        if not any(p for p in namespace.glob("*.json") if p.name != OWNER_FILE):
             from app.services.agent.traffic_index import INDEX_FILE
 
+            (namespace / OWNER_FILE).unlink(missing_ok=True)
             for suffix in ("", "-wal", "-shm"):
                 try:
                     (namespace / f"{INDEX_FILE}{suffix}").unlink(missing_ok=True)
@@ -118,9 +170,31 @@ def prune_expired_evidence() -> int:
     return removed
 
 
-def session_namespace(organization_id: Any, session_id: str) -> str:
-    """Directory name of a session's persisted evidence (same scheme as evidence_store)."""
-    return hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
+def _bound_evidence_ids(organization_id: Any) -> set:
+    """Evidence ids an organization's findings cite (kept past retention)."""
+    try:
+        from sqlalchemy import String, cast
+
+        from app.db.database import SessionLocal
+        from app.models.asset import Asset
+        from app.models.vulnerability import Vulnerability
+    except Exception:
+        return set()
+    ids: set = set()
+    db = SessionLocal()
+    try:
+        rows = (db.query(cast(Vulnerability.metadata_, String))
+                .join(Asset, Vulnerability.asset_id == Asset.id)
+                .filter(Asset.organization_id == int(organization_id),
+                        cast(Vulnerability.metadata_, String).like("%evidence%"))
+                .limit(20000).all())
+        for (text,) in rows:
+            ids.update(re.findall(r"\b[0-9a-f]{32}\b", text or ""))
+    except Exception:
+        logger.debug("bound evidence lookup failed", exc_info=True)
+    finally:
+        db.close()
+    return ids
 
 
 def read_persisted_record(organization_id: Any, session_id: str, artifact_id: str) -> dict | None:
@@ -134,11 +208,13 @@ def read_persisted_record(organization_id: Any, session_id: str, artifact_id: st
     artifact_id = str(artifact_id or "").strip().lower()
     if not directory or not session_id or not re_full_artifact_id(artifact_id):
         return None
-    path = Path(directory) / session_namespace(organization_id, session_id) / f"{artifact_id}.json"
+    namespace = session_namespace(organization_id, session_id)
+    path = Path(directory) / namespace / f"{artifact_id}.json"
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 3 * 1024 * 1024:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 6 * 1024 * 1024:
             return None
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = _read_record_file(path, organization_id=organization_id, namespace=namespace,
+                                   artifact_id=artifact_id)
     except (OSError, ValueError, TypeError):
         return None
     return record if EvidenceStore._valid_record(record, artifact_id) else None
@@ -153,7 +229,7 @@ def list_persisted_records(organization_id: Any, session_id: str, *, kind: str =
     root = Path(directory) / session_namespace(organization_id, session_id)
     if not root.is_dir() or root.is_symlink():
         return []
-    paths = sorted((p for p in root.glob("*.json") if not p.is_symlink()),
+    paths = sorted((p for p in root.glob("*.json") if not p.is_symlink() and p.name != OWNER_FILE),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     rows: list[dict] = []
     for path in paths:
@@ -216,9 +292,12 @@ def redact_artifact(value):
 
 
 class EvidenceStore:
-    def __init__(self, max_records: int = 2000, namespace: str = "", *, preload: bool = True):
+    def __init__(self, max_records: int = 2000, namespace: str = "", *, preload: bool = True,
+                 organization_id: Any = None):
         """``preload=False`` reads persisted records on demand instead of
-        loading the whole namespace up front (the analyst traffic API)."""
+        loading the whole namespace up front (the analyst traffic API).
+        ``organization_id`` selects the at-rest encryption key and retention."""
+        self.organization_id = organization_id
         self._records: OrderedDict[str, dict] = OrderedDict()
         self.records = _RecordsView(self)
         self.max_records = max_records
@@ -251,11 +330,36 @@ class EvidenceStore:
             if root:
                 (root / self.namespace).mkdir(parents=True, exist_ok=True, mode=0o700)
                 path = root / self.namespace / INDEX_FILE
+            cipher = None
+            if path is not None:
+                from app.services.agent import evidence_crypto
+
+                if evidence_crypto.enabled():
+                    cipher = evidence_crypto.FieldCipher(self.organization_id, self.namespace)
             try:
-                self._index = TrafficIndex(path)
+                self._index = TrafficIndex(path, cipher=cipher)
             except Exception:
+                logger.debug("traffic index open failed; using memory", exc_info=True)
                 self._index = TrafficIndex(None)
+            self._index.backfill_source = self._persisted_exchanges
         return self._index
+
+    def _persisted_exchanges(self):
+        """Every readable persisted http_exchange record, newest first (bounded)."""
+        root = self._root()
+        directory = root / self.namespace if root else None
+        if directory is None or not directory.is_dir():
+            with self._lock:
+                records = [deepcopy(r) for r in self._records.values()]
+            yield from (r for r in records if r.get("kind") == "http_exchange")
+            return
+        paths = sorted((p for p in directory.glob("*.json")
+                        if not p.is_symlink() and p.name != OWNER_FILE),
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:5000]
+        for path in paths:
+            record = self._load_file(path, path.stem)
+            if record is not None and record.get("kind") == "http_exchange":
+                yield record
 
     def _persisted_path(self, artifact_id: str) -> Path | None:
         root = self._root()
@@ -278,9 +382,10 @@ class EvidenceStore:
 
     def _load_file(self, path: Path, artifact_id: str) -> dict | None:
         try:
-            if path.is_symlink() or path.stat().st_size > 3 * 1024 * 1024:
+            if path.is_symlink() or path.stat().st_size > 6 * 1024 * 1024:
                 return None
-            record = json.loads(path.read_text(encoding="utf-8"))
+            record = _read_record_file(path, organization_id=self.organization_id,
+                                       namespace=self.namespace, artifact_id=artifact_id)
         except (OSError, ValueError, TypeError):
             return None
         return record if self._valid_record(record, artifact_id) else None
@@ -319,10 +424,32 @@ class EvidenceStore:
         root = self._root()
         if root is None or not root.exists():
             return
-        retention = evidence_retention_seconds()
+        # The constructor can run on the event loop: read the organization's
+        # retention from the cache only. When it is not cached yet, load what
+        # the default keeps but delete nothing younger than the maximum, so
+        # a longer org setting is never undercut (prune_expired_evidence,
+        # which runs off the loop, applies the exact setting).
+        delete_cutoff = None
+        if self.organization_id not in (None, ""):
+            try:
+                from app.services.agent.traffic_shaping_store import peek_org_retention
+
+                known, stored = peek_org_retention(self.organization_id)
+            except Exception:
+                known, stored = True, None
+            if known:
+                retention = evidence_retention_seconds_from(stored)
+            else:
+                retention = evidence_retention_seconds_from(None)
+                delete_cutoff = time.time() - RETENTION_MAX_SECONDS
+        else:
+            retention = evidence_retention_seconds_from(None)
         cutoff = time.time() - retention
+        if delete_cutoff is None:
+            delete_cutoff = cutoff
         namespace_root = root / self.namespace
-        paths = list(namespace_root.glob("*.json")) if namespace_root.exists() else []
+        paths = ([p for p in namespace_root.glob("*.json") if p.name != OWNER_FILE]
+                 if namespace_root.exists() else [])
         loaded: list[dict] = []
         for path in paths:
             artifact_id = path.stem
@@ -330,10 +457,14 @@ class EvidenceStore:
             if record is None:
                 continue
             if record["created_at"] < cutoff:
-                try:
-                    self._delete_persisted(artifact_id)
-                except OSError:
-                    pass
+                # Expired: not loaded. A record the run itself bound to a
+                # finding stays on disk; prune_expired_evidence also keeps
+                # what analysts bound.
+                if not record.get("finding_id") and record["created_at"] < delete_cutoff:
+                    try:
+                        self._delete_persisted(artifact_id)
+                    except OSError:
+                        pass
                 continue
             loaded.append(record)
         index = self.index() if loaded else None
@@ -488,6 +619,19 @@ class EvidenceStore:
                     except ValueError:
                         persisted_record["target"] = redact_string(target)
                 persisted_record["identity"] = redact_string(identity)
+                from app.services.agent import evidence_crypto
+
+                if evidence_crypto.enabled():
+                    persisted_record = evidence_crypto.seal_record(
+                        persisted_record, organization_id=self.organization_id,
+                        namespace=self.namespace)
+                owner = root / OWNER_FILE
+                if self.organization_id is not None and not owner.exists():
+                    try:
+                        owner.write_text(json.dumps({"organization_id": self.organization_id}))
+                        os.chmod(owner, 0o600)
+                    except OSError:
+                        pass
                 fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w") as stream:
                     json.dump(persisted_record, stream, default=str)
@@ -743,8 +887,10 @@ def evidence_store(manager: Any) -> EvidenceStore:
         if not session:
             session = getattr(manager, "_evidence_namespace_seed", "") or uuid.uuid4().hex
             manager._evidence_namespace_seed = session
-        namespace = session_namespace(current_organization_id.get(), session)
-        manager._evidence_store = EvidenceStore(namespace=namespace)
+        organization_id = current_organization_id.get()
+        namespace = session_namespace(organization_id, session)
+        manager._evidence_store = EvidenceStore(namespace=namespace,
+                                                organization_id=organization_id)
     store = manager._evidence_store
     if getattr(store, "_manager_ref", None) is None:
         try:
