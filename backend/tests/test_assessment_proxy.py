@@ -19,6 +19,10 @@ from app.services.agent.scoped_assessment.browser_runtime import launch_options
 
 
 def test_proxy_is_disabled_without_explicit_configuration(monkeypatch):
+    from app.core.config import settings
+
+    # Traffic shaping hooks are covered in test_traffic_shaping.py.
+    monkeypatch.setattr(settings, "AGENT_TRAFFIC_SHAPING", False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_PROXY_URL", raising=False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)

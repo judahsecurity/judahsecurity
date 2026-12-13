@@ -1905,8 +1905,11 @@ def test_evidence_rehydrates_within_same_session_namespace(tmp_path, monkeypatch
 
 
 def test_evidence_rejects_tampered_persisted_artifact(tmp_path, monkeypatch):
+    from app.core.config import settings
     from app.services.agent.evidence_store import EvidenceStore
 
+    # Plaintext layout (encrypted records: test_traffic_shaping.py).
+    monkeypatch.setattr(settings, "AGENT_EVIDENCE_ENCRYPT_AT_REST", False)
     monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
     namespace = "assessment_session_456"
     store = EvidenceStore(namespace=namespace)

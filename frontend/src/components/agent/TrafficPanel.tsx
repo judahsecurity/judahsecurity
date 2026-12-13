@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Loader2, Radio, RefreshCw, Repeat, Search } from "lucide-react";
+import { Download, Loader2, PenLine, Radio, RefreshCw, Repeat, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -77,15 +77,65 @@ function MessageView({ title, headers, body, truncated }: {
   );
 }
 
-function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
+function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
+  const ws = detail.websocket;
+  if (!ws) return null;
   return (
-    <Tabs defaultValue="response">
+    <div className="space-y-1 text-[11px]">
+      <p className="text-muted-foreground">
+        {ws.frames.length} frames{ws.frames_dropped > 0 && ` (+${ws.frames_dropped} not kept)`}
+        {ws.closed && " · closed"}{ws.error && ` · error: ${ws.error}`} · payloads capped at 4 KB, redacted
+      </p>
+      <div className="max-h-96 divide-y overflow-auto rounded border">
+        {ws.frames.map((frame, index) => (
+          <div key={index} className="flex gap-2 px-2 py-1 font-mono">
+            <span className={frame.direction === "sent" ? "w-4 shrink-0 text-primary" : "w-4 shrink-0 text-green-600"}>
+              {frame.direction === "sent" ? "→" : "←"}
+            </span>
+            <span className="w-14 shrink-0 text-muted-foreground">+{frame.t_ms} ms</span>
+            <span className="w-12 shrink-0 text-muted-foreground">{frame.opcode === 2 ? "binary" : "text"}</span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+              {frame.payload ?? (frame.payload_b64 ? `base64:${frame.payload_b64}` : "")}
+              {frame.truncated && <span className="text-amber-500"> … ({frame.size} bytes)</span>}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SseEvents({ detail }: { detail: AgentTrafficDetail }) {
+  const events = detail.sse_events;
+  if (!events) return null;
+  return (
+    <div className="max-h-96 divide-y overflow-auto rounded border text-[11px]">
+      {events.length === 0 && <p className="p-2 text-muted-foreground">No events in the recorded body.</p>}
+      {events.map((event, index) => (
+        <div key={index} className="px-2 py-1 font-mono">
+          <span className="text-muted-foreground">{event.event || "message"}{event.id ? ` #${event.id}` : ""}</span>
+          <pre className="whitespace-pre-wrap break-all">{event.data}</pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
+  const ws = Boolean(detail.websocket);
+  const sse = Boolean(detail.sse_events);
+  return (
+    <Tabs defaultValue={ws ? "frames" : sse ? "events" : "response"}>
       <TabsList className="h-8">
         <TabsTrigger value="request" className="text-xs">Request</TabsTrigger>
         <TabsTrigger value="response" className="text-xs">
           Response {detail.response.status ?? ""}
         </TabsTrigger>
+        {ws && <TabsTrigger value="frames" className="text-xs">Frames ({detail.websocket?.frames.length})</TabsTrigger>}
+        {sse && <TabsTrigger value="events" className="text-xs">Events ({detail.sse_events?.length})</TabsTrigger>}
       </TabsList>
+      {ws && <TabsContent value="frames"><WebSocketFrames detail={detail} /></TabsContent>}
+      {sse && <TabsContent value="events"><SseEvents detail={detail} /></TabsContent>}
       <TabsContent value="request">
         <MessageView title={`${detail.request.method} ${detail.request.url}`}
           headers={detail.request.headers} body={detail.request.body} truncated={detail.request.truncated} />
@@ -251,6 +301,14 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <option value="http_exchange">Agent requests</option>
           <option value="operator_capture">Operator capture</option>
           <option value="analyst_replay">Analyst replays</option>
+          <option value="websocket">WebSocket</option>
+        </select>
+        <select className={selectClass} value={draft.rewritten === undefined ? "" : String(draft.rewritten)}
+          onChange={(e) => setDraft((d) => ({ ...d, rewritten: e.target.value === "" ? undefined : e.target.value === "true" }))}
+          aria-label="Rewritten">
+          <option value="">Rewritten or not</option>
+          <option value="true">Changed by a rule or hook</option>
+          <option value="false">Not rewritten</option>
         </select>
       </form>
 
@@ -276,6 +334,9 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
               <span className="shrink-0 text-muted-foreground">{item.identity}</span>
             )}
             {item.source === "analyst_replay" && <Repeat className="h-3 w-3 shrink-0 text-primary" />}
+            {item.rewritten && (
+              <span title="Changed by a rewrite rule or signing hook"><PenLine className="h-3 w-3 shrink-0 text-amber-500" /></span>
+            )}
             <span className="shrink-0 text-muted-foreground">{timeOf(item.created_at)}</span>
           </button>
         ))}
@@ -369,6 +430,20 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
                 {detail.replay_of && ` · replay of ${detail.replay_of.slice(0, 8)}`}
               </DialogDescription>
             </DialogHeader>
+            {((detail.rewritten_by?.length ?? 0) > 0 || (detail.signed_by?.length ?? 0) > 0
+              || (detail.signing_errors?.length ?? 0) > 0) && (
+              <p className="text-xs text-amber-600">
+                <PenLine className="mr-1 inline h-3 w-3" />
+                {(detail.rewritten_by?.length ?? 0) > 0 && <>Rewritten by rule {detail.rewritten_by?.join(", ")}. </>}
+                {(detail.signed_by?.length ?? 0) > 0 && (
+                  <>Signed by hook {detail.signed_by?.map((s) => `${s.hook} v${s.version}`).join(", ")}. </>
+                )}
+                {(detail.signing_errors?.length ?? 0) > 0 && (
+                  <>Signing failed open: {detail.signing_errors?.map((s) => `hook ${s.hook}: ${s.error}`).join("; ")}.</>
+                )}
+                {" "}The request shown is what was sent; the response is what the agent saw.
+              </p>
+            )}
             {detail.bound_findings && detail.bound_findings.length > 0 && (
               <p className="text-xs">
                 Bound to finding{detail.bound_findings.length > 1 ? "s" : ""}:{" "}

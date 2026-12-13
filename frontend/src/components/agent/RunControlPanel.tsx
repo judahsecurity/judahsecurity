@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { NoiseTab, ScopeRequestsTab } from "@/components/agent/NetworkControlTabs";
 import {
   api,
   AgentDeepenableFinding,
@@ -41,9 +42,13 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
   const { toast } = useToast();
   const [view, setView] = useState<AgentRunControlView | null>(null);
   const [loading, setLoading] = useState(false);
+  const [pendingNetwork, setPendingNetwork] = useState(0);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    api.listScopeRequests({ session_id: sessionId, status: "pending" })
+      .then((rows) => setPendingNetwork(rows.length))
+      .catch(() => undefined);
     try {
       setView(await api.getAgentRunControl(sessionId));
     } catch {
@@ -71,6 +76,9 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
           {questions.length > 0 && (
             <Badge className="h-5 bg-amber-500 text-[10px] text-black">{questions.length} waiting for you</Badge>
           )}
+          {pendingNetwork > 0 && (
+            <Badge className="h-5 bg-amber-500 text-[10px] text-black">{pendingNetwork} network request{pendingNetwork > 1 ? "s" : ""}</Badge>
+          )}
         </CardTitle>
         <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={refresh} aria-label="Refresh run control">
           <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
@@ -84,6 +92,8 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
             <TabsTrigger value="ask" className="text-xs">Ask</TabsTrigger>
             <TabsTrigger value="deepen" className="text-xs">Deepen</TabsTrigger>
             <TabsTrigger value="credentials" className="text-xs">Credentials</TabsTrigger>
+            <TabsTrigger value="network" className="text-xs">Network</TabsTrigger>
+            <TabsTrigger value="noise" className="text-xs">Noise</TabsTrigger>
           </TabsList>
           <TabsContent value="specialists">
             <SpecialistsTab sessionId={sessionId} view={view} onChange={refresh} onError={fail}
@@ -100,6 +110,12 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
           </TabsContent>
           <TabsContent value="credentials">
             <CredentialsTab sessionId={sessionId} onError={fail} />
+          </TabsContent>
+          <TabsContent value="network">
+            <ScopeRequestsTab sessionId={sessionId} active={runActive} onError={fail} />
+          </TabsContent>
+          <TabsContent value="noise">
+            <NoiseTab sessionId={sessionId} active={runActive} />
           </TabsContent>
         </Tabs>
       </CardContent>

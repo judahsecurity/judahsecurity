@@ -32,7 +32,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -60,8 +60,19 @@ def _phrase(words: List[str]) -> str:
 
 
 class TrafficIndex:
-    def __init__(self, path: Optional[Path] = None):
+    def __init__(self, path: Optional[Path] = None, cipher: Any = None):
+        """``cipher`` (evidence_crypto.FieldCipher) turns on encryption at rest
+        for an on-disk index: the file keeps only minimal plaintext metadata
+        (id, time, method, host, path, status, length, identity label, source,
+        test type, rewritten flag, body hash) and the URL encrypted. The
+        full-text tables live in memory and are filled as exchanges are
+        recorded, or back-filled from the (encrypted) records the first time a
+        text query needs them (``backfill_source``)."""
         self.path = path
+        self.cipher = cipher if path else None
+        self.backfill_source: Optional[Callable[[], Iterable[Dict[str, Any]]]] = None
+        self._backfilled = self.cipher is None
+        self._fts_ids: set = set()
         self._lock = threading.RLock()
         self.meta_fts = False
         self.body_fts = False
@@ -78,22 +89,74 @@ class TrafficIndex:
             "CREATE TABLE IF NOT EXISTS exchanges (id TEXT PRIMARY KEY, created_at REAL, "
             "method TEXT, url TEXT, host TEXT, path TEXT, status INTEGER, length INTEGER, "
             "identity TEXT, source TEXT, test_type TEXT, body_hash TEXT)")
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}
+        if "rewritten" not in columns:
+            self._db.execute("ALTER TABLE exchanges ADD COLUMN rewritten INTEGER DEFAULT 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS ix_host_path ON exchanges(host, path)")
         self._db.execute("CREATE INDEX IF NOT EXISTS ix_body ON exchanges(body_hash)")
-        self._db.execute("CREATE TABLE IF NOT EXISTS body_rows "
+        schema = ""
+        if self.cipher is not None:
+            self._migrate_plaintext()
+            self._db.execute("ATTACH DATABASE ':memory:' AS fts")
+            schema = "fts."
+        self._db.execute(f"CREATE TABLE IF NOT EXISTS {schema}body_rows "
                          "(rowid INTEGER PRIMARY KEY, hash TEXT UNIQUE)")
         try:
-            self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS meta USING fts5("
+            self._db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {schema}meta USING fts5("
                              "id UNINDEXED, content, tokenize='trigram')")
             self.meta_fts = True
         except sqlite3.OperationalError:
-            self._db.execute("CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, content TEXT)")
+            self._db.execute(f"CREATE TABLE IF NOT EXISTS {schema}meta "
+                             "(id TEXT PRIMARY KEY, content TEXT)")
         try:
-            self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS bodies USING fts5("
+            self._db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {schema}bodies USING fts5("
                              "content, content='', tokenize='unicode61')")
             self.body_fts = True
         except sqlite3.OperationalError:
             pass
+
+    def _migrate_plaintext(self) -> None:
+        """A legacy plaintext index: drop its full-text tables and encrypt URLs."""
+        tables = {row[0] for row in self._db.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table')")}
+        legacy = [t for t in ("meta", "bodies", "body_rows") if t in tables]
+        rows = self._db.execute(
+            "SELECT id, url FROM exchanges WHERE url IS NOT NULL AND url NOT LIKE 'enc1:%'"
+        ).fetchall()
+        if not legacy and not rows:
+            return
+        self._db.execute("BEGIN")
+        try:
+            for table in legacy:
+                self._db.execute(f"DROP TABLE IF EXISTS {table}")
+            for row_id, url in rows:
+                self._db.execute("UPDATE exchanges SET url=? WHERE id=?",
+                                 (self.cipher.seal(row_id, url or ""), row_id))
+            self._db.execute("COMMIT")
+        except Exception:
+            self._db.execute("ROLLBACK")
+            raise
+        try:
+            self._db.execute("VACUUM")  # do not leave the plaintext in free pages
+        except sqlite3.DatabaseError:
+            pass
+
+    def _url_out(self, row_id: str, value: Optional[str]) -> str:
+        return self.cipher.open(row_id, value) if self.cipher is not None else (value or "")
+
+    def ensure_fulltext(self) -> None:
+        """Back-fill the in-memory full-text tables from the records (once)."""
+        if self._backfilled:
+            return
+        self._backfilled = True
+        source = self.backfill_source
+        if source is None:
+            return
+        try:
+            for record in source():
+                self.add(record)
+        except Exception:
+            logger.debug("traffic index back-fill failed", exc_info=True)
 
     # -- writes ---------------------------------------------------------------
 
@@ -114,22 +177,30 @@ class TrafficIndex:
             body_hash = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest() if body else ""
             meta = "\n".join([url, _text(request.get("body"))[:MAX_INDEXED_TEXT],
                               _headers(response.get("headers"))[:8000]])
+            rewritten = 1 if (payload.get("rewritten_by") or payload.get("signed_by")) else 0
+            row_id = record["id"]
             with self._lock:
-                if self._db.execute("SELECT 1 FROM exchanges WHERE id=?",
-                                    (record["id"],)).fetchone():
+                exists = bool(self._db.execute("SELECT 1 FROM exchanges WHERE id=?",
+                                               (row_id,)).fetchone())
+                if exists and (self.cipher is None or row_id in self._fts_ids):
                     return
                 self._db.execute("BEGIN")
                 try:
-                    self._db.execute(
-                        "INSERT INTO exchanges VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (record["id"], float(record.get("created_at") or 0),
-                         _text(request.get("method") or "GET").upper(), url[:4000], host,
-                         path[:2000], status if isinstance(status, int) else None,
-                         int(response.get("length") or len(body)),
-                         _text(record.get("identity")), _text(payload.get("source")),
-                         _text(record.get("test_type")), body_hash))
+                    if not exists:
+                        stored_url = (self.cipher.seal(row_id, url[:4000]) if self.cipher
+                                      else url[:4000])
+                        self._db.execute(
+                            "INSERT INTO exchanges (id, created_at, method, url, host, path, "
+                            "status, length, identity, source, test_type, body_hash, rewritten) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (row_id, float(record.get("created_at") or 0),
+                             _text(request.get("method") or "GET").upper(), stored_url, host,
+                             path[:2000], status if isinstance(status, int) else None,
+                             int(response.get("length") or len(body)),
+                             _text(record.get("identity")), _text(payload.get("source")),
+                             _text(record.get("test_type")), body_hash, rewritten))
                     self._db.execute("INSERT INTO meta (id, content) VALUES (?, ?)",
-                                     (record["id"], meta))
+                                     (row_id, meta))
                     if body_hash and self.body_fts and not self._db.execute(
                             "SELECT 1 FROM body_rows WHERE hash=?", (body_hash,)).fetchone():
                         rowid = self._db.execute("INSERT INTO body_rows (hash) VALUES (?)",
@@ -140,6 +211,8 @@ class TrafficIndex:
                 except Exception:
                     self._db.execute("ROLLBACK")
                     raise
+                if self.cipher is not None:
+                    self._fts_ids.add(row_id)
         except Exception:
             logger.debug("traffic index add failed", exc_info=True)
 
@@ -194,6 +267,8 @@ class TrafficIndex:
         if status is not None:
             where.append("e.status = ?")
             args.append(int(status))
+        if terms:
+            self.ensure_fulltext()
         for term in terms:
             where.append(self._term_clause(term, args))
         clause = ("WHERE " + " AND ".join(where)) if where else ""
@@ -205,7 +280,8 @@ class TrafficIndex:
                 f"FROM exchanges e {clause} ORDER BY e.created_at DESC LIMIT ? OFFSET ?",
                 [*args, limit, (page - 1) * limit]).fetchall()
         return {"total": total, "page": page, "matches": [
-            {"evidence_id": r[0], "method": r[1], "url": (r[2] or "")[:300], "status": r[3],
+            {"evidence_id": r[0], "method": r[1], "url": self._url_out(r[0], r[2])[:300],
+             "status": r[3],
              "length": r[4], "identity": r[5], "source": r[6] or None}
             for r in rows]}
 
@@ -225,12 +301,13 @@ class TrafficIndex:
     # -- analyst workbench (agent_traffic.py) -----------------------------------
 
     _BROWSE_COLUMNS = ("e.rowid, e.id, e.created_at, e.method, e.url, e.host, e.path, e.status, "
-                       "e.length, e.identity, e.source, e.test_type")
+                       "e.length, e.identity, e.source, e.test_type, e.rewritten")
 
     def _browse_where(self, *, query: str = "", host: str = "", method: str = "",
                       status: Any = None, path_contains: str = "", identity: str = "",
                       source: str = "", since: Optional[float] = None,
-                      until: Optional[float] = None, after_rowid: Optional[int] = None) -> tuple:
+                      until: Optional[float] = None, after_rowid: Optional[int] = None,
+                      rewritten: Optional[bool] = None) -> tuple:
         where: List[str] = []
         args: List[Any] = []
         if host:
@@ -265,16 +342,21 @@ class TrafficIndex:
         if after_rowid is not None:
             where.append("e.rowid > ?")
             args.append(int(after_rowid))
-        for term in [t for t in _text(query).split() if len(t) >= 3][:6]:
+        if rewritten is not None:
+            where.append("COALESCE(e.rewritten, 0) = ?")
+            args.append(1 if rewritten else 0)
+        terms = [t for t in _text(query).split() if len(t) >= 3][:6]
+        if terms:
+            self.ensure_fulltext()
+        for term in terms:
             where.append(self._term_clause(term, args))
         return ("WHERE " + " AND ".join(where)) if where else "", args
 
-    @staticmethod
-    def _browse_row(r: tuple) -> Dict[str, Any]:
+    def _browse_row(self, r: tuple) -> Dict[str, Any]:
         return {"cursor": r[0], "evidence_id": r[1], "created_at": r[2], "method": r[3],
-                "url": r[4] or "", "host": r[5] or "", "path": r[6] or "", "status": r[7],
-                "length": r[8], "identity": r[9] or "", "source": r[10] or "",
-                "test_type": r[11] or ""}
+                "url": self._url_out(r[1], r[4]), "host": r[5] or "", "path": r[6] or "",
+                "status": r[7], "length": r[8], "identity": r[9] or "", "source": r[10] or "",
+                "test_type": r[11] or "", "rewritten": bool(r[12])}
 
     def browse(self, *, limit: int = 50, offset: int = 0, oldest_first: bool = False,
                **filters: Any) -> Dict[str, Any]:

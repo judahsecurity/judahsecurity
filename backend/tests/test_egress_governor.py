@@ -164,6 +164,8 @@ def test_retry_after_forms_and_clamp():
 
 def test_passthrough_adds_no_delay_and_no_wrapper(profile, monkeypatch):
     monkeypatch.setattr(settings, "AGENT_EGRESS_PROFILE", "passthrough")
+    # Traffic shaping hooks are covered in test_traffic_shaping.py.
+    monkeypatch.setattr(settings, "AGENT_TRAFFIC_SHAPING", False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_PROXY_URL", raising=False)
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)

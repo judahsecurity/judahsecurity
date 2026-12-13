@@ -57,6 +57,7 @@ from app.api.routes import system_updates as system_updates_router
 from app.api.routes import agent_tool_stats as agent_tool_stats_router
 from app.api.routes import sandbox_control as sandbox_control_router
 from app.api.routes import agent_runs as agent_runs_router
+from app.api.routes import agent_traffic_shaping as agent_traffic_shaping_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import agent_shared_browser as agent_shared_browser_router
@@ -95,6 +96,10 @@ from app.models.sandbox_control import AgentEmergencyStop, McpContainerProfile  
 from app.models.agent_run_objects import (  # noqa: F401 — goals, categories, templates, relations, triggers, archives
     AgentRunArchive, AgentRunCategory, AgentRunGoal, AgentRunRelation, AgentRunTemplate,
     AgentRunTrigger, AgentRunTriggerFire,
+)
+from app.models.agent_traffic_shaping import (  # noqa: F401 — P11 traffic shaping tables
+    AgentRewriteRule, AgentScopeRequest, AgentSigningHook, AgentSigningHookVersion,
+    AgentTrafficSettings, AgentUpstreamProxy,
 )
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
@@ -281,6 +286,7 @@ app.include_router(system_updates_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
 app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_runs_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_traffic_shaping_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_shared_browser_router.router, prefix=settings.API_PREFIX)

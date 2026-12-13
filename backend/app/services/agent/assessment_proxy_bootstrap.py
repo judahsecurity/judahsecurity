@@ -152,8 +152,15 @@ async def ensure_assessment_proxy_ready(target: str) -> None:
     """Bootstrap the Caido project and preflight the target, cached per origin."""
     from urllib.parse import urlsplit
 
+    from app.services.agent import traffic_shaping
     from app.services.agent.assessment_proxy import assessment_proxy_url
 
+    # Cache the traffic shaping policy so clients built next see the
+    # organization's upstream proxy and identification (P11).
+    try:
+        await traffic_shaping.prime()
+    except Exception:
+        logger.debug("traffic shaping prime failed", exc_info=True)
     if not assessment_proxy_url():
         return
     parts = urlsplit(target)

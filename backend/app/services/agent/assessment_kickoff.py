@@ -336,7 +336,7 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
 
         async with httpx.AsyncClient(
             verify=False,
-            headers={"User-Agent": "JudahASM-Kickoff/1.0"},
+            headers={"User-Agent": _default_user_agent()},
             event_hooks=httpx_event_hooks(DISCOVERY),
         ) as client:
             root = await _fetch(
@@ -557,3 +557,9 @@ async def run_assessment_kickoff(seed_url: str) -> Dict[str, Any]:
         "needs_dir_brute": needs_dirs,
         "assessment": pre,
     }
+
+
+def _default_user_agent() -> str:
+    from app.services.agent.traffic_shaping import default_user_agent
+
+    return default_user_agent()

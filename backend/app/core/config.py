@@ -303,6 +303,30 @@ class Settings(BaseSettings):
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
     AGENT_EGRESS_PROFILE: str = "passthrough"
+    # Traffic shaping (docs/parity/p11-traffic-shaping.md).
+    # Apply operator rewrite rules, signing hooks and the engagement
+    # identification User-Agent/header to in-scope assessment traffic. Rules
+    # and hooks are empty until an operator writes one, so this changes
+    # nothing by itself; off removes the hooks from the transport entirely.
+    AGENT_TRAFFIC_SHAPING: bool = True
+    # Encrypt persisted evidence records (AES-GCM, per-org key derived from
+    # SECRET_KEY) and keep only minimal metadata in the on-disk traffic index.
+    # Legacy plaintext records and indexes are still read (and migrated).
+    AGENT_EVIDENCE_ENCRYPT_AT_REST: bool = True
+    # Agent tool request_network_access: how long one call waits for an
+    # operator decision before returning "pending" (the agent may ask again).
+    AGENT_SCOPE_REQUEST_WAIT_SECONDS: int = 240
+    # Lab only: let an approved scope request resolve to private addresses.
+    AGENT_SCOPE_REQUEST_ALLOW_PRIVATE: bool = False
+    # Register web_search for every run, resolving the backend (Tavily, Brave)
+    # from the organization's settings at call time. Off: web_search exists
+    # only when TAVILY_API_KEY or BRAVE_SEARCH_API_KEY is set (old behavior).
+    AGENT_WEB_SEARCH_ORG_BACKENDS: bool = False
+    BRAVE_SEARCH_API_KEY: Optional[str] = None
+    # Default User-Agent of agent HTTP clients when the engagement sets none.
+    AGENT_DEFAULT_USER_AGENT: str = "Mozilla/5.0 (compatible; JudahSecurity-Prowl/1.0; authorized assessment)"
+    # URL fetched through an upstream proxy by its health check.
+    AGENT_PROXY_HEALTH_URL: str = "https://www.google.com/generate_204"
     # Loop guard (loop_guard.py): a tool call with the same arguments that
     # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
     # returns the identical result that often, is not sent again. Applies to

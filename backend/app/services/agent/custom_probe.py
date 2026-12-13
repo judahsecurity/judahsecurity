@@ -635,6 +635,17 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         payload["method_policy"] = method_policy
     sandbox_jobs.register(job_id, session_id=session_id, organization_id=org,
                           task=asyncio.current_task())
+    # Header rewrite rules and engagement identification for the sandbox's
+    # egress MITM (P11). An older egress image ignores the field.
+    try:
+        from app.services.agent import traffic_shaping
+
+        await traffic_shaping.prime()
+        shaping = traffic_shaping.sandbox_spec(hosts)
+    except Exception:
+        shaping = None
+    if shaping:
+        payload["shaping"] = shaping
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(

@@ -53,10 +53,11 @@ def _http(exc: tw.TrafficError) -> HTTPException:
 
 def _filters(query: Optional[str], host: Optional[str], method: Optional[str],
              status: Optional[str], path: Optional[str], identity: Optional[str],
-             source: Optional[str], since: Optional[float], until: Optional[float]) -> Dict[str, Any]:
+             source: Optional[str], since: Optional[float], until: Optional[float],
+             rewritten: Optional[bool] = None) -> Dict[str, Any]:
     return {"query": query, "host": host, "method": method, "status": status,
             "path_contains": path, "identity": identity, "source": source,
-            "since": since, "until": until}
+            "since": since, "until": until, "rewritten": rewritten}
 
 
 def _filter_params(
@@ -69,8 +70,10 @@ def _filter_params(
     source: Optional[str] = Query(None, max_length=60),
     since: Optional[float] = Query(None, description="Unix time, inclusive"),
     until: Optional[float] = Query(None, description="Unix time, inclusive"),
+    rewritten: Optional[bool] = Query(None, description="Only exchanges a rewrite rule or "
+                                                         "signing hook changed (true) or not"),
 ) -> Dict[str, Any]:
-    return _filters(q, host, method, status, path, identity, source, since, until)
+    return _filters(q, host, method, status, path, identity, source, since, until, rewritten)
 
 
 @router.get("/sessions/{session_id}/traffic")

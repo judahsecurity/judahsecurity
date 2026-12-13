@@ -347,7 +347,9 @@ async def probe_anonymous_pull(host: str, *, timeout: float = 15.0) -> Dict[str,
         "verdict": "KILL",
         "next": "Anonymous token denied or catalog closed — not a finding.",
     }
-    headers = {"User-Agent": "JudahASM-RegistryProbe/1.0"}
+    from app.services.agent.traffic_shaping import default_user_agent
+
+    headers = {"User-Agent": default_user_agent()}
     try:
         async with httpx.AsyncClient(verify=True, headers=headers, follow_redirects=True) as client:
             token_url = (

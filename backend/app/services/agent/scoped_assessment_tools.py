@@ -569,10 +569,13 @@ class ScopedAssessmentTools:
 
         await ensure_assessment_proxy_ready(url)
 
+        websocket_sessions: list[dict] = []
+
         async def run_browser():
-            for collected in (sources, exchanges, link_baselines):
+            for collected in (sources, exchanges, link_baselines, websocket_sessions):
                 collected.clear()
             return await browser.check_browser(
+            websocket_sessions=websocket_sessions,
             operation=operation, url=url, allowed_origins=[allowed],
             storage_state=state, max_pages=max_pages,
             javascript_sources=sources if operation == "inspect_js" else None,
@@ -610,6 +613,13 @@ class ScopedAssessmentTools:
             await ensure_assessment_proxy_ready(url)
             result, screenshot = await run_browser()
         result["identity"] = identity
+        if websocket_sessions:
+            # WebSocket frames the page exchanged, as evidence (T14).
+            from app.services.agent.websocket_recording import record_session
+
+            result["websocket_evidence_ids"] = [
+                record_session(evidence_store(self), session, identity=identity)
+                for session in websocket_sessions]
         if link_baselines:
             private = dict(getattr(self, "_scoped_link_baselines", None) or {})
             private[identity] = list(dict.fromkeys([

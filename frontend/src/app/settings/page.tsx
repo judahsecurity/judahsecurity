@@ -583,6 +583,9 @@ export default function SettingsPage() {
             <Button asChild variant="outline">
               <a href="/settings/llm/usage">LLM usage</a>
             </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/traffic">Traffic and network</a>
+            </Button>
           </CardContent>
         </Card>
 

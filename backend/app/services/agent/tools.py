@@ -195,6 +195,14 @@ def _emit_finding_to_sink(
 # Context variables for tenant isolation and session
 current_user_id: ContextVar[Optional[int]] = ContextVar('current_user_id', default=None)
 current_organization_id: ContextVar[Optional[int]] = ContextVar('current_organization_id', default=None)
+
+
+def _agent_user_agent() -> str:
+    """Default User-Agent of agent target requests. The engagement's
+    identification User-Agent replaces it in the transport (P11)."""
+    from app.services.agent.traffic_shaping import default_user_agent
+
+    return default_user_agent()
 current_session_id: ContextVar[Optional[str]] = ContextVar('current_session_id', default=None)
 
 from app.services.agent.finding_retest import (  # noqa: E402
@@ -914,6 +922,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "check_exposures": self.check_exposures,
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
+            "request_network_access": self.request_network_access,
             "list_created_records": self.list_created_records,
             "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
@@ -964,8 +973,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "compact_context": self.compact_context,
             "load_prior_hunt": self.load_prior_hunt,
         }
-        # Optional: web search (RedAmon-style) when Tavily API key is set
-        if getattr(settings, "TAVILY_API_KEY", None):
+        # Optional: web search when a search API key is set, or always with
+        # per-organization backends (P43, AGENT_WEB_SEARCH_ORG_BACKENDS).
+        from app.services.agent.web_search import env_configured as _search_env_configured
+
+        if _search_env_configured() or getattr(settings, "AGENT_WEB_SEARCH_ORG_BACKENDS", False):
             tools["web_search"] = self.web_search
         # vulnx: ProjectDiscovery vulnerability intelligence API (CVE ID lookup + search)
         # Available with or without PDCP_API_KEY (unauthenticated has rate limits)
@@ -1779,6 +1791,73 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 "output": (f"The operator approved DELETE {path} for this session. Send it now; "
                            "other paths still need their own approval."),
                 "reason": str(reason or "")[:300]}
+
+    async def request_network_access(self, host: str, reason: str = "",
+                                     **_: Any) -> Dict[str, Any]:
+        """Ask the operator to add one host outside the assessment scope.
+
+        Out-of-scope destinations are refused. When the work genuinely needs
+        another host (an API the app calls, an SSO domain), call this with the
+        bare host name and why; it waits for the operator's decision. On
+        approval the host joins this session's scope (pinned to the addresses
+        it resolved to). A host the Rules of Engagement exclude is refused at
+        once and can never be approved. Calling again for the same host
+        returns its current decision; do not ask again after a denial.
+        """
+        import asyncio as _asyncio
+
+        from app.services.agent import scope_requests
+        from app.services.agent.assessment_scope import allowed_hosts, register_scope
+
+        session_id = str(current_session_id.get() or "")
+        organization_id = current_organization_id.get()
+        if not session_id:
+            return {"success": False, "error": "no_session",
+                    "output": "Network access requests need an agent session."}
+        try:
+            clean = scope_requests.normalize_host(host)
+        except scope_requests.ScopeRequestRefused as exc:
+            return {"success": False, "error": "invalid_host", "output": str(exc)}
+        if clean in allowed_hosts(self):
+            return {"success": True, "status": "in_scope", "host": clean,
+                    "output": f"{clean} is already in this session's scope."}
+        try:
+            request = await _asyncio.to_thread(
+                scope_requests.file_request, organization_id, session_id, clean, reason)
+        except scope_requests.ScopeRequestRefused as exc:
+            return {"success": False, "status": "refused", "host": clean, "error": "refused",
+                    "output": f"Network access to {clean} refused: {exc}"}
+        wait = max(0, int(getattr(settings, "AGENT_SCOPE_REQUEST_WAIT_SECONDS", 240) or 0))
+        loop = _asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        while request["status"] == "pending" and loop.time() < deadline:
+            await _asyncio.sleep(2.0)
+            request = await _asyncio.to_thread(scope_requests.get_request, request["id"]) or request
+        if request["status"] == "approved":
+            excluded = await _asyncio.to_thread(
+                scope_requests.recheck_approved, organization_id, clean)
+            if excluded:
+                return {"success": False, "status": "refused", "host": clean,
+                        "error": "refused", "output": f"Network access to {clean} refused: {excluded}"}
+            register_scope(self, clean)
+            return {"success": True, "status": "approved", "host": clean,
+                    "request_id": request["id"],
+                    "pinned_addresses": request.get("pinned_addresses") or [],
+                    "output": (f"The operator approved {clean} for this session"
+                               + (f" ({request['decision_note']})" if request.get("decision_note") else "")
+                               + ". It is now in scope, pinned to "
+                               + ", ".join(request.get("pinned_addresses") or []) + ".")}
+        if request["status"] == "denied":
+            return {"success": False, "status": "denied", "host": clean, "error": "denied",
+                    "request_id": request["id"],
+                    "output": (f"The operator denied network access to {clean}"
+                               + (f": {request['decision_note']}" if request.get("decision_note") else "")
+                               + ". Do not send traffic there and do not ask again.")}
+        return {"success": False, "status": "pending", "host": clean, "error": "pending",
+                "request_id": request["id"],
+                "output": (f"Network access to {clean} is still waiting for the operator "
+                           f"(request {request['id']}). Continue with in-scope work and call "
+                           "request_network_access again later to pick up the decision.")}
 
     async def list_created_records(self, **_: Any) -> Dict[str, Any]:
         """Records this session created or changed on the target (every
@@ -5323,7 +5402,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             ))
         except Exception as exc:
             sections.append(f"(vulnx lookup failed: {exc})")
-        if getattr(settings, "TAVILY_API_KEY", None):
+        from app.services.agent.web_search import available as _search_available
+
+        if await _search_available(current_organization_id.get()):
             sections.append(await self.web_search(
                 f'"{product}" {version} vulnerability CVE affected versions fixed in'.strip(),
                 max_results=5,
@@ -5373,19 +5454,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
     async def web_search(self, query: str, max_results: int = 5) -> str:
         """
-        Search the web for CVE details, exploit info, or general security research (RedAmon-style).
-        Uses Tavily API when TAVILY_API_KEY is set.
-        
+        Search the web for CVE details, exploit info, or general security research.
+        Uses the organization's search backend (Tavily or Brave, Settings >
+        Traffic & network), else TAVILY_API_KEY / BRAVE_SEARCH_API_KEY.
+
         Args:
             query: Search query (e.g. "CVE-2021-44228 exploit", "Log4j remediation")
             max_results: Max results to return (1-10, default 5)
-        
+
         Returns:
             Summarized search results or an error message.
         """
-        api_key = getattr(settings, "TAVILY_API_KEY", None)
-        if not api_key:
-            return "Web search is not configured. Set TAVILY_API_KEY in .env to enable (get a key at tavily.com)."
+        from app.services.agent import web_search as _web_search
+
         leaked = self._research_query_target_host(query)
         if leaked:
             return (
@@ -5394,33 +5475,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             )
         max_results = max(1, min(10, max_results))
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(
-                    "https://api.tavily.com/search",
-                    json={
-                        "api_key": api_key,
-                        "query": query,
-                        "search_depth": "basic",
-                        "max_results": max_results,
-                    },
-                )
-                r.raise_for_status()
-                data = r.json()
-        except httpx.HTTPStatusError as e:
-            logger.warning(f"Tavily API error: {e.response.status_code} - {e.response.text[:200]}")
-            return f"Web search failed: HTTP {e.response.status_code}. Check TAVILY_API_KEY and quota."
+            backend, results = await _web_search.search(
+                current_organization_id.get(), query, max_results)
+        except _web_search.SearchError as e:
+            return f"Web search failed: {e}"
         except Exception as e:
-            logger.exception("Tavily web_search failed")
+            logger.exception("web_search failed")
             return f"Web search failed: {e!s}"
-        results = data.get("results") or []
         if not results:
             return f"No results for: {query}"
-        out = [f"# Web search: {query}\n"]
+        out = [f"# Web search ({backend}): {query}\n"]
         for i, hit in enumerate(results, 1):
-            title = hit.get("title", "")
-            url = hit.get("url", "")
-            content = (hit.get("content") or "")[:_tool_output_max_chars() // max_results]
-            out.append(f"## {i}. {title}\nURL: {url}\n{content}\n")
+            content = (hit.content or "")[:_tool_output_max_chars() // max_results]
+            out.append(f"## {i}. {hit.title}\nURL: {hit.url}\n{content}\n")
         return "\n".join(out)
 
     async def search_vulnx(self, cve_id: str) -> str:
@@ -7973,6 +8040,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if not actual_tool:
             return "Error: No tool name specified"
         
+        # Engagement identification (P11): the organization's User-Agent and
+        # identification header through the tool's own flags, in scope only.
+        if args and isinstance(args, str):
+            from app.services.agent import traffic_shaping as _shaping
+
+            if _shaping.enabled():
+                await _shaping.prime()
+                args = _shaping.cli_args_with_identity(actual_tool, args)
+
         # Build arguments
         arguments = {"args": args} if args else kwargs
         
@@ -8448,6 +8524,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 "response": {**response, "body_preview": body[:4000]},
                 "source": "custom_probe",
             }
+            rewritten = exchange.get("rewritten_by")
+            if isinstance(rewritten, list) and rewritten:
+                payload["rewritten_by"] = [r for r in rewritten if isinstance(r, (int, str))][:50]
             status = response.get("status") or 0
             evidence_id = store.record(
                 "http_exchange", payload, target=url, test_type="custom_probe",
@@ -9485,7 +9564,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if not CVE_RE.match(cve_id):
                 return f"Invalid CVE ID format: {cve_id}. Expected CVE-YYYY-NNNNN."
             intel, affected = await self._vulnx_record(cve_id)
-            if not intel and getattr(settings, "TAVILY_API_KEY", None):
+            from app.services.agent.web_search import available as _search_available
+
+            if not intel and await _search_available(current_organization_id.get()):
                 intel = await self.web_search(f"{cve_id} vulnerability affected product version", max_results=5)
             match = match_cve_to_stack(
                 cve_id=cve_id,
@@ -9560,7 +9641,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         try:
             async with httpx.AsyncClient(
                 verify=False,
-                headers={"User-Agent": "JudahASM-Kickoff/1.0"},
+                headers={"User-Agent": _agent_user_agent()},
                 follow_redirects=True,
                 timeout=15.0,
             ) as client:
@@ -10737,7 +10818,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         active = set(techniques or all_techniques) & all_techniques
 
         base_headers = dict(additional_headers or {})
-        base_headers.setdefault("User-Agent", "Mozilla/5.0 (Security Assessment)")
+        base_headers.setdefault("User-Agent", _agent_user_agent())
 
         parsed = urlparse(url)
         path = parsed.path or "/"
@@ -11054,7 +11135,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             try:
                 async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
                     # Poison probe on a unique cache key
-                    r1 = await client.get(probe_url, headers={**probe_hdrs, "User-Agent": "Mozilla/5.0 (Security Assessment)"})
+                    r1 = await client.get(probe_url, headers={**probe_hdrs, "User-Agent": _agent_user_agent()})
                     body1 = r1.text[:4000]
                     reflected_in_poison = canary in body1 or canary_value in body1
                     cache_status_poison = r1.headers.get("X-Cache", r1.headers.get("CF-Cache-Status", "unknown"))
@@ -11153,7 +11234,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         concurrency = max(2, min(50, int(concurrency or 15)))
         method = (method or "POST").upper()
-        headers = {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Race Condition Test)"}
+        headers = {"Content-Type": "application/json", "User-Agent": _agent_user_agent()}
         if auth_headers:
             headers.update(auth_headers)
 
@@ -11485,7 +11566,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True) as client:
                         resp = await client.post(login_url, json=payload,
                                                  headers={"Content-Type": "application/json",
-                                                          "User-Agent": "Mozilla/5.0 (Authorized Security Test)"})
+                                                          "User-Agent": _agent_user_agent()})
                         body = resp.text[:2000]
                         body_lower = body.lower()
                         success = (resp.status_code in (200, 302) and
@@ -11963,6 +12044,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                          "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
                          "elapsed_s": round(max(0.0, _time.monotonic() - start - governor_wait), 3)},
         }
+        # Rewrite rules / signing hooks that changed this exchange (P11).
+        from app.services.agent.traffic_shaping import provenance_of as _shaping_provenance
+
+        exchange.update(_shaping_provenance(resp))
         if map_traffic:
             await self.map_application_traffic([dict(method=method, url=url, headers=hdrs, body=raw_body)],
                                                identity=label, source="http_exchange")

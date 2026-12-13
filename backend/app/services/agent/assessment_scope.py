@@ -89,7 +89,8 @@ def assert_url_in_scope(manager, url: str) -> str:
     )
     if not exact and not wildcard:
         _note_denial(host, "host not in assessment scope")
-        raise ValueError(f"Out-of-scope network destination blocked: {host}")
+        raise ValueError(f"Out-of-scope network destination blocked: {host} "
+                         "(if the work needs it, ask with request_network_access(host, reason))")
     # Literal special-use addresses are usable only when the operator registered
     # that exact address. This avoids suffix tricks while keeping local labs usable.
     try:
