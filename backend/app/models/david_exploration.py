@@ -252,3 +252,29 @@ class DavidLessonEvidence(Base):
     __table_args__ = (
         UniqueConstraint("lesson_id", "source_kind", "source_id", name="uq_david_lesson_evidence"),
     )
+
+
+class DavidCoverageCell(Base):
+    """One (surface, risk class) cell of a run's coverage ledger.
+
+    ``status`` is "" while uncovered, else reported | no_issue_found |
+    ruled_out | not_applicable | needs_follow_up | waived. See
+    services/agent/david/coverage.py for what each needs.
+    """
+
+    __tablename__ = "david_coverage"
+
+    run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("david_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    surface: Mapped[str] = mapped_column(String(300), primary_key=True)
+    risk_class: Mapped[str] = mapped_column(String(40), primary_key=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    evidence: Mapped[Any] = mapped_column(JSON, nullable=False, default=list)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    intent_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # seed | activity | finding | worker | operator
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="seed")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )

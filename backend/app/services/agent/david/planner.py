@@ -119,7 +119,16 @@ def prove_open_goals(db: Session, run_id: str) -> int:
         f for f in gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
         if meets_proof_bar(f.payload or {}, bar)
     ]
+    from app.services.agent.david import coverage
+
     for goal in gs.open_goals(db, run_id):
+        if coverage.is_coverage_goal(goal):
+            # Met only by the ledger itself, never by a finding or a fact.
+            if coverage.is_complete(db, run_id):
+                gs.update_node_state(db, run_id, goal.id, S.GOAL_MET,
+                                     payload_updates={"proven_by": "coverage_ledger"})
+                proven += 1
+            continue
         gpayload = goal.payload or {}
         goal_class = (gpayload.get("vuln_class") or goal.vuln_class or "").strip()
         goal_host = _host(gpayload.get("statement", ""))
@@ -247,6 +256,9 @@ def _planner_context(db: Session, run_id: str) -> str:
     hyp_text = _untrusted_hypotheses(db, run_id)
     findings_text = _untrusted_findings(db, run_id)
     digests_text = memory.render_digests(db, run_id)
+    from app.services.agent.david import coverage
+
+    frontier_text = coverage.render_frontier(db, run_id) if coverage.mode(db, run_id) != "off" else ""
     todo_text = memory.render_todo(db, run_id)
     out = json.dumps(ctx, indent=2)
     notes = [str((h.payload or {}).get("text") or "") for h in gs.nodes_by_kind(db, run_id, S.KIND_HINT)
@@ -257,6 +269,9 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nYour last reply was partly refused (fix these):\n" + "\n".join(f"- {f}" for f in feedback)
     if todo_text:
         out += "\n\nYour todo from earlier rounds (your own notes; may echo target text):\n" + todo_text
+    if frontier_text:
+        out += ("\n\nCoverage frontier (surface x risk class not yet examined; plan intents that "
+                "examine them, and have workers record each outcome):\n" + frontier_text)
     if hyp_text:
         out += "\n\nHypothesis ledger (do not retry refuted/closed ones without new evidence):\n" + hyp_text
     if findings_text:
@@ -625,6 +640,10 @@ def prove_goal_with_fact(db: Session, run_id: str, goal_id: str, fact_id: str) -
         return False, f"{goal_id!r} is not an open goal"
     if fact is None or fact.kind != S.KIND_FACT:
         return False, f"{fact_id!r} is not a fact"
+    from app.services.agent.david import coverage
+
+    if coverage.is_coverage_goal(goal):
+        return False, "the coverage goal is met only by the coverage ledger"
     fp: Dict[str, Any] = dict(fact.payload or {})
     gp: Dict[str, Any] = dict(goal.payload or {})
     bar = str(gs.run_context(db, run_id).get("proof_bar") or "")
@@ -711,7 +730,10 @@ async def plan_round(
     """
     from app.services.agent.david import controls
 
+    from app.services.agent.david import coverage
+
     settled = ledger.sync_hypotheses(db, run_id) + controls.sync_retests(db, run_id)
+    coverage.sync(db, run_id)
     # Fold settled branches before the context is built (cheap, no model).
     memory.compact(db, run_id, round_no=round_no)
     proven = prove_open_goals(db, run_id)

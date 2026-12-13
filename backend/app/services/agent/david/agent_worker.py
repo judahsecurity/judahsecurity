@@ -93,6 +93,8 @@ Actions:
                      "challenge": {"reachability": "...", "preconditions": "...", "downstream_controls": "...",
                                    "scope": "...", "benign_explanation": "...", "strongest_objection": "...",
                                    "disproof_test": "..."}}}
+ {"record_coverage": {"surface": "<URL>", "risk_class": "...", "status": "no_issue_found|ruled_out|not_applicable|needs_follow_up",
+                      "evidence": ["act_..."], "reason": "..."}}   // what you examined and the outcome
  {"ask_operator": {"question": "..."}}   // only when only a human can unblock you (login, CAPTCHA, MFA, scope)
  {"finish": {"verdict": "proven|killed|blocked|retry|inconclusive", "summary": "..."}}
 Memory (read-only, answered next turn):
@@ -116,6 +118,9 @@ Rules:
   path you tested: give them in scope.
 - Check the task brief and search the traces before repeating work a peer
   may already have done. Cite only your own activity ids as evidence.
+- Before you finish, record_coverage for every (surface, risk class) you
+  examined: no_issue_found cites your own activity ids on that host; the
+  other outcomes need a reason. A class you did not test stays uncovered.
 - Finish as soon as the intent is answered. Do not repeat a call that keeps
   returning the same thing."""
 
@@ -536,6 +541,11 @@ async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: 
                            + (f" ({fact.scope_warning})" if fact.scope_warning else ""))
         elif isinstance(a.get("report_finding"), dict):
             results.append(await report_finding(r, a["report_finding"], cfg))
+        elif isinstance(a.get("record_coverage"), dict):
+            from app.services.agent.david import coverage
+
+            _ok, msg = coverage.record(db, run_id, intent.id, a["record_coverage"])
+            results.append(msg)
         elif (mem := memory_action(db, run_id, a)) is not None:
             results.append(mem)
         elif isinstance(a.get("ask_operator"), dict):

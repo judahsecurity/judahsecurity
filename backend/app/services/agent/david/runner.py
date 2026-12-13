@@ -22,6 +22,7 @@ from app.db.database import SessionLocal
 from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
 from app.services.agent.david import hostlock
+from app.services.agent.david import coverage
 from app.services.agent.david import ledger
 from app.services.agent.david import lessons
 from app.services.agent.david import graph_store as gs
@@ -443,6 +444,15 @@ class DavidRunner:
             # Cross-run lessons: recorded in shadow mode, shown in inject
             # mode. The block is appended here (code-owned, not saved into
             # the run's constraints), so changing the mode affects resumes.
+            try:
+                coverage.start(
+                    pdb, run_id,
+                    _choice(getattr(settings, "AGENT_DAVID_COVERAGE", "track"), coverage.COVERAGE_MODES, "track"),
+                    scope_targets,
+                )
+            except Exception:
+                logger.warning("david: coverage seeding failed", exc_info=True)
+                pdb.rollback()
             lesson_block = ""
             try:
                 lesson_block = lessons.prepare(
@@ -571,6 +581,7 @@ class DavidRunner:
             if result.status == "needs_attention":
                 lines.append("")
                 lines.append(f"Stopped for attention: {result.reason}")
+            lines += _coverage_lines(db, run_id, result)
             return InvokeResponse(
                 answer="\n".join(lines),
                 task_complete=result.status == "done",
@@ -578,6 +589,31 @@ class DavidRunner:
             )
         finally:
             db.close()
+
+
+def _coverage_lines(db: Any, run_id: str, result: EngineResult) -> List[str]:
+    """Coverage and completeness: what the run's silence is worth."""
+    try:
+        info = coverage.completeness(db, run_id, result.status, result.reason)
+    except Exception:
+        logger.warning("david: coverage summary failed", exc_info=True)
+        return []
+    lines: List[str] = [""]
+    cov = info.get("coverage")
+    if cov:
+        lines.append(f"Coverage: {cov['covered']}/{cov['total']} surface x class cells examined"
+                     f" ({cov['counts'].get('reported', 0)} reported, "
+                     f"{cov['counts'].get('no_issue_found', 0)} no issue found, {cov['open']} open).")
+    if info["complete"]:
+        lines.append("Complete: the run ended on its own with nothing left uncovered.")
+    else:
+        lines.append("Incomplete run: the absence of a finding is not a clean result.")
+        if cov and cov["open"]:
+            open_cells = coverage.open_cells(db, run_id)[:10]
+            lines.append("Not yet examined:")
+            lines += [f"  · {c.surface} {c.risk_class}" + (" (needs follow-up)" if c.status else "")
+                      for c in open_cells]
+    return lines
 
 
 def _choice(value: Any, allowed: tuple[str, ...], default: str) -> str:

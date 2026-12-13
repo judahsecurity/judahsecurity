@@ -1506,6 +1506,50 @@ async def control_david_run(
     return result.to_dict(run.status)
 
 
+class DavidWaiveRequest(BaseModel):
+    surface: str = Field(..., min_length=1, max_length=500)
+    risk_class: str = Field(..., min_length=1, max_length=40)
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+@router.get("/david/{session_id}/coverage")
+async def get_david_coverage(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The latest run's coverage ledger and whether its result is complete."""
+    from app.services.agent.david import coverage
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return {
+        "mode": coverage.mode(db, run.id),
+        "summary": coverage.summary(db, run.id),
+        "completeness": coverage.completeness(db, run.id, run.status, run.reason),
+        "cells": [coverage.to_dict(c) for c in coverage.cells(db, run.id)],
+    }
+
+
+@router.post("/david/{session_id}/coverage/waive")
+async def waive_david_coverage(
+    session_id: str,
+    body: DavidWaiveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Operator waiver for one coverage cell, with a reason (audited)."""
+    from app.services.agent.david import controls, coverage
+
+    run = _david_run_for_user(session_id, current_user, db)
+    ok, message = coverage.waive(db, run.id, body.surface, body.risk_class, body.reason)
+    if not ok:
+        raise HTTPException(status_code=409, detail=message)
+    controls._audit(db, run.id, "waived coverage", run.id, f"{message}: {body.reason}")
+    resume = controls._wake(db, run.id, "coverage waived by the operator")
+    db.refresh(run)
+    return {"ok": True, "message": message, "resume_required": resume, "run_status": run.status}
+
+
 @router.get("/david/{session_id}/lessons")
 async def get_david_lessons(
     session_id: str,

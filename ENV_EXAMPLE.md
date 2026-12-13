@@ -319,6 +319,10 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Cross-run lessons from earlier runs on the same host: off, shadow (select
 # and log only) or inject (also show them to the planner and workers).
 # AGENT_DAVID_LESSONS=shadow
+# Coverage ledger (surface x risk class): off, track (record and report) or
+# enforce (a coverage goal keeps the run open until every cell is examined,
+# ruled out with a reason, or waived by the operator).
+# AGENT_DAVID_COVERAGE=track
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

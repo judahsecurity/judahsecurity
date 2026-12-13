@@ -223,6 +223,10 @@ class Settings(BaseSettings):
     # Cross-run lessons: "off", "shadow" (select and log what would be shown)
     # or "inject" (also show them to the planner and workers as data).
     AGENT_DAVID_LESSONS: str = "shadow"
+    # Coverage ledger (surface x risk class): "off", "track" (record and report
+    # coverage) or "enforce" (a coverage goal keeps the run open until every
+    # cell is examined, ruled out with a reason, or waived by the operator).
+    AGENT_DAVID_COVERAGE: str = "track"
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

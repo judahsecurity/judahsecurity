@@ -346,6 +346,49 @@ actions. A reply that needs a resume offers to fill "continue" into the
 chat input. The read API omits worker transcripts and queued steering from
 node payloads.
 
+## Coverage ledger and completeness
+
+`david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
+
+A run that finds nothing is only worth something if it can say what it
+looked at. The ledger has one cell per surface × risk class. A surface is
+a host (with any non-default port) plus a path. Every cell starts
+uncovered and gets one outcome:
+
+| Outcome | What it needs |
+|---|---|
+| `reported` | a verified finding in this run (set automatically each planner round) |
+| `no_issue_found` | activity ids the worker itself recorded against that host |
+| `ruled_out`, `not_applicable` | a reason of at least 15 characters |
+| `needs_follow_up` | a reason; it still counts as open |
+| `waived` | operator only, with a reason |
+
+A `reported` cell is never downgraded, and a reported cell cannot be
+waived.
+
+Cells are seeded from the in-scope targets. The risk classes are the
+goals' classes, or a default set of twelve when a goal names none. Each
+round adds surfaces workers reached on in-scope hosts (answered, not 404,
+up to 40). The planner sees the first 15 open cells. Workers record an
+outcome with the `record_coverage` action.
+
+`AGENT_DAVID_COVERAGE` sets the mode:
+- `off`: no ledger.
+- `track` (the default): the ledger is kept and reported, as above.
+- `enforce`: additionally, the run gets a coverage goal. Only the ledger
+  can meet it (no finding or fact can), so the run cannot end `done` while
+  a cell is open.
+
+**Completeness.** A run is complete only when it ended `done` on its own
+(not on the time limit, spend cap, budget or an operator stop) and nothing
+in the ledger is open. Otherwise the answer says "the absence of a finding
+is not a clean result" and lists up to ten cells not yet examined.
+
+`GET /agent/david/{session}/coverage` returns the cells, a summary and the
+completeness verdict. `POST .../coverage/waive {surface, risk_class,
+reason}` waives a cell. The waiver is audited as an operator hint, and it
+wakes a finished run.
+
 ## Memory
 
 `david/memory.py` (within a run) and `david/lessons.py` (across runs).
@@ -506,6 +549,7 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_SCHEDULER` | `waves` | `waves` or `events` (continuous workers, event-driven planner) |
 | `AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS` | `600` | `events`: plan at least this often |
 | `AGENT_DAVID_CAPABILITY_MODE` | `shadow` | `shadow`, `enforce` or `off` |
+| `AGENT_DAVID_COVERAGE` | `track` | Coverage ledger: `off`, `track` or `enforce` (coverage goal) |
 | `AGENT_DAVID_LESSONS` | `shadow` | Cross-run lessons: `off`, `shadow` (log only) or `inject` |
 | `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
 | `AGENT_DAVID_MAP_MAX_STEPS` | `30` | Mapping steps per run |
@@ -575,6 +619,7 @@ backend/app/services/agent/david/
                   checklist
   controls.py     operator controls (answer, steer, kill, rerun, deepen,
                   retest, pause/resume/cancel)
+  coverage.py     coverage ledger (surface x risk class) and completeness
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
@@ -588,12 +633,15 @@ backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
 db/migrations/add_david_parity.sql         activities + host state
 db/migrations/add_david_memory.sql         cross-run lessons + evidence
+db/migrations/add_david_coverage.sql       coverage ledger
 backend/tests/test_david.py                tests
 backend/tests/test_david_parity.py         worker, detectors, leases, time limit
 backend/tests/test_david_planner_parity.py ledgers, planner validation, seed,
                                            discovery gate, event scheduler
 backend/tests/test_david_controls.py       operator controls
 backend/tests/test_david_memory.py         traces, brief, todo, digests, lessons
+backend/tests/test_david_reliability.py    retries, refusal, wrap-up, quotes, stagnation
+backend/tests/test_david_coverage.py       coverage ledger and completeness
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)
