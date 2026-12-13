@@ -668,6 +668,14 @@ def skill_pack_for(specialist: str) -> str:
         "ssrf": ("ssrf",),
         "risk_assessor": ("risk_assessment",),
     }.get(specialist) or ()
+    try:
+        from app.core.config import settings as _settings
+
+        if getattr(_settings, "AGENT_FIELD_DISCIPLINE_PACK", False) and specialist not in (
+                "risk_assessor", "independent_verifier"):
+            extra = tuple(extra) + ("field_discipline",)
+    except Exception:
+        _log_skill_failure("field discipline pack")
     if extra:
         try:
             from app.services.agent.skill_md import skill_body

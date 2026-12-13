@@ -591,6 +591,7 @@ from app.services.agent.session_runtime import SessionValue
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
+from app.services.agent.engine_memory_tools import ENGINE_MEMORY_TOOLS, EngineMemoryTools
 
 
 
@@ -608,7 +609,7 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -958,6 +959,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Optional Ghidra sidecar: hidden unless GHIDRA_URL is set.
         from app.services.agent import ghidra_tools
         tools.update(ghidra_tools.tool_map())
+        # P13a engine memory: facts, exploration graph, worker traces, planning
+        # waits, capabilities, frontier, knowledge, identity diff, scan ingest.
+        tools.update({name: getattr(self, name) for name in ENGINE_MEMORY_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
@@ -3437,7 +3441,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.action_ledger import active_run_id, append_action_async
         from app.services.agent.constant_gate import refusal_for
         from app.services.agent.mutation_leases import LeaseBusy, mutation_lease
+        from app.services.agent.rsi_guard import refusal_for as rsi_refusal_for
 
+        # RSI Loop C guard (AGENT_RSI_GUARD): never let a run write its own
+        # prompts, skills or code (docs/RSI_CONTRACT.md).
+        guard = rsi_refusal_for(tool_name, tool_args)
+        if guard is not None:
+            await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                      tool_name, target=current_seed_target.get() or "",
+                                      detail="rsi_guard")
+            return guard
         try:
             refusal = refusal_for(self, tool_name, tool_args)
         except Exception:
@@ -6345,6 +6358,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 verification_level=verification_level,
                 metadata_={"agent_detection": agent_detection,
                            "session_id": current_session_id.get() or "",
+                           # Every asset this finding was tested on (E12), not
+                           # only the one it is filed against.
+                           "tested_asset_ids": self._tested_asset_ids(asset.id, kwargs) or None,
                            "verification": self._verify_receipts.get(verify_receipt_key(title, target)) if str(gate_msg).startswith("verify_ok") else None,
                            "verification_level": verification_level,
                            "severity_cap": {"requested": requested_severity,
@@ -6369,6 +6385,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
+            self._graph_record_finding(vuln, asset.id, kwargs)
             ra_msg = ""
             try:
                 from app.services.agent.risk_assessment import (

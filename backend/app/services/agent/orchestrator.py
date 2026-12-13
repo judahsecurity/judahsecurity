@@ -759,6 +759,53 @@ class AgentOrchestrator:
             return f"Cost budget reached (${cost_cap:.2f}); reporting partial coverage"
         return None
 
+    async def _engine_memory_block(self, state: Dict[str, Any], org_id: Any,
+                                   session_id: Any) -> str:
+        """Sync the exploration graph; return the planner memory block (flagged).
+
+        Never raises: engine memory must not stop a turn.
+        """
+        if not org_id or not session_id:
+            return ""
+        from app.services.agent import exploration_graph
+
+        brain = state.get("engagement_brain") or getattr(self.tool_manager, "_engagement_brain", None)
+
+        def _sync() -> None:
+            from app.services.agent.operator_constraints import list_constraints
+
+            try:
+                hints = list_constraints(int(org_id), str(session_id))
+            except Exception:
+                hints = []
+            exploration_graph.sync_from_brain(
+                int(org_id), str(session_id), brain if isinstance(brain, dict) else {},
+                objective=str(state.get("original_objective") or "")[:500],
+                operator_hints=[h for h in hints if h.get("kind") in ("hint", "deny")])
+
+        try:
+            await asyncio.to_thread(_sync)
+        except Exception:
+            logger.debug("exploration graph sync skipped", exc_info=True)
+        if not getattr(settings, "AGENT_PLANNER_MEMORY_BLOCK", False):
+            return ""
+
+        def _build() -> str:
+            from app.services.agent import asset_frontier, capability_ledger
+
+            parts = [exploration_graph.planning_waits_block(int(org_id), str(session_id))]
+            parts.append(capability_ledger.format_block(
+                capability_ledger.list_capabilities(int(org_id), str(session_id))))
+            parts.append(asset_frontier.frontier_block(
+                asset_frontier.frontier_for_manager(self.tool_manager, int(org_id), str(session_id))))
+            return "\n\n".join(p for p in parts if p)
+
+        try:
+            return await asyncio.to_thread(_build)
+        except Exception:
+            logger.debug("planner memory block skipped", exc_info=True)
+            return ""
+
     def _unavailable_tools_note(self) -> str:
         """Prompt block listing execute_* tools whose binary isn't installed here.
 
@@ -1199,6 +1246,7 @@ class AgentOrchestrator:
                     lessons_brief_for_run,
                     state.get("organization_id"),
                     (target_info or {}).get("primary_target") or seed or "",
+                    str(state.get("session_id") or ""),
                 )
             except Exception:
                 logger.debug("finding lessons skipped", exc_info=True)
@@ -1814,8 +1862,41 @@ class AgentOrchestrator:
 
         compacted_brief =(state.get("compacted_brief") or "").strip()
         compacted_trace = list(state.get("execution_trace", []) or [])
+        compaction_archive = list(state.get("compaction_archive") or [])
+        archive_changed = False
+        from app.services.agent import digest_compaction
+
+        try:
+            digest_compaction.remember(int(org_id) if org_id else None, str(session_id or ""),
+                                       compaction_archive)
+        except Exception:
+            logger.debug("digest archive restore skipped", exc_info=True)
         if consume_compact(session_id) or should_auto_compact(compacted_trace):
-            compacted_trace, compact_note = compact_execution_trace(compacted_trace)
+            compact_note = ""
+            if digest_compaction.enabled():
+                # Graph-aware digest compaction (E22): hot steps stay, cold
+                # steps become a model digest, originals go to the archive.
+                try:
+                    open_ids = {
+                        str(h.get("id")) for h in ((state.get("engagement_brain") or {})
+                                                   .get("hypotheses") or [])
+                        if isinstance(h, dict) and h.get("status") in ("open", "in_progress")
+                    }
+                    digested, compact_note, entry = await digest_compaction.digest_compact(
+                        compacted_trace, organization_id=int(org_id) if org_id else None,
+                        open_hypothesis_ids=open_ids)
+                    if entry is not None:
+                        compacted_trace = digested
+                        compaction_archive = (compaction_archive + [entry])[-digest_compaction.MAX_ARCHIVE:]
+                        archive_changed = True
+                        digest_compaction.remember(int(org_id) if org_id else None,
+                                                   str(session_id or ""), compaction_archive)
+                except Exception:
+                    logger.warning("digest compaction failed; using deterministic compaction",
+                                   exc_info=True)
+                    compact_note = ""
+            if not compact_note:
+                compacted_trace, compact_note = compact_execution_trace(compacted_trace)
             if compact_note:
                 compacted_brief = compact_note
                 await self._emit_status({
@@ -2202,7 +2283,20 @@ class AgentOrchestrator:
             from app.services.agent.prompts import CORE_TOOL_NAMES, loaded_tool_docs, render_tool_docs
 
             docs_mode = str(getattr(settings, "AGENT_TOOL_DOCS_MODE", "core")).lower()
-            available_tools = render_tool_docs(get_phase_tools(phase), docs_mode)
+            phase_docs = get_phase_tools(phase)
+            try:
+                from app.services.agent import tool_rag
+
+                if tool_rag.enabled():
+                    # Tool RAG (E26): only the most relevant docs this turn.
+                    phase_docs = tool_rag.project_tool_docs(
+                        phase_docs,
+                        tool_rag.turn_query(state.get("original_objective") or "", merged_trace,
+                                            state.get("todo_list") or []),
+                        k=tool_rag.top_k(), keep=tool_rag.recent_tools(merged_trace))
+            except Exception:
+                logger.debug("tool rag projection skipped", exc_info=True)
+            available_tools = render_tool_docs(phase_docs, docs_mode)
             if docs_mode != "full":
                 # Docs the planner loaded with describe_tools stay in the prompt.
                 available_tools += loaded_tool_docs(
@@ -2330,6 +2424,12 @@ class AgentOrchestrator:
                     goals_anchor = await goals_block_async(org_id, session_id)
                 except Exception:
                     logger.debug("run goals anchor skipped", exc_info=True)
+            # P13a engine memory: mirror run events into the exploration graph
+            # (additive) and, with AGENT_PLANNER_MEMORY_BLOCK, show the planner
+            # its open checkpoints, capability ledger and untested assets.
+            memory_text = await self._engine_memory_block(state, org_id, session_id)
+            if memory_text:
+                combined_knowledge = f"{combined_knowledge}\n\n{memory_text}"
 
             # Auto tool recommendations based on discovered state
             primary_target = target_info_raw.get("primary_target") or ""
@@ -2582,6 +2682,8 @@ class AgentOrchestrator:
             "compacted_brief": compacted_brief or None,
             "price_limit_usd": limit_usd,
         }
+        if archive_changed:
+            updates["compaction_archive"] = compaction_archive
         if drain_trace_extra or compacted_brief:
             updates["execution_trace"] = merged_trace
         if pending_output is not None:

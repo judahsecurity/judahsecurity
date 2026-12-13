@@ -15,6 +15,7 @@ Endpoints:
   POST   /nuclei-templates/{id}/activate      set status=active
   POST   /nuclei-templates/{id}/disable       set status=disabled
   POST   /nuclei-templates/generate           AI generation
+  GET    /nuclei-templates/manifest           SHA-256 catalog manifest + revision
 """
 
 import hashlib
@@ -164,6 +165,27 @@ def list_templates(
         q = q.filter(CustomNucleiTemplate.cve_ids.contains([cve_id.upper()]))
     templates = q.order_by(CustomNucleiTemplate.created_at.desc()).all()
     return [_template_response(t) for t in templates]
+
+
+@router.get("/manifest")
+def template_manifest(
+    organization_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_active_user),
+):
+    """SHA-256 manifest and catalog revision of the org's active templates (E52).
+
+    Pin a scan to this revision with NUCLEI_TEMPLATE_PINNED_REVISION.
+    """
+    from app.services.custom_template_store import catalog_manifest, verify_org_templates
+
+    org_id = organization_id if (organization_id and getattr(user, "is_superuser", False)) \
+        else getattr(user, "organization_id", None)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="organization required")
+    manifest = catalog_manifest(db, int(org_id))
+    manifest["materialized"] = verify_org_templates(int(org_id))
+    return manifest
 
 
 @router.post("")

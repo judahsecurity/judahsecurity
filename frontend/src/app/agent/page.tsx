@@ -43,6 +43,7 @@ import { BrowserPanel } from '@/components/agent/BrowserPanel';
 import { EgressCard } from '@/components/agent/EgressCard';
 import { RunObjectsPanel } from '@/components/agent/RunObjectsPanel';
 import type { RunCategory } from '@/lib/api';
+import { EngineMemoryPanel } from '@/components/agent/EngineMemoryPanel';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -3104,6 +3105,7 @@ function AgentPageContent() {
                         <RunControlPanel sessionId={sessionId} runActive={loading}
                           onTakeOverBrowser={() => { setRunPanelTab('browser'); setBrowserTakeOverNonce((n) => n + 1); }} />
                         <EgressCard sessionId={sessionId} runActive={loading} />
+                        {runPanelTab === 'control' && <EngineMemoryPanel sessionId={sessionId} runActive={loading} />}
                       </>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>

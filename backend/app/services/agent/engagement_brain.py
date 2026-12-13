@@ -137,6 +137,9 @@ class EngagementBrain:
     hunt_memory: Dict[str, Any] = field(default_factory=dict)
     # Routes that answered every input identically (constant_gate.py).
     gate_constants: List[Dict[str, Any]] = field(default_factory=list)
+    # Newest facts with provenance and observation scope (fact_store.py);
+    # the full set lives in agent_facts.
+    facts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -171,6 +174,7 @@ class EngagementBrain:
             "assignment_chains": list(self.assignment_chains or []),
             "hunt_memory": dict(self.hunt_memory or {}),
             "gate_constants": list(self.gate_constants or [])[-200:],
+            "facts": list(self.facts or [])[-60:],
         }
 
 
@@ -3209,6 +3213,13 @@ def format_engagement_brain_for_prompt(
         gates_text = format_gates_for_prompt({"gate_constants": brain.gate_constants})
         if gates_text:
             lines.append(gates_text)
+
+    if brain.facts:
+        from app.services.agent.fact_store import format_facts_for_prompt
+
+        facts_text = format_facts_for_prompt(brain.facts)
+        if facts_text:
+            lines.append(facts_text)
 
     if brain.credentials:
         lines.append("Credentials (reuse for authenticated follow-ups):")

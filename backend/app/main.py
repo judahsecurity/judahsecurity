@@ -57,6 +57,7 @@ from app.api.routes import agent_runs as agent_runs_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import agent_shared_browser as agent_shared_browser_router
+from app.api.routes import agent_engine_memory as agent_engine_memory_router
 from app.api.routes import notification_channels as notification_channels_router
 from app.api.routes import mcp_platform as mcp_platform_router
 from app.api.routes import mcp_registry as mcp_registry_router
@@ -92,6 +93,10 @@ from app.models.agent_run_objects import (  # noqa: F401 — goals, categories, 
 )
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
+)
+from app.models.agent_engine_memory import (  # noqa: F401 — P13a facts, graph, traces, capabilities, waivers, lessons, dreamer
+    AgentCapability, AgentCoverageWaiver, AgentDreamerState, AgentFact, AgentGraphEdge,
+    AgentGraphNode, AgentLessonUsage, AgentSpecialistTrace,
 )
 from app.models.notification_channel import NotificationChannel, NotificationDelivery  # noqa: F401 — notification channels + delivery log
 from app.models.chat_bridge import ChatBridgeConfig, ChatBridgeChat, ChatApprovalMessage  # noqa: F401 — inbound chat bridge
@@ -272,6 +277,7 @@ app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_shared_browser_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_shared_browser_router.ws_router, prefix=settings.API_PREFIX)
+app.include_router(agent_engine_memory_router.router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)
 app.include_router(mcp_platform_router.router, prefix=settings.API_PREFIX)
 app.include_router(mcp_registry_router.router, prefix=settings.API_PREFIX)
@@ -381,6 +387,7 @@ _stalled_run_task = None
 _notification_task = None
 _chat_bridge_task = None
 _run_trigger_task = None
+_dreamer_task = None
 
 
 async def _stalled_run_loop():
@@ -445,7 +452,12 @@ async def startup_event():
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
     global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task, _run_trigger_task
+    global _dreamer_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
+    if getattr(settings, "AGENT_DREAMER", False):
+        from app.services.agent.dreamer import dreamer_loop
+
+        _dreamer_task = asyncio.create_task(dreamer_loop())
     _stalled_run_task = asyncio.create_task(_stalled_run_loop())
     if settings.NOTIFICATION_CHANNELS_ENABLED:
         from app.services.notification_service import delivery_loop
@@ -479,7 +491,7 @@ async def shutdown_event():
     await close_checkpointer()
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
-    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task):
+    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task, _dreamer_task):
         if task is not None:
             task.cancel()
     try:

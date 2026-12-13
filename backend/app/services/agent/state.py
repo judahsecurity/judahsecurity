@@ -369,6 +369,8 @@ class AgentState(TypedDict, total=False):
     operator_steers: Optional[List[str]]
     prior_hunt_brief: Optional[str]
     compacted_brief: Optional[str]
+    # Digest compaction (E22): original steps behind each digest, for expand_digest.
+    compaction_archive: Optional[List[Dict[str, Any]]]
     price_limit_usd: Optional[float]
 
 

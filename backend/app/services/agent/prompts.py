@@ -646,6 +646,23 @@ These tools implement specialized offensive test workflows and require the explo
 - **lookup_methodology_procedure**: Load short Burp-style HOW-TO packs for a methodology_id (CSRF, IDOR, XSS, session tokens, …). Call when an open card needs concrete steps. Args: methodology_id or methodology_ids.
 - **ingest_urls_into_map**: Merge katana/gau/wayback/httpx URL lists into the capability map and refresh methodologies.
 - **add_engagement_credential** / **log_engagement_approach** / **get_engagement_brain**: Persist creds, tried approaches, inspect brain + checklist.
+
+### Engine memory (no target traffic)
+- **record_fact**: Record a conclusion with provenance. Args: summary, source (target_response | tool_output | third_party_intel | operator_input | inference), outcome (positive | negative | neutral), detail, observation_scope (object with host, path, method, actor, status_code, untested_dimensions), evidence_ids, asset_ids, intent_id; or facts=[...] for several. A negative holds only for its scope: "403 as anonymous on GET /admin" says nothing about other roles or methods.
+- **list_facts**: Facts recorded in this session. Args: outcome, q (keywords), limit.
+- **graph_overview**: Counts and newest nodes of the session's exploration graph (goals, intents, facts, findings, hints, capabilities, waits). Args: kind, limit.
+- **get_node**: One graph node with payload and neighbours. Args: node_id (or ref such as hyp:<id>, finding:<id>).
+- **list_specialist_traces** / **search_specialist_traces** / **get_specialist_output**: Persisted specialist runs and tool results. search: q (all words must match), specialist, tool. get_specialist_output: trace_id, offset. Read these before re-dispatching work a specialist already did.
+- **record_planning_wait**: Park a line of work. Args: reason, revisit_condition, checkpoint, intent_id.
+- **list_planning_waits**: Open planning checkpoints across the whole graph, oldest first. Args: q. A checkpoint is not proof that work remains.
+- **resolve_planning_wait**: Close a planning checkpoint. Args: node_id, resolution.
+- **record_capability**: Capability ledger entry. Args: status (held | required | closed), holder (identity/role), verb, object, precondition, evidence, close_reason (closed), proving_ids (held: evidence or finding ids). Do not plan work that assumes a closed capability.
+- **list_capabilities**: The session's capability ledger. Args: status.
+- **list_untested_assets**: In-scope organization assets no traffic, finding or settled card has touched yet (multi-asset runs). Waivers are set by an operator.
+- **knowledge_lookup**: Offline reference. Args: query (CWE-89, T1190, CAPEC-66, a topic or procedure id, or keywords), kind (cwe | capec | attack_technique | web_topic | procedure_pack).
+- **diff_identity**: Compare two recorded exchanges (same request as two identities) without new traffic. Args: evidence_a, evidence_b. Returns status/body equality, changed JSON field names and limitations; never a verdict.
+- **ingest_scan_output**: Parse scanner output in code into facts and in-scope assets and get a summary. Args: execution_id (finished background tool) or evidence_id or path, format (nmap_xml | nuclei_jsonl | httpx_jsonl | ffuf_json; auto-detected when omitted).
+- **expand_digest**: Restore the original steps behind a compaction digest. Args: digest_id, offset.
 """
 
     exploitation_tools = """
@@ -998,6 +1015,24 @@ TOOL_PHASE_MAP = {
     "build_threat_model": ["informational", "exploitation", "post_exploitation"],
     "get_threat_model": ["informational", "exploitation", "post_exploitation"],
     "update_threat_model": ["informational", "exploitation", "post_exploitation"],
+    # Engine memory (P13a): read/write run memory, never target traffic
+    "record_fact": ["informational", "exploitation", "post_exploitation"],
+    "list_facts": ["informational", "exploitation", "post_exploitation"],
+    "graph_overview": ["informational", "exploitation", "post_exploitation"],
+    "get_node": ["informational", "exploitation", "post_exploitation"],
+    "list_specialist_traces": ["informational", "exploitation", "post_exploitation"],
+    "search_specialist_traces": ["informational", "exploitation", "post_exploitation"],
+    "get_specialist_output": ["informational", "exploitation", "post_exploitation"],
+    "record_planning_wait": ["informational", "exploitation", "post_exploitation"],
+    "resolve_planning_wait": ["informational", "exploitation", "post_exploitation"],
+    "list_planning_waits": ["informational", "exploitation", "post_exploitation"],
+    "record_capability": ["informational", "exploitation", "post_exploitation"],
+    "list_capabilities": ["informational", "exploitation", "post_exploitation"],
+    "list_untested_assets": ["informational", "exploitation", "post_exploitation"],
+    "knowledge_lookup": ["informational", "exploitation", "post_exploitation"],
+    "diff_identity": ["informational", "exploitation", "post_exploitation"],
+    "ingest_scan_output": ["informational", "exploitation", "post_exploitation"],
+    "expand_digest": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
     "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],
