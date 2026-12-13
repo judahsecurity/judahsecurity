@@ -36,6 +36,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.david_exploration import DavidActivity, DavidEdge, DavidNode
+from app.services.agent.david import credentials
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import hostlock
 from app.services.agent.david import ledger
@@ -145,6 +146,7 @@ def task_brief(db: Session, run_id: str, *, exclude_intent: str = "") -> Dict[st
         "host_leases": leases,
         "open_hypotheses": hyps,
         "capabilities_held": sorted(ledger.held_capabilities(db, run_id)),
+        "test_identities": credentials.describe(db, run_id),
         "latest_facts": [
             {"id": f.id, "observed": (f.payload or {}).get("confidence") == S.CONFIDENCE_OBSERVED,
              "summary": str((f.payload or {}).get("summary") or "")[:200]} for f in facts

@@ -385,6 +385,38 @@ node payloads.
   The fact is inferred context, never proof, and a resume does not
   fingerprint again.
 
+## Identities, retarget and finding fingerprints
+
+- **Isolation.** Each request gets its own `DavidRunner` and tool manager.
+  The manager holds per-run state (registered scope, the mutation guard
+  bound to one run, test identities, spend counters), so it is never
+  shared between sessions.
+- **Test identities** (`david/credentials.py`, table `david_credentials`,
+  `add_david_identities.sql`). An identity is a named session (cookies,
+  headers or a storage state, plus a role and tenant) on an in-scope
+  target. The operator declares one with `POST /agent/david/{session}/identities`,
+  or a worker registers one it obtained with `register_test_identity`.
+  - Session material is encrypted with the platform cipher. It is loaded
+    into the run's tool manager on every start and resume.
+  - It is never shown: the brief, `GET .../identities` and the recorded
+    activity of the registering call carry only the name, target, role,
+    tenant and origin.
+  - Workers use an identity by passing `identity="<name>"`, and have
+    `list_test_identities`, `check_test_identity` and
+    `test_authorization_boundary`.
+- **Retarget** (`POST /agent/david/{session}/retarget {target, reason}`).
+  The scope becomes the new target. Open goals that named the old host are
+  rewritten, and the original wording is kept. Live intents aimed at the
+  old host are stopped (`operator_retarget`). The old host's open coverage
+  cells are waived with the retarget as the reason, and the new target is
+  seeded. The change is audited and the run is woken.
+- **Finding fingerprint** (`david/vocab.py`). A hash of the normalized
+  class, the host (with a non-default port), the path (numeric and UUID
+  segments folded) and the parameter. Class aliases and CWE ids map to one
+  name (`SQL Injection`, `CWE-89` → `sqli`). Dedup merges only equal
+  fingerprints. A finding with no class or host gets none and is never
+  merged. Goal matching, coverage and lessons use the same class names.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -661,6 +693,8 @@ backend/app/services/agent/david/
                   retest, pause/resume/cancel)
   fingerprint.py  deterministic read-only target fingerprint
   coverage.py     coverage ledger (surface x risk class) and completeness
+  credentials.py  per-run test identities (encrypted), redaction
+  vocab.py        class aliases/CWE names, finding fingerprint
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
@@ -675,6 +709,7 @@ db/migrations/add_david_exploration.sql    schema
 db/migrations/add_david_parity.sql         activities + host state
 db/migrations/add_david_memory.sql         cross-run lessons + evidence
 db/migrations/add_david_coverage.sql       coverage ledger
+db/migrations/add_david_identities.sql     per-run test identities
 backend/tests/test_david.py                tests
 backend/tests/test_david_parity.py         worker, detectors, leases, time limit
 backend/tests/test_david_planner_parity.py ledgers, planner validation, seed,
@@ -684,6 +719,7 @@ backend/tests/test_david_memory.py         traces, brief, todo, digests, lessons
 backend/tests/test_david_reliability.py    retries, refusal, wrap-up, quotes, stagnation
 backend/tests/test_david_coverage.py       coverage ledger and completeness
 backend/tests/test_david_continuations.py  continuations, retest control, fingerprint
+backend/tests/test_david_identities.py     isolation, identities, retarget, dedup
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

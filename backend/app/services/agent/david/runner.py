@@ -23,6 +23,7 @@ from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
 from app.services.agent.david import hostlock
 from app.services.agent.david import coverage
+from app.services.agent.david import credentials
 from app.services.agent.david import fingerprint
 from app.services.agent.david import ledger
 from app.services.agent.david import lessons
@@ -505,6 +506,14 @@ class DavidRunner:
             generic_runner=None if layer.uses_specialists else self._generic_runner(worker_llm, layer),
         )
 
+        cdb = SessionLocal()
+        try:
+            # Identities live per run (encrypted); the tool manager is per request.
+            await credentials.load_into(cdb, run_id, self.tool_manager)
+        except Exception:
+            logger.warning("david: loading test identities failed", exc_info=True)
+        finally:
+            cdb.close()
         if bool(getattr(settings, "AGENT_DAVID_FINGERPRINT", True)):
             fdb = SessionLocal()
             try:
@@ -635,11 +644,12 @@ def _choice(value: Any, allowed: tuple[str, ...], default: str) -> str:
     return v
 
 
-_david_runner: Optional[DavidRunner] = None
-
-
 def get_david_runner() -> DavidRunner:
-    global _david_runner
-    if _david_runner is None:
-        _david_runner = DavidRunner()
-    return _david_runner
+    """A fresh runner (and tool manager) per request.
+
+    The tool manager holds per-run state: the registered scope, the
+    mutation guard bound to one run, the test-identity registry and the
+    spend counters. Sharing one across sessions would let one run's scope,
+    identities or host leases leak into another's, so it is never shared.
+    """
+    return DavidRunner()

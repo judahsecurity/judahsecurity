@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 from app.models.david_exploration import DavidLesson, DavidLessonEvidence
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
+from app.services.agent.david.vocab import normalize_class
 
 LESSON_MODES = ("off", "shadow", "inject")
 KIND_POSITIVE, KIND_NEGATIVE, KIND_CAUTION = "positive", "negative", "caution"
@@ -173,7 +174,7 @@ def extract_run(db: Session, run_id: str) -> int:
         host = scope_host(target)
         if not host:
             continue
-        cls = str(p.get("vuln_class") or f.vuln_class or "").strip().lower()
+        cls = normalize_class(str(p.get("vuln_class") or f.vuln_class or ""))
         path = _path(target)
         title = " ".join(str(p.get("title") or "").split())[:160]
         cue = f"{cls or 'finding'} on {host}{path}"

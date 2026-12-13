@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.services.agent.david import goal_gate, graph_store as gs, ledger, memory, state as S
 from app.services.agent.david.budget import Budget
+from app.services.agent.david.vocab import normalize_class
 from app.services.agent.tools import extract_seed_target
 
 MAX_INTENTS_PER_ROUND = 4
@@ -130,11 +131,11 @@ def prove_open_goals(db: Session, run_id: str) -> int:
                 proven += 1
             continue
         gpayload = goal.payload or {}
-        goal_class = (gpayload.get("vuln_class") or goal.vuln_class or "").strip()
+        goal_class = normalize_class(gpayload.get("vuln_class") or goal.vuln_class or "")
         goal_host = _host(gpayload.get("statement", ""))
         for f in findings:
             fp = f.payload or {}
-            f_class = (fp.get("vuln_class") or f.vuln_class or "").strip()
+            f_class = normalize_class(fp.get("vuln_class") or f.vuln_class or "")
             if goal_class and f_class and goal_class != f_class:
                 continue
             verdict = goal_gate.finding_proves(

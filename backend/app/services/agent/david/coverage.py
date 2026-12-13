@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from app.models.david_exploration import DavidActivity, DavidCoverageCell
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
+from app.services.agent.david.vocab import normalize_class
 
 COVERAGE_MODES = ("off", "track", "enforce")
 REPORTED = "reported"
@@ -84,7 +85,7 @@ def mode(db: Session, run_id: str) -> str:
 def classes_for(goals: Iterable[Any]) -> List[str]:
     found = []
     for g in goals:
-        c = str((g.payload or {}).get("vuln_class") or g.vuln_class or "").strip().lower()
+        c = normalize_class(str((g.payload or {}).get("vuln_class") or g.vuln_class or ""))
         if c and c != COVERAGE_GOAL_CLASS and c not in found:
             found.append(c)
     return found or list(DEFAULT_CLASSES)
@@ -166,7 +167,7 @@ def sync_findings(db: Session, run_id: str) -> int:
         if not p.get("verified"):
             continue
         surface = surface_of(str(p.get("target") or ""))
-        cls = str(p.get("vuln_class") or f.vuln_class or "").strip().lower()
+        cls = normalize_class(str(p.get("vuln_class") or f.vuln_class or ""))
         if not surface or not cls:
             continue
         cell = _ensure(db, run_id, surface, cls, "finding")
@@ -181,7 +182,7 @@ def sync_findings(db: Session, run_id: str) -> int:
 def record(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) -> Tuple[bool, str]:
     """A worker's coverage outcome for one cell, validated. Returns (ok, message)."""
     surface = surface_of(str(spec.get("surface") or spec.get("target") or ""))
-    cls = str(spec.get("risk_class") or "").strip().lower()[:40]
+    cls = normalize_class(str(spec.get("risk_class") or ""))[:40]
     status = str(spec.get("status") or "").strip().lower()
     reason = " ".join(str(spec.get("reason") or "").split())[:1000]
     evidence = [str(e) for e in spec.get("evidence") or [] if str(e).strip()][:10]
@@ -218,7 +219,7 @@ def waive(db: Session, run_id: str, surface: str, risk_class: str, reason: str) 
     if len(reason) < REASON_MIN_CHARS:
         return False, f"a waiver needs a reason of at least {REASON_MIN_CHARS} characters"
     s = surface if "/" in surface and "://" not in surface else surface_of(surface)
-    cell = _cell(db, run_id, s, (risk_class or "").strip().lower())
+    cell = _cell(db, run_id, s, normalize_class(risk_class or ""))
     if cell is None:
         return False, "no such coverage cell"
     if cell.status == REPORTED:

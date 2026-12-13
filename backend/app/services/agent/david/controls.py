@@ -331,3 +331,70 @@ def cancel_run(db: Session, run_id: str) -> ControlResult:
     gs.set_run_status(db, run_id, "stopped", "cancelled by the operator")
     _audit(db, run_id, "cancelled", run_id)
     return ControlResult(True, "run cancelled")
+
+
+# --- retarget -----------------------------------------------------------------
+
+CANCEL_OPERATOR_RETARGET = "operator_retarget"
+
+
+def retarget_run(db: Session, run_id: str, new_target: str, reason: str = "") -> ControlResult:
+    """Point the run at a new target the operator named.
+
+    The scope becomes the new target only; open goals that named the old
+    host(s) are rewritten to the new one (the original is kept); live
+    intents aimed at an old host are stopped; the coverage ledger is seeded
+    for the new target; the run is woken so a resume plans against it.
+    """
+    from app.services.agent.david import activity as act
+    from app.services.agent.david import coverage
+
+    run = gs.get_run(db, run_id)
+    if run is None:
+        return ControlResult(False, "run missing")
+    new_target = (new_target or "").strip()
+    new_host = act.host_of(new_target)
+    if not new_host or "://" not in new_target:
+        return ControlResult(False, "give the new target as an absolute http(s) URL")
+    ctx = gs.run_context(db, run_id)
+    old_targets = [str(t) for t in ctx.get("scope_targets") or []]
+    old_hosts = {act.host_of(t) for t in old_targets} - {"", new_host}
+    rewritten = 0
+    for g in gs.open_goals(db, run_id):
+        p: Dict[str, Any] = dict(g.payload or {})
+        statement = str(p.get("statement") or "")
+        new_statement = statement
+        for t in old_targets:
+            if act.host_of(t) in old_hosts:
+                new_statement = new_statement.replace(t.rstrip("/"), new_target.rstrip("/"))
+        for h in old_hosts:
+            new_statement = new_statement.replace(h, new_host)
+        if new_statement != statement:
+            p.setdefault("original_statement", statement)
+            p["statement"] = new_statement
+            g.payload = p
+            rewritten += 1
+    db.commit()
+    stopped = 0
+    for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, list(LIVE_INTENT_STATES)):
+        p = dict(n.payload or {})
+        blob = " ".join([str(p.get("summary") or ""), str(p.get("target") or ""),
+                         " ".join(str(t) for t in p.get("targets") or [])]).lower()
+        if old_hosts and any(h in blob for h in old_hosts) and new_host not in blob:
+            p["cancel_cause"] = CANCEL_OPERATOR_RETARGET
+            _set_intent(db, n, state=S.INTENT_STOPPED, unclaim_token="", heartbeat=None, payload=p)
+            stopped += 1
+    history = list(ctx.get("retargets") or []) + [
+        {"from": old_targets, "to": new_target, "reason": reason[:500], "at": gs.utcnow().isoformat()}]
+    gs.save_run_context(db, run_id, scope_targets=[new_target], retargets=history[-10:])
+    if coverage.mode(db, run_id) != "off":
+        for c in coverage.open_cells(db, run_id):
+            if c.surface.split("/", 1)[0].rsplit(":", 1)[0] in old_hosts:
+                coverage.waive(db, run_id, c.surface, c.risk_class,
+                               f"operator retargeted the run to {new_target}")
+        coverage.seed(db, run_id, [new_target],
+                      list(gs.run_context(db, run_id).get("coverage_classes") or coverage.DEFAULT_CLASSES))
+    _audit(db, run_id, "retargeted", run_id, f"{new_target}" + (f" ({reason[:300]})" if reason else ""))
+    resume = _wake(db, run_id, "retargeted by the operator")
+    return ControlResult(True, f"retargeted to {new_target}: {rewritten} goal(s) rewritten, "
+                               f"{stopped} intent(s) on the old host stopped", resume)

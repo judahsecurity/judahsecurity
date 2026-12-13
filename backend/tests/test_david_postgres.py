@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not PG_URL, reason="set DAVID_PG_TEST_URL to run
 MIGRATIONS = [
     Path(__file__).resolve().parents[2] / "db" / "migrations" / name
     for name in ("add_david_exploration.sql", "add_david_parity.sql", "add_david_memory.sql",
-                 "add_david_coverage.sql")
+                 "add_david_coverage.sql", "add_david_identities.sql")
 ]
 
 
@@ -30,7 +30,7 @@ def engine():
     eng = create_engine(PG_URL, pool_size=12, max_overflow=4)
     with eng.begin() as c:
         c.execute(text(
-            "DROP TABLE IF EXISTS david_coverage, david_lesson_evidence, david_lessons, david_host_state, david_activities, "
+            "DROP TABLE IF EXISTS david_credentials, david_coverage, david_lesson_evidence, david_lessons, david_host_state, david_activities, "
             "david_anchors, david_edges, david_nodes, david_runs CASCADE"
         ))
         # Stand-ins for the platform tables the migration references.
@@ -53,13 +53,13 @@ def Session(engine):
 
 def test_migration_covers_every_model_column(engine):
     from app.models.david_exploration import (
-        DavidActivity, DavidAnchor, DavidCoverageCell, DavidEdge, DavidHostState, DavidLesson,
+        DavidActivity, DavidAnchor, DavidCoverageCell, DavidCredential, DavidEdge, DavidHostState, DavidLesson,
         DavidLessonEvidence, DavidNode, DavidRun,
     )
 
     insp = inspect(engine)
     for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState,
-                  DavidLesson, DavidLessonEvidence, DavidCoverageCell):
+                  DavidLesson, DavidLessonEvidence, DavidCoverageCell, DavidCredential):
         table = model.__table__.name
         have = {c["name"] for c in insp.get_columns(table)}
         want = {c.name for c in model.__table__.columns}

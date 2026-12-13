@@ -278,3 +278,33 @@ class DavidCoverageCell(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
     )
+
+
+class DavidCredential(Base):
+    """A test identity for one run (operator-declared or agent-registered).
+
+    The session material (cookies, headers, storage state) is stored
+    encrypted with the platform cipher and never returned by any read API;
+    only the name, target, role and tenant are shown.
+    """
+
+    __tablename__ = "david_credentials"
+
+    run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("david_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    target: Mapped[str] = mapped_column(String(500), nullable=False)
+    role: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    tenant: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    # operator | agent
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="operator")
+    secret: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+# Every David table, in creation order (for tests and tooling).
+DAVID_MODELS = (
+    DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState,
+    DavidLesson, DavidLessonEvidence, DavidCoverageCell, DavidCredential,
+)

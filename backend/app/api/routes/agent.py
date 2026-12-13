@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 from datetime import datetime
-from typing import Optional, Literal, List
+from typing import Any, Dict, Optional, Literal, List
 from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, Response
 from pydantic import BaseModel, field_validator, model_validator, Field
@@ -1548,6 +1548,73 @@ async def waive_david_coverage(
     resume = controls._wake(db, run.id, "coverage waived by the operator")
     db.refresh(run)
     return {"ok": True, "message": message, "resume_required": resume, "run_status": run.status}
+
+
+class DavidIdentityRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    target: str = Field(..., min_length=1, max_length=500)
+    cookies: Optional[Any] = None
+    headers: Optional[Dict[str, str]] = None
+    storage_state: Optional[Dict[str, Any]] = None
+    role: str = Field("", max_length=80)
+    tenant: str = Field("", max_length=80)
+
+
+class DavidRetargetRequest(BaseModel):
+    target: str = Field(..., min_length=1, max_length=500)
+    reason: str = Field("", max_length=500)
+
+
+@router.get("/david/{session_id}/identities")
+async def list_david_identities(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The run's test identities: names, targets, roles; never session material."""
+    from app.services.agent.david import credentials
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return {"identities": credentials.describe(db, run.id)}
+
+
+@router.post("/david/{session_id}/identities")
+async def add_david_identity(
+    session_id: str,
+    body: DavidIdentityRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Declare a test identity (a session on an in-scope target), stored encrypted."""
+    from app.services.agent.david import controls, credentials
+
+    run = _david_run_for_user(session_id, current_user, db)
+    ok, message = credentials.save(
+        db, run.id, name=body.name, target=body.target, cookies=body.cookies, headers=body.headers,
+        storage_state=body.storage_state, role=body.role, tenant=body.tenant, origin="operator",
+    )
+    if not ok:
+        raise HTTPException(status_code=409, detail=message)
+    controls._audit(db, run.id, "added a test identity", run.id, f"{body.name} ({body.role or 'no role'})")
+    return {"ok": True, "message": message, "resume_required": run.status != "running"}
+
+
+@router.post("/david/{session_id}/retarget")
+async def retarget_david_run(
+    session_id: str,
+    body: DavidRetargetRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Point the latest run at a new target; work on the old host stops."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.retarget_run(db, run.id, body.target, body.reason)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
 
 
 @router.get("/david/{session_id}/lessons")

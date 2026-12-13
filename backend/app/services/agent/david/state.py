@@ -320,6 +320,8 @@ class FindingPayload:
     activity_ids: List[str] = field(default_factory=list)
     quotes: List[str] = field(default_factory=list)
     verify_reason: str = ""
+    parameter: str = ""           # the affected parameter, when there is one
+    fingerprint: str = ""         # vocab.finding_fingerprint ("" = never deduped)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
