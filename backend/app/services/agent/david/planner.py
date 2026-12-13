@@ -177,7 +177,8 @@ Reply with ONLY JSON (every key optional):
  "wait": {"reason": "...", "prerequisites": ["<ids of open/running/paused intents you are waiting on>"]},
  "todo": [{"text": "<a step of your multi-round plan>", "done": false}],
  "continuations": {"page": 2},
- "expand": ["<digest id to see in full next round>"]}
+ "expand": ["<digest id to see in full next round>"],
+ "lookup": ["<procedure id or vuln class, e.g. web_ssti or idor>"]}
 
 Rules:
 - Each intent tests one hypothesis. A refuted or closed hypothesis, or a
@@ -195,6 +196,10 @@ Rules:
   back to you next round. Omit it to keep the list as it is.
 - Settled branches are folded into digests. "expand" a digest when you need
   its members' details; you will see them next round.
+- "lookup" loads built-in testing procedures (up to 3) into next round's
+  context, once. Use it before planning a class you have no method for.
+- Related earlier runs are context only: their findings cannot prove a goal
+  here. Re-observe anything you rely on.
 Keep the batch small and sharp. Prefer the cheapest probe that would move a
 goal forward."""
 
@@ -268,6 +273,10 @@ def _planner_context(db: Session, run_id: str) -> str:
 
     frontier_text = coverage.render_frontier(db, run_id) if coverage.mode(db, run_id) != "off" else ""
     todo_text = memory.render_todo(db, run_id)
+    from app.services.agent.david import knowledge, related
+
+    lookup_text = knowledge.render(db, run_id)
+    related_text = related.render(db, run_id)
     out = json.dumps(ctx, indent=2)
     notes = [str((h.payload or {}).get("text") or "") for h in gs.nodes_by_kind(db, run_id, S.KIND_HINT)
              if h.origin == "operator"][-8:]
@@ -277,6 +286,11 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nYour last reply was partly refused (fix these):\n" + "\n".join(f"- {f}" for f in feedback)
     if todo_text:
         out += "\n\nYour todo from earlier rounds (your own notes; may echo target text):\n" + todo_text
+    if lookup_text:
+        out += "\n\nProcedures you looked up (built-in reference, shown once):\n" + lookup_text
+    if related_text:
+        out += ("\n\nRelated earlier runs on these hosts (context only; their evidence cannot "
+                "prove a goal in this run):\n" + related_text)
     if frontier_text:
         out += ("\n\nCoverage frontier (surface x risk class not yet examined; plan intents that "
                 "examine them, and have workers record each outcome):\n" + frontier_text)
@@ -526,6 +540,13 @@ def _apply_memory(db: Session, run_id: str, plan: Dict[str, Any], out: PlanApply
     cont = plan.get("continuations")
     if isinstance(cont, dict) and str(cont.get("page") or "").isdigit():  # type: ignore[union-attr]
         gs.save_run_context(db, run_id, continuations_page=int(cont["page"]))  # type: ignore[index]
+    if "lookup" in plan:
+        from app.services.agent.david import knowledge
+
+        _found, unknown = knowledge.request(db, run_id, plan.get("lookup"))
+        if unknown:
+            out.feedback.append("lookup found nothing for: " + ", ".join(unknown[:3])
+                                + ". Known procedure ids: " + knowledge.available()[:1200])
     if "expand" not in plan:
         return
     kept, refused = memory.request_expansion(db, run_id, plan.get("expand"))

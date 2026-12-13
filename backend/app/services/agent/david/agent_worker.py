@@ -252,6 +252,12 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
     from app.services.agent.content_shield import frame_untrusted
 
     if tool not in allowed:
+        from app.services.agent.david import outcome
+
+        try:
+            outcome.note_tool_gap(r.db, r.run_id, tool)
+        except Exception:
+            r.db.rollback()
         return f"Refused: {tool!r} is not in your tool kit."
     token = hostlock.current_intent.set((r.intent.id, r.intent.unclaim_token or ""))
     try:
@@ -264,6 +270,13 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
 
     row = act.record(r.db, r.run_id, r.intent.id, tool, credentials.redact_args(tool, args), result)
     kept = credentials.save_from_call(r.db, r.run_id, args, bool(row.ok)) if tool == "register_test_identity" else ""
+    from app.services.agent.david import scans
+
+    if tool in scans.SCAN_TOOLS:
+        try:
+            r.report.facts_written += 1 if scans.ingest(r.db, r.run_id, r.intent.id, row) else 0
+        except Exception:
+            r.db.rollback()
     r.report.tool_calls.append({"tool": tool, "activity_id": row.id, "ok": bool(row.ok)})
     sig = act.ResponseSig(row.method, row.host, row.path, row.status, row.body_len, row.body_sha)
     events = r.detectors.observe_call(

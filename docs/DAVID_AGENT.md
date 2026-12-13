@@ -417,6 +417,64 @@ node payloads.
   fingerprints. A finding with no class or host gets none and is never
   merged. Goal matching, coverage and lessons use the same class names.
 
+## Scan ingestion, related runs, lookup, outcome and side questions
+
+**Typed scan ingestion** (`scans.py`). When a worker runs ffuf, feroxbuster
+or arjun (and nmap, nuclei or httpx where a kit includes them), the recorded
+output is parsed into typed records: `path` (URL and status), `param`,
+`port` (with service and version) and `lead` (a scanner's own claim, such as
+a nuclei template hit). Records off the run's scope hosts are dropped, 404s
+are dropped, names are limited to a plain character set, and there are at
+most 60 records per call. One inferred fact per scan carries the records,
+and its summary marks scanner leads as unconfirmed. A lead is never a
+finding. Discovered URLs become coverage surfaces, within the same 40-surface
+cap.
+
+**Related runs** (`related.py`). At run start David looks for ended runs in
+the same organization that shared a scope host (host plus a non-default
+port), with this session's runs first. It keeps at most 3 and 2000
+characters. The overview (status, goals met or open, verified findings,
+coverage) is shown to the planner in an untrusted frame, as context only.
+It is never written into the run's graph, so it cannot prove a goal or
+support a finding.
+
+**Knowledge lookup** (`knowledge.py`). The planner may send
+`"lookup": ["web_ssti", "idor"]`, using procedure ids or vulnerability
+classes. The built-in procedure packs (`methodology_procedures`) appear once
+in the next round's context and then drop out. An unknown reference is
+refused, and the feedback lists the known ids.
+
+**Outcome record** (`outcome.py`). The record is built when a run stops and
+saved to the run context. It is also served live while the run is going, at
+`GET /agent/david/{session_id}/outcome`. It covers:
+
+- findings by state (verified, proven-unpublished, other) and by severity;
+- retest verdicts;
+- tokens, turns and cost, cumulative across resumes;
+- tool calls per tool, and failed calls;
+- tool gaps: tools a worker asked for that were not in its kit, and calls
+  whose error says the tool is unavailable;
+- wall time, coverage and completeness.
+
+**Side questions** (`ask.py`). `POST /agent/david/{session_id}/ask` with
+`{"question": "..."}` answers from a snapshot of the graph with one model
+call. It writes nothing to the run. A session can have one question in
+flight at a time (a second one gets 429), and the timeout is 120 seconds
+(504). Target-derived text in the snapshot is framed as untrusted. To change
+the run, use the operator controls.
+
+### Deliberate differences from ARTEX
+
+- Digests of settled branches are deterministic summaries, not LLM
+  summaries: they cost nothing and cannot invent detail.
+- There is no separate proof-of-exploit level. A finding is proven against
+  bound traffic, or by the platform's independent verifier when publishing
+  is on.
+- No "fixed" status is written back to platform findings. A retest records
+  reproduced, not reproduced or inconclusive on the finding node.
+- An operator's answer to a paused intent waits for a free worker slot. It
+  does not preempt running work.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -695,6 +753,12 @@ backend/app/services/agent/david/
   coverage.py     coverage ledger (surface x risk class) and completeness
   credentials.py  per-run test identities (encrypted), redaction
   vocab.py        class aliases/CWE names, finding fingerprint
+  scans.py        typed scan ingestion (ffuf, feroxbuster, arjun, nmap,
+                  nuclei, httpx) into facts and coverage surfaces
+  related.py      read-only overviews of earlier runs on the same hosts
+  knowledge.py    planner lookup of built-in procedure packs
+  outcome.py      the run outcome record and tool gaps
+  ask.py          side questions answered from a snapshot
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
@@ -720,6 +784,7 @@ backend/tests/test_david_reliability.py    retries, refusal, wrap-up, quotes, st
 backend/tests/test_david_coverage.py       coverage ledger and completeness
 backend/tests/test_david_continuations.py  continuations, retest control, fingerprint
 backend/tests/test_david_identities.py     isolation, identities, retarget, dedup
+backend/tests/test_david_step8b.py         scans, related runs, lookup, outcome, ask
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

@@ -1617,6 +1617,45 @@ async def retarget_david_run(
     return result.to_dict(run.status)
 
 
+@router.get("/david/{session_id}/outcome")
+async def get_david_outcome(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The latest run's outcome record (saved at stop; live while running)."""
+    from app.services.agent.david import outcome
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return outcome.get(db, run.id)
+
+
+class DavidAskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+
+
+@router.post("/david/{session_id}/ask")
+async def ask_david(
+    session_id: str,
+    body: DavidAskRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A side question about the latest run, answered from a snapshot; changes nothing."""
+    from app.services.agent.david import ask
+    from app.services.agent.model_router import LLMTask, get_llm_for_task
+
+    run = _david_run_for_user(session_id, current_user, db)
+    llm = get_llm_for_task(db, int(run.organization_id), LLMTask.REASONING)
+    try:
+        result = await ask.answer(llm, db, run.id, session_id, body.question)
+    except ask.Busy:
+        raise HTTPException(status_code=429, detail="a side question for this session is already being answered")
+    if not result["ok"]:
+        raise HTTPException(status_code=504, detail=result["error"])
+    return result
+
+
 @router.get("/david/{session_id}/lessons")
 async def get_david_lessons(
     session_id: str,

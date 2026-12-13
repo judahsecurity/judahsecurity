@@ -133,8 +133,33 @@ def scope_hosts(db: Session, run_id: str) -> set:
     return {scope_host(str(t)) for t in gs.run_context(db, run_id).get("scope_targets") or []} - {""}
 
 
+def seed_surfaces(db: Session, run_id: str, urls: Iterable[str], origin: str) -> int:
+    """In-scope URLs become surfaces with a cell per tracked class (capped)."""
+    if mode(db, run_id) == "off":
+        return 0
+    classes = list(gs.run_context(db, run_id).get("coverage_classes") or DEFAULT_CLASSES)
+    hosts = scope_hosts(db, run_id)
+    known = set(_surfaces(db, run_id))
+    added = 0
+    for url in urls:
+        surface = surface_of(str(url))
+        if not surface or surface in known or _host_of_surface(surface) not in hosts:
+            continue
+        if len(known) >= SURFACE_CAP:
+            break
+        for c in classes:
+            _ensure(db, run_id, surface, c, origin)
+        known.add(surface)
+        added += 1
+    if added:
+        db.commit()
+    return added
+
+
 def seed_from_activity(db: Session, run_id: str, classes: Iterable[str]) -> int:
     """Surfaces workers reached (answered, not 404) on in-scope hosts become cells."""
+    from app.services.agent.david.activity import target_url
+
     hosts = scope_hosts(db, run_id)
     known = set(_surfaces(db, run_id))
     added = 0
@@ -143,8 +168,6 @@ def seed_from_activity(db: Session, run_id: str, classes: Iterable[str]) -> int:
                     DavidActivity.status != 404)
             .all())
     for _host, _path, args in rows:
-        from app.services.agent.david.activity import target_url
-
         surface = surface_of(target_url(dict(args or {})))
         if not surface or surface in known or _host_of_surface(surface) not in hosts:
             continue

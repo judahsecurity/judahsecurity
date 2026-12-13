@@ -455,6 +455,13 @@ class DavidRunner:
             except Exception:
                 logger.warning("david: coverage seeding failed", exc_info=True)
                 pdb.rollback()
+            try:
+                from app.services.agent.david import related
+
+                related.prepare(pdb, run_id)
+            except Exception:
+                logger.warning("david: related-run overview failed", exc_info=True)
+                pdb.rollback()
             lesson_block = ""
             try:
                 lesson_block = lessons.prepare(
@@ -535,7 +542,22 @@ class DavidRunner:
             targets=scope_targets,
         )
         self._extract_lessons(run_id)
+        self._save_outcome(run_id, result, meter)
         return self._answer(run_id, result)
+
+    @staticmethod
+    def _save_outcome(run_id: str, result: EngineResult, meter: Optional[UsageMeter]) -> None:
+        from app.services.agent.david import outcome
+
+        db = SessionLocal()
+        try:
+            outcome.save(db, run_id, outcome.build(db, run_id, status=result.status, reason=result.reason,
+                                                   rounds=result.rounds, meter=meter))
+        except Exception:
+            logger.warning("david: outcome record failed", exc_info=True)
+            db.rollback()
+        finally:
+            db.close()
 
     @staticmethod
     def _extract_lessons(run_id: str) -> None:
