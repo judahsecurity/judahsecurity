@@ -2212,6 +2212,17 @@ class AgentOrchestrator:
                     )
             except Exception:
                 logger.debug("sandbox tool note skipped", exc_info=True)
+            # Org custom tools, org skills and the commander prompt override
+            # (custom_tools.py, org_skills.py, prompt_overrides.py).
+            commander_override = None
+            if state.get("mode") != "pilot" and isinstance(org_id, int):
+                try:
+                    from app.services.agent.prompt_overrides import commander_extras
+
+                    extra_docs, commander_override = await asyncio.to_thread(commander_extras, org_id)
+                    available_tools += extra_docs
+                except Exception:
+                    logger.debug("org prompt extras skipped", exc_info=True)
             if state.get("mode") == "pilot":
                 from app.services.agent.pilot_policy import (
                     PILOT_ALLOWED_TOOLS, current_pilot, pilot_tool_guidance,
@@ -2373,6 +2384,7 @@ class AgentOrchestrator:
 
             prompt_static, prompt_tools, prompt_dynamic = render_system_prompt_parts(
                 mode=state.get("mode") or "assist",
+                role_override=commander_override,
                 current_phase=phase,
                 available_tools=available_tools,
                 iteration=iteration,

@@ -167,6 +167,10 @@ class AgentQueryRequest(BaseModel):
     # whether successive worker runs rotate through them. Stored on the session.
     llm_profile_ids: Optional[list[int]] = Field(default=None, max_length=8)
     llm_rotate: bool = False
+    # Session workspace uploads (uploads/<name>) and @mentions, expanded into
+    # framed context blocks for the agent (agent_workspace.chat_context_block).
+    attachments: Optional[list[str]] = Field(default=None, max_length=10)
+    mentions: Optional[list[dict]] = Field(default=None, max_length=10)
 
     @field_validator("question")
     @classmethod
@@ -658,6 +662,14 @@ async def query_agent(
             question = _agent_question_with_target(question, request.target)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if request.attachments or request.mentions:
+        if mode == "pilot":
+            raise HTTPException(status_code=400, detail="Bounded pilot does not accept attachments or mentions")
+        from app.api.routes.agent_workspace import chat_context_block
+
+        block = chat_context_block(db, org_id, session_id, request.attachments, request.mentions)
+        if block:
+            question = f"{question}\n\n{block}"
     try:
         llm_chain = _validated_llm_chain(db, org_id, request.llm_profile_ids, request.llm_rotate)
     except ValueError as exc:
@@ -1897,6 +1909,29 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     except ValueError as exc:
                         await websocket.send_json({"type": "error", "message": str(exc)})
                         continue
+                if data.get("attachments") or data.get("mentions"):
+                    if mode == "pilot":
+                        await websocket.send_json({
+                            "type": "error",
+                            "message": "Bounded pilot does not accept attachments or mentions",
+                        })
+                        continue
+                    from app.api.routes.agent_workspace import chat_context_block
+
+                    def _context_block(atts=data.get("attachments"), refs=data.get("mentions")):
+                        ctx_db = SessionLocal()
+                        try:
+                            return chat_context_block(ctx_db, org_id, session_id, atts, refs)
+                        finally:
+                            ctx_db.close()
+
+                    try:
+                        block = await asyncio.to_thread(_context_block)
+                    except HTTPException as exc:
+                        await websocket.send_json({"type": "error", "message": exc.detail})
+                        continue
+                    if block:
+                        question = f"{question}\n\n{block}"
 
                 try:
                     llm_chain = await asyncio.to_thread(

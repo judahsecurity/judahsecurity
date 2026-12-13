@@ -46,6 +46,10 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import agent_skill_library as agent_skill_library_router
+from app.api.routes import agent_custom_tools as agent_custom_tools_router
+from app.api.routes import agent_prompts as agent_prompts_router
+from app.api.routes import agent_workspace as agent_workspace_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import notification_channels as notification_channels_router
@@ -74,6 +78,8 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.agent_skill_library import AgentOrgSkill, AgentSkillEvent  # noqa: F401 — org skills, skill usage/gaps
+from app.models.agent_custom_tool import AgentCustomTool  # noqa: F401 — admin-registered agent tools
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
 )
@@ -235,6 +241,10 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_skill_library_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_custom_tools_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_prompts_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_workspace_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)

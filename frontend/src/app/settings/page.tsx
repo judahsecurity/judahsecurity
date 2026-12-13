@@ -586,6 +586,31 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
+        {/* Agent skills, tools and prompts (parity P8) */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5" />
+              Agent skills, tools and prompts
+            </CardTitle>
+            <CardDescription>
+              Organization SKILL.md skills and the skill gaps report, custom tools and the per-tool
+              confirmation policy, and per-role prompt overrides.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex gap-2">
+            <Button asChild variant="outline">
+              <a href="/settings/skills">Skills</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/tools">Tools</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/prompts">Prompts</a>
+            </Button>
+          </CardContent>
+        </Card>
+
         {/* Discovery Configuration */}
         <Card>
           <CardHeader>

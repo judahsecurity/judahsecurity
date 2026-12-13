@@ -254,6 +254,71 @@ def open_workspace(workspace: str) -> tuple:
     return path, uid
 
 
+# After a workspace job, a bounded snapshot of the workspace's text files goes
+# back with the result, so the backend can show the operator what the agent
+# wrote (the backend never reads this container's filesystem). Read as the
+# workspace uid: root cannot enter a workspace directory.
+SNAPSHOT_MAX_FILES = int(os.environ.get("PROBE_SNAPSHOT_MAX_FILES", "40"))
+SNAPSHOT_MAX_FILE_BYTES = int(os.environ.get("PROBE_SNAPSHOT_MAX_FILE_BYTES", str(64 * 1024)))
+SNAPSHOT_MAX_TOTAL_BYTES = int(os.environ.get("PROBE_SNAPSHOT_MAX_TOTAL_BYTES", str(512 * 1024)))
+_SNAPSHOT_CODE = r"""
+import json, os, re, sys
+root, max_files, max_file, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+part = re.compile(r"^[A-Za-z0-9._ +=@,-]{1,120}$")
+out, total, skipped = [], 0, 0
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    rel_dir = os.path.relpath(dirpath, root)
+    depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+    dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and part.match(d)
+                         and not os.path.islink(os.path.join(dirpath, d)) and depth < 4)
+    for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        if name.startswith(".") or not part.match(name) or os.path.islink(full):
+            continue
+        try:
+            size = os.lstat(full).st_size
+        except OSError:
+            continue
+        if len(out) >= max_files or size > max_file or total + size > max_total:
+            skipped += 1
+            continue
+        try:
+            with open(full, "rb") as handle:
+                data = handle.read(max_file + 1)
+            if b"\x00" in data:
+                skipped += 1
+                continue
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            skipped += 1
+            continue
+        total += len(data)
+        out.append({"path": os.path.relpath(full, root).replace(os.sep, "/"), "size": size, "text": text})
+print(json.dumps({"files": out, "skipped": skipped}))
+"""
+
+
+def snapshot_workspace(workdir: str, uid: int) -> dict:
+    """Text files in a workspace, bounded, read as its own uid."""
+    def demote() -> None:
+        if os.getuid() == 0:
+            os.setgroups([])
+            os.setgid(uid)
+            os.setuid(uid)
+
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv, unprivileged uid
+            [sys.executable, "-I", "-c", _SNAPSHOT_CODE, workdir, str(SNAPSHOT_MAX_FILES),
+             str(SNAPSHOT_MAX_FILE_BYTES), str(SNAPSHOT_MAX_TOTAL_BYTES)],
+            capture_output=True, timeout=20, preexec_fn=demote, env={"PATH": "/usr/bin:/bin"},
+        )
+        data = json.loads(out.stdout or b"{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"files": [], "skipped": 0}
+    files = [f for f in (data.get("files") or []) if isinstance(f, dict)][:SNAPSHOT_MAX_FILES]
+    return {"files": files, "skipped": int(data.get("skipped") or 0)}
+
+
 def _proxychains_conf(socks_url: str) -> str:
     """proxychains-ng config for socks5://job:token@host:port (host as an IP)."""
     from urllib.parse import urlsplit
@@ -358,7 +423,8 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
             "runner_identity": RUNNER_IDENTITY,
-            **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir, run_uid)}
+            **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir, run_uid),
+                "workspace_snapshot": snapshot_workspace(workdir, run_uid)}
                if workspace else {}),
         }
     finally:

@@ -8,7 +8,7 @@ but still know how to prove impact in their lane.
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, Optional
 
 # specialist name → skill-pack body (appended after system_prompt_suffix)
 SPECIALIST_SKILL_PACKS: Dict[str, str] = {
@@ -577,11 +577,16 @@ def _log_skill_failure(part: str) -> None:
     logging.getLogger(__name__).exception("Skill pack assembly failed: %s", part)
 
 
-def skill_pack_for(specialist: str) -> str:
+def skill_pack_for(specialist: str, organization_id: Optional[int] = None,
+                   session_id: str = "") -> str:
     """Return the skill-pack body for a specialist, or empty string.
 
     Appends Claude-style SKILL.md packs (lazy chunks, JS analysis, interceptor
-    recipes) where the specialist actually uses those tools.
+    recipes) where the specialist actually uses those tools. With an
+    organization, an org skill marked ``override_bundled`` replaces the bundled
+    pack of the same name, org skills listing this specialist are appended, and
+    each load is recorded (skill_usage). Blocking with an organization: call
+    from a thread in async code.
     """
     parts = [(SPECIALIST_SKILL_PACKS.get(specialist) or "").strip()]
     if specialist == "finding_judge":
@@ -668,14 +673,38 @@ def skill_pack_for(specialist: str) -> str:
         "ssrf": ("ssrf",),
         "risk_assessor": ("risk_assessment",),
     }.get(specialist) or ()
+    loaded: list = []
     if extra:
         try:
-            from app.services.agent.skill_md import skill_body
+            if organization_id:
+                from app.services.agent.org_skills import resolve_skill
 
-            for name in extra:
-                body = (skill_body(name) or "").strip()
-                if body:
-                    parts.append(body)
+                for name in extra:
+                    pack = resolve_skill(name, organization_id, specialist) or {}
+                    body = str(pack.get("body") or "").strip()
+                    if body:
+                        parts.append(body)
+                        loaded.append((name, pack.get("source") or "bundled"))
+            else:
+                from app.services.agent.skill_md import skill_body
+
+                for name in extra:
+                    body = (skill_body(name) or "").strip()
+                    if body:
+                        parts.append(body)
         except Exception:
             _log_skill_failure("SKILL.md packs")
+    if organization_id:
+        try:
+            from app.services.agent.org_skills import specialist_org_bodies
+            from app.services.agent.skill_usage import record
+
+            for name, body in specialist_org_bodies(organization_id, specialist, already=extra):
+                parts.append(f"## Organization skill: {name}\n{body}")
+                loaded.append((name, "org"))
+            for name, source in loaded:
+                record(organization_id, name, kind="load", category="skill", agent=specialist,
+                       session_id=session_id, source=source)
+        except Exception:
+            _log_skill_failure("org skills")
     return "\n\n".join(p for p in parts if p)

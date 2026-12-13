@@ -216,6 +216,7 @@ services:
       - panorama_data:/app/data/panorama
       - delphi_cache:/app/data/delphi_cache
       - evidence_data:/app/data/evidence
+      - agent_workspaces:/app/data/agent_workspaces
       - caido_assessment_ca_public:/app/certs/caido:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -630,6 +631,7 @@ services:
       - scan_outputs:/app/outputs
       - screenshots_data:/app/data/screenshots
       - evidence_data:/app/data/evidence
+      - agent_workspaces:/app/data/agent_workspaces
     networks:
       - asm_network
 
@@ -963,6 +965,8 @@ volumes:
   phoenix_data:
     driver: local
   evidence_data:
+    driver: local
+  agent_workspaces:
     driver: local
   interactsh_state:
     driver: local
