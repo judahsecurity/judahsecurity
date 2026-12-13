@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, KeyRound, Loader2, MessageCircleQuestion, Plus, RefreshCw, Search, ShieldBan, Trash2, Zap } from "lucide-react";
+import { Bot, Globe, KeyRound, Loader2, MessageCircleQuestion, Plus, RefreshCw, Search, ShieldBan, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,7 +33,11 @@ function errorText(err: unknown): string {
  * specialists (steer, answer, kill), side questions, deepen a finding, and the
  * session's saved test identities.
  */
-export function RunControlPanel({ sessionId, runActive }: { sessionId: string; runActive: boolean }) {
+export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
+  sessionId: string; runActive: boolean;
+  /** P10: open the Browser tab when a question needs the shared browser. */
+  onTakeOverBrowser?: () => void;
+}) {
   const { toast } = useToast();
   const [view, setView] = useState<AgentRunControlView | null>(null);
   const [loading, setLoading] = useState(false);
@@ -82,7 +86,8 @@ export function RunControlPanel({ sessionId, runActive }: { sessionId: string; r
             <TabsTrigger value="credentials" className="text-xs">Credentials</TabsTrigger>
           </TabsList>
           <TabsContent value="specialists">
-            <SpecialistsTab sessionId={sessionId} view={view} onChange={refresh} onError={fail} />
+            <SpecialistsTab sessionId={sessionId} view={view} onChange={refresh} onError={fail}
+              onTakeOverBrowser={onTakeOverBrowser} />
           </TabsContent>
           <TabsContent value="constraints">
             <ConstraintsTab sessionId={sessionId} rows={view?.constraints ?? []} onChange={refresh} onError={fail} />
@@ -104,8 +109,8 @@ export function RunControlPanel({ sessionId, runActive }: { sessionId: string; r
 
 type TabProps = { sessionId: string; onError: (err: unknown) => void };
 
-function SpecialistsTab({ sessionId, view, onChange, onError }: TabProps & {
-  view: AgentRunControlView | null; onChange: () => void;
+function SpecialistsTab({ sessionId, view, onChange, onError, onTakeOverBrowser }: TabProps & {
+  view: AgentRunControlView | null; onChange: () => void; onTakeOverBrowser?: () => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
@@ -177,6 +182,21 @@ function SpecialistsTab({ sessionId, view, onChange, onError }: TabProps & {
                 <p className="mt-1 text-muted-foreground">
                   Ends as blocked if unanswered after {Math.round(s.question.timeout_seconds / 60)} min.
                 </p>
+                {s.question.browser_hold && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded border border-amber-500/40 p-1.5">
+                    <span className="text-muted-foreground">
+                      {s.question.browser_hold.challenge
+                        ? `The shared browser is stopped on a ${s.question.browser_hold.challenge.kind.replace("_", " ")} step.`
+                        : "The shared browser is waiting for an operator."}
+                      {" "}Handing it back answers this question.
+                    </span>
+                    {onTakeOverBrowser && (
+                      <Button size="sm" variant="secondary" className="h-7 shrink-0 px-2 text-xs" onClick={onTakeOverBrowser}>
+                        <Globe className="mr-1 h-3.5 w-3.5" /> Take over
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             <div className="mt-2 flex gap-2">

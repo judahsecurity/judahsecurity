@@ -147,13 +147,60 @@ export interface AgentOperatorConstraint {
   updated_at: string | null;
 }
 
+export interface AgentBrowserChallenge {
+  kind: 'captcha' | 'otp' | 'bot_challenge' | string;
+  provider: string | null;
+  url: string;
+  reason: string;
+  detected_at?: number;
+}
+
+export interface AgentBrowserHold {
+  challenge: AgentBrowserChallenge | null;
+  operator_holding: boolean;
+  url: string;
+}
+
 export interface AgentSpecialistQuestion {
   question_id: string;
   question: string;
   screenshot_ref: string;
   asked_at: number;
   timeout_seconds: number;
+  /** P10: asked while the shared browser needs a human; offer "Take over". */
+  browser_hold?: AgentBrowserHold | null;
 }
+
+export interface AgentSharedBrowserState {
+  session_id: string;
+  enabled: boolean;
+  active: boolean;
+  url: string;
+  viewers: number;
+  agent_busy: boolean;
+  lock: {
+    held: boolean;
+    holder: string;
+    holder_user_id: number | null;
+    acquired_at: number;
+    idle_seconds: number;
+    expires_in_seconds: number;
+  } | null;
+  challenge: AgentBrowserChallenge | null;
+  allowed_origins: string[];
+  lock_timeout_seconds: number;
+  max_fps: number;
+  viewport: { width: number; height: number };
+  history: Array<{ event: string; detail: string; at: number }>;
+  answered_questions?: number;
+}
+
+export type AgentBrowserInputEvent =
+  | { kind: 'mouse'; type: 'click' | 'down' | 'up' | 'move' | 'wheel'; x: number; y: number;
+      button?: 'left' | 'middle' | 'right' | 'none'; click_count?: number;
+      delta_x?: number; delta_y?: number; modifiers?: string[] }
+  | { kind: 'key'; type: 'press' | 'down' | 'up'; key: string; code?: string; modifiers?: string[] }
+  | { kind: 'text'; text: string };
 
 export interface AgentRunningSpecialist {
   id: string;
@@ -3989,6 +4036,36 @@ class ApiClient {
   // ---------------------------------------------------------------------------
   // Run control: constraints, specialists, deepen, side questions, credentials
   // ---------------------------------------------------------------------------
+
+  // Shared browser (P10): live view, take-over, hand-back
+  getAgentBrowserStreamUrl(sessionId: string): string {
+    return `${browserWebSocketOrigin()}/api/v1/agent/ws/browser/${sessionId}`;
+  }
+
+  async getAgentSharedBrowser(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/browser`);
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async takeOverAgentBrowser(sessionId: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/takeover`);
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async handBackAgentBrowser(sessionId: string, note = '', force = false) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/handback`, { note, force });
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async navigateAgentBrowser(sessionId: string, url: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/navigate`, { url });
+    return response.data as AgentSharedBrowserState;
+  }
+
+  async sendAgentBrowserInput(sessionId: string, event: AgentBrowserInputEvent) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/browser/input`, { event });
+    return response.data as { ok: boolean; sent: number };
+  }
 
   async getAgentRunControl(sessionId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/run-control`);

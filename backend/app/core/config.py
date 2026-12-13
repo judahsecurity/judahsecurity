@@ -506,6 +506,19 @@ class Settings(BaseSettings):
     # unattended run must not wait for someone who is not watching.
     AGENT_SPECIALIST_ASK_OPERATOR: bool = False
     AGENT_SPECIALIST_ASK_TIMEOUT_SECONDS: int = 600
+    # Shared browser with live view and take-over (docs/parity/p10-browser.md).
+    # Off: execute_browser keeps a fresh private browser per call. On: one
+    # persistent context per agent session (profile under DATA_DIR, deleted
+    # when the session's browser closes), a CDP screencast for analysts, an
+    # operator lock that refuses agent browser actions while held, and a
+    # hand-off to ask_operator/ask_user on CAPTCHA/OTP/bot challenges.
+    AGENT_SHARED_BROWSER: bool = False
+    AGENT_SHARED_BROWSER_LOCK_TIMEOUT_SECONDS: int = 900
+    AGENT_SHARED_BROWSER_DATA_DIR: str = "/app/data/browser-profiles"
+    AGENT_SHARED_BROWSER_MAX_SESSIONS: int = 6
+    AGENT_SHARED_BROWSER_MAX_FPS: int = 4
+    AGENT_SHARED_BROWSER_MAX_VIEWERS: int = 5
+    AGENT_SHARED_BROWSER_IDLE_CLOSE_SECONDS: int = 3600
     # Side questions about a running session, answered by the recon-task
     # model from a read-only snapshot (never written into the run).
     AGENT_SIDE_QUESTIONS: bool = True

@@ -39,6 +39,7 @@ import { FindingValidationPanel } from '@/components/agent/FindingValidationPane
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
+import { BrowserPanel } from '@/components/agent/BrowserPanel';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -762,7 +763,8 @@ function AgentPageContent() {
   const [scenarioCollapsed, setScenarioCollapsed] = useState(false);
   // Right-hand run panel: application graph with findings, review queue, details.
   const [showRunPanel, setShowRunPanel] = useState(true);
-  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'control' | 'details'>('graph');
+  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'control' | 'browser' | 'details'>('graph');
+  const [browserTakeOverNonce, setBrowserTakeOverNonce] = useState(0);
   const [runAsset, setRunAsset] = useState<{ asset_id: number; host: string; value: string } | null>(null);
   const [runAssetState, setRunAssetState] = useState<'idle' | 'loading' | 'missing'>('idle');
   const [capabilityMap, setCapabilityMap] = useState<CapabilityMapState | null>(null);
@@ -1104,6 +1106,15 @@ function AgentPageContent() {
         title: `${String(data.specialist || 'A specialist')} is waiting for you`,
         description: String(data.question || 'Answer it in Run control.'),
       });
+    } else if (msgType === 'shared_browser') {
+      // P10: a human-verification step or a change of browser control.
+      if (data.event === 'human_verification_required') {
+        setRunPanelTab('browser');
+        toast({
+          title: 'The agent needs a human in its browser',
+          description: 'Take over in the Browser tab, complete the check, then hand back.',
+        });
+      }
     } else if (msgType === 'compacted') {
       toast({
         title: 'Context compacted',
@@ -2848,13 +2859,14 @@ function AgentPageContent() {
             {/* ── Right panel: what this run found ── */}
             {panelOpen && (
               <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label="Run results">
-                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'details')} className="flex min-h-0 flex-1 flex-col">
+                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'browser' | 'details')} className="flex min-h-0 flex-1 flex-col">
                   <div className="flex h-11 shrink-0 items-center border-b px-3">
                     <TabsList className="h-8">
                       <TabsTrigger value="graph" className="text-xs">Graph &amp; findings</TabsTrigger>
                       <TabsTrigger value="review" className="text-xs">Review</TabsTrigger>
                       <TabsTrigger value="traffic" className="text-xs">Traffic</TabsTrigger>
                       <TabsTrigger value="control" className="text-xs">Control</TabsTrigger>
+                      <TabsTrigger value="browser" className="text-xs">Browser</TabsTrigger>
                       <TabsTrigger value="details" className="text-xs">Details</TabsTrigger>
                     </TabsList>
                   </div>
@@ -2894,9 +2906,17 @@ function AgentPageContent() {
                   </TabsContent>
                   <TabsContent value="control" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                     {sessionId ? (
-                      <RunControlPanel sessionId={sessionId} runActive={loading} />
+                      <RunControlPanel sessionId={sessionId} runActive={loading}
+                        onTakeOverBrowser={() => { setRunPanelTab('browser'); setBrowserTakeOverNonce((n) => n + 1); }} />
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
+                    )}
+                  </TabsContent>
+                  <TabsContent value="browser" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {sessionId && runPanelTab === 'browser' ? (
+                      <BrowserPanel sessionId={sessionId} takeOverNonce={browserTakeOverNonce} />
+                    ) : (
+                      <p className="p-4 text-sm text-muted-foreground">The shared browser is available once a session starts.</p>
                     )}
                   </TabsContent>
                   <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">

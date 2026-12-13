@@ -1495,6 +1495,10 @@ async def delete_conversation(
     manager = getattr(active_orchestrator, "tool_manager", None)
     if manager is not None:
         clear_session_runtime(manager, conv.organization_id, session_id)
+    # P10: the session's shared browser and its profile directory go with it.
+    from app.services.agent.shared_browser import schedule_close
+
+    schedule_close(session_id, reason="session deleted")
     return {"ok": True}
 
 

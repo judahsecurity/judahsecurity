@@ -48,6 +48,7 @@ from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
+from app.api.routes import agent_shared_browser as agent_shared_browser_router
 from app.api.routes import notification_channels as notification_channels_router
 from app.api.routes import mcp_platform as mcp_platform_router
 from app.api.routes import mcp_registry as mcp_registry_router
@@ -237,6 +238,8 @@ app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_shared_browser_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_shared_browser_router.ws_router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)
 app.include_router(mcp_platform_router.router, prefix=settings.API_PREFIX)
 app.include_router(mcp_registry_router.router, prefix=settings.API_PREFIX)
@@ -433,6 +436,11 @@ async def shutdown_event():
     for task in (_notification_task, _chat_bridge_task):
         if task is not None:
             task.cancel()
+    try:
+        from app.services.agent.shared_browser import close_all as close_shared_browsers
+        await close_shared_browsers()
+    except Exception:
+        logger.debug("shared browser shutdown failed", exc_info=True)
     logger.info("Shutting down application")
 
 

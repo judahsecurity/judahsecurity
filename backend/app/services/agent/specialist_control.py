@@ -291,6 +291,15 @@ async def ask(handle: Optional[SpecialistHandle], question: str, *, screenshot_r
     handle._loop = loop
     handle._answer = loop.create_future()
     wait = float(timeout if timeout is not None else ask_timeout_seconds())
+    # P10: a question asked while the shared browser needs a human (a pending
+    # challenge or an operator hold) carries ``browser_hold`` so the UI offers
+    # "Take over"; it waits at least the lock timeout, and keeps waiting while
+    # the operator holds the browser.
+    hold = _browser_hold(handle.session_id)
+    if hold is not None:
+        from app.services.agent import shared_browser
+
+        wait = max(wait, shared_browser.lock_timeout_seconds())
     handle.question = {
         "question_id": uuid.uuid4().hex[:12],
         "question": str(question or "").strip()[:2000],
@@ -298,12 +307,21 @@ async def ask(handle: Optional[SpecialistHandle], question: str, *, screenshot_r
         "asked_at": time.time(),
         "timeout_seconds": wait,
     }
+    if hold is not None:
+        handle.question["browser_hold"] = hold
     handle.status = STATUS_WAITING
     await _emit(handle, {"type": "specialist_question", **handle.question})
     try:
-        return await asyncio.wait_for(asyncio.shield(handle._answer), timeout=wait)
-    except asyncio.TimeoutError:
-        return None
+        deadline = loop.time() + wait
+        while True:
+            try:
+                return await asyncio.wait_for(asyncio.shield(handle._answer),
+                                              timeout=max(0.01, deadline - loop.time()))
+            except asyncio.TimeoutError:
+                if hold is not None and _operator_holding(handle.session_id):
+                    deadline = loop.time() + _HOLD_POLL_SECONDS
+                    continue
+                return None
     finally:
         if handle._answer is not None and not handle._answer.done():
             handle._answer.cancel()
@@ -311,3 +329,44 @@ async def ask(handle: Optional[SpecialistHandle], question: str, *, screenshot_r
         handle.question = None
         if handle.status == STATUS_WAITING:
             handle.status = STATUS_RUNNING
+
+
+# ------------------------------------------------------------------ shared browser (P10)
+
+_HOLD_POLL_SECONDS = 30.0
+
+
+def _browser_hold(session_id: str) -> Optional[Dict[str, Any]]:
+    if not session_id:
+        return None
+    try:
+        from app.services.agent import shared_browser
+
+        if not shared_browser.enabled():
+            return None
+        return shared_browser.question_hold(session_id)
+    except Exception:
+        logger.debug("browser hold lookup failed", exc_info=True)
+        return None
+
+
+def _operator_holding(session_id: str) -> bool:
+    try:
+        from app.services.agent import shared_browser
+
+        return shared_browser.operator_active(session_id)
+    except Exception:
+        return False
+
+
+def answer_browser_holds(session_id: str, message: str, *, by: str = "") -> int:
+    """Answer every waiting question in the session that was asked while the
+    shared browser needed a human. Called on hand-back."""
+    text = _clean(message)
+    answered = 0
+    for handle in list(_handles.values()):
+        if (handle.session_id == str(session_id) and handle.status == STATUS_WAITING
+                and handle.question and handle.question.get("browser_hold")
+                and _resolve_answer(handle, text, by)):
+            answered += 1
+    return answered
