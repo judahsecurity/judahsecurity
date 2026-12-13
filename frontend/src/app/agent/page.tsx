@@ -41,7 +41,7 @@ import {
   CapabilityMapPanel,
   CapabilityMapState,
 } from '@/components/agent/CapabilityMapPanel';
-import { api, getApiErrorMessage } from '@/lib/api';
+import { api, getApiErrorMessage, type ApprovalRisk } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
@@ -53,6 +53,14 @@ type PendingToolConfirmation = {
   expires_at?: number;
   message?: string;
   ai_review?: { decision: string; reason: string } | null;
+  risk?: ApprovalRisk | null;
+  rule_id?: string | null;
+};
+
+const RISK_BADGE: Record<string, string> = {
+  low: 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10',
+  medium: 'border-amber-500/40 text-amber-300 bg-amber-500/10',
+  high: 'border-red-500/50 text-red-300 bg-red-500/10',
 };
 
 // ═══════════════════════════════════════════════════════
@@ -761,6 +769,11 @@ function AgentPageContent() {
   } | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingToolConfirmation | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  // Other approvals waiting in this session besides the one shown.
+  const [pendingCount, setPendingCount] = useState(0);
+  // Turbo: this session's approval requests are accepted automatically.
+  const [turbo, setTurbo] = useState(false);
+  const [turboBusy, setTurboBusy] = useState(false);
   const [liveCost, setLiveCost] = useState<number | null>(null);
   const [spendLimit, setSpendLimit] = useState<number | null>(null);
   const [pendingLoadSessionId, setPendingLoadSessionId] = useState<string | null>(null);
@@ -877,11 +890,13 @@ function AgentPageContent() {
         .then((items: PendingToolConfirmation[]) => {
           if (!active) return;
           const next = Array.isArray(items) ? items.find(item => item.token) : undefined;
+          setPendingCount(Array.isArray(items) ? items.filter(item => item.token).length : 0);
           setPendingConfirmation(previous => {
             if (!next) return null;
             if (previous?.token === next.token) {
-              if (!next.ai_review || previous.ai_review?.reason === next.ai_review.reason) return previous;
-              return { ...previous, ai_review: next.ai_review };
+              const sameReview = !next.ai_review || previous.ai_review?.reason === next.ai_review.reason;
+              if (sameReview && (previous.risk || !next.risk)) return previous;
+              return { ...previous, ai_review: next.ai_review ?? previous.ai_review, risk: next.risk ?? previous.risk };
             }
             lastAgentActivityRef.current = Date.now();
             return {
@@ -890,6 +905,8 @@ function AgentPageContent() {
               tool_args: next.tool_args || {},
               message: `Tool '${next.tool_name}' requires operator approval before continuing.`,
               ai_review: next.ai_review,
+              risk: next.risk,
+              rule_id: next.rule_id,
             };
           });
         })
@@ -1053,6 +1070,8 @@ function AgentPageContent() {
         tool_args: (data.tool_args as Record<string, unknown>) || {},
         expires_at: data.expires_at as number | undefined,
         message: data.message as string | undefined,
+        risk: (data.risk as ApprovalRisk | null | undefined) ?? null,
+        rule_id: (data.rule_id as string | null | undefined) ?? null,
       });
     } else if (msgType === 'cost') {
       if (typeof data.cost_usd === 'number') setLiveCost(data.cost_usd);
@@ -1554,6 +1573,55 @@ function AgentPageContent() {
     toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
   };
 
+  useEffect(() => {
+    if (!sessionId) { setTurbo(false); return; }
+    let active = true;
+    api.getAgentTurbo(sessionId)
+      .then(state => { if (active) setTurbo(Boolean(state?.enabled)); })
+      .catch(() => { if (active) setTurbo(false); });
+    return () => { active = false; };
+  }, [sessionId]);
+
+  const handleTurbo = async () => {
+    if (!sessionId || turboBusy) return;
+    const next = !turbo;
+    setTurboBusy(true);
+    try {
+      const state = await api.setAgentTurbo(sessionId, next);
+      setTurbo(Boolean(state.enabled));
+      toast({
+        title: state.enabled ? 'Turbo on' : 'Turbo off',
+        description: state.enabled
+          ? `Approval requests in this run are accepted automatically and recorded as turbo. ${state.never_auto}`
+          : 'Approval requests wait for an operator again.',
+      });
+    } catch (e) {
+      toast({ variant: 'destructive', title: 'Could not change turbo', description: getApiErrorMessage(e) });
+    } finally {
+      setTurboBusy(false);
+    }
+  };
+
+  const decideAllPending = async (approved: boolean) => {
+    if (!sessionId) return;
+    setConfirmBusy(true);
+    try {
+      const result = await api.batchDecideAgentConfirmations({
+        session_id: sessionId, approved, reason: approved ? 'Approved in batch' : 'Denied in batch',
+      });
+      setPendingConfirmation(null);
+      setPendingCount(0);
+      toast({
+        title: approved ? 'Approved all' : 'Denied all',
+        description: `${(result.decided || []).length} request(s) ${approved ? 'approved' : 'denied'}.`,
+      });
+    } catch (e) {
+      toast({ variant: 'destructive', title: 'Batch decision failed', description: getApiErrorMessage(e) });
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   const handleStop = async () => {
     if (!loading) return;
     stopRequestedRef.current = true;
@@ -1773,7 +1841,23 @@ function AgentPageContent() {
             type="button"
             size="sm"
             variant="outline"
-            className="h-6 px-2 text-[11px] ml-auto shrink-0"
+            disabled={!sessionId || turboBusy}
+            className={`h-6 px-2 text-[11px] ml-auto shrink-0 ${turbo
+              ? 'border-amber-500/60 text-amber-300 bg-amber-500/10 hover:bg-amber-500/20'
+              : ''}`}
+            onClick={handleTurbo}
+            title={turbo
+              ? 'Turbo is on: approval requests in this run are accepted automatically. Click to turn off.'
+              : 'Turbo: accept this run\'s approval requests automatically (RoE, DELETE and protected tools still wait).'}
+          >
+            <Zap className="h-3 w-3 mr-1" />
+            {turbo ? 'Turbo on' : 'Turbo'}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px] shrink-0"
             onClick={handleCompact}
             title="Compact older steps"
           >
@@ -2113,7 +2197,27 @@ function AgentPageContent() {
                 <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">
                   Tool
                 </p>
-                <p className="text-sm font-mono text-foreground/90">{pendingConfirmation.tool_name}</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-mono text-foreground/90">{pendingConfirmation.tool_name}</p>
+                  {pendingConfirmation.risk && (
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${RISK_BADGE[pendingConfirmation.risk.level] || RISK_BADGE.medium}`}
+                      title={pendingConfirmation.risk.factors.join('; ') || 'No risk factors found'}
+                    >
+                      {pendingConfirmation.risk.level} risk · {pendingConfirmation.risk.score}
+                    </span>
+                  )}
+                  {pendingConfirmation.rule_id && (
+                    <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      asked by rule {pendingConfirmation.rule_id}
+                    </span>
+                  )}
+                </div>
+                {pendingConfirmation.risk && pendingConfirmation.risk.factors.length > 0 && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {pendingConfirmation.risk.factors.join(' · ')}
+                  </p>
+                )}
                 {pendingConfirmation.ai_review && (
                   <p className="mt-1 text-xs text-orange-200/90">
                     AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
@@ -2175,6 +2279,57 @@ function AgentPageContent() {
                 >
                   <XCircle className="h-3.5 w-3.5" /> Deny
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={confirmBusy}
+                  title="Approve, and stop asking in this run for calls like this one (same program and subcommand, or same tool)"
+                  onClick={async () => {
+                    if (!pendingConfirmation.token) return;
+                    setConfirmBusy(true);
+                    try {
+                      const result = await api.alwaysAllowAgentConfirmation(pendingConfirmation.token, 'session');
+                      setPendingConfirmation(null);
+                      toast({
+                        title: 'Always allowed in this run',
+                        description: result?.rule?.name || pendingConfirmation.tool_name,
+                      });
+                    } catch (e) {
+                      toast({
+                        variant: 'destructive',
+                        title: 'Cannot always allow',
+                        description: getApiErrorMessage(e),
+                      });
+                    } finally {
+                      setConfirmBusy(false);
+                    }
+                  }}
+                  className="h-8 gap-1.5"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Always allow in this run
+                </Button>
+                {pendingCount > 1 && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={confirmBusy}
+                      onClick={() => decideAllPending(true)}
+                      className="h-8 gap-1.5 border-green-600/40 text-green-400 hover:bg-green-600/10"
+                    >
+                      Approve all {pendingCount}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={confirmBusy}
+                      onClick={() => decideAllPending(false)}
+                      className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10"
+                    >
+                      Deny all {pendingCount}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           )}

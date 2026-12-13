@@ -174,6 +174,10 @@ class PendingConfirmation:
     timeout_seconds: int = 300
     waiters: list[asyncio.Future] = field(default_factory=list)
     ai_review: Optional[dict] = None
+    # human | rule | model | system | turbo (see interception_store).
+    decided_by_kind: Optional[str] = None
+    rule_id: Optional[str] = None
+    risk: Optional[dict] = None
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -184,9 +188,29 @@ def preview_tool_args(tool_args: dict) -> dict:
 
 
 class ConfirmationStore:
-    def __init__(self) -> None:
+    def __init__(self, persist: bool = False) -> None:
         self._items: dict[str, PendingConfirmation] = {}
         self._lock = threading.Lock()
+        # The process-wide store records every request and decision in
+        # agent_approval_decisions; stores built directly (tests) do not.
+        self._persist = persist
+
+    def _record(self, pc: PendingConfirmation) -> None:
+        if not self._persist:
+            return
+        try:
+            from app.services.agent.interception_store import record_decision
+
+            record_decision(pc)
+        except Exception:
+            logger.debug("Approval history write skipped", exc_info=True)
+
+    def _prune(self) -> None:
+        # Decided or expired requests are kept an hour for status lookups.
+        cutoff = time.time() - 3600
+        for token in [t for t, pc in self._items.items()
+                      if pc.status != "pending" and (pc.decided_at or pc.created_at) < cutoff]:
+            self._items.pop(token, None)
 
     def create(
         self,
@@ -195,8 +219,15 @@ class ConfirmationStore:
         organization_id: Optional[int],
         session_id: Optional[str],
         timeout_seconds: int = 300,
+        rule_id: Optional[str] = None,
     ) -> PendingConfirmation:
         token = uuid.uuid4().hex
+        try:
+            from app.services.agent.interception_rules import risk_score
+
+            risk = risk_score(tool_name, tool_args)
+        except Exception:
+            risk = None
         pc = PendingConfirmation(
             token=token,
             tool_name=tool_name,
@@ -205,9 +236,13 @@ class ConfirmationStore:
             session_id=session_id,
             created_at=time.time(),
             timeout_seconds=timeout_seconds,
+            rule_id=rule_id,
+            risk=risk,
         )
         with self._lock:
+            self._prune()
             self._items[token] = pc
+        self._record(pc)
         return pc
 
     def get(self, token: str) -> Optional[PendingConfirmation]:
@@ -220,21 +255,31 @@ class ConfirmationStore:
         approved: bool,
         decided_by: str = "",
         reason: str = "",
+        kind: str = "human",
     ) -> Optional[PendingConfirmation]:
+        expired = None
         with self._lock:
             pc = self._items.get(token)
             if not pc:
                 return None
             if pc.status != "pending" or time.time() >= pc.created_at + pc.timeout_seconds:
-                if pc.status == "pending":
-                    pc.status = "expired"
-                return None
-            pc.status = "approved" if approved else "denied"
-            pc.decided_by = decided_by
-            pc.decided_at = time.time()
-            pc.reason = reason
-            waiters = list(pc.waiters)
-            pc.waiters.clear()
+                if pc.status != "pending":
+                    return None
+                pc.status = "expired"
+                pc.decided_by_kind = "system"
+                expired = pc
+            else:
+                pc.status = "approved" if approved else "denied"
+                pc.decided_by = decided_by
+                pc.decided_by_kind = kind
+                pc.decided_at = time.time()
+                pc.reason = reason
+                waiters = list(pc.waiters)
+                pc.waiters.clear()
+        if expired is not None:
+            self._record(expired)
+            return None
+        self._record(pc)
         # The FastAPI decision route is synchronous and runs in a worker
         # thread. asyncio futures must be completed on their owning loop.
         for fut in waiters:
@@ -255,6 +300,8 @@ class ConfirmationStore:
                     continue
                 if now >= pc.created_at + pc.timeout_seconds:
                     pc.status = "expired"
+                    pc.decided_by_kind = "system"
+                    self._record(pc)
                     continue
                 if organization_id is not None and pc.organization_id != organization_id:
                     continue
@@ -298,7 +345,7 @@ _STORE: Optional[ConfirmationStore] = None
 def get_store() -> ConfirmationStore:
     global _STORE
     if _STORE is None:
-        _STORE = ConfirmationStore()
+        _STORE = ConfirmationStore(persist=True)
     return _STORE
 
 
@@ -407,14 +454,34 @@ async def gate(
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
     delete_request = tool_name == DELETE_APPROVAL_TOOL
+
+    # Operator interception rules (argument-aware). A matching deny rule
+    # refuses the call before any fast path; a confirm rule keeps a call that
+    # would otherwise run unattended in front of an operator.
+    from app.services.agent.interception_rules import evaluate as _evaluate_rules
+    from app.services.agent.interception_rules import never_auto
+    from app.services.agent.interception_store import rules_for, session_controls
+
+    controls = await session_controls(session_id)
+    matched_rule = _evaluate_rules(rules_for(policy_cfg, controls, session_id),
+                                   tool_name, tool_args)
+    if matched_rule is not None and matched_rule.action == "deny":
+        return {
+            "decision": "deny",
+            "reason": (f"Tool '{tool_name}' is denied by interception rule "
+                       f"'{matched_rule.name or matched_rule.id}'."),
+            "rule_id": matched_rule.id,
+        }
+    rule_confirm = matched_rule is not None and matched_rule.action == "confirm"
+
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
-            and not login_crawl and not delete_request):
+            and not login_crawl and not delete_request and not rule_confirm):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
-    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action:
+    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action and not rule_confirm:
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -429,6 +496,15 @@ async def gate(
     # Bounded informational Nuclei (tech/exposure/panel) is the same class as httpx.
     if (tool_name in SAFE_RECON_TOOLS or nuclei_recon) and decision != "deny" and not login_crawl:
         decision = "auto"
+
+    # An allow rule lifts a policy "confirm" (never a policy "deny"); RoE,
+    # login-crawl, pilot and DELETE confirmations below still apply.
+    rule_allowed = False
+    if matched_rule is not None and matched_rule.action == "allow" and decision == "confirm":
+        decision = "auto"
+        rule_allowed = True
+    if rule_confirm and decision != "deny":
+        decision = "confirm"
 
     # RoE escalates "auto" -> "confirm" for non-readonly tools when enabled,
     # but keep SAFE_RECON_TOOLS auto so httpx/dns fingerprinting can start.
@@ -465,6 +541,40 @@ async def gate(
             "reason": f"Tool '{tool_name}' is denied by the organization's agent policy.",
         }
 
+    sanitized_args = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
+
+    def _auto_decided(kind: str, by: str, reason: str) -> dict[str, Any]:
+        """Record an approval nobody had to click, then let the call run."""
+        store = get_store()
+        pc = store.create(tool_name=tool_name, tool_args=sanitized_args,
+                          organization_id=organization_id, session_id=session_id,
+                          rule_id=matched_rule.id if matched_rule is not None else None)
+        store.decide(pc.token, approved=True, decided_by=by, reason=reason, kind=kind)
+        if existing_token:
+            tool_args.pop("_confirm_token", None)
+        return {"decision": "auto", "decided_by_kind": kind, "token": pc.token}
+
+    if decision == "auto" and rule_allowed:
+        return _auto_decided("rule", matched_rule.id,
+                             f"Allowed by interception rule '{matched_rule.name or matched_rule.id}'.")
+
+    # Turbo: the operator switched this session to accept its approval
+    # requests automatically. Same limits as ARTEX's turbo: Rules of
+    # Engagement, pilot, login-crawl and DELETE approvals, and persistent
+    # or code-running tools, still wait for a person.
+    if (
+        decision == "confirm"
+        and not existing_token
+        and not roe_escalated
+        and not never_auto(tool_name)
+        and controls.get("turbo")
+        # An RoE that requires agent confirmation is a compliance control:
+        # turbo never answers for it, whichever rule raised the request.
+        and not _roe_requires_confirmation(organization_id)
+    ):
+        logger.info("Turbo mode: auto-approving %s for session %s", tool_name, session_id)
+        return _auto_decided("turbo", "turbo", "Accepted automatically: turbo mode is on.")
+
     # Autonomous ("agent") runs auto-approve policy "confirm" decisions so an
     # unattended engagement doesn't stall waiting for an operator who will never
     # answer. Guardrails preserved: explicit "deny" (above) still wins, an
@@ -480,9 +590,8 @@ async def gate(
         logger.info(
             "Autonomous agent mode: auto-approving confirm-gated tool %s", tool_name
         )
-        if existing_token:
-            tool_args.pop("_confirm_token", None)
-        return {"decision": "auto"}
+        return _auto_decided("system", "autonomous-auto-approve",
+                             "Accepted automatically: organization allows autonomous auto-approve.")
 
     if decision == "auto":
         if existing_token:
@@ -522,6 +631,7 @@ async def gate(
         organization_id=organization_id,
         session_id=session_id,
         timeout_seconds=timeout_seconds,
+        rule_id=matched_rule.id if rule_confirm else None,
     )
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
@@ -535,6 +645,8 @@ async def gate(
         "tool_name": tool_name,
         "tool_args": sanitized,
         "expires_at": pc.created_at + pc.timeout_seconds,
+        "risk": pc.risk,
+        "rule_id": pc.rule_id,
         # RoE-mandated, login-crawl and pilot approvals always go to a human.
         "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
                       and ai_eligible(tool_name, policy_cfg)),

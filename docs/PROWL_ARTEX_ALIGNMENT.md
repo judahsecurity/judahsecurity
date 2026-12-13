@@ -1,5 +1,7 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
+Full feature-by-feature inventory and the parity roadmap: `PROWL_ARTEX_PARITY.md`.
+
 Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
 default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
 which are on. All five gaps are closed. Tracking issue:

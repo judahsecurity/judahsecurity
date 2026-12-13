@@ -21,6 +21,29 @@ export function resolveAxiosRequestUrl(error: { config?: { baseURL?: string; url
  * Handles FastAPI's validation error format (detail as array of objects)
  * as well as simple string detail messages.
  */
+/** Deterministic 0-100 estimate of how risky a pending agent tool call is. */
+export interface ApprovalRisk {
+  score: number;
+  level: 'low' | 'medium' | 'high';
+  factors: string[];
+}
+
+/** Argument-aware approval rule (backend: services/agent/interception_rules.py). */
+export interface AgentInterceptionRule {
+  id?: string;
+  name?: string;
+  action: 'allow' | 'confirm' | 'deny';
+  match_type: 'tool' | 'string' | 'regex' | 'argv';
+  tool: string;
+  pattern?: string | string[] | null;
+  priority?: number;
+  enabled?: boolean;
+  note?: string;
+  origin?: string;
+  created_by?: string;
+  session_id?: string | null;
+}
+
 export interface AssetImportResult {
   created: number;
   updated: number;
@@ -3067,6 +3090,51 @@ class ApiClient {
       reason,
     });
     return response.data;
+  }
+
+  /** Approve a pending call and add a narrow allow rule for calls like it. */
+  async alwaysAllowAgentConfirmation(token: string, scope: 'session' | 'org' = 'session', reason?: string) {
+    const response = await this.client.post(`/agent/confirmations/${token}/always-allow`, { scope, reason });
+    return response.data;
+  }
+
+  async batchDecideAgentConfirmations(payload: {
+    approved: boolean; tokens?: string[]; session_id?: string; reason?: string;
+  }) {
+    const response = await this.client.post('/agent/confirmations/batch-decide', payload);
+    return response.data;
+  }
+
+  async getAgentConfirmationHistory(params?: { session_id?: string; kind?: string; limit?: number }) {
+    const response = await this.client.get('/agent/confirmations/history', { params });
+    return response.data;
+  }
+
+  async getAgentTurbo(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/turbo`);
+    return response.data as { enabled: boolean; history: Array<Record<string, unknown>>; never_auto: string };
+  }
+
+  async setAgentTurbo(sessionId: string, enabled: boolean) {
+    const response = await this.client.put(`/agent/sessions/${sessionId}/turbo`, { enabled });
+    return response.data as { enabled: boolean; history: Array<Record<string, unknown>>; never_auto: string };
+  }
+
+  async getAgentInterceptionRules() {
+    const response = await this.client.get('/agent/interception/rules');
+    return response.data as { rules: AgentInterceptionRule[] };
+  }
+
+  async setAgentInterceptionRules(rules: AgentInterceptionRule[]) {
+    const response = await this.client.put('/agent/interception/rules', { rules });
+    return response.data as { rules: AgentInterceptionRule[] };
+  }
+
+  async testAgentInterceptionRule(toolName: string, toolArgs: Record<string, unknown>) {
+    const response = await this.client.post('/agent/interception/test', {
+      tool_name: toolName, tool_args: toolArgs,
+    });
+    return response.data as { rule: AgentInterceptionRule | null; action: string | null; risk: ApprovalRisk };
   }
 
   // ---------------------------------------------------------------------------

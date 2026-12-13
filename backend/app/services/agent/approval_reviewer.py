@@ -118,7 +118,8 @@ async def review_and_decide(token: str, *, llm_factory, tool_name: str, tool_arg
     if pc is not None:
         pc.ai_review = verdict
     if verdict["decision"] == "approve":
-        decided = store.decide(token, approved=True, decided_by=AI_REVIEWER, reason=verdict["reason"])
+        decided = store.decide(token, approved=True, decided_by=AI_REVIEWER, reason=verdict["reason"],
+                               kind="model")
         if decided is None:  # a human decided first, or it expired
             return {"decision": "superseded", "reason": verdict["reason"]}
     audit("agent.confirmation_ai_" + verdict["decision"], actor=AI_REVIEWER,

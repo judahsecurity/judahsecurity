@@ -583,6 +583,18 @@ def update_project_settings_module(
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
+        if "interception_rules" in body.config:
+            from app.services.agent.interception_rules import validate_rule
+
+            raw_rules = body.config.get("interception_rules")
+            if not isinstance(raw_rules, list) or len(raw_rules) > 200:
+                raise HTTPException(status_code=422, detail="interception_rules must be a list of at most 200 rules")
+            try:
+                body.config["interception_rules"] = [
+                    validate_rule({**r, "session_id": None}).to_dict() for r in raw_rules
+                ]
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail=f"invalid interception rule: {exc}") from exc
     if if_match and if_match.strip() != "*":
         current = ProjectSettings.config_version(db, org_id, module, lock=True)
         expected = {tag.strip() for tag in if_match.split(",")}
@@ -605,7 +617,8 @@ def update_project_settings_module(
     return ProjectSettings.get_config(db, org_id, module)
 
 
-_APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve")
+_APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve",
+                             "interception_rules")
 
 
 def _require_org_admin(user: User, target: str = MODULE_NOTIFICATIONS) -> None:

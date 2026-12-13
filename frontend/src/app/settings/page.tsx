@@ -40,6 +40,7 @@ import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
 import { TelegramNotificationsCard } from '@/components/settings/TelegramNotificationsCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
+import { InterceptionRulesCard } from '@/components/settings/InterceptionRulesCard';
 import { useToast } from '@/hooks/use-toast';
 
 interface ApiConfig {
@@ -1021,6 +1022,7 @@ export default function SettingsPage() {
         {/* Chat notifications */}
         <TelegramNotificationsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
         <ApprovalReviewerCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
+        <InterceptionRulesCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
 
         {/* Severity evaluation: organization default factor weights */}
         <SeverityWeightsCard />

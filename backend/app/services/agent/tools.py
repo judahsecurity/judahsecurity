@@ -3895,6 +3895,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                             "tool_name": tool_name,
                             "tool_args": preview_tool_args(gate_result.get("tool_args") or {}),
                             "expires_at": gate_result.get("expires_at"),
+                            "risk": gate_result.get("risk"),
+                            "rule_id": gate_result.get("rule_id"),
                             "message": (
                                 f"Tool '{tool_name}' requires operator approval before continuing."
                             ),
