@@ -15,13 +15,27 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 59 | 16 | 19 | 20 | 3 | 1 |
-| Traffic, evidence, control | 53 | 12 | 20 | 11 | 10 | 0 |
-| Platform, integrations | 51 | 5 | 21 | 13 | 12 | 0 |
-| **Total** | **163** | **33** | **60** | **44** | **25** | **1** |
+| Agent engine | 59 | 16 | 41 | 1 | 0 | 1 |
+| Traffic, evidence, control | 53 | 12 | 38 | 3 | 0 | 0 |
+| Platform, integrations | 51 | 5 | 43 | 3 | 0 | 0 |
+| **Total** | **163** | **33** | **122** | **7** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
+
+### What is still open
+
+Seven rows are PARTIAL. Each has a written reason in its phase doc:
+
+- **Need a live Docker/Kubernetes host to finish:** T37 per-run containers, P22 MCP
+  containers and T13/T1 transparent proxy. Code is in and is tested against fakes only.
+- **Need data we can't ship offline:** E51 has no WSTG or ATT&CK data
+  (license-compatible sources were not available in the build environment).
+- **Small follow-ups:** P38 archive signing and scheduled archiving; P49 upstream
+  proxy for LLM clients.
+
+Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
+section of each `docs/parity/*.md`.
 
 ## Phase plan
 
@@ -36,12 +50,12 @@ Each phase ships behind its own flags with tests, and updates this table.
 | **P5 Operator control of a live run** (done) | Durable constraints/hints passed to specialists, per-specialist steer/kill, ask_operator from specialists, side questions | E6–E9, E44, T36, T43 | M |
 | **P6 LLM platform** (done) | LLM profiles (custom base URL, prices, context window), per-run model chain UI, pool health + breaker reset, quota escalation, call records, usage table + dashboard, context telemetry, OpenAI cache keys | P1–P13, E24 | L |
 | **P7 Reach** (done) | Notification channels (Slack/Teams/Discord/webhook/SMTP, filters, delivery log), inbound chat bridge with remote approvals, MCP server exposing Prowl, persisted MCP client registry | P14–P22 | L |
-| **P8 Workspace and skills** | Workspace browser, chat uploads, @mentions, org skills (zip import, editor), skill usage + gaps | P25–P30, E47 | M |
-| **P9 Runs as objects** | Goals with per-goal proof + ambiguity gate, run templates, categories, relations, event triggers, archives (+ S3), outcome card, conversation pin/rename/batch | E2–E5, E48, P31, P34–P38, T45 | L |
-| **P10 Shared browser** | Live view of the agent's browser, take-over/hand-back, operator lock | T42, P50 | L |
-| **P11 Traffic shaping** | Rewrite rules, tamper hooks, target-gate approval flow, scanner UA per engagement, retention/encryption controls | T9, T10, T15, T16, T34, T46 | L |
-| **P12 Sandbox hardening** | Per-run containers, egress card, global kill switch, isolation self-test, egress-guard overlay | T37–T41 | L |
-| **P13 Long tail** | Graph-aware compaction, dreamer, capability ledger, tool RAG, knowledge lookup, bbot ingest, Ghidra, search backends, proxy pool, logs view, tool stats, ScopeSentry, SOCKS5 UDP, transparent proxy, WebSocket recording, retarget, VEDAS | remaining | L |
+| **P8 Workspace and skills** (done) | Workspace browser, chat uploads, @mentions, org skills (zip import, editor), skill usage + gaps | P25–P30, E47 | M |
+| **P9 Runs as objects** (done) | Goals with per-goal proof + ambiguity gate, run templates, categories, relations, event triggers, archives (+ S3), outcome card, conversation pin/rename/batch | E2–E5, E48, P31, P34–P38, T45 | L |
+| **P10 Shared browser** (done) | Live view of the agent's browser, take-over/hand-back, operator lock | T42, P50 | L |
+| **P11 Traffic shaping** (done) | Rewrite rules, tamper hooks, target-gate approval flow, scanner UA per engagement, retention/encryption controls | T9, T10, T15, T16, T34, T46 | L |
+| **P12 Sandbox hardening** (done) | Per-run containers, egress card, global kill switch, isolation self-test, egress-guard overlay | T37–T41 | L |
+| **P13 Long tail** (done: P13a engine, P13b integrations) | Graph-aware compaction, dreamer, capability ledger, tool RAG, knowledge lookup, bbot ingest, Ghidra, search backends, proxy pool, logs view, tool stats, ScopeSentry, SOCKS5 UDP, transparent proxy, WebSocket recording, retarget, VEDAS | remaining | L |
 
 ## P1 Interception (done)
 
@@ -92,36 +106,36 @@ accepts target approvals).
 | # | ARTEX feature | Status | Prowl today / gap |
 |---|---|---|---|
 | E1 | Planner/worker loop, claim queue, quiet wake | HAVE | `penetration_task_graph.claim_next`, `AGENT_WORKER_POOL` (off by default, attack waves only) |
-| E2 | Goal decomposition (`set_goals`) | MISSING | One free-text objective per message |
-| E3 | `prove_goal` per-goal proof | PARTIAL | Global completion gate; free-text force-complete override |
-| E4 | Goal ambiguity gate | PARTIAL | Pilot-only target check |
-| E5 | Planner goal anchor | PARTIAL | Objective in prompt; directives don't cite a goal |
+| E2 | Goal decomposition (`set_goals`) | DONE | P9: `run_goals.py`, 1-6 goals per run (`AGENT_GOALS`) |
+| E3 | `prove_goal` per-goal proof | DONE | P9: `prove_goal` needs evidence/finding from this run; audited operator waiver |
+| E4 | Goal ambiguity gate | DONE | P9: objective gate on autonomous launches, `targetless` opt-out |
+| E5 | Planner goal anchor | DONE | P9: goals anchor in commander + specialist prompts, directives cite `goal_id` |
 | E6 | Operation constraints (allow/deny, CRUD) | DONE | P5: `agent_operator_constraints`, prompt block for commander + specialists |
 | E7 | Human hints with origin | DONE | P5: steers persisted as hints with origin |
 | E8 | Per-worker steer/kill | DONE | P5: per-specialist list/steer/kill |
 | E9 | Intent intervention (message a paused worker) | DONE | P5: message a waiting specialist |
 | E10 | Deepen finding (operator queues follow-up) | DONE | P5: deepen finding → critical cards |
-| E11 | Dual graph with fact/hint nodes | PARTIAL | Brain JSON, task graph, app graph; no unified node/edge store |
-| E12 | Finding ↔ several tested assets | PARTIAL | Single `asset_id` |
-| E13 | Facts with provenance and observation scope | PARTIAL | Observation events; no scoped negatives |
+| E11 | Dual graph with fact/hint nodes | DONE | P13a: `exploration_graph.py` node/edge store, `graph_overview`/`get_node` |
+| E12 | Finding ↔ several tested assets | DONE | P13a: several asset anchors per finding/fact (`tested_asset_ids`) |
+| E13 | Facts with provenance and observation scope | DONE | P13a: `record_fact` with source enum and observation scope |
 | E14 | Hypothesis close reason / reopen gate | DONE | P5: close reason, reopen gate (flag) |
-| E15 | Capability ledger | PARTIAL | Derived after the run |
+| E15 | Capability ledger | DONE | P13a: `capability_ledger.py`; refusal with `AGENT_CAPABILITY_STRICT` |
 | E16 | Coverage ledger | HAVE | `coverage_cells.py` |
-| E17 | Coverage frontier across assets + waiver | PARTIAL | Single target; no audited waiver |
+| E17 | Coverage frontier across assets + waiver | DONE | P13a: `list_untested_assets` + audited coverage waivers |
 | E18 | Discovery gate | SKIP | Completion gate already covers it |
 | E19 | Hierarchical budgets + admission | DONE | P4: `run_budget.py` clamp + admission (flag `AGENT_HIERARCHICAL_BUDGET`) |
 | E20 | Task clock and settle sequence | DONE | P4: final-round reserve; no wall-clock task clock |
 | E21 | Wrap-up prompts | HAVE | Fireteam wrap-up turns |
-| E22 | Cold-graph digest compaction | PARTIAL | Deterministic trace collapse, no expand |
+| E22 | Cold-graph digest compaction | DONE | P13a: digest compaction + `expand_digest` (`AGENT_DIGEST_COMPACTION`) |
 | E23 | Context-window refusal guard | DONE | P4: `context_guard.py` (on) |
 | E24 | Context-size telemetry | DONE | P6: see P12 |
 | E25 | Prompt-cache prefix split, deferred tools | HAVE | `prompt_cache.py`, `describe_tools` |
-| E26 | Tool RAG | PARTIAL | Phase-gated tool lists |
+| E26 | Tool RAG | DONE | P13a: BM25 tool-doc projection (`AGENT_TOOL_RAG`); all tools still callable |
 | E27 | Worker projection | HAVE | Lead packets, brain slice |
 | E28 | Task brief (who holds what) | DONE | P4: lease holders block in specialist context |
 | E29 | Per-host mutation leases | DONE | P4: per-host mutation leases at tool level (flag `AGENT_MUTATION_LEASES`) |
-| E30 | Worker trace tools (persisted) | PARTIAL | In-memory `search_peer_traces` |
-| E31 | Planning continuations / waits | PARTIAL | — |
+| E30 | Worker trace tools (persisted) | DONE | P13a: persisted specialist traces + search/get/list tools |
+| E31 | Planning continuations / waits | DONE | P13a: `record_planning_wait` + open checkpoints in planner block |
 | E32 | Constant-response gate | DONE | P4: `constant_gate.py` (flag `AGENT_CONSTANT_RESPONSE_GATE`) |
 | E33 | Fail-loop / poll-loop guards | HAVE | `loop_guard.py` |
 | E34 | Untrusted boundary | HAVE | `content_shield.frame_untrusted` |
@@ -132,30 +146,30 @@ accepts target approvals).
 | E39 | Counterevidence / confidence rationale | DONE | P3: `confidence_rationale`, `counterevidence` on create_finding |
 | E40 | Finding `report_state` (bounty) | DONE | P3: `report_state` column + API |
 | E41 | Evidence snapshots, replay retests | HAVE | Deliberate replay-only divergence |
-| E42 | RSI lessons | PARTIAL | Shadow, commander only, no usage ledger |
-| E43 | Dreamer | PARTIAL | `observation_followups.py` |
+| E42 | RSI lessons | DONE | P13a: retest caution lessons, `lesson_usage`, specialist injection (flagged) |
+| E43 | Dreamer | DONE | P13a: `dreamer.py` (`AGENT_DREAMER`, per-session switch, daily cap) |
 | E44 | Side questions | DONE | P5: side questions from read-only snapshot |
 | E45 | `ask_operator` | HAVE | Commander `ask_user` |
 | E46 | Skills (SKILL.md) | HAVE | `skill_md.py`, packs |
-| E47 | Skill usage + gaps | MISSING | — |
-| E48 | Task outcome card | PARTIAL | Ledger, no cost-per-finding |
+| E47 | Skill usage + gaps | DONE | P8: `skill_usage.py` loads/misses, gaps report on `/settings/skills` |
+| E48 | Task outcome card | DONE | P9: outcome card endpoint + run details tab |
 | E49 | LLM resolution chain, rotation | HAVE | `model_router.py` |
 | E50 | Provider refusal → failover | DONE | P4: refusal failover in `model_router.py` (on) |
-| E51 | Knowledge pack (ATT&CK/WSTG/CWE lookup) | PARTIAL | Methodology catalog, no lookup tool |
-| E52 | VEDAS signature catalog | MISSING | — |
-| E53 | Offline identity diff | PARTIAL | Live resend only |
+| E51 | Knowledge pack (ATT&CK/WSTG/CWE lookup) | PARTIAL | P13a: `knowledge_lookup` over CWE + methodology catalog; no WSTG/ATT&CK data |
+| E52 | VEDAS signature catalog | DONE | P13a: Nuclei template catalog SHA-256 manifest + pinned revision |
+| E53 | Offline identity diff | DONE | P13a: `diff_identity` over two recorded exchanges |
 | E54 | Noise profile prompt | HAVE | Egress governor |
-| E55 | Deterministic scanner ingest | PARTIAL | Compacted output reaches the model |
+| E55 | Deterministic scanner ingest | DONE | P13a: `ingest_scan_output` for nmap XML, nuclei/httpx JSONL, ffuf JSON |
 | E56 | Output spill to file | HAVE | `compact_results.py` |
 | E57 | Durable state, lease recovery | HAVE | Postgres checkpointer, snapshots |
-| E58 | RSI Loop C contract | PARTIAL | Process gap |
-| E59 | Field methodology lessons | PARTIAL | Skill packs |
+| E58 | RSI Loop C contract | DONE | P13a: `docs/RSI_CONTRACT.md` + `AGENT_RSI_GUARD` |
+| E59 | Field methodology lessons | DONE | P13a: `field_discipline` skill pack (`AGENT_FIELD_DISCIPLINE_PACK`) |
 
 ## Inventory: traffic, evidence, control (T)
 
 | # | ARTEX feature | Status | Prowl today / gap |
 |---|---|---|---|
-| T1 | Recording MITM proxy + CA | PARTIAL | Sandbox MITM, optional Caido; CLIs bypass |
+| T1 | Recording MITM proxy + CA | PARTIAL | P11: CA download; P12 transparent proxy built but untested live |
 | T2 | Traffic list/search API + page | DONE | P2: traffic API + Traffic tab (`agent_traffic.py`) |
 | T3 | Live traffic stream | DONE | P2: SSE live tail |
 | T4 | HAR import | HAVE | Per session/identity |
@@ -163,14 +177,14 @@ accepts target approvals).
 | T6 | Capture extension → ingest | HAVE | Stronger (HMAC, encrypted queue) |
 | T7 | DevTools send-request panel | HAVE | Prowl extra |
 | T8 | Traffic replay from UI | DONE | P2: analyst replay through scope/RoE + assessment transport |
-| T9 | Rewrite rules | MISSING | — |
-| T10 | Tamper hooks | MISSING | — |
-| T11 | SOCKS5 inbound | PARTIAL | Sandbox, counts only |
-| T12 | SOCKS5 UDP | MISSING | — |
-| T13 | Transparent proxy | MISSING | — |
-| T14 | WebSocket/SSE recording | MISSING | — |
-| T15 | Traffic retention controls | PARTIAL | P2: read-only retention endpoint only |
-| T16 | Traffic encrypted at rest | PARTIAL | Evidence dir and index plaintext |
+| T9 | Rewrite rules | DONE | P11: `rewrite_rules.py`, `rewritten_by` provenance + traffic filter |
+| T10 | Tamper hooks | DONE | P11: declarative signing DSL (HMAC/JWT/nonce), versions, dry run; no script VM |
+| T11 | SOCKS5 inbound | DONE | P12: per-connection byte counts + capped first bytes |
+| T12 | SOCKS5 UDP | DONE | P12: scope-checked UDP ASSOCIATE (`PROBE_SOCKS_UDP`) |
+| T13 | Transparent proxy | PARTIAL | P12: iptables REDIRECT behind `PROBE_TRANSPARENT`; never run live, no DNS/UDP |
+| T14 | WebSocket/SSE recording | DONE | P11: WebSocket/SSE capture from the Playwright browser |
+| T15 | Traffic retention controls | DONE | P11: per-org retention setting, bound evidence kept |
+| T16 | Traffic encrypted at rest | DONE | P11: AES-GCM evidence/index at rest, legacy plaintext readable |
 | T17 | Identity diff | HAVE | Agent-only |
 | T18 | Surface inventory from traffic | HAVE | `coverage_from_traffic.py` |
 | T19 | Human bind/unbind evidence | DONE | P3: evidence panel, bind/unbind/edit/reorder API |
@@ -178,7 +192,7 @@ accepts target approvals).
 | T21 | POE level + quote check in bound body | DONE | P3: indicator check at bind, POE 0-4 |
 | T22 | Stale-evidence and coverage gaps in report | DONE | P3: stale-evidence warning + evidence coverage section |
 | T23 | Findings bulk status | HAVE | `/bulk-update` |
-| T24 | Findings groups | PARTIAL | Duplicates/related only |
+| T24 | Findings groups | DONE | P9: findings grouped by run or asset tree |
 | T25 | Retest loop | HAVE | Replay retests |
 | T26 | Interception rules by string/regex | DONE | P1 |
 | T27 | argv-prefix rules | DONE | P1 |
@@ -188,22 +202,22 @@ accepts target approvals).
 | T31 | Model judge for approvals | HAVE | AI reviewer |
 | T32 | Deterministic risk score | DONE | P1 |
 | T33 | Turbo mode per run | DONE | P1 (RoE stays human) |
-| T34 | Target gate approval flow | PARTIAL | Out-of-scope refused outright |
+| T34 | Target gate approval flow | DONE | P11: `request_network_access` + approval queue; RoE exclusions never approvable |
 | T35 | Scope rows, block lists | HAVE | RoE service, tool guard |
 | T36 | Constraints CRUD | DONE | P5: see E6 |
-| T37 | Per-task sandbox containers | PARTIAL | Shared probe runner |
-| T38 | Egress denials surfaced | PARTIAL | Per-job log |
-| T39 | Host egress-guard overlay | MISSING | — |
-| T40 | Kill switch | PARTIAL | `/stop`, no org-wide stop |
-| T41 | Isolation self-test | MISSING | — |
-| T42 | Shared browser live view / take-over | MISSING | Capture extension workaround |
+| T37 | Per-task sandbox containers | PARTIAL | P12: `SANDBOX_BACKEND=docker` per-session workers; fake-Docker tested only, no k8s |
+| T38 | Egress denials surfaced | DONE | P12: `egress_ledger.py`, egress card, denial note to the agent |
+| T39 | Host egress-guard overlay | DONE | P12: nftables/ipset allowlist export + compose overlay |
+| T40 | Kill switch | DONE | P12: `/stop` cancels jobs/workers; org emergency stop + banner |
+| T41 | Isolation self-test | DONE | P12: runner isolation self-test at startup and on demand |
+| T42 | Shared browser live view / take-over | DONE | P10: shared Playwright context, screencast, take-over/hand-back (`AGENT_SHARED_BROWSER`) |
 | T43 | `ask_operator` from any worker | DONE | P5: specialist ask_operator (flag) |
 | T44 | Task credentials tab | DONE | P5: encrypted per-session test identities, approval for agent-proposed ones |
-| T45 | Task archives (+ S3) | MISSING | — |
-| T46 | Scanner UA per engagement | PARTIAL | Scans only, hard-coded agent UAs |
+| T45 | Task archives (+ S3) | DONE | P9: run archive packages, local or S3, restore, verify CLI |
+| T46 | Scanner UA per engagement | DONE | P11: per-engagement identification UA/header, in scope only |
 | T47 | OOB / SSRF verification | HAVE | Interactsh |
-| T48 | Noise status endpoint | PARTIAL | Governor not in UI |
-| T49 | Retarget | MISSING | — |
+| T48 | Noise status endpoint | DONE | P11: noise status endpoint + card |
+| T49 | Retarget | DONE | P9: retarget with host mapping and RoE re-check |
 | T50 | Native HTTP receipt | HAVE | `proof_receipt.py` |
 | T51 | Target fingerprint | HAVE | Kickoff |
 | T52 | Stateful guard (mutation lease) | DONE | P4: see E29 |
@@ -215,7 +229,7 @@ accepts target approvals).
 |---|---|---|---|
 | P1 | LLM profiles (stored, priced, named) | DONE | P6: `llm_profiles` (encrypted keys, prices, limits) |
 | P2 | Custom OpenAI-compatible base URL + model list | DONE | P6: custom base URL with SSRF guard, model list |
-| P3 | Bedrock gateway | PARTIAL | P6: `bedrock_gateway` format; native SigV4 not built |
+| P3 | Bedrock gateway | DONE | P13b: SigV4 Converse via botocore; no STS chain or streaming |
 | P4 | Ollama | HAVE | — |
 | P5 | LLM connection test | DONE | P6: one-completion connection test |
 | P6 | Per-run model chain UI | DONE | P6: chain + rotate in launch dialog, resolution endpoint |
@@ -234,35 +248,35 @@ accepts target approvals).
 | P19 | Notification page | DONE | P7: `/settings/notifications` |
 | P20 | MCP server exposing the platform | DONE | P7: `/api/v1/mcp/platform` JSON-RPC MCP server |
 | P21 | MCP client registry + UI | DONE | P7: `mcp_server_registrations` + registry tools |
-| P22 | Task-scoped stdio MCP containers | MISSING | — |
-| P23 | Custom tools | PARTIAL | `custom_probe`, Loom scripts |
-| P24 | Tool catalog page | PARTIAL | Install status only |
-| P25 | Skills management (zip, editor) | PARTIAL | Repo packs only |
-| P26 | Skill usage + gaps | MISSING | — |
+| P22 | Task-scoped stdio MCP containers | PARTIAL | P12: MCP container profiles via docker backend; no network, untested live |
+| P23 | Custom tools | DONE | P8: `http` and `sandbox_script` custom tools, gated |
+| P24 | Tool catalog page | DONE | P8: tool catalog with per-tool policy editing |
+| P25 | Skills management (zip, editor) | DONE | P8: DB org skills, zip import/export, editor |
+| P26 | Skill usage + gaps | DONE | P8: see E47 |
 | P27 | Memory / knowledge | HAVE | Palace memory, knowledge API |
-| P28 | Workspace browser | MISSING | — |
-| P29 | Chat file uploads | PARTIAL | HAR only |
-| P30 | Chat @mentions | MISSING | — |
-| P31 | Conversation pin/rename/batch delete | PARTIAL | — |
+| P28 | Workspace browser | DONE | P8: session workspace browser (Files tab) |
+| P29 | Chat file uploads | DONE | P8 + P13b: uploads into the session workspace, attachment block |
+| P30 | Chat @mentions | DONE | P8: `@` autocomplete, tenant-checked context block |
+| P31 | Conversation pin/rename/batch delete | DONE | P9: pin, rename, batch delete/stop |
 | P32 | Side questions | DONE | P5: see E44 |
-| P33 | Agents / prompt editor | PARTIAL | JSON override only |
-| P34 | Event triggers | PARTIAL | Cron only |
-| P35 | Task templates | PARTIAL | Scan profiles, playbooks |
-| P36 | Task categories, batch control | MISSING | — |
-| P37 | Task relations | MISSING | — |
-| P38 | Task archives | MISSING | See T45 |
-| P39 | ScopeSentry sync | MISSING | Many other ASM connectors |
-| P40 | bbot ingest | MISSING | — |
+| P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset |
+| P34 | Event triggers | DONE | P9: event triggers with cooldown, created disabled |
+| P35 | Task templates | DONE | P9: run templates in the launch dialog |
+| P36 | Task categories, batch control | DONE | P9: categories + batch control |
+| P37 | Task relations | DONE | P9: parent/child run relations |
+| P38 | Task archives | PARTIAL | P9: see T45; digests only (no signature), S3 untested, no scheduled archiving |
+| P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |
+| P40 | bbot ingest | DONE | P13b: bbot NDJSON import, scope-filtered |
 | P41 | Async enrichment | HAVE | — |
-| P42 | Ghidra | MISSING | — |
-| P43 | Web search backends | PARTIAL | Tavily via env |
+| P42 | Ghidra | DONE | P13b: Ghidra sidecar + 5 tools (`GHIDRA_URL`) |
+| P43 | Web search backends | DONE | P11: Brave/Tavily, org-scoped keys |
 | P44 | Auth, setup token, login limits | HAVE | — |
 | P45 | RBAC | HAVE | Ahead (multi-tenant, custom roles) |
-| P46 | Backend logs view | MISSING | — |
-| P47 | Update check | MISSING | Low value for SaaS |
-| P48 | Command history / tool stats | PARTIAL | Per-run ledger |
-| P49 | Proxy pool | PARTIAL | Single assessment proxy |
-| P50 | Shared browser | PARTIAL | See T42 |
+| P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE |
+| P47 | Update check | DONE | P13b: opt-in GitHub release check |
+| P48 | Command history / tool stats | DONE | P13b: `/agent/analytics` tool stats + command history |
+| P49 | Proxy pool | PARTIAL | P11: proxy pool + health for assessment egress; not wired to LLM clients |
+| P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
