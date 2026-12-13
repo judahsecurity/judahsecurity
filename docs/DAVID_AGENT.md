@@ -84,8 +84,10 @@ unchanged:
 
 ## The exploration graph
 
-Six tables, created by `Base.metadata.create_all` and by
-`db/migrations/add_david_exploration.sql` and `add_david_parity.sql`:
+Six per-run tables, created by `Base.metadata.create_all` and by
+`db/migrations/add_david_exploration.sql` and `add_david_parity.sql`
+(the two cross-run lesson tables are in `add_david_memory.sql`, see
+Memory below):
 
 - `david_runs` — one row per `david`-mode session: status, round counter, the
   open-goal signature (quiet mode) and no-progress counter (backoff).
@@ -319,6 +321,64 @@ actions. A reply that needs a resume offers to fill "continue" into the
 chat input. The read API omits worker transcripts and queued steering from
 node payloads.
 
+## Memory
+
+`david/memory.py` (within a run) and `david/lessons.py` (across runs).
+
+- **Worker traces.** Every tool call is a recorded activity. A generic
+  worker has four read-only memory actions, answered on its next turn:
+  `search_traces` (keyword search over every step in the run, all words
+  must match), `get_trace` (one intent's steps, plus the full output of up
+  to five), `list_traces` (which intents ran, with step counts) and
+  `expand_digest`. Trace text is framed as untrusted data, and a worker may
+  cite only its own activities as evidence.
+- **Task brief.** Each worker turn includes a brief: open goals, live peer
+  intents (with operator questions), host leases, open hypotheses, held
+  capabilities, and the latest five facts and findings. It is framed as
+  untrusted data, because summaries derive from target content.
+- **Planner todo.** The planner may send `"todo": [{"text", "done"}]`. The
+  list replaces the previous one, is kept in the run context (15 items) and
+  is shown back next round. Leaving the key out keeps it.
+- **Cold-graph digests.** Each planner round first folds cold nodes into
+  `digest` nodes, joined to their members by `covers` edges. A node is hot
+  when it is a live intent (open, running, paused), an ancestor of one, or
+  the direct output of one. Only confirmed facts and settled intents fold.
+  Goals, findings, hypotheses, hints and facts that prove a goal never do.
+  Cold groups that hang off the same upstream anchor fold into one digest.
+  Compaction starts at 20 uncovered cold nodes. It is deterministic: no
+  model call, so it cannot invent anything. The planner sees one line per
+  digest in place of its members. It can send `"expand": [ids]` to see the
+  members in full next round, and the first expansion of a digest counts as
+  progress. A digest whose member turns hot again is retired, and the
+  member is shown in full. Covered nodes stay in the graph and the graph view.
+- **Cross-run lessons.** When a run ends, its findings are turned into
+  lessons scoped to the organization and host (with the port, when not the
+  default):
+
+  | Source | Lesson |
+  |---|---|
+  | Finding that meets the run's proof bar | positive: "Confirmed `<class>` at `<path>`" |
+  | Retest that reproduced it | more support for that positive lesson |
+  | Retest that did not reproduce it | caution: "Recheck before reporting ..."; the finding's evidence is withdrawn from the positive lesson |
+  | Finding dismissed | negative: "Do not re-report without new mechanics ..."; positive evidence withdrawn |
+
+  A lesson needs a cue, an action and at least one live evidence row.
+  Evidence rows are unique per (lesson, source), so extracting a run twice
+  changes nothing. Withdrawn rows are kept with `withdrawn_at`. A lesson
+  left with no live evidence is retired. `AGENT_DAVID_LESSONS` sets the
+  mode:
+  - `off`: nothing is extracted or selected.
+  - `shadow` (the default): lessons are extracted, and the run context
+    records which ones would have been shown (`lessons_selected`).
+  - `inject`: additionally, up to eight lessons are appended to the
+    planner and worker prompts. The block is code-owned and framed as
+    untrusted data, and it states that a lesson is a hint to re-verify,
+    never proof.
+
+  Lessons stay `candidate`. Nothing adopts or edits a prompt on its own.
+  `GET /agent/david/{session}/lessons` lists them;
+  `POST .../lessons/extract` re-derives them for a backfill.
+
 ## Hostile target content
 
 Workers read tool output through `content_shield` (via `_run_specialist`).
@@ -421,6 +481,7 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_SCHEDULER` | `waves` | `waves` or `events` (continuous workers, event-driven planner) |
 | `AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS` | `600` | `events`: plan at least this often |
 | `AGENT_DAVID_CAPABILITY_MODE` | `shadow` | `shadow`, `enforce` or `off` |
+| `AGENT_DAVID_LESSONS` | `shadow` | Cross-run lessons: `off`, `shadow` (log only) or `inject` |
 | `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
 | `AGENT_DAVID_MAP_MAX_STEPS` | `30` | Mapping steps per run |
 
@@ -468,10 +529,6 @@ planner wakes. On the negative lab every hypothesis ends `refuted` and the
 discovery gate queues its two intents. The run then stops
 `needs_attention` with no finding.
 
-## Not yet built (Phase 2 controls, Phase 3)
-
-- Memory: trace search, task brief, cold-graph digests, cross-run lessons.
-
 ## Code map
 
 ```
@@ -493,6 +550,8 @@ backend/app/services/agent/david/
                   checklist
   controls.py     operator controls (answer, steer, kill, rerun, deepen,
                   retest, pause/resume/cancel)
+  memory.py       trace search, task brief, planner todo, cold-graph digests
+  lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
   roster.py       which Prowl specialists David dispatches, and when
   mapping.py      Prowl's deterministic mapping steps, before planning
@@ -503,11 +562,13 @@ backend/app/services/agent/david/
 backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
 db/migrations/add_david_parity.sql         activities + host state
+db/migrations/add_david_memory.sql         cross-run lessons + evidence
 backend/tests/test_david.py                tests
 backend/tests/test_david_parity.py         worker, detectors, leases, time limit
 backend/tests/test_david_planner_parity.py ledgers, planner validation, seed,
                                            discovery gate, event scheduler
 backend/tests/test_david_controls.py       operator controls
+backend/tests/test_david_memory.py         traces, brief, todo, digests, lessons
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

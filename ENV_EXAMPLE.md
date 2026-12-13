@@ -316,6 +316,9 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS=600
 # Capability ledger: shadow (record gaps), enforce (hold intents) or off.
 # AGENT_DAVID_CAPABILITY_MODE=shadow
+# Cross-run lessons from earlier runs on the same host: off, shadow (select
+# and log only) or inject (also show them to the planner and workers).
+# AGENT_DAVID_LESSONS=shadow
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

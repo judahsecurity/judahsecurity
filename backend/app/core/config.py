@@ -220,6 +220,9 @@ class Settings(BaseSettings):
     # Capability ledger: "shadow" (record gaps), "enforce" (hold intents until
     # what they consume is held) or "off".
     AGENT_DAVID_CAPABILITY_MODE: str = "shadow"
+    # Cross-run lessons: "off", "shadow" (select and log what would be shown)
+    # or "inject" (also show them to the planner and workers as data).
+    AGENT_DAVID_LESSONS: str = "shadow"
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

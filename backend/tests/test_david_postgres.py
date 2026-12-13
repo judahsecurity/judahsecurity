@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not PG_URL, reason="set DAVID_PG_TEST_URL to run
 
 MIGRATIONS = [
     Path(__file__).resolve().parents[2] / "db" / "migrations" / name
-    for name in ("add_david_exploration.sql", "add_david_parity.sql")
+    for name in ("add_david_exploration.sql", "add_david_parity.sql", "add_david_memory.sql")
 ]
 
 
@@ -29,7 +29,7 @@ def engine():
     eng = create_engine(PG_URL, pool_size=12, max_overflow=4)
     with eng.begin() as c:
         c.execute(text(
-            "DROP TABLE IF EXISTS david_host_state, david_activities, "
+            "DROP TABLE IF EXISTS david_lesson_evidence, david_lessons, david_host_state, david_activities, "
             "david_anchors, david_edges, david_nodes, david_runs CASCADE"
         ))
         # Stand-ins for the platform tables the migration references.
@@ -52,11 +52,13 @@ def Session(engine):
 
 def test_migration_covers_every_model_column(engine):
     from app.models.david_exploration import (
-        DavidActivity, DavidAnchor, DavidEdge, DavidHostState, DavidNode, DavidRun,
+        DavidActivity, DavidAnchor, DavidEdge, DavidHostState, DavidLesson, DavidLessonEvidence,
+        DavidNode, DavidRun,
     )
 
     insp = inspect(engine)
-    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState):
+    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState,
+                  DavidLesson, DavidLessonEvidence):
         table = model.__table__.name
         have = {c["name"] for c in insp.get_columns(table)}
         want = {c.name for c in model.__table__.columns}
@@ -207,5 +209,25 @@ def test_host_lease_has_one_winner_under_contention(Session):
     try:
         assert hostlock.holder(db, run_id, "shop.test").startswith("intent-")
         assert hostlock.has_baseline(db, run_id, "shop.test")
+    finally:
+        db.close()
+
+
+def test_lessons_round_trip_on_postgres(Session):
+    from app.services.agent.david import graph_store as gs
+    from app.services.agent.david import lessons as L
+    from app.services.agent.david import state as S
+
+    db = Session()
+    try:
+        run = gs.create_run(db, session_id="pg-lessons", organization_id=1, user_id=1, objective="x")
+        gs.save_run_context(db, run.id, proof_bar=S.PROOF_BOUND_TRAFFIC)
+        gs.add_node(db, run.id, kind=S.KIND_FINDING, state="confirmed", vuln_class="ssti",
+                    payload={"title": "SSTI", "target": "https://pg-lessons.test/q", "vuln_class": "ssti",
+                             "verified": True, "proof": S.PROOF_BOUND_TRAFFIC})
+        assert L.extract_run(db, run.id) == 1
+        assert L.extract_run(db, run.id) == 1  # idempotent under the unique keys
+        (lesson,) = L.select(db, 1, ["https://pg-lessons.test"])
+        assert lesson.support == 1
     finally:
         db.close()

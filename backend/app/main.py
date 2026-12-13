@@ -73,6 +73,8 @@ from app.models.david_exploration import (  # noqa: F401 — David per-run explo
     DavidAnchor,
     DavidActivity,
     DavidHostState,
+    DavidLesson,
+    DavidLessonEvidence,
 )
 from app.models.scoped_assessment_run import ScopedAssessmentRun  # noqa: F401 — private service capabilities
 from app.models.prowl_publication import ProwlPublication  # noqa: F401 — finding idempotency

@@ -194,3 +194,61 @@ class DavidHostState(Base):
     lease_intent_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     lease_token: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class DavidLesson(Base):
+    """A cross-run lesson: what an earlier run proved about a host.
+
+    Lessons are evidence-gated (each needs at least one live evidence row),
+    scoped to one organization and one host, and never change a prompt by
+    themselves: ``AGENT_DAVID_LESSONS`` decides whether they are only
+    logged (shadow) or shown to the planner and workers (inject).
+    """
+
+    __tablename__ = "david_lessons"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    vuln_class: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # positive | negative | caution
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    cue: Mapped[str] = mapped_column(String(300), nullable=False)
+    action: Mapped[str] = mapped_column(String(400), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    support: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # candidate | retired (adoption is an owner decision, never automatic)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="candidate")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "host", "kind", "dedupe_key", name="uq_david_lesson"),
+        Index("ix_david_lessons_org_host", "organization_id", "host"),
+    )
+
+
+class DavidLessonEvidence(Base):
+    """One source a lesson rests on. Withdrawn, not deleted, when it flips."""
+
+    __tablename__ = "david_lesson_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    lesson_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("david_lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    # finding | retest
+    source_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    # "<run_id>:<node_id>" (the run may later be deleted; the text survives)
+    source_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    withdrawn_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("lesson_id", "source_kind", "source_id", name="uq_david_lesson_evidence"),
+    )

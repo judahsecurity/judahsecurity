@@ -92,6 +92,11 @@ Actions:
                                    "disproof_test": "..."}}}
  {"ask_operator": {"question": "..."}}   // only when only a human can unblock you (login, CAPTCHA, MFA, scope)
  {"finish": {"verdict": "proven|killed|blocked|retry|inconclusive", "summary": "..."}}
+Memory (read-only, answered next turn):
+ {"search_traces": {"query": "<words>"}}               // every recorded step in this run
+ {"get_trace": {"intent_id": "...", "step_ids": ["act_..."]}}  // one intent's steps; full output of up to 5
+ {"list_traces": {}}                                    // which intents ran, with step counts
+ {"expand_digest": {"id": "digest_..."}}                // a folded branch in full
 
 Rules:
 - Every call result is recorded with an activity id; cite those ids. A fact or
@@ -106,6 +111,8 @@ Rules:
   claim, record a negative fact instead.
 - A negative result (\"not vulnerable\") holds only for the actor, method and
   path you tested: give them in scope.
+- Check the task brief and search the traces before repeating work a peer
+  may already have done. Cite only your own activity ids as evidence.
 - Finish as soon as the intent is answered. Do not repeat a call that keeps
   returning the same thing."""
 
@@ -211,6 +218,9 @@ def projection(db: Session, run_id: str, intent: Any, targets: Optional[List[str
             + (f" lease={v['lease_holder']}" if v["lease_holder"] else "")
             for h, v in list(hs.items())[:10]
         ))
+    from app.services.agent.david import memory
+
+    lines.append(memory.render_brief(db, run_id, exclude_intent=str(intent.id)))
     return "\n".join(lines)
 
 
@@ -393,6 +403,25 @@ async def _submit(cfg: GenericWorkerConfig, tools_manager: Any, spec: Dict[str, 
     return cid, "submitted for independent verification" if cid else ""
 
 
+def memory_action(db: Session, run_id: str, a: Dict[str, Any]) -> Optional[str]:
+    """Answer a read-only memory action, or None if ``a`` is not one."""
+    from app.services.agent.david import memory
+
+    if isinstance(a.get("search_traces"), dict):
+        return memory.search_traces(db, run_id, str(a["search_traces"].get("query") or ""))
+    if isinstance(a.get("get_trace"), dict):
+        spec = a["get_trace"]
+        steps = spec.get("step_ids") if isinstance(spec.get("step_ids"), list) else []
+        return memory.get_trace(db, run_id, str(spec.get("intent_id") or ""), [str(x) for x in steps or []])
+    if isinstance(a.get("list_traces"), dict):
+        from app.services.agent.content_shield import frame_untrusted
+
+        return "Traces:\n" + frame_untrusted(json.dumps(memory.list_traces(db, run_id)[:30]))
+    if isinstance(a.get("expand_digest"), dict):
+        return memory.expand_digest(db, run_id, str(a["expand_digest"].get("id") or ""))
+    return None
+
+
 async def run_generic_intent(
     db: Session,
     run_id: str,
@@ -485,6 +514,8 @@ async def run_generic_intent(
                                + (f" ({fact.scope_warning})" if fact.scope_warning else ""))
             elif isinstance(a.get("report_finding"), dict):
                 results.append(await report_finding(r, a["report_finding"], cfg))
+            elif (mem := memory_action(db, run_id, a)) is not None:
+                results.append(mem)
             elif isinstance(a.get("ask_operator"), dict):
                 q = str(a["ask_operator"].get("question") or "").strip()[:OPERATOR_QUESTION_CHARS]
                 if q:

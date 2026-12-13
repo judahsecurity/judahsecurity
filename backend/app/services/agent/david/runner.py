@@ -23,6 +23,7 @@ from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
 from app.services.agent.david import hostlock
 from app.services.agent.david import ledger
+from app.services.agent.david import lessons
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
 from app.services.agent.david.budget import Budget, RunBudget
@@ -439,8 +440,23 @@ class DavidRunner:
                 pdb, run_id,
                 proof_bar=S.PROOF_PLATFORM if layer.publish else S.PROOF_BOUND_TRAFFIC,
             )
+            # Cross-run lessons: recorded in shadow mode, shown in inject
+            # mode. The block is appended here (code-owned, not saved into
+            # the run's constraints), so changing the mode affects resumes.
+            lesson_block = ""
+            try:
+                lesson_block = lessons.prepare(
+                    pdb, run_id,
+                    _choice(getattr(settings, "AGENT_DAVID_LESSONS", "shadow"), lessons.LESSON_MODES, "shadow"),
+                    scope_targets,
+                )
+            except Exception:
+                logger.warning("david: lesson selection failed", exc_info=True)
+                pdb.rollback()
         finally:
             pdb.close()
+        if lesson_block:
+            constraints_block = (constraints_block + "\n\n" + lesson_block).strip()
 
         run_budget = RunBudget(
             run=Budget(
@@ -488,8 +504,22 @@ class DavidRunner:
             constraints_block=constraints_block,
             targets=scope_targets,
         )
-
+        self._extract_lessons(run_id)
         return self._answer(run_id, result)
+
+    @staticmethod
+    def _extract_lessons(run_id: str) -> None:
+        """Idempotent: a resumed run re-extracts without double counting."""
+        if _choice(getattr(settings, "AGENT_DAVID_LESSONS", "shadow"), lessons.LESSON_MODES, "shadow") == "off":
+            return
+        db = SessionLocal()
+        try:
+            lessons.extract_run(db, run_id)
+        except Exception:
+            logger.warning("david: lesson extraction failed", exc_info=True)
+            db.rollback()
+        finally:
+            db.close()
 
     def _generic_runner(self, worker_llm: Any, layer: JudahLayer) -> Callable[..., Any]:
         """David's own worker, with the platform candidate hook when publishing."""

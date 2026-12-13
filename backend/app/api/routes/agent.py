@@ -1506,6 +1506,39 @@ async def control_david_run(
     return result.to_dict(run.status)
 
 
+@router.get("/david/{session_id}/lessons")
+async def get_david_lessons(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cross-run lessons visible to this session's latest run, and the mode."""
+    from app.services.agent.david import graph_store as david_graph
+    from app.services.agent.david import lessons
+
+    run = _david_run_for_user(session_id, current_user, db)
+    ctx = david_graph.run_context(db, run.id)
+    visible = lessons.select(db, int(run.organization_id), ctx.get("scope_targets") or [])
+    return {
+        "mode": ctx.get("lessons_mode") or str(getattr(settings, "AGENT_DAVID_LESSONS", "shadow")),
+        "selected": list(ctx.get("lessons_selected") or []),
+        "lessons": [lessons.to_dict(x) for x in visible],
+    }
+
+
+@router.post("/david/{session_id}/lessons/extract")
+async def extract_david_lessons(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Re-derive lessons from the latest run (idempotent; for a backfill)."""
+    from app.services.agent.david import lessons
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return {"findings_used": lessons.extract_run(db, run.id)}
+
+
 @router.delete("/conversations/{session_id}")
 async def delete_conversation(
     session_id: str,

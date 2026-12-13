@@ -27,11 +27,11 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from app.services.agent.david import goal_gate, graph_store as gs, ledger, state as S
+from app.services.agent.david import goal_gate, graph_store as gs, ledger, memory, state as S
 from app.services.agent.david.budget import Budget
 from app.services.agent.tools import extract_seed_target
 
@@ -60,13 +60,15 @@ class PlanApply:
     created: int = 0
     goals_proven: int = 0
     hypotheses_changed: int = 0
+    # Digests asked for in full for the first time (a reason for one more round).
+    expanded: int = 0
     waiting: bool = False
     wait_reason: str = ""
     feedback: List[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.created or self.goals_proven or self.hypotheses_changed)
+        return bool(self.created or self.goals_proven or self.hypotheses_changed or self.expanded)
 
 
 def goal_signature(db: Session, run_id: str) -> str:
@@ -162,7 +164,9 @@ Reply with ONLY JSON (every key optional):
  "hypotheses": [{"close": {"id": "<id>", "reason": "..."}},
                 {"reopen": {"id": "<id>", "reason": "...", "new_evidence": ["<fact/finding ids newer than the close>"]}}],
  "prove_goal": [{"goal_id": "<id>", "fact_id": "<observed fact id>"}],
- "wait": {"reason": "...", "prerequisites": ["<ids of open/running/paused intents you are waiting on>"]}}
+ "wait": {"reason": "...", "prerequisites": ["<ids of open/running/paused intents you are waiting on>"]},
+ "todo": [{"text": "<a step of your multi-round plan>", "done": false}],
+ "expand": ["<digest id to see in full next round>"]}
 
 Rules:
 - Each intent tests one hypothesis. A refuted or closed hypothesis, or a
@@ -171,6 +175,10 @@ Rules:
 - prove_goal only with an OBSERVED fact that demonstrates the goal itself.
 - If nothing new is worth doing yet because work is pending, send "wait"
   citing that work. Returning nothing with no pending work ends the run.
+- "todo" is your own scratchpad: it replaces the previous list and is shown
+  back to you next round. Omit it to keep the list as it is.
+- Settled branches are folded into digests. "expand" a digest when you need
+  its members' details; you will see them next round.
 Keep the batch small and sharp. Prefer the cheapest probe that would move a
 goal forward."""
 
@@ -206,7 +214,8 @@ def _planner_context(db: Session, run_id: str) -> str:
     open_intents = gs.nodes_by_kind(
         db, run_id, S.KIND_INTENT, [S.INTENT_OPEN, S.INTENT_RUNNING]
     )
-    facts = gs.nodes_by_kind(db, run_id, S.KIND_FACT, ["confirmed"])[-20:]
+    covered = memory.covered_ids(db, run_id)
+    facts = [f for f in gs.nodes_by_kind(db, run_id, S.KIND_FACT, ["confirmed"]) if f.id not in covered][-20:]
     ctx: Dict[str, Any] = {
         "open_goals": [
             {"id": g.id, "statement": (g.payload or {}).get("statement", ""),
@@ -232,10 +241,12 @@ def _planner_context(db: Session, run_id: str) -> str:
     # reads them only inside a nonce-tagged untrusted-data frame, and a fact
     # that looks like an injection is flagged in the frame and on its node.
     facts_text = _untrusted_facts(db, run_id, facts)
-    tried_text = _untrusted_tried(db, run_id)
+    tried_text = _untrusted_tried(db, run_id, covered)
     surface_text = _untrusted_surface(db, run_id)
     hyp_text = _untrusted_hypotheses(db, run_id)
     findings_text = _untrusted_findings(db, run_id)
+    digests_text = memory.render_digests(db, run_id)
+    todo_text = memory.render_todo(db, run_id)
     out = json.dumps(ctx, indent=2)
     notes = [str((h.payload or {}).get("text") or "") for h in gs.nodes_by_kind(db, run_id, S.KIND_HINT)
              if h.origin == "operator"][-8:]
@@ -243,6 +254,8 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nOperator actions (trusted):\n" + "\n".join(f"- {n[:300]}" for n in notes)
     if feedback:
         out += "\n\nYour last reply was partly refused (fix these):\n" + "\n".join(f"- {f}" for f in feedback)
+    if todo_text:
+        out += "\n\nYour todo from earlier rounds (your own notes; may echo target text):\n" + todo_text
     if hyp_text:
         out += "\n\nHypothesis ledger (do not retry refuted/closed ones without new evidence):\n" + hyp_text
     if findings_text:
@@ -253,15 +266,17 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nAlready tried (do not repeat; try something different):\n" + tried_text
     if facts_text:
         out += "\n\nRecent facts:\n" + facts_text
+    if digests_text:
+        out += "\n\nDigests of settled branches (expand one to see its members):\n" + digests_text
     return out
 
 
-def _untrusted_tried(db: Session, run_id: str) -> str:
+def _untrusted_tried(db: Session, run_id: str, covered: Optional[Dict[str, str]] = None) -> str:
     from app.services.agent.content_shield import frame_untrusted
 
-    done = gs.nodes_by_kind(
+    done = [n for n in gs.nodes_by_kind(
         db, run_id, S.KIND_INTENT, [S.INTENT_DONE, S.INTENT_EXHAUSTED, S.INTENT_BLOCKED]
-    )[-15:]
+    ) if n.id not in (covered or {})][-15:]
     lines = []
     for n in done:
         p = n.payload or {}
@@ -395,6 +410,7 @@ def apply_plan(
     out = PlanApply()
     _apply_hypothesis_ops(db, run_id, plan.get("hypotheses"), out)
     _apply_prove_goal(db, run_id, plan.get("prove_goal"), out)
+    _apply_memory(db, run_id, plan, out)
     items = plan.get("intents")
     for item in (items if isinstance(items, list) else [])[:max_intents]:  # type: ignore[union-attr]
         if isinstance(item, dict):
@@ -402,6 +418,21 @@ def apply_plan(
     if not out.created:
         _apply_wait(db, run_id, plan.get("wait"), out)
     return out
+
+
+def _apply_memory(db: Session, run_id: str, plan: Dict[str, Any], out: PlanApply) -> None:
+    """The planner's scratchpad and digest expansion requests."""
+    memory.apply_todo(db, run_id, plan.get("todo"))
+    if "expand" not in plan:
+        return
+    kept, refused = memory.request_expansion(db, run_id, plan.get("expand"))
+    if refused:
+        out.feedback.append("expand refused for unknown digest ids: " + ", ".join(refused[:5]))
+    seen = [str(x) for x in gs.run_context(db, run_id).get("expanded_ever") or []]
+    fresh = [k for k in kept if k not in seen]
+    if fresh:
+        gs.save_run_context(db, run_id, expanded_ever=(seen + fresh)[-200:])
+    out.expanded = len(fresh)
 
 
 def _goal_ids(db: Session, run_id: str) -> List[str]:
@@ -640,6 +671,8 @@ async def plan_round(
     from app.services.agent.david import controls
 
     settled = ledger.sync_hypotheses(db, run_id) + controls.sync_retests(db, run_id)
+    # Fold settled branches before the context is built (cheap, no model).
+    memory.compact(db, run_id, round_no=round_no)
     proven = prove_open_goals(db, run_id)
     applied = PlanApply()
     if gs.open_goals(db, run_id):

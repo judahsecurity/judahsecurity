@@ -20,8 +20,12 @@ KIND_FACT = "fact"
 KIND_FINDING = "finding"
 KIND_HINT = "hint"
 KIND_HYPOTHESIS = "hypothesis"
+# A view-layer summary of cold nodes (see memory.compact). Digests never
+# fold, never prove anything, and covered nodes stay in the graph.
+KIND_DIGEST = "digest"
 
-NODE_KINDS = (KIND_BEGIN, KIND_GOAL, KIND_INTENT, KIND_FACT, KIND_FINDING, KIND_HINT, KIND_HYPOTHESIS)
+NODE_KINDS = (KIND_BEGIN, KIND_GOAL, KIND_INTENT, KIND_FACT, KIND_FINDING, KIND_HINT, KIND_HYPOTHESIS,
+              KIND_DIGEST)
 
 # --- node states, per kind --------------------------------------------------
 
@@ -44,6 +48,11 @@ HYP_REFUTED = "refuted"
 HYP_CLOSED = "closed"
 HYP_SETTLED = (HYP_REFUTED, HYP_CLOSED)
 
+# Digest lifecycle: active while it covers only cold nodes; retired when a
+# covered node turns hot again (it is then shown in full).
+DIGEST_ACTIVE = "active"
+DIGEST_RETIRED = "retired"
+
 # Goal lifecycle: open → met | abandoned.
 GOAL_OPEN = "open"
 GOAL_MET = "met"
@@ -65,6 +74,7 @@ NODE_STATES: Dict[str, tuple] = {
     KIND_FINDING: ("confirmed", "dismissed"),
     KIND_HINT: ("active", "consumed"),
     KIND_HYPOTHESIS: (HYP_OPEN, HYP_SUPPORTED, HYP_REFUTED, HYP_CLOSED),
+    KIND_DIGEST: (DIGEST_ACTIVE, DIGEST_RETIRED),
 }
 
 # Terminal intent states: the planner never reclaims these, and a run with no
@@ -78,8 +88,9 @@ EDGE_DERIVED_FROM = "derived_from"  # intent → the fact/finding it was built o
 EDGE_YIELDS = "yields"          # intent → fact/finding it produced
 EDGE_PROVES = "proves"          # finding/fact → goal it closes
 EDGE_TESTS = "tests"            # intent → the hypothesis it tests
+EDGE_COVERS = "covers"          # digest → a cold node it summarizes (view layer)
 
-EDGE_TYPES = (EDGE_SPAWNS, EDGE_DERIVED_FROM, EDGE_YIELDS, EDGE_PROVES, EDGE_TESTS)
+EDGE_TYPES = (EDGE_SPAWNS, EDGE_DERIVED_FROM, EDGE_YIELDS, EDGE_PROVES, EDGE_TESTS, EDGE_COVERS)
 
 # --- fact provenance --------------------------------------------------------
 
