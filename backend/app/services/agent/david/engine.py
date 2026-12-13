@@ -26,9 +26,9 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Coroutine, Dict, List, Optional
 
-from app.services.agent.david import goal_gate, graph_store as gs, hostlock, planner as planner_mod, state as S
+from app.services.agent.david import goal_gate, graph_store as gs, hostlock, ledger, planner as planner_mod, state as S
 from app.services.agent.david.budget import RunBudget
 from app.services.agent.david.progress import Progress
 from app.services.agent.david.usage import UsageMeter
@@ -60,6 +60,19 @@ class EngineControl:
     # How long a wave may overrun the deadline before its workers are cancelled.
     settle_grace_seconds: float = 60.0
     clock: Callable[[], float] = field(default=time.time)
+    # "waves": plan, run a wave to completion, repeat. "events": workers run
+    # continuously; the planner wakes on a graph change (debounced) or a
+    # heartbeat, as ARTEX's does.
+    scheduler: str = "waves"
+    planner_debounce_seconds: float = 2.0
+    planner_heartbeat_seconds: float = 600.0
+    # David's core without Prowl mapping: queue a fingerprint seed intent
+    # first, and gate "nothing left" on the discovery checklist.
+    seed: bool = False
+    discovery_gate: bool = False
+    # Capability ledger: "shadow" records gaps; "enforce" holds an intent
+    # until what it consumes is held; "off" ignores capabilities.
+    capability_mode: str = "shadow"
 
 
 @dataclass
@@ -120,6 +133,95 @@ async def _keepalive(
             db.close()
 
 
+SEED_BUDGET_FRACTION = 0.2
+
+
+def _claim_skip(db: Any, run_id: str, control: EngineControl) -> Callable[[Dict[str, Any]], bool]:
+    """Intents not to claim yet: waiting on a host lease, or (enforce) a capability."""
+    held = ledger.held_capabilities(db, run_id) if control.capability_mode == "enforce" else set()
+
+    def skip(payload: Dict[str, Any]) -> bool:
+        host = str(payload.get("wait_for_lease") or "")
+        if host and hostlock.holder(db, run_id, host):
+            return True
+        if control.capability_mode == "enforce":
+            consumes = [str(c) for c in payload.get("consumes") or []]
+            if ledger.capability_gaps(consumes, held):
+                return True
+        return False
+
+    return skip
+
+
+def _claim(
+    db_factory: DbFactory, run_id: str, control: EngineControl, run_budget: RunBudget, slots: int, start: int = 0,
+) -> List[Any]:
+    claim_db = db_factory()
+    claimed: List[Any] = []
+    try:
+        skip = _claim_skip(claim_db, run_id, control)
+        for n in range(slots):
+            if not run_budget.can_start_worker():
+                break
+            intent = gs.claim_next_intent(claim_db, run_id, owner=f"david-w{start + n}", skip=skip)
+            if intent is None:
+                break
+            # Detach with its columns loaded: the next claim's commit would
+            # otherwise expire it, and the session closes before it runs.
+            claim_db.refresh(intent)
+            claim_db.expunge(intent)
+            claimed.append(intent)
+    finally:
+        claim_db.close()
+    return claimed
+
+
+def _intent_runner(
+    db_factory: DbFactory,
+    run_id: str,
+    worker_deps: WorkerDeps,
+    run_budget: RunBudget,
+    control: EngineControl,
+    *,
+    targets: List[str],
+    constraints_block: str,
+) -> Callable[[Any], Coroutine[Any, Any, IntentOutcome]]:
+    """Run one claimed intent: host-lease context, its budget, progress events."""
+
+    async def _one(intent: Any) -> IntentOutcome:
+        payload = dict(intent.payload or {})
+        specialist = "worker" if worker_deps.generic_runner is not None else worker_deps.choose_specialist(payload)
+        await control.progress.intent_started(
+            intent_id=intent.id, specialist=specialist, summary=payload.get("summary", ""),
+        )
+        db = db_factory()
+        lease = hostlock.current_intent.set((intent.id, intent.unclaim_token or ""))
+        try:
+            fraction = float(payload.get("budget_fraction") or 0.0)
+            outcome = await run_intent(
+                db, run_id, intent, worker_deps, run_budget.worker_budget(fraction),
+                targets=targets, constraints_block=constraints_block,
+            )
+        finally:
+            hostlock.current_intent.reset(lease)
+            _release_host_leases(db_factory, run_id, intent.id)
+            db.close()
+        await control.progress.intent_finished(
+            specialist=specialist, state=outcome.state, summary=outcome.summary,
+            findings=outcome.findings_written,
+        )
+        return outcome
+
+    return _one
+
+
+def _charge(run_budget: RunBudget, control: EngineControl, o: IntentOutcome) -> None:
+    run_budget.run.spend(
+        tokens=0 if control.meter is not None else o.spent_tokens,
+        turns=o.spent_turns,
+    )
+
+
 async def _run_wave(
     db_factory: DbFactory,
     run_id: str,
@@ -132,18 +234,7 @@ async def _run_wave(
     cutoff: Optional[Callable[[], Optional[float]]] = None,
 ) -> List[IntentOutcome]:
     """Claim and run up to ``max_concurrency`` intents concurrently."""
-    claim_db = db_factory()
-    claimed = []
-    try:
-        for n in range(control.max_concurrency):
-            if not run_budget.can_start_worker():
-                break
-            intent = gs.claim_next_intent(claim_db, run_id, owner=f"david-w{n}")
-            if intent is None:
-                break
-            claimed.append(intent)
-    finally:
-        claim_db.close()
+    claimed = _claim(db_factory, run_id, control, run_budget, control.max_concurrency)
     if not claimed:
         return []
 
@@ -151,29 +242,8 @@ async def _run_wave(
     keepalive = asyncio.create_task(
         _keepalive(db_factory, run_id, leases, control.heartbeat_seconds)
     )
-
-    async def _one(intent: Any) -> IntentOutcome:
-        payload = dict(intent.payload or {})
-        specialist = "worker" if worker_deps.generic_runner is not None else worker_deps.choose_specialist(payload)
-        await control.progress.intent_started(
-            intent_id=intent.id, specialist=specialist, summary=payload.get("summary", ""),
-        )
-        db = db_factory()
-        lease = hostlock.current_intent.set((intent.id, intent.unclaim_token or ""))
-        try:
-            outcome = await run_intent(
-                db, run_id, intent, worker_deps, run_budget.worker_budget(),
-                targets=targets, constraints_block=constraints_block,
-            )
-        finally:
-            hostlock.current_intent.reset(lease)
-            _release_host_leases(db_factory, run_id, intent.id)
-            db.close()
-        await control.progress.intent_finished(
-            specialist=specialist, state=outcome.state, summary=outcome.summary,
-            findings=outcome.findings_written,
-        )
-        return outcome
+    _one = _intent_runner(db_factory, run_id, worker_deps, run_budget, control,
+                          targets=targets, constraints_block=constraints_block)
 
     gathered = asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
     try:
@@ -194,10 +264,7 @@ async def _run_wave(
     for o in outcomes:
         if isinstance(o, IntentOutcome):
             results.append(o)
-            run_budget.run.spend(
-                tokens=0 if control.meter is not None else o.spent_tokens,
-                turns=o.spent_turns,
-            )
+            _charge(run_budget, control, o)
     return results
 
 
@@ -269,6 +336,143 @@ def _sync_spend(run_budget: RunBudget, control: EngineControl, tools_manager: An
     )
 
 
+@dataclass
+class _Loop:
+    """State shared by both schedulers between planning passes."""
+
+    rounds: int = 0
+    no_progress: int = 0
+    prev_sig: str = ""
+
+
+def _stop_check(
+    db_factory: DbFactory, run_id: str, control: EngineControl, run_budget: RunBudget,
+    worker_deps: WorkerDeps, loop: _Loop,
+) -> Optional[EngineResult]:
+    """Every reason to stop now, in order; None to keep going."""
+    rounds = loop.rounds
+    if control.stop_requested():
+        _set(db_factory, run_id, "stopped", "operator stopped the run")
+        return _result(db_factory, run_id, "stopped", rounds, "operator stopped the run")
+
+    db = db_factory()
+    try:
+        run = gs.get_run(db, run_id)
+        if run is None or run.status not in ("running",):
+            status = run.status if run else "error"
+            return _result(db_factory, run_id, status, rounds, run.reason if run else "run missing")
+        open_goal_count = len(gs.open_goals(db, run_id))
+        wif = gs.work_in_flight(db, run_id)
+        loop.prev_sig = run.goal_signature
+        loop.no_progress = run.no_progress_rounds
+    finally:
+        db.close()
+
+    if goal_gate.run_is_complete(open_goal_count, wif):
+        _set(db_factory, run_id, "done", "all goals met or abandoned")
+        return _result(db_factory, run_id, "done", rounds, "all goals met or abandoned")
+
+    deadline = _deadline(db_factory, run_id, control)
+    if deadline is not None and control.clock() >= deadline:
+        return _settle(db_factory, run_id, rounds, gs.TIME_LIMIT_REASON)
+
+    _sync_spend(run_budget, control, worker_deps.tools_manager)
+    if control.meter is not None and control.meter.over_price_limit():
+        reason = (f"spend cap reached (${control.meter.cost_usd:.4f} of "
+                  f"${control.meter.price_limit_usd:.2f})")
+        return _settle(db_factory, run_id, rounds, reason)
+
+    # Near the budget limit: one wrap-up proof pass, then stop.
+    if run_budget.near_limit():
+        if run_budget.take_wrapup():
+            wdb = db_factory()
+            try:
+                planner_mod.prove_open_goals(wdb, run_id)
+            finally:
+                wdb.close()
+        remaining = _open_goal_count(db_factory, run_id)
+        status = "done" if remaining == 0 else "needs_attention"
+        reason = "budget spent; " + ("all goals met" if remaining == 0 else "goals remain unproven")
+        _set(db_factory, run_id, status, reason)
+        return _result(db_factory, run_id, status, rounds, reason)
+    return None
+
+
+async def _plan_step(
+    db_factory: DbFactory, run_id: str, planner_llm: Any, run_budget: RunBudget,
+    control: EngineControl, loop: _Loop, *, constraints_block: str, wif: bool,
+) -> tuple[int, planner_mod.PlanResult, bool]:
+    """One planner wake: seed, map, prove, propose. Returns (round, plan, mapped)."""
+    loop.rounds += 1
+    round_no = _bump(db_factory, run_id)
+    seeded = _seed_intent(db_factory, run_id, control, round_no)
+    mapped = await _map_surface(db_factory, run_id, control, round_no)
+
+    sig = _goal_signature(db_factory, run_id)
+    quiet = sig == loop.prev_sig and wif and not mapped
+    plan = planner_mod.PlanResult(graph_changed=seeded, intents_created=int(seeded))
+    if not quiet and run_budget.can_plan():
+        pdb = db_factory()
+        round_budget = run_budget.round_budget()
+        try:
+            plan = await planner_mod.plan_round(
+                pdb, run_id, planner_llm, round_budget, round_no,
+                constraints_block=constraints_block, discovery_gate=control.discovery_gate,
+            )
+        finally:
+            pdb.close()
+        if seeded:
+            plan.graph_changed, plan.intents_created = True, plan.intents_created + 1
+        # The round budget is a child: fold what planning spent back in.
+        run_budget.run.spend(
+            tokens=0 if control.meter is not None else round_budget.spent_tokens,
+            turns=round_budget.spent_turns,
+        )
+        _store_signature(db_factory, run_id, _goal_signature(db_factory, run_id))
+    await control.progress.round(
+        round_no,
+        open_goals=_open_goal_count(db_factory, run_id),
+        planned=plan.intents_created,
+        proven=plan.goals_proven,
+    )
+    return round_no, plan, mapped
+
+
+def _seed_intent(db_factory: DbFactory, run_id: str, control: EngineControl, round_no: int) -> bool:
+    """Queue one fingerprint intent before anything else (core mode, once)."""
+    if not control.seed:
+        return False
+    db = db_factory()
+    try:
+        if gs.nodes_by_kind(db, run_id, S.KIND_INTENT) or gs.run_context(db, run_id).get("seeded"):
+            return False
+        goals = gs.open_goals(db, run_id)
+        if not goals:
+            return False
+        targets = [str(t) for t in gs.run_context(db, run_id).get("scope_targets") or []][:5]
+        where = ", ".join(targets) or "the in-scope targets"
+        statement = f"Fingerprint {where}: what runs there and where its entry points are"
+        hyp, _ = ledger.open_hypothesis(db, run_id, statement)
+        node = gs.add_node(
+            db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, priority=10, origin="seed",
+            payload=S.IntentPayload(
+                summary=(f"Seed: fingerprint {where}. Identify the server stack and frameworks, "
+                         f"authentication, the main pages and API endpoints, API docs and JavaScript "
+                         f"bundles, and the inputs each endpoint takes. Record what you observe as facts."),
+                specialist="recon", hypothesis=statement, goal_id=goals[0].id,
+                hypothesis_id=hyp.id if hyp is not None else "",
+                budget_fraction=SEED_BUDGET_FRACTION,
+            ).to_dict(),
+            parents=[goals[0].id], parent_edge=S.EDGE_SPAWNS, round_no=round_no,
+        )
+        if hyp is not None:
+            gs.add_edge(db, run_id, node.id, hyp.id, S.EDGE_TESTS)
+        gs.save_run_context(db, run_id, seeded=True)
+        return True
+    finally:
+        db.close()
+
+
 async def run_engine(
     db_factory: DbFactory,
     run_id: str,
@@ -280,92 +484,23 @@ async def run_engine(
     constraints_block: str = "",
     targets: Optional[List[str]] = None,
 ) -> EngineResult:
+    if control.scheduler == "events":
+        return await _run_events(
+            db_factory, run_id, planner_llm=planner_llm, worker_deps=worker_deps,
+            run_budget=run_budget, control=control, constraints_block=constraints_block,
+            targets=targets or [],
+        )
     targets = targets or []
-    rounds = 0
+    loop = _Loop()
 
     while True:
-        if control.stop_requested():
-            _set(db_factory, run_id, "stopped", "operator stopped the run")
-            return _result(db_factory, run_id, "stopped", rounds, "operator stopped the run")
+        stop = _stop_check(db_factory, run_id, control, run_budget, worker_deps, loop)
+        if stop is not None:
+            return stop
 
-        db = db_factory()
-        try:
-            run = gs.get_run(db, run_id)
-            if run is None or run.status not in ("running",):
-                status = run.status if run else "error"
-                return _result(db_factory, run_id, status, rounds, run.reason if run else "run missing")
-            open_goal_count = len(gs.open_goals(db, run_id))
-            wif = gs.work_in_flight(db, run_id)
-            prev_sig = run.goal_signature
-            no_progress = run.no_progress_rounds
-        finally:
-            db.close()
-
-        if goal_gate.run_is_complete(open_goal_count, wif):
-            _set(db_factory, run_id, "done", "all goals met or abandoned")
-            return _result(db_factory, run_id, "done", rounds, "all goals met or abandoned")
-
-        deadline = _deadline(db_factory, run_id, control)
-        if deadline is not None and control.clock() >= deadline:
-            return _settle(db_factory, run_id, rounds, gs.TIME_LIMIT_REASON)
-
-        _sync_spend(run_budget, control, worker_deps.tools_manager)
-        if control.meter is not None and control.meter.over_price_limit():
-            wdb = db_factory()
-            try:
-                planner_mod.prove_open_goals(wdb, run_id)  # deterministic, no model call
-            finally:
-                wdb.close()
-            remaining = _open_goal_count(db_factory, run_id)
-            status = "done" if remaining == 0 else "needs_attention"
-            reason = (f"spend cap reached (${control.meter.cost_usd:.4f} of "
-                      f"${control.meter.price_limit_usd:.2f})")
-            _set(db_factory, run_id, status, reason)
-            return _result(db_factory, run_id, status, rounds, reason)
-
-        # Near the budget limit: one wrap-up planning pass, then stop.
-        if run_budget.near_limit():
-            if run_budget.take_wrapup():
-                wdb = db_factory()
-                try:
-                    planner_mod.prove_open_goals(wdb, run_id)
-                finally:
-                    wdb.close()
-            remaining = _open_goal_count(db_factory, run_id)
-            status = "done" if remaining == 0 else "needs_attention"
-            reason = "budget spent; " + ("all goals met" if remaining == 0 else "goals remain unproven")
-            _set(db_factory, run_id, status, reason)
-            return _result(db_factory, run_id, status, rounds, reason)
-
-        rounds += 1
-        round_no = _bump(db_factory, run_id)
-
-        mapped = await _map_surface(db_factory, run_id, control, round_no)
-
-        sig = _goal_signature(db_factory, run_id)
-        quiet = sig == prev_sig and wif and not mapped
-        plan = planner_mod.PlanResult()
-        if not quiet and run_budget.can_plan():
-            pdb = db_factory()
-            round_budget = run_budget.round_budget()
-            try:
-                plan = await planner_mod.plan_round(
-                    pdb, run_id, planner_llm, round_budget, round_no,
-                    constraints_block=constraints_block,
-                )
-            finally:
-                pdb.close()
-            # The round budget is a child: fold what planning spent back in.
-            run_budget.run.spend(
-                tokens=0 if control.meter is not None else round_budget.spent_tokens,
-                turns=round_budget.spent_turns,
-            )
-            _store_signature(db_factory, run_id, _goal_signature(db_factory, run_id))
-        await control.progress.round(
-            round_no,
-            open_goals=_open_goal_count(db_factory, run_id),
-            planned=plan.intents_created,
-            proven=plan.goals_proven,
+        round_no, plan, mapped = await _plan_step(
+            db_factory, run_id, planner_llm, run_budget, control, loop,
+            constraints_block=constraints_block, wif=_work_in_flight(db_factory, run_id),
         )
 
         def _seconds_left() -> Optional[float]:
@@ -377,30 +512,176 @@ async def run_engine(
             targets=targets, constraints_block=constraints_block, cutoff=_seconds_left,
         )
         worker_changed = any(o.graph_changed for o in wave)
-        _sync_spend(run_budget, control, worker_deps.tools_manager)
-        _checkpoint_spend(db_factory, run_id, run_budget)
-        if control.meter is not None:
-            await control.progress.cost(
-                cost_usd=control.meter.cost_usd,
-                limit_usd=control.meter.price_limit_usd,
-                capped=control.meter.over_price_limit(),
-            )
+        await _after_work(db_factory, run_id, run_budget, control, worker_deps)
 
-        progressed = plan.graph_changed or worker_changed or mapped
-        no_progress = 0 if progressed else no_progress + 1
-        _store_no_progress(db_factory, run_id, no_progress)
+        # A valid wait counts as progress only while the work it cites runs.
+        progressed = plan.graph_changed or worker_changed or mapped or (plan.waiting and bool(wave))
+        result = _progress_or_stop(db_factory, run_id, control, loop, progressed, ran=bool(wave),
+                                   round_no=round_no)
+        if result is not None:
+            return result
 
-        if no_progress >= control.no_progress_limit and not _work_in_flight(db_factory, run_id):
-            _set(db_factory, run_id, "needs_attention",
-                 f"no progress for {no_progress} rounds")
-            return _result(db_factory, run_id, "needs_attention", rounds,
-                           f"no progress for {no_progress} rounds")
 
-        if round_no >= control.max_rounds:
-            remaining = _open_goal_count(db_factory, run_id)
-            status = "done" if remaining == 0 else "needs_attention"
-            _set(db_factory, run_id, status, f"round cap {control.max_rounds} reached")
-            return _result(db_factory, run_id, status, rounds, f"round cap reached")
+async def _after_work(
+    db_factory: DbFactory, run_id: str, run_budget: RunBudget, control: EngineControl, worker_deps: WorkerDeps,
+) -> None:
+    _sync_spend(run_budget, control, worker_deps.tools_manager)
+    _checkpoint_spend(db_factory, run_id, run_budget)
+    if control.meter is not None:
+        await control.progress.cost(
+            cost_usd=control.meter.cost_usd,
+            limit_usd=control.meter.price_limit_usd,
+            capped=control.meter.over_price_limit(),
+        )
+
+
+def _progress_or_stop(
+    db_factory: DbFactory, run_id: str, control: EngineControl, loop: _Loop,
+    progressed: bool, *, ran: bool, round_no: int,
+) -> Optional[EngineResult]:
+    """Count a stalled round; stop on the stall limit or the round cap."""
+    loop.no_progress = 0 if progressed else loop.no_progress + 1
+    _store_no_progress(db_factory, run_id, loop.no_progress)
+    # Stalled with nothing runnable: open intents that cannot be claimed
+    # (waiting on a lease or a capability) count as stuck, not in flight.
+    if loop.no_progress >= control.no_progress_limit and (not ran or not _work_in_flight(db_factory, run_id)):
+        reason = f"no progress for {loop.no_progress} rounds"
+        _set(db_factory, run_id, "needs_attention", reason)
+        return _result(db_factory, run_id, "needs_attention", loop.rounds, reason)
+    if round_no >= control.max_rounds:
+        remaining = _open_goal_count(db_factory, run_id)
+        status = "done" if remaining == 0 else "needs_attention"
+        _set(db_factory, run_id, status, f"round cap {control.max_rounds} reached")
+        return _result(db_factory, run_id, status, loop.rounds, "round cap reached")
+    return None
+
+
+async def _run_events(
+    db_factory: DbFactory,
+    run_id: str,
+    *,
+    planner_llm: Any,
+    worker_deps: WorkerDeps,
+    run_budget: RunBudget,
+    control: EngineControl,
+    constraints_block: str,
+    targets: List[str],
+) -> EngineResult:
+    """Event-driven scheduler: workers run continuously, the planner wakes on events.
+
+    A worker finishing is an event. The planner wakes on the first event after
+    ``planner_debounce_seconds`` (so a burst of completions is one wake), or on
+    its heartbeat if nothing happens. Free worker slots are filled as soon as
+    they open, without waiting for the slowest worker of a wave.
+    """
+    loop = _Loop()
+    running: Dict["asyncio.Task[IntentOutcome]", str] = {}
+    leases: List[tuple] = []
+    keepalive = asyncio.create_task(_keepalive(db_factory, run_id, leases, control.heartbeat_seconds))
+    _one = _intent_runner(db_factory, run_id, worker_deps, run_budget, control,
+                          targets=targets, constraints_block=constraints_block)
+    dirty = True               # plan on the first pass
+    last_plan = control.clock()
+    changed_since_plan = False
+    try:
+        while True:
+            stop = _stop_check(db_factory, run_id, control, run_budget, worker_deps, loop)
+            if stop is not None:
+                await _drain(db_factory, run_id, running, control)
+                return stop
+
+            now = control.clock()
+            if dirty or now - last_plan >= control.planner_heartbeat_seconds:
+                round_no, plan, mapped = await _plan_step(
+                    db_factory, run_id, planner_llm, run_budget, control, loop,
+                    constraints_block=constraints_block, wif=_work_in_flight(db_factory, run_id),
+                )
+                last_plan, dirty = control.clock(), False
+                progressed = (plan.graph_changed or mapped or changed_since_plan
+                              or (plan.waiting and bool(running)))
+                changed_since_plan = False
+                result = _progress_or_stop(
+                    db_factory, run_id, control, loop, progressed,
+                    ran=bool(running) or _claimable(db_factory, run_id, control), round_no=round_no,
+                )
+                if result is not None:
+                    await _drain(db_factory, run_id, running, control)
+                    return result
+
+            free = control.max_concurrency - len(running)
+            if free > 0:
+                for intent in _claim(db_factory, run_id, control, run_budget, free, start=len(running)):
+                    task = asyncio.create_task(_one(intent))
+                    running[task] = intent.id
+                    leases.append((intent.id, intent.unclaim_token))
+
+            if not running:
+                # Nothing to run: only planning can change anything now.
+                dirty = True
+                continue
+
+            timeout = max(0.05, control.planner_heartbeat_seconds - (control.clock() - last_plan))
+            deadline = _deadline(db_factory, run_id, control)
+            if deadline is not None:
+                timeout = min(timeout, max(0.05, deadline - control.clock() + control.settle_grace_seconds))
+            done, _ = await asyncio.wait(set(running), timeout=min(timeout, CUTOFF_POLL_SECONDS),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if deadline is not None and control.clock() >= deadline + control.settle_grace_seconds:
+                await _drain(db_factory, run_id, running, control, grace=0.0)
+                continue
+            if not done:
+                continue
+            # Debounce: let near-simultaneous completions land in one wake.
+            await asyncio.sleep(control.planner_debounce_seconds)
+            done = {t for t in running if t.done()}
+            for task in done:
+                intent_id = running.pop(task)
+                leases[:] = [lt for lt in leases if lt[0] != intent_id]
+                try:
+                    outcome = task.result()
+                except Exception:
+                    logger.warning("david: worker task failed", exc_info=True)
+                    continue
+                _charge(run_budget, control, outcome)
+                changed_since_plan = changed_since_plan or outcome.graph_changed
+            await _after_work(db_factory, run_id, run_budget, control, worker_deps)
+            dirty = True
+    finally:
+        keepalive.cancel()
+
+
+def _claimable(db_factory: DbFactory, run_id: str, control: EngineControl) -> bool:
+    """Whether any open intent could be claimed now (without claiming it)."""
+    db = db_factory()
+    try:
+        skip = _claim_skip(db, run_id, control)
+        return any(not skip(dict(n.payload or {}))
+                   for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, [S.INTENT_OPEN]))
+    finally:
+        db.close()
+
+
+async def _drain(
+    db_factory: DbFactory, run_id: str, running: Dict["asyncio.Task[IntentOutcome]", str],
+    control: EngineControl, grace: Optional[float] = None,
+) -> None:
+    """Let running workers finish within the grace period, then cancel the rest."""
+    if not running:
+        return
+    tasks = set(running)
+    wait_for = control.settle_grace_seconds if grace is None else grace
+    if wait_for > 0:
+        await asyncio.wait(tasks, timeout=wait_for)
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    running.clear()
+    db = db_factory()
+    try:
+        gs.release_orphaned_intents(db, run_id)
+    finally:
+        db.close()
 
 
 async def _map_surface(

@@ -63,6 +63,10 @@ WORKER_TOOLS = (
     "read_evidence",
     "search_evidence",
     "lookup_methodology_procedure",
+    # Bounded discovery, for the discovery checklist (wordlist, parameters).
+    "execute_ffuf",
+    "execute_feroxbuster",
+    "execute_arjun",
 )
 MAX_CALLS_PER_TURN = 3
 TRANSCRIPT_KEEP = 40

@@ -19,8 +19,9 @@ KIND_INTENT = "intent"
 KIND_FACT = "fact"
 KIND_FINDING = "finding"
 KIND_HINT = "hint"
+KIND_HYPOTHESIS = "hypothesis"
 
-NODE_KINDS = (KIND_BEGIN, KIND_GOAL, KIND_INTENT, KIND_FACT, KIND_FINDING, KIND_HINT)
+NODE_KINDS = (KIND_BEGIN, KIND_GOAL, KIND_INTENT, KIND_FACT, KIND_FINDING, KIND_HINT, KIND_HYPOTHESIS)
 
 # --- node states, per kind --------------------------------------------------
 
@@ -33,6 +34,15 @@ INTENT_DONE = "done"
 INTENT_BLOCKED = "blocked"
 INTENT_EXHAUSTED = "exhausted"
 INTENT_STOPPED = "stopped"
+
+# Hypothesis ledger: open → supported | refuted | closed. A closed (or
+# refuted) hypothesis is not retried unless the planner reopens it with new
+# evidence and a reason (see planner.apply_hypothesis_ops).
+HYP_OPEN = "open"
+HYP_SUPPORTED = "supported"
+HYP_REFUTED = "refuted"
+HYP_CLOSED = "closed"
+HYP_SETTLED = (HYP_REFUTED, HYP_CLOSED)
 
 # Goal lifecycle: open → met | abandoned.
 GOAL_OPEN = "open"
@@ -54,6 +64,7 @@ NODE_STATES: Dict[str, tuple] = {
     KIND_FACT: ("confirmed", "dismissed", "origin"),
     KIND_FINDING: ("confirmed", "dismissed"),
     KIND_HINT: ("active", "consumed"),
+    KIND_HYPOTHESIS: (HYP_OPEN, HYP_SUPPORTED, HYP_REFUTED, HYP_CLOSED),
 }
 
 # Terminal intent states: the planner never reclaims these, and a run with no
@@ -66,8 +77,9 @@ EDGE_SPAWNS = "spawns"          # planner intent → child intent
 EDGE_DERIVED_FROM = "derived_from"  # intent → the fact/finding it was built on
 EDGE_YIELDS = "yields"          # intent → fact/finding it produced
 EDGE_PROVES = "proves"          # finding/fact → goal it closes
+EDGE_TESTS = "tests"            # intent → the hypothesis it tests
 
-EDGE_TYPES = (EDGE_SPAWNS, EDGE_DERIVED_FROM, EDGE_YIELDS, EDGE_PROVES)
+EDGE_TYPES = (EDGE_SPAWNS, EDGE_DERIVED_FROM, EDGE_YIELDS, EDGE_PROVES, EDGE_TESTS)
 
 # --- fact provenance --------------------------------------------------------
 
@@ -188,6 +200,35 @@ class IntentPayload:
     consumes: List[str] = field(default_factory=list)
     gains: List[str] = field(default_factory=list)
     not_before: str = ""          # ISO time; the planner may defer an intent
+    goal_id: str = ""
+    # Fact/finding nodes this intent builds on (validated by the planner).
+    parent_ids: List[str] = field(default_factory=list)
+    hypothesis_id: str = ""
+    # Host whose mutation lease this intent needs: not claimed while another
+    # intent holds it.
+    wait_for_lease: str = ""
+    vuln_class: str = ""
+    # Capability ledger (shadow mode): consumes not yet held when queued.
+    capability_gaps: List[str] = field(default_factory=list)
+    # Share of the run budget this intent may use (seed intent: 0.2).
+    budget_fraction: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class HypothesisPayload:
+    """A claim the planner is testing, with its open/close history."""
+
+    statement: str
+    vuln_class: str = ""
+    host: str = ""
+    close_reason: str = ""
+    closed_at: str = ""
+    reopen_reason: str = ""
+    new_evidence: List[str] = field(default_factory=list)
+    reopened: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

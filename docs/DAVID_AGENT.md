@@ -228,6 +228,67 @@ only a receipt from Prowl's leased-cell probe
 `dispatch` path to publish. On the generic path such a finding stays
 core-proven and the goal stays open (fail closed).
 
+## Planner parity (ledgers and validation)
+
+The planner's reply is validated, never trusted (`planner.apply_plan`).
+Anything refused is fed back at the top of the next round's context
+("Your last reply was partly refused").
+
+- **Intent fields.** `goal_id`, `parent_ids` (must be fact or finding ids,
+  linked `derived_from`), `hypothesis_id`, `consumes` / `gains`
+  (capabilities), `wait_for_lease` (a host), `not_before_seconds`.
+- **Hypothesis ledger** (`david/ledger.py`, node kind `hypothesis`, edge
+  `tests`). Every intent tests a hypothesis. One is opened from the
+  intent's text if none is named, and a rewording of an open one reuses it.
+  After its intents return, a hypothesis is `supported` (one proved it) or
+  `refuted` (all killed it). The planner can also close one with a reason.
+  A settled hypothesis, or a rewording of one (word Jaccard at least 0.8),
+  is refused unless the planner **reopens** it. A reopen needs a reason
+  and `new_evidence`: fact or finding ids recorded after the close.
+- **Capability ledger.** A capability is held once an intent that `gains` it
+  is proven, or once an observed fact names it. `AGENT_DAVID_CAPABILITY_MODE`:
+  - `shadow` (the default) records `capability_gaps` on the intent;
+  - `enforce` does not claim the intent until its gaps close;
+  - `off` ignores capabilities.
+
+  An intent with `wait_for_lease` is not claimed while another intent holds
+  that host's mutation lease. Neither kind of skip blocks the intents
+  behind it.
+- **prove_goal.** The planner may close a goal by citing an observed fact.
+  `goal_gate.fact_proves` checks the fact's quote against the cited
+  activity's recorded output, and its host against the goal's. A negative
+  fact never proves. With publishing on, a vulnerability goal still needs a
+  platform finding.
+- **Waits.** `wait` must give a reason and cite open, running or paused
+  intents. A valid wait is not a stall while the work it cites runs; a wait
+  on finished work is a stall.
+- **Seed intent** (core only, without Prowl mapping). Before the first plan,
+  David queues a fingerprint intent (priority 10). It may use up to 20% of
+  the run budget.
+- **Discovery gate** (core only). Suppose a round queues nothing while goals
+  are open and no work is pending. Before the run may end, five checks must
+  show in recorded activity:
+  - a wordlist pass, or 50 or more distinct paths;
+  - nested paths;
+  - parameter discovery;
+  - three methods on one path;
+  - an API docs or JavaScript review.
+
+  Missing checks become one discovery intent, at most twice per run.
+
+### Schedulers
+
+`AGENT_DAVID_SCHEDULER`:
+
+- `waves` (the default): plan, run a wave of up to `MAX_CONCURRENCY`
+  workers to completion, repeat.
+- `events`, ARTEX's shape: workers run continuously and a free slot is
+  filled at once, without waiting for the slowest worker. The planner wakes
+  when a worker finishes, after a short debounce (2s, so a burst of
+  completions is one wake), or on its heartbeat
+  (`AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS`, 600). The stop checks, time
+  limit, spend cap and stall limit are shared with `waves`.
+
 ## Hostile target content
 
 Workers read tool output through `content_shield` (via `_run_specialist`).
@@ -327,6 +388,9 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_WORKER_MAX_TURNS` | `12` | Model turns per generic-worker intent |
 | `AGENT_DAVID_PUBLISH` | `true` | Verify and file findings on the platform (sets the proof bar) |
 | `AGENT_DAVID_TIME_LIMIT_SECONDS` | `3600` | Wall-clock limit per run (0 = none) |
+| `AGENT_DAVID_SCHEDULER` | `waves` | `waves` or `events` (continuous workers, event-driven planner) |
+| `AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS` | `600` | `events`: plan at least this often |
+| `AGENT_DAVID_CAPABILITY_MODE` | `shadow` | `shadow`, `enforce` or `off` |
 | `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
 | `AGENT_DAVID_MAP_MAX_STEPS` | `30` | Mapping steps per run |
 
@@ -367,14 +431,18 @@ activity (`<p>49</p>`) and reports a bound-traffic finding. The run ends
 **done** in two rounds. The host shows a baseline and no leftover lease. The
 negative lab records "echoed literally" and files no finding.
 
+With `AGENT_DAVID_SCHEDULER=events`, the seed intent and the probe run side
+by side. Both hypotheses end `supported`. The second worker's identical
+finding is linked, not duplicated, and the run ends **done** in two
+planner wakes. On the negative lab every hypothesis ends `refuted` and the
+discovery gate queues its two intents. The run then stops
+`needs_attention` with no finding.
+
 ## Not yet built (Phase 2 controls, Phase 3)
 
 - Operator controls API and UI: answer a paused worker, steer, kill, pause,
   rerun, deepen a finding. The worker already honours `payload.steer`,
   `payload.operator_answer` and the `paused` state.
-- Planner parity: event-driven wake, full intent fields (`parent_ids`,
-  `hypothesis_id`, `wait_for_lease`), hypothesis ledger with a reopen rule,
-  capability ledger, seed fingerprint, discovery exhaustion gate.
 - Memory: trace search, task brief, cold-graph digests, cross-run lessons.
 
 ## Code map
@@ -394,6 +462,8 @@ backend/app/services/agent/david/
   detectors.py    constant-gate / poll / fail / idle stall detectors
   hostlock.py     per-host read-only baseline and mutation lease
   judah.py        the Judah layer switches (mapping, worker path, publish)
+  ledger.py       hypothesis ledger (reopen rule), capabilities, discovery
+                  checklist
   engine.py       the planner/worker loop
   roster.py       which Prowl specialists David dispatches, and when
   mapping.py      Prowl's deterministic mapping steps, before planning
@@ -406,6 +476,8 @@ db/migrations/add_david_exploration.sql    schema
 db/migrations/add_david_parity.sql         activities + host state
 backend/tests/test_david.py                tests
 backend/tests/test_david_parity.py         worker, detectors, leases, time limit
+backend/tests/test_david_planner_parity.py ledgers, planner validation, seed,
+                                           discovery gate, event scheduler
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

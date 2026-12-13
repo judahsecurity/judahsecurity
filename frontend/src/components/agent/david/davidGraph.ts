@@ -5,8 +5,8 @@
 // a value: an unknown kind or state falls back to a visible neutral style
 // rather than vanishing, so a node kind added on the backend still renders.
 
-export type DavidNodeKind = 'begin' | 'goal' | 'intent' | 'fact' | 'finding' | 'hint';
-export type DavidEdgeType = 'spawns' | 'derived_from' | 'yields' | 'proves';
+export type DavidNodeKind = 'begin' | 'goal' | 'intent' | 'fact' | 'finding' | 'hint' | 'hypothesis';
+export type DavidEdgeType = 'spawns' | 'derived_from' | 'yields' | 'proves' | 'tests';
 
 export interface DavidGraphNode {
   id: string;
@@ -64,6 +64,7 @@ const KIND_STYLE: Record<string, KindStyle> = {
   fact: { label: 'Fact', color: '#94a3b8', bg: 'rgba(148,163,184,0.10)' },
   finding: { label: 'Finding', color: '#f87171', bg: 'rgba(248,113,113,0.14)' },
   hint: { label: 'Hint', color: '#fbbf24', bg: 'rgba(251,191,36,0.12)' },
+  hypothesis: { label: 'Hypothesis', color: '#2dd4bf', bg: 'rgba(45,212,191,0.12)' },
 };
 
 const FALLBACK_KIND: KindStyle = {
@@ -98,6 +99,10 @@ const STATE_TONE: Record<string, StateStyle['tone']> = {
   confirmed: 'good',
   dismissed: 'muted',
   origin: 'muted',
+  // hypotheses
+  supported: 'good',
+  refuted: 'bad',
+  closed: 'muted',
   active: 'active',
   consumed: 'muted',
 };
@@ -126,6 +131,7 @@ const EDGE_STYLE: Record<string, EdgeStyle> = {
   derived_from: { label: 'from', color: '#94a3b8', dash: '4 3' },
   yields: { label: 'yields', color: '#a3e635' },
   proves: { label: 'proves', color: '#4ade80' },
+  tests: { label: 'tests', color: '#2dd4bf', dash: '3 3' },
 };
 
 export function styleForEdge(type: string): EdgeStyle {
@@ -147,6 +153,8 @@ export function nodeTitle(n: DavidGraphNode): string {
       return pick('title') || 'Finding';
     case 'hint':
       return pick('text') || (pick('constraint_kind') ? `${pick('constraint_kind')}: ${pick('text')}` : 'Hint');
+    case 'hypothesis':
+      return pick('statement') || 'Hypothesis';
     case 'begin':
       return 'Start';
     default:

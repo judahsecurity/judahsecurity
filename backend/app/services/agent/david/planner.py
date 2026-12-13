@@ -12,6 +12,12 @@ Each round does two things, in order:
    planner creates intents.
 
 The planner is the only writer of intents and the only closer of goals.
+
+Its reply is validated, never trusted: an intent's ``parent_ids`` must name
+fact/finding nodes, its hypothesis must not be a settled one (see
+``ledger``), a ``prove_goal`` citation must pass ``goal_gate.fact_proves``
+against the cited activity's recorded output, and a ``wait`` must cite work
+that can still finish. Rejections are fed back to the next round.
 """
 
 from __future__ import annotations
@@ -19,16 +25,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Dict, List
 
 from sqlalchemy.orm import Session
 
-from app.services.agent.david import goal_gate, graph_store as gs, state as S
+from app.services.agent.david import goal_gate, graph_store as gs, ledger, state as S
 from app.services.agent.david.budget import Budget
 from app.services.agent.tools import extract_seed_target
 
 MAX_INTENTS_PER_ROUND = 4
+
+
+FEEDBACK_KEEP = 12
+DISCOVERY_GATE_MAX = 2
 
 
 @dataclass
@@ -37,6 +48,25 @@ class PlanResult:
     intents_created: int = 0
     graph_changed: bool = False
     note: str = ""
+    # The planner reported a valid wait on pending work (not a stall).
+    waiting: bool = False
+    wait_reason: str = ""
+
+
+@dataclass
+class PlanApply:
+    """What one planner reply changed, and what it was told."""
+
+    created: int = 0
+    goals_proven: int = 0
+    hypotheses_changed: int = 0
+    waiting: bool = False
+    wait_reason: str = ""
+    feedback: List[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.created or self.goals_proven or self.hypotheses_changed)
 
 
 def goal_signature(db: Session, run_id: str) -> str:
@@ -121,17 +151,33 @@ You turn open goals into INTENTS. An intent is one concrete, testable unit of
 work for a single worker: a hypothesis to probe on a named asset. Do NOT
 restate a goal as an intent, and do NOT queue work already open or running.
 
-Reply with ONLY JSON:
+Reply with ONLY JSON (every key optional):
 {"intents": [{"goal_id": "<id>", "summary": "...", "specialist": "<name from the list>",
-              "hypothesis": "...", "vuln_class": "<optional>", "priority": 1-10}]}
+              "hypothesis": "...", "hypothesis_id": "<existing id, optional>",
+              "vuln_class": "<optional>", "priority": 1-10,
+              "parent_ids": ["<fact or finding ids this builds on>"],
+              "consumes": ["<capability needed, e.g. session:user>"], "gains": ["<capability it would give>"],
+              "wait_for_lease": "<host, if it must mutate a host another worker is changing>",
+              "not_before_seconds": 0}],
+ "hypotheses": [{"close": {"id": "<id>", "reason": "..."}},
+                {"reopen": {"id": "<id>", "reason": "...", "new_evidence": ["<fact/finding ids newer than the close>"]}}],
+ "prove_goal": [{"goal_id": "<id>", "fact_id": "<observed fact id>"}],
+ "wait": {"reason": "...", "prerequisites": ["<ids of open/running/paused intents you are waiting on>"]}}
 
+Rules:
+- Each intent tests one hypothesis. A refuted or closed hypothesis, or a
+  rewording of one, is rejected unless you reopen it with new evidence.
+- parent_ids must be fact or finding ids from the context.
+- prove_goal only with an OBSERVED fact that demonstrates the goal itself.
+- If nothing new is worth doing yet because work is pending, send "wait"
+  citing that work. Returning nothing with no pending work ends the run.
 Keep the batch small and sharp. Prefer the cheapest probe that would move a
-goal forward. If nothing new is worth doing, return {"intents": []}."""
+goal forward."""
 
 
-def _parse_intents(text: str) -> List[Dict[str, Any]]:
+def _parse_plan(text: str) -> Dict[str, Any]:
     if not text:
-        return []
+        return {}
     t = text.strip()
     if t.startswith("```"):
         t = t.strip("`")
@@ -142,13 +188,17 @@ def _parse_intents(text: str) -> List[Dict[str, Any]]:
             t = t[:-3]
     a, b = t.find("{"), t.rfind("}")
     if a < 0 or b <= a:
-        return []
+        return {}
     try:
         obj = json.loads(t[a : b + 1])
     except Exception:
-        return []
-    items = obj.get("intents")
-    return items if isinstance(items, list) else []
+        return {}
+    return obj if isinstance(obj, dict) else {}  # type: ignore[return-value]
+
+
+def _parse_intents(text: str) -> List[Dict[str, Any]]:
+    items = _parse_plan(text).get("intents")
+    return items if isinstance(items, list) else []  # type: ignore[return-value]
 
 
 def _planner_context(db: Session, run_id: str) -> str:
@@ -156,8 +206,8 @@ def _planner_context(db: Session, run_id: str) -> str:
     open_intents = gs.nodes_by_kind(
         db, run_id, S.KIND_INTENT, [S.INTENT_OPEN, S.INTENT_RUNNING]
     )
-    facts = gs.nodes_by_kind(db, run_id, S.KIND_FACT, ["confirmed"])[:15]
-    ctx = {
+    facts = gs.nodes_by_kind(db, run_id, S.KIND_FACT, ["confirmed"])[-20:]
+    ctx: Dict[str, Any] = {
         "open_goals": [
             {"id": g.id, "statement": (g.payload or {}).get("statement", ""),
              "vuln_class": (g.payload or {}).get("vuln_class", "")}
@@ -166,8 +216,17 @@ def _planner_context(db: Session, run_id: str) -> str:
         "work_in_flight": [
             {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state}
             for i in open_intents
+        ] + [
+            {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state,
+             "question": (i.payload or {}).get("question", "")}
+            for i in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, [S.INTENT_PAUSED])
         ],
+        "capabilities_held": sorted(ledger.held_capabilities(db, run_id)),
     }
+    rc = gs.run_context(db, run_id)
+    feedback = [str(x) for x in rc.get("planner_feedback") or []]
+    if rc.get("proof_bar") != S.PROOF_PLATFORM:
+        ctx["discovery_checks"] = ledger.discovery_status(db, run_id)
     # Worker summaries and facts are paraphrases of target content, so a page
     # can plant instructions in them (second-order injection). The planner
     # reads them only inside a nonce-tagged untrusted-data frame, and a fact
@@ -175,7 +234,15 @@ def _planner_context(db: Session, run_id: str) -> str:
     facts_text = _untrusted_facts(db, run_id, facts)
     tried_text = _untrusted_tried(db, run_id)
     surface_text = _untrusted_surface(db, run_id)
+    hyp_text = _untrusted_hypotheses(db, run_id)
+    findings_text = _untrusted_findings(db, run_id)
     out = json.dumps(ctx, indent=2)
+    if feedback:
+        out += "\n\nYour last reply was partly refused (fix these):\n" + "\n".join(f"- {f}" for f in feedback)
+    if hyp_text:
+        out += "\n\nHypothesis ledger (do not retry refuted/closed ones without new evidence):\n" + hyp_text
+    if findings_text:
+        out += "\n\nFindings:\n" + findings_text
     if surface_text:
         out += "\n\nMapped surface (parameter checks; plan intents against these):\n" + surface_text
     if tried_text:
@@ -215,6 +282,28 @@ def _untrusted_surface(db: Session, run_id: str) -> str:
     return frame_untrusted("\n".join(lines)) if lines else ""
 
 
+def _untrusted_hypotheses(db: Session, run_id: str) -> str:
+    from app.services.agent.content_shield import frame_untrusted
+
+    lines: List[str] = []
+    for h in ledger.hypotheses(db, run_id)[-20:]:
+        p: Dict[str, Any] = dict(h.payload or {})
+        why = f" — {str(p.get('close_reason'))[:160]}" if p.get("close_reason") else ""
+        lines.append(f"- {h.id} [{h.state}] {str(p.get('statement') or '')[:200]}{why}")
+    return frame_untrusted("\n".join(lines)) if lines else ""
+
+
+def _untrusted_findings(db: Session, run_id: str) -> str:
+    from app.services.agent.content_shield import frame_untrusted
+
+    lines: List[str] = []
+    for f in gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])[-15:]:
+        p: Dict[str, Any] = dict(f.payload or {})
+        tag = "verified" if p.get("verified") else "unverified"
+        lines.append(f"- {f.id} [{tag}] {str(p.get('title') or '')[:160]} @ {str(p.get('target') or '')[:120]}")
+    return frame_untrusted("\n".join(lines)) if lines else ""
+
+
 def _untrusted_facts(db: Session, run_id: str, facts: List[Any]) -> str:
     from app.services.agent.content_shield import frame_untrusted, scan_injection
 
@@ -224,13 +313,14 @@ def _untrusted_facts(db: Session, run_id: str, facts: List[Any]) -> str:
         if not summary:
             continue
         report = scan_injection(summary)
+        tag = "OBSERVED" if (f.payload or {}).get("confidence") == S.CONFIDENCE_OBSERVED else "inferred"
         if report.injection:
-            lines.append(f"- [SUSPECTED INJECTION: {','.join(report.categories)}] {summary}")
+            lines.append(f"- {f.id} [{tag}] [SUSPECTED INJECTION: {','.join(report.categories)}] {summary}")
             if not (f.payload or {}).get("injection"):
                 f.payload = {**(f.payload or {}), "injection": report.to_dict()}
                 db.commit()
         else:
-            lines.append(f"- {summary}")
+            lines.append(f"- {f.id} [{tag}] {summary}")
     return frame_untrusted("\n".join(lines)) if lines else ""
 
 
@@ -245,10 +335,24 @@ async def propose_intents(
     max_intents: int = MAX_INTENTS_PER_ROUND,
 ) -> int:
     """Ask the model for new intents and add them to the graph. Returns count."""
+    applied = await _propose(db, run_id, llm, budget, round_no,
+                             constraints_block=constraints_block, max_intents=max_intents)
+    return applied.created
+
+
+async def _propose(
+    db: Session,
+    run_id: str,
+    llm: Any,
+    budget: Budget,
+    round_no: int,
+    *,
+    constraints_block: str = "",
+    max_intents: int = MAX_INTENTS_PER_ROUND,
+) -> PlanApply:
     goals = gs.open_goals(db, run_id)
     if not goals or llm is None:
-        return 0
-    goal_ids = {g.id for g in goals}
+        return PlanApply()
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -268,54 +372,225 @@ async def propose_intents(
             llm, messages, kind="david_planner", phase=f"round:{round_no}"
         )
     except Exception:
-        return 0
+        return PlanApply()
     from app.services.agent.david.usage import record_response
 
     record_response(response, task="david_planner", llm=llm)
     budget.spend(turns=1)
+    plan = _parse_plan(str(getattr(response, "content", "") or ""))
+    applied = apply_plan(db, run_id, plan, round_no, max_intents=max_intents)
+    _store_feedback(db, run_id, applied.feedback)
+    return applied
 
+
+def apply_plan(
+    db: Session, run_id: str, plan: Dict[str, Any], round_no: int,
+    *, max_intents: int = MAX_INTENTS_PER_ROUND,
+) -> PlanApply:
+    """Validate and apply one planner reply. Nothing in it is trusted as-is."""
+    out = PlanApply()
+    _apply_hypothesis_ops(db, run_id, plan.get("hypotheses"), out)
+    _apply_prove_goal(db, run_id, plan.get("prove_goal"), out)
+    items = plan.get("intents")
+    for item in (items if isinstance(items, list) else [])[:max_intents]:  # type: ignore[union-attr]
+        if isinstance(item, dict):
+            _apply_intent(db, run_id, item, round_no, out)  # type: ignore[arg-type]
+    if not out.created:
+        _apply_wait(db, run_id, plan.get("wait"), out)
+    return out
+
+
+def _goal_ids(db: Session, run_id: str) -> List[str]:
+    return [g.id for g in gs.open_goals(db, run_id)]
+
+
+def _apply_intent(
+    db: Session, run_id: str, item: Dict[str, Any], round_no: int, out: PlanApply,
+) -> None:
+    from app.services.agent.david import activity as act
     from app.services.agent.david.roster import choose_specialist
 
+    summary = str(item.get("summary") or "").strip()
+    if not summary:
+        return
+    goal_ids = _goal_ids(db, run_id)
+    if not goal_ids:
+        return
+    goal_id = str(item.get("goal_id") or "").strip()
+    parent = goal_id if goal_id in goal_ids else goal_ids[0]
+    try:
+        priority = int(item.get("priority") or 5)
+    except (TypeError, ValueError):
+        priority = 5
+    vuln_class = str(item.get("vuln_class") or "").strip()[:40]
+    hypothesis = str(item.get("hypothesis") or "").strip()
+
+    # parent_ids: only fact/finding nodes of this run.
+    parent_ids: List[str] = []
+    for pid in (item.get("parent_ids") or [])[:10]:
+        node = gs.get_node(db, run_id, str(pid))
+        if node is not None and node.kind in (S.KIND_FACT, S.KIND_FINDING):
+            parent_ids.append(node.id)
+        else:
+            out.feedback.append(f"intent {summary[:60]!r}: parent {str(pid)[:40]!r} is not a fact or finding; ignored")
+
+    # Hypothesis: an existing open one, or a new one (refused if it rewords a
+    # settled hypothesis).
+    hyp_id = str(item.get("hypothesis_id") or "").strip()
+    if hyp_id:
+        hyp = gs.get_node(db, run_id, hyp_id)
+        if hyp is None or hyp.kind != S.KIND_HYPOTHESIS:
+            out.feedback.append(f"intent {summary[:60]!r}: unknown hypothesis_id {hyp_id!r}; rejected")
+            return
+        if hyp.state in S.HYP_SETTLED:
+            out.feedback.append(
+                f"intent {summary[:60]!r}: hypothesis {hyp_id} is {hyp.state}; reopen it with new evidence first"
+            )
+            return
+    else:
+        statement = hypothesis or summary
+        target_host = act.host_of(_seed_url(summary) or _seed_url(hypothesis))
+        hyp, why = ledger.open_hypothesis(db, run_id, statement, vuln_class=vuln_class, host=target_host)
+        if hyp is None:
+            out.feedback.append(f"intent {summary[:60]!r} rejected: {why}")
+            return
+        hyp_id = hyp.id
+
+    consumes = ledger._clean_caps(item.get("consumes"))  # pyright: ignore[reportPrivateUsage]
+    gains = ledger._clean_caps(item.get("gains"))  # pyright: ignore[reportPrivateUsage]
+    gaps = ledger.capability_gaps(consumes, ledger.held_capabilities(db, run_id)) if consumes else []
+    not_before = ""
+    try:
+        delay = int(item.get("not_before_seconds") or 0)
+    except (TypeError, ValueError):
+        delay = 0
+    if delay > 0:
+        not_before = (gs.utcnow() + timedelta(seconds=min(delay, 3600))).isoformat()
+
+    payload = S.IntentPayload(
+        summary=summary,
+        specialist=str(item.get("specialist") or "").strip(),
+        hypothesis=hypothesis,
+        consumes=consumes,
+        gains=gains,
+        not_before=not_before,
+        goal_id=parent,
+        parent_ids=parent_ids,
+        hypothesis_id=hyp_id,
+        wait_for_lease=act.host_of(str(item.get("wait_for_lease") or "")),
+        vuln_class=vuln_class,
+        capability_gaps=gaps,
+    ).to_dict()
     existing = gs.nodes_by_kind(db, run_id, S.KIND_INTENT)
-    created = 0
-    for item in _parse_intents(getattr(response, "content", "") or "")[:max_intents]:
+    if _is_repeat(payload, choose_specialist(payload), existing):
+        return
+    node = gs.add_node(
+        db, run_id,
+        kind=S.KIND_INTENT,
+        state=S.INTENT_OPEN,
+        payload=payload,
+        priority=max(0, min(10, priority)),
+        origin="planner",
+        vuln_class=vuln_class,
+        parents=[parent],
+        parent_edge=S.EDGE_SPAWNS,
+        round_no=round_no,
+    )
+    gs.add_edge(db, run_id, node.id, hyp_id, S.EDGE_TESTS)
+    for pid in parent_ids:
+        gs.add_edge(db, run_id, node.id, pid, S.EDGE_DERIVED_FROM)
+    out.created += 1
+
+
+def _seed_url(text: str) -> str:
+    return extract_seed_target(text or "") or ""
+
+
+def _apply_hypothesis_ops(db: Session, run_id: str, ops: Any, out: PlanApply) -> None:
+    for op in (ops if isinstance(ops, list) else [])[:10]:  # type: ignore[union-attr]
+        if not isinstance(op, dict):
+            continue
+        if isinstance(op.get("close"), dict):
+            c: Dict[str, Any] = op["close"]
+            why = ledger.close_hypothesis(db, run_id, str(c.get("id") or ""), str(c.get("reason") or ""))
+        elif isinstance(op.get("reopen"), dict):
+            r: Dict[str, Any] = op["reopen"]
+            ev = r.get("new_evidence")
+            why = ledger.reopen_hypothesis(
+                db, run_id, str(r.get("id") or ""), str(r.get("reason") or ""),
+                [str(x) for x in ev] if isinstance(ev, list) else [],  # pyright: ignore[reportUnknownVariableType]
+            )
+        else:
+            continue
+        if why:
+            out.feedback.append(f"hypothesis op refused: {why}")
+        else:
+            out.hypotheses_changed += 1
+
+
+def _apply_prove_goal(db: Session, run_id: str, items: Any, out: PlanApply) -> None:
+    for item in (items if isinstance(items, list) else [])[:5]:  # type: ignore[union-attr]
         if not isinstance(item, dict):
             continue
-        summary = str(item.get("summary") or "").strip()
-        if not summary:
-            continue
-        goal_id = str(item.get("goal_id") or "").strip()
-        parent = goal_id if goal_id in goal_ids else next(iter(goal_ids))
-        try:
-            priority = int(item.get("priority") or 5)
-        except (TypeError, ValueError):
-            priority = 5
-        vuln_class = str(item.get("vuln_class") or "").strip()
-        payload = S.IntentPayload(
-            summary=summary,
-            specialist=str(item.get("specialist") or "").strip(),
-            hypothesis=str(item.get("hypothesis") or "").strip(),
-        ).to_dict()
-        # The specialist chooser reads the class from the payload.
-        payload["vuln_class"] = vuln_class
-        payload["goal_id"] = parent
-        if _is_repeat(payload, choose_specialist(payload), existing):
-            continue
-        node = gs.add_node(
-            db, run_id,
-            kind=S.KIND_INTENT,
-            state=S.INTENT_OPEN,
-            payload=payload,
-            priority=max(0, min(10, priority)),
-            origin="planner",
-            vuln_class=vuln_class,
-            parents=[parent],
-            parent_edge=S.EDGE_SPAWNS,
-            round_no=round_no,
-        )
-        existing.append(node)
-        created += 1
-    return created
+        ok, why = prove_goal_with_fact(db, run_id, str(item.get("goal_id") or ""), str(item.get("fact_id") or ""))
+        if ok:
+            out.goals_proven += 1
+        else:
+            out.feedback.append(f"prove_goal refused: {why}")
+
+
+def prove_goal_with_fact(db: Session, run_id: str, goal_id: str, fact_id: str) -> tuple[bool, str]:
+    """Close a goal on a cited fact, if the gate accepts it against recorded output."""
+    from app.services.agent.david import activity as act
+
+    goal = gs.get_node(db, run_id, goal_id)
+    fact = gs.get_node(db, run_id, fact_id)
+    if goal is None or goal.kind != S.KIND_GOAL or goal.state != S.GOAL_OPEN:
+        return False, f"{goal_id!r} is not an open goal"
+    if fact is None or fact.kind != S.KIND_FACT:
+        return False, f"{fact_id!r} is not a fact"
+    fp: Dict[str, Any] = dict(fact.payload or {})
+    gp: Dict[str, Any] = dict(goal.payload or {})
+    bar = str(gs.run_context(db, run_id).get("proof_bar") or "")
+    if bar == S.PROOF_PLATFORM and (gp.get("vuln_class") or goal.vuln_class):
+        return False, "with publishing on, a vulnerability goal needs a platform finding, not a fact"
+    if fp.get("negative"):
+        return False, "a negative fact cannot prove a goal"
+    row = act.get(db, run_id, str(fp.get("provenance_activity_id") or ""))
+    cited = row.output if row is not None else ""
+    verdict = goal_gate.fact_proves(
+        fp, cited_output=cited,
+        target_host=_host(str(gp.get("statement") or "")),
+        fact_host=str((fp.get("scope") or {}).get("host") or ""),
+    )
+    if not verdict:
+        return False, verdict.reason
+    gs.add_edge(db, run_id, fact.id, goal.id, S.EDGE_PROVES)
+    gs.update_node_state(db, run_id, goal.id, S.GOAL_MET, payload_updates={"proven_by_node_id": fact.id})
+    return True, ""
+
+
+def _apply_wait(db: Session, run_id: str, wait: Any, out: PlanApply) -> None:
+    if not isinstance(wait, dict):
+        return
+    reason = str(wait.get("reason") or "").strip()[:300]
+    prereqs = wait.get("prerequisites")
+    pending: List[str] = []
+    for pid in (prereqs if isinstance(prereqs, list) else [])[:10]:  # type: ignore[union-attr]
+        node = gs.get_node(db, run_id, str(pid))
+        if node is not None and node.kind == S.KIND_INTENT and node.state in (
+            S.INTENT_OPEN, S.INTENT_RUNNING, S.INTENT_PAUSED,
+        ):
+            pending.append(node.id)
+    if not reason or not pending:
+        out.feedback.append("wait refused: it must give a reason and cite open, running or paused intents")
+        return
+    out.waiting = True
+    out.wait_reason = f"{reason} (waiting on {', '.join(pending)})"
+
+
+def _store_feedback(db: Session, run_id: str, feedback: List[str]) -> None:
+    gs.save_run_context(db, run_id, planner_feedback=feedback[-FEEDBACK_KEEP:])
 
 
 # An identical intent (same specialist, same work) is tried at most this many
@@ -349,17 +624,60 @@ async def plan_round(
     round_no: int,
     *,
     constraints_block: str = "",
+    discovery_gate: bool = False,
 ) -> PlanResult:
-    """One planner round: prove what is proven, then propose new intents."""
+    """One planner round: settle hypotheses, prove what is proven, then propose.
+
+    With ``discovery_gate`` (David's core, no Prowl mapping), a round that
+    queues nothing while goals are open and no work is pending gets a
+    discovery intent for any check still missing, at most
+    ``DISCOVERY_GATE_MAX`` times, instead of ending the run early.
+    """
+    settled = ledger.sync_hypotheses(db, run_id)
     proven = prove_open_goals(db, run_id)
-    created = 0
+    applied = PlanApply()
     if gs.open_goals(db, run_id):
-        created = await propose_intents(
+        applied = await _propose(
             db, run_id, llm, budget, round_no, constraints_block=constraints_block
         )
+    gated = 0
+    if (discovery_gate and gs.open_goals(db, run_id) and not applied.created
+            and not applied.waiting and not gs.work_in_flight(db, run_id)):
+        gated = _discovery_intent(db, run_id, round_no)
     return PlanResult(
-        goals_proven=proven,
-        intents_created=created,
-        graph_changed=bool(proven or created),
-        note=f"proved {proven}, queued {created}",
+        goals_proven=proven + applied.goals_proven,
+        intents_created=applied.created + gated,
+        graph_changed=bool(settled or proven or applied.changed or gated),
+        note=f"proved {proven + applied.goals_proven}, queued {applied.created + gated}",
+        waiting=applied.waiting,
+        wait_reason=applied.wait_reason,
     )
+
+
+def _discovery_intent(db: Session, run_id: str, round_no: int) -> int:
+    """Queue the missing discovery checks as one intent. Returns 1 if queued."""
+    missing = ledger.missing_discovery(db, run_id)
+    used = int(gs.run_context(db, run_id).get("discovery_gate_used") or 0)
+    if not missing or used >= DISCOVERY_GATE_MAX:
+        return 0
+    goals = gs.open_goals(db, run_id)
+    targets = gs.run_context(db, run_id).get("scope_targets") or []
+    where = ", ".join(str(t) for t in targets[:3]) or "the in-scope targets"
+    checks = "; ".join(ledger.DISCOVERY_CHECKS[k] for k in missing)
+    summary = f"Complete discovery on {where} before concluding: {checks}"
+    hyp, _ = ledger.open_hypothesis(
+        db, run_id, f"Untested surface remains on {where} ({', '.join(missing)})",
+    )
+    payload = S.IntentPayload(
+        summary=summary[:900], specialist="recon",
+        hypothesis="Discovery is incomplete: " + ", ".join(missing),
+        goal_id=goals[0].id, hypothesis_id=hyp.id if hyp is not None else "",
+    ).to_dict()
+    node = gs.add_node(
+        db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, payload=payload, priority=9,
+        origin="discovery_gate", parents=[goals[0].id], parent_edge=S.EDGE_SPAWNS, round_no=round_no,
+    )
+    if hyp is not None:
+        gs.add_edge(db, run_id, node.id, hyp.id, S.EDGE_TESTS)
+    gs.save_run_context(db, run_id, discovery_gate_used=used + 1)
+    return 1

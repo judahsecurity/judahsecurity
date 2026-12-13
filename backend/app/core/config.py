@@ -213,6 +213,13 @@ class Settings(BaseSettings):
     # stops claiming, cancels workers after a grace period, runs a final proof
     # pass and settles; POST /agent/david/{session}/extend moves the deadline.
     AGENT_DAVID_TIME_LIMIT_SECONDS: int = 3600
+    # "waves": plan, run a wave, repeat. "events": workers run continuously
+    # and the planner wakes on graph changes (debounced) or a heartbeat.
+    AGENT_DAVID_SCHEDULER: str = "waves"
+    AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS: int = 600
+    # Capability ledger: "shadow" (record gaps), "enforce" (hold intents until
+    # what they consume is held) or "off".
+    AGENT_DAVID_CAPABILITY_MODE: str = "shadow"
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

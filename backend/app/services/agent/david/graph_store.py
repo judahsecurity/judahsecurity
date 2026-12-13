@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -359,7 +359,8 @@ def pop_steer(db: Session, run_id: str, node_id: str) -> List[str]:
 
 
 def claim_next_intent(
-    db: Session, run_id: str, owner: str
+    db: Session, run_id: str, owner: str,
+    skip: Optional[Callable[[Dict[str, Any]], bool]] = None,
 ) -> Optional[DavidNode]:
     """Lease the single highest-priority claimable intent for ``owner``.
 
@@ -400,6 +401,10 @@ def claim_next_intent(
                     continue
             except ValueError:
                 pass
+        # Caller's gate (a host lease it waits for, a capability it lacks):
+        # skipped like a parked intent, so it never blocks the rest.
+        if skip is not None and skip(dict(payload or {})):
+            continue
         token = uuid.uuid4().hex
         # Compare-and-swap against the snapshot: the lease is ours only if the
         # row still holds exactly what we read. Concurrent claimers (threads

@@ -11,7 +11,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.models.david_exploration import DavidAnchor, DavidEdge, DavidNode, DavidRun
+from app.models.david_exploration import (
+    DavidActivity, DavidAnchor, DavidEdge, DavidHostState, DavidNode, DavidRun,
+)
 from app.services.agent.david import budget as B
 from app.services.agent.david import goal_gate as gg
 from app.services.agent.david import goals as goals_mod
@@ -24,7 +26,7 @@ def Session():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor):
+    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState):
         model.__table__.create(engine)
     return sessionmaker(bind=engine)
 

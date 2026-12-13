@@ -310,6 +310,12 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Wall-clock limit per run in seconds (0 = none). Extend a run with
 # POST /agent/david/{session_id}/extend {"seconds": N}.
 # AGENT_DAVID_TIME_LIMIT_SECONDS=3600
+# Scheduler: "waves" (plan, run a wave, repeat) or "events" (continuous
+# workers; the planner wakes on graph changes or every heartbeat seconds).
+# AGENT_DAVID_SCHEDULER=waves
+# AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS=600
+# Capability ledger: shadow (record gaps), enforce (hold intents) or off.
+# AGENT_DAVID_CAPABILITY_MODE=shadow
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

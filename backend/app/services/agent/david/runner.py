@@ -22,6 +22,7 @@ from app.db.database import SessionLocal
 from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
 from app.services.agent.david import hostlock
+from app.services.agent.david import ledger
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
 from app.services.agent.david.budget import Budget, RunBudget
@@ -459,6 +460,14 @@ class DavidRunner:
             progress=progress or Progress(),
             mapper=self._mapper(run_id, scope_targets, layer),
             time_limit_seconds=float(getattr(settings, "AGENT_DAVID_TIME_LIMIT_SECONDS", 0) or 0),
+            scheduler=_choice(getattr(settings, "AGENT_DAVID_SCHEDULER", "waves"), ("waves", "events"), "waves"),
+            planner_heartbeat_seconds=float(getattr(settings, "AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS", 600) or 600),
+            # Without Prowl's mapping, David's core seeds a fingerprint intent
+            # and gates "nothing left to test" on its discovery checklist.
+            seed=not layer.map_surface,
+            discovery_gate=not layer.map_surface,
+            capability_mode=_choice(getattr(settings, "AGENT_DAVID_CAPABILITY_MODE", "shadow"),
+                                    ledger.CAPABILITY_MODES, "shadow"),
         )
         worker_deps = WorkerDeps(
             llm=worker_llm,
@@ -539,6 +548,14 @@ class DavidRunner:
             )
         finally:
             db.close()
+
+
+def _choice(value: Any, allowed: tuple[str, ...], default: str) -> str:
+    v = str(value or "").strip().lower()
+    if v not in allowed:
+        logger.warning("david: %r is not one of %s; using %r", value, allowed, default)
+        return default
+    return v
 
 
 _david_runner: Optional[DavidRunner] = None

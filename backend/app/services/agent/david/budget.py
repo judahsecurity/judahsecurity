@@ -95,7 +95,15 @@ class RunBudget:
             self.run, want_tokens=self.round_tokens, want_turns=self.round_turns
         )
 
-    def worker_budget(self) -> Budget:
+    def worker_budget(self, fraction: float = 0.0) -> Budget:
+        """A worker's allowance; ``fraction`` > 0 sizes it as a share of the run
+        (the seed intent may use up to 20% of the run, more than one worker)."""
+        if fraction > 0:
+            return child_budget(
+                self.run,
+                want_tokens=max(self.worker_tokens, int(self.run.tokens * fraction)),
+                want_turns=max(self.worker_turns, int(self.run.turns * fraction)),
+            )
         return child_budget(
             self.run, want_tokens=self.worker_tokens, want_turns=self.worker_turns
         )
