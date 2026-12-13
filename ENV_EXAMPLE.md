@@ -323,6 +323,9 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # enforce (a coverage goal keeps the run open until every cell is examined,
 # ruled out with a reason, or waived by the operator).
 # AGENT_DAVID_COVERAGE=track
+# Read-only target fingerprint (title, server, redirects, /login /signup /app
+# /docs) recorded as a fact before the first plan.
+# AGENT_DAVID_FINGERPRINT=true
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

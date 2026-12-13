@@ -86,7 +86,10 @@ Reply with ONLY one JSON object:
  "actions": [ ... ]}                                     // optional
 Actions:
  {"record_fact": {"summary": "...", "activity_id": "act_...", "evidence_quote": "<exact line from that activity's output>",
-                  "negative": false, "scope": {"actor": "...", "method": "...", "path": "..."}}}
+                  "negative": false, "scope": {"actor": "...", "method": "...", "path": "..."},
+                  "outcome": "verified|negative|blocked|incomplete",          // optional
+                  "checkpoint": {"done": "...", "remaining": "..."},         // with incomplete
+                  "revisit_condition": "<what outside change would unblock this>"}}  // with blocked
  {"report_finding": {"title": "...", "severity": "low|medium|high|critical", "vuln_class": "...",
                      "target": "<affected URL>", "description": "...",
                      "activity_ids": ["act_..."], "quotes": ["<exact text from those responses>"],
@@ -96,7 +99,8 @@ Actions:
  {"record_coverage": {"surface": "<URL>", "risk_class": "...", "status": "no_issue_found|ruled_out|not_applicable|needs_follow_up",
                       "evidence": ["act_..."], "reason": "..."}}   // what you examined and the outcome
  {"ask_operator": {"question": "..."}}   // only when only a human can unblock you (login, CAPTCHA, MFA, scope)
- {"finish": {"verdict": "proven|killed|blocked|retry|inconclusive", "summary": "..."}}
+ {"finish": {"verdict": "proven|killed|blocked|retry|inconclusive", "summary": "...",
+             "negative_control": {"activity_id": "act_...", "note": "..."}}}   // required to finish a RETEST proven
 Memory (read-only, answered next turn):
  {"search_traces": {"query": "<words>"}}               // every recorded step in this run
  {"get_trace": {"intent_id": "...", "step_ids": ["act_..."]}}  // one intent's steps; full output of up to 5
@@ -296,7 +300,14 @@ def record_fact(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) 
             scope.setdefault("method", row.method)
         if row.path:
             scope.setdefault("path", row.path)
-    negative = bool(spec.get("negative"))
+    outcome = str(spec.get("outcome") or "").strip().lower()
+    outcome = outcome if outcome in S.FACT_OUTCOMES else ""
+    if outcome == S.FACT_VERIFIED and not cited:
+        outcome = ""  # "verified" is a claim only a verbatim citation backs
+    negative = bool(spec.get("negative")) or outcome == S.FACT_NEGATIVE
+    cp_in = spec.get("checkpoint") if isinstance(spec.get("checkpoint"), dict) else {}
+    checkpoint = {k: " ".join(str(v).split())[:500] for k, v in (cp_in or {}).items()
+                  if k in ("done", "remaining") and str(v).strip()}
     warning = ""
     if negative and not all(scope.get(k) for k in ("actor", "method", "path")):
         warning = "negative result without full scope (actor, method, path): do not generalize"
@@ -310,6 +321,9 @@ def record_fact(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) 
         negative=negative,
         scope=scope,
         scope_warning=warning,
+        outcome=outcome,
+        checkpoint=checkpoint,
+        revisit_condition=" ".join(str(spec.get("revisit_condition") or "").split())[:500],
     )
     gs.add_node(
         db, run_id, kind=S.KIND_FACT, state="confirmed", payload=fact.to_dict(),
@@ -441,7 +455,9 @@ _WRAPUP_PROMPT = (
     "WRAP-UP: you have no tool calls left for this intent. Do not call tools. "
     "Record every observation you have not yet saved (record_fact, citing your "
     "activity ids), report a finding only if your cited evidence already proves "
-    "it, then finish with a verdict and a one-line summary of what is left to do."
+    "it, then record one fact with outcome \"incomplete\" and a checkpoint "
+    "{\"done\": ..., \"remaining\": ...} (or outcome \"blocked\" with a "
+    "revisit_condition), and finish with a verdict and a one-line summary."
 )
 _REFUSAL_MARKERS = ("refusal", "content_filter", "safety")
 
@@ -558,11 +574,42 @@ async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: 
                 gs.patch_payload(db, run_id, intent.id, {"question": q})
         elif isinstance(a.get("finish"), dict):
             fin = a["finish"]
+            refusal = _retest_control_refusal(r, fin)
+            if refusal:
+                results.append(refusal)
+                continue
             r.finished = True
             r.report.verdict = S.Verdict.parse(fin.get("verdict")).value
             r.report.summary = str(fin.get("summary") or "")[:2000]
             r.report.stop_reason = S.StopReason.DONE.value
     return results
+
+
+NEGATIVE_CONTROL_NOTE_MIN = 15
+
+
+def _retest_control_refusal(r: _Run, fin: Dict[str, Any]) -> str:
+    """A retest proven only with a negative control; records it. "" = accepted.
+
+    The control is the equivalent benign request (same endpoint, harmless
+    input) and its response, so a generic error page or a reflected value
+    is not mistaken for the bug reproducing.
+    """
+    if not (r.intent.payload or {}).get("retest_of"):
+        return ""
+    if S.Verdict.parse(fin.get("verdict")) != S.Verdict.PROVEN:
+        return ""
+    nc = fin.get("negative_control") if isinstance(fin.get("negative_control"), dict) else {}
+    aid = str((nc or {}).get("activity_id") or "")
+    note = " ".join(str((nc or {}).get("note") or "").split())[:500]
+    row = act.get(r.db, r.run_id, aid) if aid else None
+    if row is None or row.intent_id != r.intent.id or row.status is None or len(note) < NEGATIVE_CONTROL_NOTE_MIN:
+        return ("finish refused: a retest is proven only with a negative_control: cite one of your own "
+                "recorded requests that sends the equivalent benign input, and say in note how its "
+                "response differs from the reproducing one")
+    gs.patch_payload(r.db, r.run_id, r.intent.id, {"negative_control": {
+        "activity_id": aid, "note": note, "status": row.status, "body_sha": row.body_sha}})
+    return ""
 
 
 async def _wrap_up(r: _Run, llm: Any, system: str, targets: Optional[List[str]],

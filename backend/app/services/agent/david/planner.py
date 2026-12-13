@@ -175,6 +175,7 @@ Reply with ONLY JSON (every key optional):
  "prove_goal": [{"goal_id": "<id>", "fact_id": "<observed fact id>"}],
  "wait": {"reason": "...", "prerequisites": ["<ids of open/running/paused intents you are waiting on>"]},
  "todo": [{"text": "<a step of your multi-round plan>", "done": false}],
+ "continuations": {"page": 2},
  "expand": ["<digest id to see in full next round>"]}
 
 Rules:
@@ -184,6 +185,11 @@ Rules:
 - prove_goal only with an OBSERVED fact that demonstrates the goal itself.
 - If nothing new is worth doing yet because work is pending, send "wait"
   citing that work. Returning nothing with no pending work ends the run.
+- Running out of budget or turns is INCOMPLETE work, never a negative
+  result. Continuations list unfinished work (checkpoints: what was done and
+  what remains) and blocked work (the outside condition to revisit). Resume
+  from a checkpoint instead of starting over; revisit blocked work only when
+  its condition now holds. Ask for an older page with "continuations".
 - "todo" is your own scratchpad: it replaces the previous list and is shown
   back to you next round. Omit it to keep the list as it is.
 - Settled branches are folded into digests. "expand" a digest when you need
@@ -256,6 +262,7 @@ def _planner_context(db: Session, run_id: str) -> str:
     hyp_text = _untrusted_hypotheses(db, run_id)
     findings_text = _untrusted_findings(db, run_id)
     digests_text = memory.render_digests(db, run_id)
+    cont_text = _untrusted_continuations(db, run_id)
     from app.services.agent.david import coverage
 
     frontier_text = coverage.render_frontier(db, run_id) if coverage.mode(db, run_id) != "off" else ""
@@ -278,6 +285,8 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nFindings:\n" + findings_text
     if surface_text:
         out += "\n\nMapped surface (parameter checks; plan intents against these):\n" + surface_text
+    if cont_text:
+        out += "\n\nContinuations (unfinished or blocked work, newest first):\n" + cont_text
     if stagnant_text:
         out += ("\n\nStagnating directions (tried 3+ times with no finding; change the approach "
                 "or drop them):\n" + stagnant_text)
@@ -335,6 +344,40 @@ def stagnating_directions(db: Session, run_id: str) -> List[Dict[str, Any]]:
     ]
     out.sort(key=lambda d: -d["attempts"])
     return out[:STAGNATION_SHOWN]
+
+
+CONTINUATIONS_PAGE = 8
+
+
+def continuations(db: Session, run_id: str) -> List[Any]:
+    """Facts that record unfinished or blocked work, newest first (digests included)."""
+    facts = [f for f in gs.nodes_by_kind(db, run_id, S.KIND_FACT, ["confirmed"])
+             if (f.payload or {}).get("outcome") in (S.FACT_INCOMPLETE, S.FACT_BLOCKED)]
+    return sorted(facts, key=lambda f: f.created_at, reverse=True)
+
+
+def _untrusted_continuations(db: Session, run_id: str) -> str:
+    from app.services.agent.content_shield import frame_untrusted
+
+    items = continuations(db, run_id)
+    if not items:
+        return ""
+    pages = (len(items) + CONTINUATIONS_PAGE - 1) // CONTINUATIONS_PAGE
+    page = int(gs.run_context(db, run_id).get("continuations_page") or 1)
+    page = min(max(page, 1), pages)
+    lines: List[str] = []
+    for f in items[(page - 1) * CONTINUATIONS_PAGE: page * CONTINUATIONS_PAGE]:
+        p: Dict[str, Any] = dict(f.payload or {})
+        if p.get("outcome") == S.FACT_BLOCKED:
+            detail = f"blocked until: {str(p.get('revisit_condition') or '?')[:200]}"
+        else:
+            cp: Dict[str, Any] = dict(p.get("checkpoint") or {})
+            detail = (f"done: {str(cp.get('done') or '?')[:160]}; "
+                      f"remaining: {str(cp.get('remaining') or '?')[:200]}")
+        lines.append(f"- {f.id} {str(p.get('summary') or '')[:160]} — {detail}")
+    if page != 1:
+        gs.save_run_context(db, run_id, continuations_page=1)  # an older page is shown once
+    return f"page {page} of {pages}\n" + frame_untrusted("\n".join(lines))
 
 
 def _untrusted_stagnation(db: Session, run_id: str) -> str:
@@ -479,6 +522,9 @@ def apply_plan(
 def _apply_memory(db: Session, run_id: str, plan: Dict[str, Any], out: PlanApply) -> None:
     """The planner's scratchpad and digest expansion requests."""
     memory.apply_todo(db, run_id, plan.get("todo"))
+    cont = plan.get("continuations")
+    if isinstance(cont, dict) and str(cont.get("page") or "").isdigit():  # type: ignore[union-attr]
+        gs.save_run_context(db, run_id, continuations_page=int(cont["page"]))  # type: ignore[index]
     if "expand" not in plan:
         return
     kept, refused = memory.request_expansion(db, run_id, plan.get("expand"))
@@ -651,6 +697,8 @@ def prove_goal_with_fact(db: Session, run_id: str, goal_id: str, fact_id: str) -
         return False, "with publishing on, a vulnerability goal needs a platform finding, not a fact"
     if fp.get("negative"):
         return False, "a negative fact cannot prove a goal"
+    if fp.get("outcome") in (S.FACT_BLOCKED, S.FACT_INCOMPLETE):
+        return False, f"an {fp.get('outcome')} fact records unfinished work; it cannot prove a goal"
     row = act.get(db, run_id, str(fp.get("provenance_activity_id") or ""))
     cited = row.output if row is not None else ""
     verdict = goal_gate.fact_proves(

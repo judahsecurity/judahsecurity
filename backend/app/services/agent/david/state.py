@@ -286,9 +286,21 @@ class FactPayload:
     negative: bool = False
     scope: Dict[str, str] = field(default_factory=dict)   # actor, method, path, host
     scope_warning: str = ""
+    # Continuations: how far the work got. ``outcome`` is one of
+    # FACT_OUTCOMES; an ``incomplete`` fact carries a ``checkpoint``
+    # (what was done, what remains) and a ``blocked`` one the outside
+    # ``revisit_condition`` that would unblock it. The planner pages
+    # through these instead of re-planning work from scratch.
+    outcome: str = ""
+    checkpoint: Dict[str, str] = field(default_factory=dict)   # done, remaining
+    revisit_condition: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+FACT_VERIFIED, FACT_NEGATIVE, FACT_BLOCKED, FACT_INCOMPLETE = "verified", "negative", "blocked", "incomplete"
+FACT_OUTCOMES = (FACT_VERIFIED, FACT_NEGATIVE, FACT_BLOCKED, FACT_INCOMPLETE)
 
 
 @dataclass

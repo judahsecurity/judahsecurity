@@ -248,7 +248,8 @@ def retest_finding(db: Session, run_id: str, finding_id: str) -> ControlResult:
     title, target = str(p.get("title") or "finding"), str(p.get("target") or "")
     summary = (f"Retest independently: {title} at {target}. Check whether it still reproduces "
                f"using fresh requests, not earlier responses. Finish proven only if it reproduces, "
-               f"killed if it does not.")
+               f"killed if it does not. Also send the equivalent benign request as a negative "
+               f"control and cite it when you finish.")
     new = _clone_intent(
         db, run_id, p, summary=summary, origin="operator_retest",
         parent_goal=_finding_goal(db, run_id, finding_id), parent_ids=[finding_id],
@@ -272,7 +273,16 @@ def sync_retests(db: Session, run_id: str) -> int:
         if finding is not None:
             verdict = str((p.get("outcome") or {}).get("verdict") or n.state)
             fp = dict(finding.payload or {})
-            fp["retest"] = {"verdict": verdict, "intent_id": n.id, "at": gs.utcnow().isoformat()}
+            fp["retest"] = {"verdict": verdict, "intent_id": n.id, "at": gs.utcnow().isoformat(),
+                            "negative_control": p.get("negative_control") or None}
+            # Reproduced only with a recorded negative control; a retest
+            # that ran and did not reproduce marks the finding not reproduced.
+            if verdict == S.Verdict.PROVEN.value and p.get("negative_control"):
+                fp["retest_status"] = "reproduced"
+            elif verdict == S.Verdict.KILLED.value:
+                fp["retest_status"] = "not_reproduced"
+            else:
+                fp["retest_status"] = "inconclusive"
             finding.payload = fp
         p["retest_synced"] = True
         n.payload = p

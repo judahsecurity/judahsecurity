@@ -23,6 +23,7 @@ from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
 from app.services.agent.david import hostlock
 from app.services.agent.david import coverage
+from app.services.agent.david import fingerprint
 from app.services.agent.david import ledger
 from app.services.agent.david import lessons
 from app.services.agent.david import graph_store as gs
@@ -503,6 +504,16 @@ class DavidRunner:
             choose_specialist=_choose_specialist,
             generic_runner=None if layer.uses_specialists else self._generic_runner(worker_llm, layer),
         )
+
+        if bool(getattr(settings, "AGENT_DAVID_FINGERPRINT", True)):
+            fdb = SessionLocal()
+            try:
+                await fingerprint.fingerprint_targets(fdb, run_id, self.tool_manager, scope_targets)
+            except Exception:
+                logger.warning("david: target fingerprint failed", exc_info=True)
+                fdb.rollback()
+            finally:
+                fdb.close()
 
         result = await run_engine(
             SessionLocal,

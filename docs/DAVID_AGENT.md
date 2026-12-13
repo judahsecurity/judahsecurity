@@ -346,6 +346,45 @@ actions. A reply that needs a resume offers to fill "continue" into the
 chat input. The read API omits worker transcripts and queued steering from
 node payloads.
 
+## Continuations, retest controls and the target fingerprint
+
+- **Continuations.** A worker fact may carry an `outcome`: `verified`,
+  `negative`, `blocked` or `incomplete`.
+  - An `incomplete` fact carries a `checkpoint` (`done`, `remaining`).
+  - A `blocked` fact carries a `revisit_condition`.
+  - `verified` holds only with a verbatim citation; otherwise it is dropped.
+  - Blocked and incomplete facts cannot prove a goal.
+
+  The planner sees these facts newest first, eight per page, including
+  facts folded into digests. It can ask for an older page with
+  `"continuations": {"page": n}`; that page is shown once. The planning
+  rules say that running out of budget or turns is incomplete work, not a
+  negative result. The wrap-up turn asks the worker to leave a checkpoint
+  or a revisit condition.
+- **Retest negative control.** A retest intent (`retest_of`) may finish
+  `proven` only with a `negative_control`: one of its own recorded HTTP
+  requests sending the equivalent benign input, plus a note (at least 15
+  characters) on how that response differs. The finding records the
+  verdict with its control and gets `retest_status`:
+  - `reproduced`: proven, with a control;
+  - `not_reproduced`: killed;
+  - `inconclusive`: otherwise.
+
+  A reproducing retest adds lesson support only when it has a control.
+- **Target fingerprint** (`david/fingerprint.py`,
+  `AGENT_DAVID_FINGERPRINT`, on by default). Before the first plan, each
+  in-scope target (up to five) gets read-only GETs through the guarded
+  chokepoint, anonymously: the target itself (same-host redirects followed
+  up to three hops; an off-host redirect is noted, never requested), then `/login`, `/signup`, `/app` and
+  `/docs`. One fact per host records:
+  - status and final URL;
+  - a redirect to another host (a canonical vhost mismatch);
+  - title, `Server` header, and whether it serves JSON or HTML;
+  - which probe paths answer.
+
+  The fact is inferred context, never proof, and a resume does not
+  fingerprint again.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -549,6 +588,7 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_SCHEDULER` | `waves` | `waves` or `events` (continuous workers, event-driven planner) |
 | `AGENT_DAVID_PLANNER_HEARTBEAT_SECONDS` | `600` | `events`: plan at least this often |
 | `AGENT_DAVID_CAPABILITY_MODE` | `shadow` | `shadow`, `enforce` or `off` |
+| `AGENT_DAVID_FINGERPRINT` | `true` | Read-only target fingerprint fact before the first plan |
 | `AGENT_DAVID_COVERAGE` | `track` | Coverage ledger: `off`, `track` or `enforce` (coverage goal) |
 | `AGENT_DAVID_LESSONS` | `shadow` | Cross-run lessons: `off`, `shadow` (log only) or `inject` |
 | `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
@@ -619,6 +659,7 @@ backend/app/services/agent/david/
                   checklist
   controls.py     operator controls (answer, steer, kill, rerun, deepen,
                   retest, pause/resume/cancel)
+  fingerprint.py  deterministic read-only target fingerprint
   coverage.py     coverage ledger (surface x risk class) and completeness
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
@@ -642,6 +683,7 @@ backend/tests/test_david_controls.py       operator controls
 backend/tests/test_david_memory.py         traces, brief, todo, digests, lessons
 backend/tests/test_david_reliability.py    retries, refusal, wrap-up, quotes, stagnation
 backend/tests/test_david_coverage.py       coverage ledger and completeness
+backend/tests/test_david_continuations.py  continuations, retest control, fingerprint
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

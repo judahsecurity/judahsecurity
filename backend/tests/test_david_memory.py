@@ -262,7 +262,8 @@ def test_dismissal_withdraws_and_retires(db):
 
 
 def test_retest_verdicts_shape_lessons(db):
-    run_id, f = _proven_run(db, retest={"verdict": "proven", "intent_id": "intent_r1"})
+    run_id, f = _proven_run(db, retest={"verdict": "proven", "intent_id": "intent_r1",
+                                                "negative_control": {"activity_id": "act_c"}})
     L.extract_run(db, run_id)
     (pos,) = db.query(DavidLesson).all()
     assert pos.support == 2  # the finding and the reproducing retest

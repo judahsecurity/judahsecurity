@@ -7,7 +7,7 @@ ARTEX's idea, our implementation. A lesson records what an earlier run
 source                                 kind      action
 =====================================  ========  ==============================
 finding that meets the run's proof bar positive  ``Confirmed <class> at <path>``
-retest of it that reproduced           positive  (more support for the same lesson)
+retest reproduced, negative control   positive  (more support for the same lesson)
 retest that did not reproduce          caution   ``Recheck before reporting ...``
 finding dismissed                      negative  ``Do not re-report without new
                                                  mechanics ...``
@@ -203,7 +203,7 @@ def extract_run(db: Session, run_id: str) -> int:
                 if lesson is None:
                     continue
                 _evidence(db, lesson, "finding", src, run_id)
-                if verdict == S.Verdict.PROVEN.value and rsrc:
+                if verdict == S.Verdict.PROVEN.value and rsrc and retest.get("negative_control"):
                     _evidence(db, lesson, "retest", rsrc, run_id)
                 _withdraw(db, org, host, KIND_NEGATIVE, [src])
         else:

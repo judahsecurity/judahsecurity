@@ -227,6 +227,9 @@ class Settings(BaseSettings):
     # coverage) or "enforce" (a coverage goal keeps the run open until every
     # cell is examined, ruled out with a reason, or waived by the operator).
     AGENT_DAVID_COVERAGE: str = "track"
+    # Read-only target fingerprint (title, server, redirects, /login /signup
+    # /app /docs) recorded as a fact before the first plan.
+    AGENT_DAVID_FINGERPRINT: bool = True
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.
