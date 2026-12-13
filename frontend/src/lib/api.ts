@@ -1157,6 +1157,198 @@ export interface AgentTrafficReplayRequest {
   allow_state_change?: boolean;
 }
 
+export type LlmProviderFormat = 'anthropic' | 'openai' | 'openai_compatible' | 'ollama' | 'bedrock_gateway';
+
+export interface LlmProfile {
+  id: number;
+  organization_id: number;
+  name: string;
+  provider_format: LlmProviderFormat;
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  extra_headers: Record<string, string>;
+  context_window: number | null;
+  max_output_tokens: number | null;
+  input_price: number | null;
+  output_price: number | null;
+  cache_read_price: number | null;
+  cache_write_price: number | null;
+  enabled: boolean;
+  priority: number;
+  prompt_cache_key_mode: 'off' | 'session';
+  session_header_mode: 'off' | 'auto' | 'custom';
+  session_header_name: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export type LlmProfileInput = Partial<Omit<LlmProfile, 'id' | 'organization_id' | 'has_api_key' | 'api_key_masked' | 'created_at' | 'updated_at'>> & {
+  /** Omit to keep the stored key; empty string removes it. */
+  api_key?: string;
+};
+
+export interface LlmConnectionTest {
+  ok: boolean;
+  latency_ms: number;
+  model: string;
+  reply?: string;
+  error_class?: string;
+  error?: string;
+  usage?: { input_tokens?: number; output_tokens?: number };
+}
+
+export interface LlmBreaker {
+  id: string;
+  label: string;
+  organization_id: number | null;
+  open: boolean;
+  cooldown_remaining_s: number;
+  trips: number;
+  consecutive_failures: number;
+  total_failures: number;
+  total_successes: number;
+  last_error_class: string | null;
+  last_error_at: number | null;
+  last_success_at: number | null;
+}
+
+export interface LlmRetryPolicy {
+  max_retries: number;
+  transient_retries: number;
+  backoff_seconds: number;
+}
+
+export interface LlmRecordsPolicy {
+  enabled: boolean;
+  max_bytes: number;
+  retention_days: number;
+}
+
+export interface LlmPolicy {
+  retry: LlmRetryPolicy;
+  records: LlmRecordsPolicy;
+  limits: { records_max_bytes: number; records_max_retention_days: number };
+}
+
+export interface LlmHealth {
+  breakers: LlmBreaker[];
+  profiles: {
+    profile_id: number;
+    name: string;
+    label: string;
+    enabled: boolean;
+    open: boolean;
+    cooldown_remaining_s: number;
+    consecutive_failures: number;
+    last_error_class: string | null;
+  }[];
+  retry: LlmRetryPolicy;
+  soft_fail_trip_after: number;
+  writer: { queued: number; dropped: number; written: number };
+  note: string;
+}
+
+export interface LlmUsageBucket {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+  cache_hit_ratio: number;
+  avg_latency_ms: number;
+}
+
+export interface LlmUsageSummary {
+  days: number;
+  totals: LlmUsageBucket & { errors: number };
+  daily: (LlmUsageBucket & { day: string })[];
+  by_model: (LlmUsageBucket & { provider: string | null; model: string | null; profile_id: number | null })[];
+  by_task: (LlmUsageBucket & { task: string })[];
+  by_run: (LlmUsageBucket & { session_id: string; first_ts: string })[];
+  errors: { error_class: string | null; count: number }[];
+}
+
+export interface LlmUsageRow {
+  id: number;
+  call_id: string;
+  ts: string | null;
+  session_id: string | null;
+  task: string | null;
+  agent: string | null;
+  profile_id: number | null;
+  provider: string | null;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+  latency_ms: number;
+  status: 'ok' | 'error';
+  error_class: string | null;
+  context: Record<string, number> | null;
+}
+
+export interface LlmContextSummary {
+  days: number;
+  sections: string[];
+  models: {
+    model: string;
+    calls: number;
+    input_tokens: number;
+    cache_read_ratio: number;
+    input_p50: number;
+    input_p90: number;
+    input_max: number;
+    avg_bytes: Record<string, number>;
+    avg_tool_count: number;
+    avg_message_count: number;
+    shares: Record<string, number>;
+  }[];
+}
+
+export interface LlmRecord {
+  id: number;
+  call_id: string;
+  ts: string | null;
+  session_id: string | null;
+  task: string | null;
+  model: string | null;
+  status: string;
+  truncated: boolean;
+  request_bytes: number;
+  response_bytes: number;
+  request_body?: string;
+  response_body?: string;
+  usage?: LlmUsageRow | null;
+}
+
+export interface LlmTaskResolution {
+  task: string;
+  source: 'session_chain' | 'profile' | 'spec' | 'error';
+  rotate?: boolean;
+  spec?: string;
+  chain: {
+    label: string;
+    profile_id: number | null;
+    name: string;
+    provider_format: string;
+    model: string;
+    has_key?: boolean;
+    breaker_open: boolean;
+  }[];
+}
+
+export interface LlmSessionResolution {
+  session_id: string;
+  chain: { profile_ids: number[]; rotate: boolean } | null;
+  tasks: LlmTaskResolution[];
+  used: { task: string | null; agent: string | null; model: string | null; profile_id: number | null; calls: number; errors: number }[];
+}
+
 class ApiClient {
   private client: AxiosInstance;
   private token: string | null = null;
@@ -3259,6 +3451,8 @@ class ApiClient {
       pilot?: { target: string };
       loadSessionId?: string;
       priceLimitUsd?: number;
+      llmProfileIds?: number[];
+      llmRotate?: boolean;
       assessmentPolicy?: {
         body_replay_paths: string[];
         stored_xss_cleanup_paths: string[];
@@ -3278,7 +3472,94 @@ class ApiClient {
       load_session_id: options?.loadSessionId ?? undefined,
       price_limit_usd: options?.priceLimitUsd ?? undefined,
       assessment_policy: options?.assessmentPolicy ?? undefined,
+      llm_profile_ids: options?.llmProfileIds?.length ? options.llmProfileIds : undefined,
+      llm_rotate: options?.llmProfileIds?.length ? Boolean(options?.llmRotate) : undefined,
     }, { timeout: 180000 });
+    return response.data;
+  }
+
+  // ── LLM platform (profiles, health, usage, records) ──────────────────
+  async getLlmProfiles(): Promise<{ profiles: LlmProfile[]; provider_formats: LlmProviderFormat[] }> {
+    const response = await this.client.get('/llm/profiles');
+    return response.data;
+  }
+
+  async createLlmProfile(data: LlmProfileInput): Promise<LlmProfile> {
+    const response = await this.client.post('/llm/profiles', data);
+    return response.data;
+  }
+
+  async updateLlmProfile(id: number, data: LlmProfileInput): Promise<LlmProfile> {
+    const response = await this.client.patch(`/llm/profiles/${id}`, data);
+    return response.data;
+  }
+
+  async deleteLlmProfile(id: number): Promise<void> {
+    await this.client.delete(`/llm/profiles/${id}`);
+  }
+
+  async testLlmProfile(id: number): Promise<LlmConnectionTest> {
+    const response = await this.client.post(`/llm/profiles/${id}/test`, {}, { timeout: 60000 });
+    return response.data;
+  }
+
+  async getLlmProfileModels(id: number): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+    const response = await this.client.get(`/llm/profiles/${id}/models`, { timeout: 30000 });
+    return response.data;
+  }
+
+  async previewLlmModels(data: { provider_format: LlmProviderFormat; base_url?: string; api_key?: string; profile_id?: number }): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+    const response = await this.client.post('/llm/models/preview', data, { timeout: 30000 });
+    return response.data;
+  }
+
+  async getLlmHealth(): Promise<LlmHealth> {
+    const response = await this.client.get('/llm/health');
+    return response.data;
+  }
+
+  async resetLlmHealth(ids?: string[]): Promise<{ reset: number }> {
+    const response = await this.client.post('/llm/health/reset', { ids: ids ?? null });
+    return response.data;
+  }
+
+  async getLlmPolicy(): Promise<LlmPolicy> {
+    const response = await this.client.get('/llm/policy');
+    return response.data;
+  }
+
+  async updateLlmPolicy(data: { retry?: LlmRetryPolicy; records?: LlmRecordsPolicy }): Promise<LlmPolicy> {
+    const response = await this.client.put('/llm/policy', data);
+    return response.data;
+  }
+
+  async getLlmUsageSummary(params: { days?: number; session_id?: string } = {}): Promise<LlmUsageSummary> {
+    const response = await this.client.get('/llm/usage/summary', { params });
+    return response.data;
+  }
+
+  async getLlmUsageRows(params: { days?: number; session_id?: string; status?: 'ok' | 'error'; limit?: number; offset?: number } = {}): Promise<{ total: number; rows: LlmUsageRow[] }> {
+    const response = await this.client.get('/llm/usage', { params });
+    return response.data;
+  }
+
+  async getLlmContextSummary(params: { days?: number; session_id?: string } = {}): Promise<LlmContextSummary> {
+    const response = await this.client.get('/llm/context/summary', { params });
+    return response.data;
+  }
+
+  async getLlmRecords(params: { session_id?: string; limit?: number; offset?: number } = {}): Promise<{ total: number; rows: LlmRecord[] }> {
+    const response = await this.client.get('/llm/records', { params });
+    return response.data;
+  }
+
+  async getLlmRecord(id: number): Promise<LlmRecord> {
+    const response = await this.client.get(`/llm/records/${id}`);
+    return response.data;
+  }
+
+  async getSessionLlmResolution(sessionId: string): Promise<LlmSessionResolution> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/llm/resolution`);
     return response.data;
   }
 

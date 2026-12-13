@@ -125,6 +125,26 @@ class Settings(BaseSettings):
     # small app hosts use cloud APIs only.
     OLLAMA_FALLBACK_ENABLED: bool = False
 
+    # ── LLM platform (profiles, usage, health) — docs/parity/p6-llm.md ──
+    # Hosts / CIDRs an LLM profile base_url may point at even though they are
+    # private, loopback or link-local (Ollama / vLLM on the LAN). Comma list,
+    # e.g. "ollama,10.20.0.0/16,gpu-box.internal". Empty = public hosts only.
+    LLM_PRIVATE_BASE_URL_ALLOWLIST: str = ""
+    # SDK retries per model call when the org has not set llm_retry.max_retries.
+    LLM_MAX_RETRIES: int = 2
+    # Consecutive transient failures (rate limit / overload / timeout) that open
+    # a model's breaker so later calls skip it. 0 = off (only quota/billing/auth
+    # failures open breakers, as before).
+    LLM_SOFT_FAIL_TRIP_AFTER: int = 0
+    # One llm_usage row per model call, written by a background thread.
+    LLM_USAGE_LOG_ENABLED: bool = True
+    LLM_USAGE_RETENTION_DAYS: int = 180
+    # Byte sizes per prompt section on each llm_usage row (no content).
+    LLM_CONTEXT_TELEMETRY: bool = True
+    # Ceiling for the per-org llm_records body size and retention settings.
+    LLM_RECORDS_MAX_BYTES: int = 262144
+    LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
+
     @field_validator("AGENT_CHECKPOINTER")
     @classmethod
     def validate_agent_checkpointer(cls, v: str) -> str:

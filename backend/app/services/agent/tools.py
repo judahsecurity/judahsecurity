@@ -14499,8 +14499,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     from app.services.agent.model_router import get_llm_for_task
                     return get_llm_for_task(
                         db, org_id, task,
-                        temperature=0, timeout=120, max_retries=2,
+                        temperature=0, timeout=120,
                         rotation_scope=current_session_id.get() or "",
+                        agent=getattr(profile, "name", None),
                     )
                 finally:
                     db.close()

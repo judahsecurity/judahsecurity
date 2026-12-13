@@ -564,6 +564,28 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
+        {/* LLM platform */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5" />
+              LLM profiles, health and usage
+            </CardTitle>
+            <CardDescription>
+              Named model endpoints (any OpenAI-compatible URL, Ollama/vLLM, Bedrock gateway) with
+              prices, connection tests, pool health, retry policy and per-call usage.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex gap-2">
+            <Button asChild variant="outline">
+              <a href="/settings/llm">Manage LLM profiles</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/llm/usage">LLM usage</a>
+            </Button>
+          </CardContent>
+        </Card>
+
         {/* Discovery Configuration */}
         <Card>
           <CardHeader>

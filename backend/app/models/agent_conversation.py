@@ -27,6 +27,8 @@ class AgentConversation(Base):
     engagement_replay = Column(JSON, default=list)
     token_usage = Column(JSON, nullable=True)
     cost_usd = Column(Float, nullable=True)
+    # Per-run model chain chosen at launch: {"profile_ids": [...], "rotate": bool}
+    llm_chain = Column(JSON, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

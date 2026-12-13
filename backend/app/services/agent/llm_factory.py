@@ -198,3 +198,73 @@ def _construct(
         return ChatGoogleGenerativeAI(model=model, **kwargs)
 
     raise UnsupportedProviderError(f"Unsupported LLM provider: {provider!r}")
+
+
+def build_profile_model(
+    provider_format: str,
+    model: str,
+    api_key: Optional[str],
+    *,
+    base_url: Optional[str],
+    headers: Optional[dict] = None,
+    temperature: Optional[float] = 0,
+    max_tokens: Optional[int] = None,
+    timeout: Optional[float] = 120,
+    max_retries: int = 2,
+    use_cache: bool = True,
+    cache_tag: str = "",
+) -> BaseChatModel:
+    """Chat model for an org LLM profile (``llm_profiles`` row).
+
+    ``base_url`` has already passed the SSRF guard (``llm_profiles``). Same
+    key-handling invariant as :func:`build_chat_model`.
+    """
+    headers = dict(headers or {})
+    cache_key = (
+        "profile", cache_tag, provider_format, model, base_url, _key_fingerprint(api_key),
+        hashlib.sha256(repr(sorted(headers.items())).encode()).hexdigest()[:8],
+        temperature, max_tokens, timeout, max_retries,
+    )
+    if use_cache and cache_key in _MODEL_CACHE:
+        return _MODEL_CACHE[cache_key]
+
+    logger.info("Building profile chat model format=%s model=%s (key=%s)",
+                provider_format, model, "set" if api_key else "MISSING")
+    common: dict = {"timeout": timeout, "max_retries": max_retries}
+    if temperature is not None:
+        common["temperature"] = temperature
+    if max_tokens is not None:
+        common["max_tokens"] = max_tokens
+
+    if provider_format == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+        kwargs = dict(common)
+        if api_key:
+            kwargs["api_key"] = api_key
+        if base_url:
+            kwargs["base_url"] = base_url
+        if headers:
+            kwargs["default_headers"] = headers
+        llm: BaseChatModel = ChatAnthropic(model=model, **kwargs)
+    elif provider_format in ("openai", "openai_compatible", "ollama"):
+        from langchain_openai import ChatOpenAI
+        kwargs = dict(common)
+        kwargs["api_key"] = api_key or ("ollama" if provider_format == "ollama" else "none")
+        if base_url:
+            kwargs["base_url"] = base_url
+        if headers:
+            kwargs["default_headers"] = headers
+        llm = ChatOpenAI(model=model, **kwargs)
+    elif provider_format == "bedrock_gateway":
+        from app.services.agent.bedrock_gateway import BedrockGatewayChatModel
+        llm = BedrockGatewayChatModel(
+            model=model, base_url=base_url or "", api_key=api_key or None, headers=headers,
+            temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+            max_retries=max_retries,
+        )
+    else:
+        raise UnsupportedProviderError(f"Unsupported profile format: {provider_format!r}")
+
+    if use_cache:
+        _MODEL_CACHE[cache_key] = llm
+    return llm

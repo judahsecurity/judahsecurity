@@ -121,23 +121,86 @@ def model_id(llm: Any, _depth: int = 0) -> str:
 
 _PROVIDER_PREFIXES = (
     "anthropic", "openai", "deepseek", "kimi", "groq", "openrouter", "gemini", "ollama",
+    "bedrock", "openai_compatible", "bedrock_gateway",
 )
 
 
 def _bare_model_name(model: str) -> str:
-    """Drop a router ``provider:`` prefix so pricing matches the model itself."""
+    """Drop a router ``provider:`` (or ``profile:<id>:``) prefix so pricing
+    matches the model itself."""
     model = model or ""
     prefix, sep, rest = model.partition(":")
+    if sep and prefix.strip().lower() == "profile" and rest:
+        pid, sep2, name = rest.partition(":")
+        if sep2 and pid.isdigit() and name:
+            return name
     if sep and prefix.strip().lower() in _PROVIDER_PREFIXES and rest:
         return rest
     return model
 
 
+# Org LLM profile prices (USD per Mtok), registered when a profile model is
+# built so per-run accounting that only knows the model name uses them too.
+# Keys: "profile:<id>" and the bare model name (last registration wins).
+_CUSTOM_PRICING: Dict[str, Dict[str, float]] = {}
+
+
+def register_model_pricing(model: str, prices: Optional[Dict[str, float]],
+                           profile_id: Optional[int] = None) -> None:
+    if not prices:
+        return
+    clean = {k: float(v) for k, v in prices.items()
+             if k in ("input", "output", "cache_read", "cache_write") and v is not None}
+    if "input" not in clean or "output" not in clean:
+        return
+    if profile_id is not None:
+        _CUSTOM_PRICING[f"profile:{int(profile_id)}"] = clean
+    if model:
+        _CUSTOM_PRICING[_bare_model_name(model)] = clean
+
+
+def custom_pricing_for(model: str) -> Optional[Dict[str, float]]:
+    model = model or ""
+    if model.startswith("profile:"):
+        pid = model.split(":", 2)[1]
+        if f"profile:{pid}" in _CUSTOM_PRICING:
+            return _CUSTOM_PRICING[f"profile:{pid}"]
+    return _CUSTOM_PRICING.get(_bare_model_name(model))
+
+
+def clear_custom_pricing() -> None:
+    _CUSTOM_PRICING.clear()
+
+
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
-                      cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> float:
+                      cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+                      prices: Optional[Dict[str, float]] = None) -> float:
     """Cost estimate. Cache tokens are part of ``input_tokens``; cache reads bill
     at 10% of input on Anthropic (50% assumed elsewhere) and Anthropic cache
-    writes at 125%."""
+    writes at 125%.
+
+    ``prices`` (USD per Mtok: ``input``, ``output`` and optional absolute
+    ``cache_read`` / ``cache_write``) overrides the table, e.g. an org LLM
+    profile's prices. Without it a registered profile price for ``model`` is
+    used before the built-in table.
+    """
+    custom = prices or custom_pricing_for(model)
+    if custom and "input" in custom and "output" in custom:
+        claude = "claude" in _bare_model_name(model)
+        cache_read = max(0, min(int(cache_read_tokens or 0), input_tokens))
+        cache_write = max(0, min(int(cache_write_tokens or 0), input_tokens - cache_read))
+        plain = input_tokens - cache_read - cache_write
+        read_price = custom.get("cache_read")
+        if read_price is None:
+            read_price = custom["input"] * (0.1 if claude else 0.5)
+        write_price = custom.get("cache_write")
+        if write_price is None:
+            write_price = custom["input"] * (1.25 if claude else 1.0)
+        return round(
+            (plain * custom["input"] + cache_read * read_price + cache_write * write_price
+             + output_tokens * custom["output"]) / 1_000_000,
+            6,
+        )
     model = _bare_model_name(model)
     pricing = MODEL_PRICING.get(model)
     if pricing is None:
@@ -189,6 +252,8 @@ def record_llm_usage(
                                   usage.get("cache_write_tokens", 0))
     totals["cache_read_tokens"] = (int(totals.get("cache_read_tokens") or 0)
                                    + int(usage.get("cache_read_tokens") or 0))
+    totals["cache_write_tokens"] = (int(totals.get("cache_write_tokens") or 0)
+                                    + int(usage.get("cache_write_tokens") or 0))
     totals["cost_usd"] = round(float(totals.get("cost_usd") or 0) + call_cost, 6)
     calls = list(totals.get("calls") or [])
     calls.append(
@@ -198,6 +263,7 @@ def record_llm_usage(
             "input_tokens": usage["input_tokens"],
             "output_tokens": usage["output_tokens"],
             "cache_read_tokens": usage.get("cache_read_tokens", 0),
+            "cache_write_tokens": usage.get("cache_write_tokens", 0),
             "cost_usd": call_cost,
         }
     )
@@ -231,6 +297,8 @@ def add_usage_records(bucket: Dict[str, Any], records: Iterable[Dict[str, Any]])
         totals["output_tokens"] = int(totals.get("output_tokens") or 0) + out
         totals["cache_read_tokens"] = (int(totals.get("cache_read_tokens") or 0)
                                        + int(record.get("cache_read_tokens") or 0))
+        totals["cache_write_tokens"] = (int(totals.get("cache_write_tokens") or 0)
+                                        + int(record.get("cache_write_tokens") or 0))
         totals["cost_usd"] = round(float(totals.get("cost_usd") or 0)
                                    + float(record.get("cost_usd") or 0), 6)
         calls.append({
@@ -239,6 +307,7 @@ def add_usage_records(bucket: Dict[str, Any], records: Iterable[Dict[str, Any]])
             "input_tokens": inp,
             "output_tokens": out,
             "cache_read_tokens": int(record.get("cache_read_tokens") or 0),
+            "cache_write_tokens": int(record.get("cache_write_tokens") or 0),
             "cost_usd": float(record.get("cost_usd") or 0),
             **({"agent": str(record["agent"])} if record.get("agent") else {}),
         })
@@ -285,6 +354,8 @@ def replay_from_execution_trace(
         "token_usage": {
             "input_tokens": int(usage.get("input_tokens") or 0),
             "output_tokens": int(usage.get("output_tokens") or 0),
+            "cache_read_tokens": int(usage.get("cache_read_tokens") or 0),
+            "cache_write_tokens": int(usage.get("cache_write_tokens") or 0),
             "total_tokens": int(usage.get("total_tokens") or 0),
             "cost_usd": float(usage.get("cost_usd") or 0),
         },

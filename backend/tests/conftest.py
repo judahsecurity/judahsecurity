@@ -12,3 +12,6 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 # once-per-target exposure check (on by default in production) sits between
 # first pass and enrichment; test_exposure_check.py turns it on where tested.
 os.environ.setdefault("AGENT_EXPOSURE_CHECK", "false")
+# Per-call llm_usage rows are written by a background thread to the app DB;
+# tests that cover the write path turn it on against their own sqlite engine.
+os.environ.setdefault("LLM_USAGE_LOG_ENABLED", "false")

@@ -737,6 +737,9 @@ function AgentPageContent() {
   const [urlPrefilled, setUrlPrefilled] = useState(false);
   const [pendingAutostart, setPendingAutostart] = useState(false);
   const autostartFiredRef = useRef(false);
+  // Launch-time model chain from the launch dialog (?llm=1,2&llm_rotate=1);
+  // sent with the next new run only.
+  const [llmChain, setLlmChain] = useState<{ ids: number[]; rotate: boolean } | null>(null);
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('connecting');
   const [liveSteps, setLiveSteps] = useState<StatusUpdate[]>([]);
   const [modifyInput, setModifyInput] = useState('');
@@ -814,6 +817,11 @@ function AgentPageContent() {
     if (m === 'assist' || m === 'agent' || m === 'pilot') {
       setMode(m);
       if (m === 'pilot') setSelectedPlaybookId('custom');
+    }
+    const llm = searchParams.get('llm');
+    if (llm) {
+      const ids = llm.split(',').map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0);
+      setLlmChain(ids.length ? { ids, rotate: searchParams.get('llm_rotate') === '1' } : null);
     }
     if (auto === '1' || auto === 'true') setPendingAutostart(true);
     // Handle tab param
@@ -1463,6 +1471,12 @@ function AgentPageContent() {
         if (mode !== 'pilot' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
         if (mode !== 'pilot' && target.trim()) wsMsg.target = target.trim();
         if (usePreset) wsMsg.playbook_id = selectedPlaybookId;
+        const chainForRun = llmChain;
+        if (chainForRun) {
+          wsMsg.llm_profile_ids = chainForRun.ids;
+          wsMsg.llm_rotate = chainForRun.rotate;
+          setLlmChain(null);
+        }
         if (pendingLoadSessionId) {
           wsMsg.load_session_id = pendingLoadSessionId;
           setPendingLoadSessionId(null);
@@ -1478,6 +1492,7 @@ function AgentPageContent() {
             ...(mode === 'pilot' ? { pilot: { target: target.trim() } } : {}),
             ...(mode !== 'pilot' ? { assessmentPolicy } : {}),
             ...(pendingLoadSessionId ? { loadSessionId: pendingLoadSessionId } : {}),
+            ...(chainForRun ? { llmProfileIds: chainForRun.ids, llmRotate: chainForRun.rotate } : {}),
           });
           setPendingLoadSessionId(null);
           if (data.session_id) setSessionId(data.session_id);

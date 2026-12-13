@@ -16,11 +16,28 @@ export type ReplayStep = {
   output_preview?: string;
 };
 
+export type TokenUsageCall = {
+  task?: string;
+  model?: string;
+  agent?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cost_usd?: number;
+};
+
 export type TokenUsage = {
   input_tokens?: number;
   output_tokens?: number;
   total_tokens?: number;
+  // Prompt-cache detail; both are included in input_tokens.
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   cost_usd?: number;
+  call_count?: number;
+  calls_by_task?: Record<string, number>;
+  calls?: TokenUsageCall[];
 };
 
 export function EngagementReplay({
@@ -57,6 +74,15 @@ export function EngagementReplay({
           <p className="text-xs text-muted-foreground">
             {(tokenUsage.input_tokens || 0).toLocaleString()} in /{" "}
             {(tokenUsage.output_tokens || 0).toLocaleString()} out tokens
+            {tokenUsage.cache_read_tokens ? (
+              <>
+                {" "}· {tokenUsage.cache_read_tokens.toLocaleString()} cached (
+                {Math.round((100 * tokenUsage.cache_read_tokens) / Math.max(1, tokenUsage.input_tokens || 0))}% hit)
+              </>
+            ) : null}
+            {tokenUsage.cache_write_tokens ? (
+              <> · {tokenUsage.cache_write_tokens.toLocaleString()} cache writes</>
+            ) : null}
           </p>
         ) : null}
         <div className="max-h-72 overflow-y-auto space-y-2">
