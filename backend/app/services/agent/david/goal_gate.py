@@ -38,11 +38,16 @@ class ProofVerdict:
 
 
 def _quote_is_verbatim(quote: str, tool_output: str) -> bool:
-    """The evidence quote must appear, trimmed, inside the cited output."""
-    q = (quote or "").strip()
-    if not q:
-        return False
-    return q in (tool_output or "")
+    """The evidence quote must appear inside the cited output.
+
+    The same rule the worker applies when it records the fact (whitespace
+    normalized, everything else exact, long enough to mean something), so a
+    fact recorded as observed is not then refused here.
+    """
+    from app.services.agent.david.activity import quote_in
+    from app.services.agent.david.agent_worker import FACT_QUOTE_MIN_CHARS
+
+    return quote_in(tool_output, quote, min_chars=FACT_QUOTE_MIN_CHARS)
 
 
 def fact_proves(

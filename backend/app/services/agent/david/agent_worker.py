@@ -69,6 +69,9 @@ WORKER_TOOLS = (
     "execute_arjun",
 )
 MAX_CALLS_PER_TURN = 3
+# An observed fact's quote must be at least this long: a short token such as
+# "200" or "ok" appears in almost any response and proves nothing.
+FACT_QUOTE_MIN_CHARS = 8
 TRANSCRIPT_KEEP = 40
 RESULT_CHARS = 6000
 OPERATOR_QUESTION_CHARS = 1000
@@ -278,7 +281,8 @@ def record_fact(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) 
     activity_id = str(spec.get("activity_id") or "")
     quote = str(spec.get("evidence_quote") or "")
     row = act.get(db, run_id, activity_id) if activity_id else None
-    cited = row is not None and row.intent_id == intent_id and act.quote_in(row.output, quote)
+    cited = (row is not None and row.intent_id == intent_id
+             and act.quote_in(row.output, quote, min_chars=FACT_QUOTE_MIN_CHARS))
     scope_in = spec.get("scope") if isinstance(spec.get("scope"), dict) else {}
     scope = {k: str(v)[:200] for k, v in (scope_in or {}).items() if k in ("actor", "method", "path", "host")}
     if row is not None:
@@ -422,6 +426,154 @@ def memory_action(db: Session, run_id: str, a: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+# A failed model call is retried this many times (with backoff) before the
+# intent is blocked: one transient provider error should not cost an intent.
+MODEL_RETRIES = 2
+MODEL_RETRY_BACKOFF_SECONDS = 3.0
+# Wrap-up turns after the turn cap or budget: save what was observed.
+WRAPUP_TURNS = 2
+_WRAPUP_PROMPT = (
+    "WRAP-UP: you have no tool calls left for this intent. Do not call tools. "
+    "Record every observation you have not yet saved (record_fact, citing your "
+    "activity ids), report a finding only if your cited evidence already proves "
+    "it, then finish with a verdict and a one-line summary of what is left to do."
+)
+_REFUSAL_MARKERS = ("refusal", "content_filter", "safety")
+
+
+def provider_refusal(response: Any) -> str:
+    """The provider's refusal marker on a response, or "" if it answered."""
+    meta = getattr(response, "response_metadata", None) or {}
+    if not isinstance(meta, dict):
+        return ""
+    for key in ("stop_reason", "finish_reason"):
+        val = str(meta.get(key) or "").lower()  # type: ignore[union-attr]
+        if val and any(m in val for m in _REFUSAL_MARKERS):
+            return val
+    return ""
+
+
+async def _model_turn(r: _Run, llm: Any, messages: List[Any], budget: Budget) -> Optional[str]:
+    """One model call with retries; None (and the report set) when it fails."""
+    import asyncio
+
+    from app.services.agent.david.usage import record_response
+    from app.services.agent.orchestrator import _ledger_llm_call  # type: ignore[attr-defined]
+
+    response: Any = None
+    last_exc: Optional[BaseException] = None
+    for attempt in range(MODEL_RETRIES + 1):
+        try:
+            response = await _ledger_llm_call(llm, messages, kind="david_worker", phase=str(r.intent.id))
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            r.report.model_retries += 1
+            if attempt < MODEL_RETRIES:
+                await asyncio.sleep(MODEL_RETRY_BACKOFF_SECONDS * (attempt + 1))
+    if last_exc is not None or response is None:
+        r.report.verdict, r.report.stop_reason = S.Verdict.BLOCKED.value, S.StopReason.ERROR.value
+        r.report.error = f"model call failed after {MODEL_RETRIES + 1} attempts: {type(last_exc).__name__}"
+        r.finished = True
+        return None
+    record_response(response, task="david_worker", llm=llm)
+    used = _total_tokens(response)
+    budget.spend(tokens=used, turns=1)
+    r.report.token_usage["total_tokens"] = int(r.report.token_usage.get("total_tokens") or 0) + used
+    r.report.turns += 1
+    refusal = provider_refusal(response)
+    if refusal:
+        # A safety stop is not a verdict on the hypothesis: name it.
+        r.report.verdict, r.report.stop_reason = S.Verdict.BLOCKED.value, S.StopReason.REFUSAL.value
+        r.report.error = f"the model provider refused ({refusal})"
+        r.report.summary = r.report.error
+        r.finished = True
+        return None
+    return str(getattr(response, "content", "") or "")
+
+
+def _messages(r: _Run, system: str, context: str, extra: Optional[str] = None) -> List[Any]:
+    from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+
+    messages: List[BaseMessage] = [SystemMessage(content=system), HumanMessage(content=context)]
+    for m in r.transcript[-TRANSCRIPT_KEEP:]:
+        messages.append(AIMessage(content=m["content"]) if m["role"] == "assistant"
+                        else HumanMessage(content=m["content"]))
+    if extra:
+        messages.append(HumanMessage(content=extra))
+    elif not r.transcript:
+        messages.append(HumanMessage(content="Begin."))
+    return messages
+
+
+def _still_mine(r: _Run) -> bool:
+    live = gs.get_node(r.db, r.run_id, r.intent.id)
+    return live is not None and live.state == S.INTENT_RUNNING and live.unclaim_token == r.intent.unclaim_token
+
+
+async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: GenericWorkerConfig,
+                       *, allow_calls: bool = True) -> List[str]:
+    db, run_id, intent = r.db, r.run_id, r.intent
+    calls = [c for c in reply.get("calls") or [] if isinstance(c, dict)][:MAX_CALLS_PER_TURN]
+    actions = [a for a in reply.get("actions") or [] if isinstance(a, dict)]
+    results: List[str] = []
+    if calls and not allow_calls:
+        results.append("Tool calls are closed for this intent; they were not run.")
+        calls = []
+    for c in calls:
+        args = c.get("args") if isinstance(c.get("args"), dict) else {}
+        results.append(await _call_tool(r, str(c.get("tool") or ""), dict(args or {}), allowed))
+        if r.finished:
+            break
+    for a in actions:
+        if r.finished:
+            break
+        if isinstance(a.get("record_fact"), dict):
+            fact = record_fact(db, run_id, intent.id, a["record_fact"])
+            r.report.facts_written += 1
+            results.append(f"fact recorded as {fact.confidence}"
+                           + (f" ({fact.scope_warning})" if fact.scope_warning else ""))
+        elif isinstance(a.get("report_finding"), dict):
+            results.append(await report_finding(r, a["report_finding"], cfg))
+        elif (mem := memory_action(db, run_id, a)) is not None:
+            results.append(mem)
+        elif isinstance(a.get("ask_operator"), dict):
+            q = str(a["ask_operator"].get("question") or "").strip()[:OPERATOR_QUESTION_CHARS]
+            if q:
+                r.finished = True
+                r.report.question = q
+                r.report.stop_reason = S.StopReason.OPERATOR.value
+                r.report.summary = f"waiting for the operator: {q}"
+                gs.patch_payload(db, run_id, intent.id, {"question": q})
+        elif isinstance(a.get("finish"), dict):
+            fin = a["finish"]
+            r.finished = True
+            r.report.verdict = S.Verdict.parse(fin.get("verdict")).value
+            r.report.summary = str(fin.get("summary") or "")[:2000]
+            r.report.stop_reason = S.StopReason.DONE.value
+    return results
+
+
+async def _wrap_up(r: _Run, llm: Any, system: str, targets: Optional[List[str]],
+                   allowed: List[str], cfg: GenericWorkerConfig, budget: Budget) -> None:
+    """Settlement turns: save unrecorded observations, then finish."""
+    for _ in range(WRAPUP_TURNS):
+        if r.finished or not _still_mine(r):
+            return
+        context = projection(r.db, r.run_id, r.intent, targets)
+        text = await _model_turn(r, llm, _messages(r, system, context, _WRAPUP_PROMPT), budget)
+        if text is None:
+            return
+        r.transcript.append({"role": "user", "content": _WRAPUP_PROMPT})
+        r.transcript.append({"role": "assistant", "content": text[:4000]})
+        results = await _apply_reply(r, parse_reply(text), allowed, cfg, allow_calls=False)
+        if results:
+            r.transcript.append({"role": "user", "content": "\n\n".join(results)[:RESULT_CHARS * 2]})
+        r.report.wrapped_up = True
+        _save(r)
+
+
 async def run_generic_intent(
     db: Session,
     run_id: str,
@@ -434,11 +586,6 @@ async def run_generic_intent(
     constraints_block: str = "",
     config: Optional[GenericWorkerConfig] = None,
 ) -> S.WorkerReport:
-    from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-
-    from app.services.agent.david.usage import record_response
-    from app.services.agent.orchestrator import _ledger_llm_call  # type: ignore[attr-defined]
-
     cfg = config or GenericWorkerConfig()
     r = _Run(db=db, run_id=run_id, intent=intent, tools_manager=tools_manager)
     allowed = available_tools(tools_manager, cfg.tools)
@@ -458,86 +605,48 @@ async def run_generic_intent(
         system = constraints_block + "\n\n" + system
 
     turns = 0
+    killed = False
     while not r.finished and turns < cfg.max_turns and not budget.exhausted():
         turns += 1
-        live = gs.get_node(db, run_id, intent.id)
-        if live is None or live.state != S.INTENT_RUNNING or live.unclaim_token != intent.unclaim_token:
+        if not _still_mine(r):
             # Killed, cancelled or reclaimed: stop without writing more.
-            r.finished = True
+            r.finished, killed = True, True
             r.report.stop_reason = S.StopReason.OPERATOR.value
             r.report.summary = "stopped: the intent was killed or reclaimed"
             break
         for msg in gs.pop_steer(db, run_id, intent.id):
             r.transcript.append({"role": "user", "content": "OPERATOR STEERING (trusted): " + msg[:2000]})
         context = projection(db, run_id, intent, targets)
-        messages: List[BaseMessage] = [SystemMessage(content=system), HumanMessage(content=context)]
-        for m in r.transcript[-TRANSCRIPT_KEEP:]:
-            messages.append(AIMessage(content=m["content"]) if m["role"] == "assistant"
-                            else HumanMessage(content=m["content"]))
-        if not r.transcript:
-            messages.append(HumanMessage(content="Begin."))
-        try:
-            response = await _ledger_llm_call(llm, messages, kind="david_worker", phase=str(intent.id))
-        except Exception as exc:
-            r.report.verdict, r.report.stop_reason = S.Verdict.BLOCKED.value, S.StopReason.ERROR.value
-            r.report.error = f"model call failed: {type(exc).__name__}"
+        text = await _model_turn(r, llm, _messages(r, system, context), budget)
+        if text is None:
             break
-        record_response(response, task="david_worker", llm=llm)
-        used = _total_tokens(response)
-        budget.spend(tokens=used, turns=1)
-        r.report.token_usage["total_tokens"] = int(r.report.token_usage.get("total_tokens") or 0) + used
-        r.report.turns += 1
-        text = str(getattr(response, "content", "") or "")
         r.transcript.append({"role": "assistant", "content": text[:4000]})
         reply = parse_reply(text)
-        calls = [c for c in reply.get("calls") or [] if isinstance(c, dict)][:MAX_CALLS_PER_TURN]
-        actions = [a for a in reply.get("actions") or [] if isinstance(a, dict)]
-        if not calls and not actions:
+        if not reply.get("calls") and not reply.get("actions"):
             _handle_events(r, r.detectors.observe_idle_turn())
             r.transcript.append({"role": "user", "content":
                                  "No call or action was given. Reply with JSON calls or actions."})
             _save(r)
             continue
-        results: List[str] = []
-        for c in calls:
-            args = c.get("args") if isinstance(c.get("args"), dict) else {}
-            results.append(await _call_tool(r, str(c.get("tool") or ""), dict(args or {}), allowed))
-            if r.finished:
-                break
-        for a in actions:
-            if r.finished:
-                break
-            if isinstance(a.get("record_fact"), dict):
-                fact = record_fact(db, run_id, intent.id, a["record_fact"])
-                r.report.facts_written += 1
-                results.append(f"fact recorded as {fact.confidence}"
-                               + (f" ({fact.scope_warning})" if fact.scope_warning else ""))
-            elif isinstance(a.get("report_finding"), dict):
-                results.append(await report_finding(r, a["report_finding"], cfg))
-            elif (mem := memory_action(db, run_id, a)) is not None:
-                results.append(mem)
-            elif isinstance(a.get("ask_operator"), dict):
-                q = str(a["ask_operator"].get("question") or "").strip()[:OPERATOR_QUESTION_CHARS]
-                if q:
-                    r.finished = True
-                    r.report.question = q
-                    r.report.stop_reason = S.StopReason.OPERATOR.value
-                    r.report.summary = f"waiting for the operator: {q}"
-                    gs.patch_payload(db, run_id, intent.id, {"question": q})
-            elif isinstance(a.get("finish"), dict):
-                fin = a["finish"]
-                r.finished = True
-                r.report.verdict = S.Verdict.parse(fin.get("verdict")).value
-                r.report.summary = str(fin.get("summary") or "")[:2000]
-                r.report.stop_reason = S.StopReason.DONE.value
+        results = await _apply_reply(r, reply, allowed, cfg)
         if results:
             r.transcript.append({"role": "user", "content": "\n\n".join(results)[:RESULT_CHARS * 2]})
         _save(r)
 
+    if not r.finished and not killed:
+        # Out of turns or budget: let the worker save what it saw first.
+        await _wrap_up(r, llm, system, targets, allowed, cfg, budget)
     if not r.finished:
         r.report.stop_reason = r.report.stop_reason or S.StopReason.EXHAUSTED.value
         r.report.verdict = r.report.verdict or S.Verdict.INCONCLUSIVE.value
         if not r.report.summary:
             r.report.summary = f"stopped after {turns} turns without a verdict"
+    elif r.report.wrapped_up and r.report.stop_reason == S.StopReason.DONE.value:
+        # A verdict given in wrap-up is not a clean finish: the turn cap or
+        # budget cut the work short, so the planner reads it as exhausted
+        # unless it was proven.
+        if r.report.verdict != S.Verdict.PROVEN.value:
+            r.report.verdict = S.Verdict.INCONCLUSIVE.value
+        r.report.summary = ("[wrap-up after the turn cap or budget] " + r.report.summary)[:2000]
     _save(r)
     return r.report

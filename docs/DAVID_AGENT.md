@@ -230,6 +230,31 @@ only a receipt from Prowl's leased-cell probe
 `dispatch` path to publish. On the generic path such a finding stays
 core-proven and the goal stays open (fail closed).
 
+### Reliability
+
+- **Model errors.** A failed model call is retried twice, with a growing
+  backoff (3s, then 6s), before the intent is blocked. Retries are counted
+  in `model_retries`.
+- **Provider refusal.** A safety stop (`stop_reason: refusal` or
+  `finish_reason: content_filter`) ends the intent as `blocked`, with stop
+  reason `refusal` and a named error. It is never read as a verdict on the
+  hypothesis.
+- **Wrap-up.** A worker that reaches its turn cap or budget without
+  finishing gets up to two settlement turns. Tool calls are closed. It
+  records what it observed and has not yet saved, then finishes. A
+  non-proven verdict given during wrap-up is recorded as `inconclusive`,
+  marked `[wrap-up ...]`: the work was cut short, not answered. A killed
+  intent or a dead model gets no wrap-up.
+- **Quotes.** Quote matching normalizes whitespace on both sides and is
+  exact for everything else. A quote over 20 lines is refused. A fact's
+  evidence quote needs at least 8 characters; finding quotes need 4. The
+  goal gate applies the same rule, so a fact recorded as observed is not
+  then refused when it is used to prove a goal.
+- **Stagnation.** The planner is shown up to three directions tried three or
+  more times without a finding. A direction is the intent summary,
+  lowercased, with digit runs as `#` and whitespace collapsed. The planner
+  is asked to change the approach or drop the direction.
+
 ## Planner parity (ledgers and validation)
 
 The planner's reply is validated, never trusted (`planner.apply_plan`).

@@ -166,6 +166,7 @@ class StopReason(StrEnum):
     DETECTOR = "detector"       # a stall detector aborted the worker
     OPERATOR = "operator"       # paused for, or stopped by, the operator
     TIMEOUT = "timeout"
+    REFUSAL = "refusal"         # the model provider refused (safety stop)
 
 
 # --- payload shapes ---------------------------------------------------------
@@ -263,6 +264,10 @@ class WorkerReport:
     # Facts and findings the worker already wrote to the graph itself.
     facts_written: int = 0
     findings_written: int = 0
+    # The worker ran settlement turns after its turn cap or budget.
+    wrapped_up: bool = False
+    # Model calls that failed and were retried.
+    model_retries: int = 0
 
 
 @dataclass

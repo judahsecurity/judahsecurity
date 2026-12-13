@@ -242,6 +242,7 @@ def _planner_context(db: Session, run_id: str) -> str:
     # that looks like an injection is flagged in the frame and on its node.
     facts_text = _untrusted_facts(db, run_id, facts)
     tried_text = _untrusted_tried(db, run_id, covered)
+    stagnant_text = _untrusted_stagnation(db, run_id)
     surface_text = _untrusted_surface(db, run_id)
     hyp_text = _untrusted_hypotheses(db, run_id)
     findings_text = _untrusted_findings(db, run_id)
@@ -262,6 +263,9 @@ def _planner_context(db: Session, run_id: str) -> str:
         out += "\n\nFindings:\n" + findings_text
     if surface_text:
         out += "\n\nMapped surface (parameter checks; plan intents against these):\n" + surface_text
+    if stagnant_text:
+        out += ("\n\nStagnating directions (tried 3+ times with no finding; change the approach "
+                "or drop them):\n" + stagnant_text)
     if tried_text:
         out += "\n\nAlready tried (do not repeat; try something different):\n" + tried_text
     if facts_text:
@@ -285,6 +289,43 @@ def _untrusted_tried(db: Session, run_id: str, covered: Optional[Dict[str, str]]
             f"- [{n.state}] {o.get('specialist') or p.get('specialist') or '?'}: "
             f"{p.get('summary', '')[:160]} -> {o.get('verdict') or '?'}: {str(o.get('summary') or '')[:200]}"
         )
+    return frame_untrusted("\n".join(lines)) if lines else ""
+
+
+STAGNATION_ATTEMPTS = 3
+STAGNATION_SHOWN = 3
+
+
+def direction_key(summary: str) -> str:
+    """An intent's direction: lowercased, digit runs as #, whitespace collapsed."""
+    return " ".join(re.sub(r"\d+", "#", str(summary or "").lower()).split())
+
+
+def stagnating_directions(db: Session, run_id: str) -> List[Dict[str, Any]]:
+    """Directions tried at least ``STAGNATION_ATTEMPTS`` times without yielding a finding."""
+    from app.models.david_exploration import DavidEdge
+
+    findings = {f.id for f in gs.nodes_by_kind(db, run_id, S.KIND_FINDING)}
+    yielded = {e.src_id for e in db.query(DavidEdge).filter(
+        DavidEdge.run_id == run_id, DavidEdge.type == S.EDGE_YIELDS) if e.dst_id in findings}
+    groups: Dict[str, List[Any]] = {}
+    for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, list(S.INTENT_TERMINAL)):
+        key = direction_key((n.payload or {}).get("summary", ""))
+        if key:
+            groups.setdefault(key, []).append(n)
+    out = [
+        {"direction": key, "attempts": len(nodes), "example": str((nodes[-1].payload or {}).get("summary") or "")}
+        for key, nodes in groups.items()
+        if len(nodes) >= STAGNATION_ATTEMPTS and not any(n.id in yielded for n in nodes)
+    ]
+    out.sort(key=lambda d: -d["attempts"])
+    return out[:STAGNATION_SHOWN]
+
+
+def _untrusted_stagnation(db: Session, run_id: str) -> str:
+    from app.services.agent.content_shield import frame_untrusted
+
+    lines = [f"- {d['attempts']}x: {d['example'][:200]}" for d in stagnating_directions(db, run_id)]
     return frame_untrusted("\n".join(lines)) if lines else ""
 
 

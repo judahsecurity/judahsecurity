@@ -217,7 +217,24 @@ def for_intent(db: Session, run_id: str, intent_id: str, limit: int = 200) -> Li
     )
 
 
-def quote_in(text: str, quote: str) -> bool:
-    """A quote counts only if it is long enough and appears verbatim."""
+QUOTE_MIN_CHARS = 4
+QUOTE_MAX_LINES = 20
+
+
+def _squash(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def quote_in(text: str, quote: str, *, min_chars: int = QUOTE_MIN_CHARS) -> bool:
+    """A quote counts only if it is long enough and appears verbatim.
+
+    Whitespace is normalized on both sides (a line wrapped or re-indented by
+    a tool is the same text); nothing else is: case, punctuation and markup
+    must match exactly. A quote of more than ``QUOTE_MAX_LINES`` lines is
+    a pasted block, not a citation, and is refused.
+    """
     q = (quote or "").strip()
-    return len(q) >= 4 and q in (text or "")
+    if len(q.splitlines()) > QUOTE_MAX_LINES:
+        return False
+    sq = _squash(q)
+    return len(sq) >= min_chars and (q in (text or "") or sq in _squash(text))
