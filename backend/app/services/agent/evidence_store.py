@@ -54,8 +54,7 @@ def purge_session_evidence(organization_id: int, session_id: str) -> None:
     directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
     if not directory:
         return
-    namespace = hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
-    root = Path(directory) / namespace
+    root = Path(directory) / session_namespace(organization_id, session_id)
     if root.is_dir():
         from app.services.agent.traffic_index import INDEX_FILE
 
@@ -63,6 +62,20 @@ def purge_session_evidence(organization_id: int, session_id: str) -> None:
                          *root.glob(f"{INDEX_FILE}*")):
             artifact.unlink(missing_ok=True)
         root.rmdir()
+
+
+def evidence_retention_seconds() -> int:
+    """How long persisted evidence is kept (AEGIS_EVIDENCE_RETENTION_SECONDS, one hour minimum)."""
+    try:
+        configured = int(os.environ.get("AEGIS_EVIDENCE_RETENTION_SECONDS", "86400"))
+    except ValueError:
+        configured = 86400
+    return max(3600, configured)
+
+
+def session_namespace(organization_id: Any, session_id: str) -> str:
+    """The evidence namespace of one (organization, session): see evidence_store()."""
+    return hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
 
 
 def prune_expired_evidence() -> int:
@@ -73,7 +86,7 @@ def prune_expired_evidence() -> int:
     root = Path(directory)
     if not root.is_dir():
         return 0
-    retention = max(3600, int(os.environ.get("AEGIS_EVIDENCE_RETENTION_SECONDS", "86400")))
+    retention = evidence_retention_seconds()
     cutoff = time.time() - retention
     removed = 0
     for namespace in root.iterdir():
@@ -143,7 +156,9 @@ def redact_artifact(value):
 
 
 class EvidenceStore:
-    def __init__(self, max_records: int = 2000, namespace: str = ""):
+    def __init__(self, max_records: int = 2000, namespace: str = "", *, preload: bool = True):
+        """``preload=False`` reads persisted records on demand instead of
+        loading the whole namespace up front (the analyst traffic API)."""
         self._records: OrderedDict[str, dict] = OrderedDict()
         self.records = _RecordsView(self)
         self.max_records = max_records
@@ -159,7 +174,8 @@ class EvidenceStore:
         # verifier and replay can always read it (proof receipts).
         self._pinned: set[str] = set()
         self._index = None
-        self._load_persisted()
+        if preload:
+            self._load_persisted()
 
     def _root(self) -> Path | None:
         directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
@@ -243,7 +259,7 @@ class EvidenceStore:
         root = self._root()
         if root is None or not root.exists():
             return
-        retention = max(3600, int(os.environ.get("AEGIS_EVIDENCE_RETENTION_SECONDS", "86400")))
+        retention = evidence_retention_seconds()
         cutoff = time.time() - retention
         namespace_root = root / self.namespace
         paths = list(namespace_root.glob("*.json")) if namespace_root.exists() else []
@@ -661,7 +677,6 @@ def evidence_store(manager: Any) -> EvidenceStore:
         if not session:
             session = getattr(manager, "_evidence_namespace_seed", "") or uuid.uuid4().hex
             manager._evidence_namespace_seed = session
-        scope = f"{current_organization_id.get()}:{session}"
-        namespace = hashlib.sha256(scope.encode()).hexdigest()[:32]
+        namespace = session_namespace(current_organization_id.get(), session)
         manager._evidence_store = EvidenceStore(namespace=namespace)
     return manager._evidence_store

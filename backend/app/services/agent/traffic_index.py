@@ -221,3 +221,97 @@ class TrafficIndex:
                 f"SELECT id FROM exchanges WHERE {clause} ORDER BY created_at DESC LIMIT ?",
                 [*args, max(1, int(limit))]).fetchall()
         return [r[0] for r in rows]
+
+    # -- analyst workbench (agent_traffic.py) -----------------------------------
+
+    _BROWSE_COLUMNS = ("e.rowid, e.id, e.created_at, e.method, e.url, e.host, e.path, e.status, "
+                       "e.length, e.identity, e.source, e.test_type")
+
+    def _browse_where(self, *, query: str = "", host: str = "", method: str = "",
+                      status: Any = None, path_contains: str = "", identity: str = "",
+                      source: str = "", since: Optional[float] = None,
+                      until: Optional[float] = None, after_rowid: Optional[int] = None) -> tuple:
+        where: List[str] = []
+        args: List[Any] = []
+        if host:
+            where.append("e.host = ?")
+            args.append(host.lower())
+        if method:
+            where.append("e.method = ?")
+            args.append(method.upper())
+        if isinstance(status, int):
+            where.append("e.status = ?")
+            args.append(status)
+        elif isinstance(status, str) and re.fullmatch(r"[1-5]xx", status):
+            base = int(status[0]) * 100
+            where.append("e.status >= ? AND e.status < ?")
+            args.extend([base, base + 100])
+        if path_contains:
+            where.append("e.path LIKE ? ESCAPE '\\'")
+            args.append("%" + path_contains.replace("\\", "\\\\").replace("%", "\\%")
+                        .replace("_", "\\_") + "%")
+        if identity:
+            where.append("e.identity = ?")
+            args.append(identity)
+        if source:
+            where.append("(e.source = ? OR e.test_type = ?)")
+            args.extend([source, source])
+        if since is not None:
+            where.append("e.created_at >= ?")
+            args.append(float(since))
+        if until is not None:
+            where.append("e.created_at <= ?")
+            args.append(float(until))
+        if after_rowid is not None:
+            where.append("e.rowid > ?")
+            args.append(int(after_rowid))
+        for term in [t for t in _text(query).split() if len(t) >= 3][:6]:
+            where.append(self._term_clause(term, args))
+        return ("WHERE " + " AND ".join(where)) if where else "", args
+
+    @staticmethod
+    def _browse_row(r: tuple) -> Dict[str, Any]:
+        return {"cursor": r[0], "evidence_id": r[1], "created_at": r[2], "method": r[3],
+                "url": r[4] or "", "host": r[5] or "", "path": r[6] or "", "status": r[7],
+                "length": r[8], "identity": r[9] or "", "source": r[10] or "",
+                "test_type": r[11] or ""}
+
+    def browse(self, *, limit: int = 50, offset: int = 0, oldest_first: bool = False,
+               **filters: Any) -> Dict[str, Any]:
+        """Filtered page of exchanges for people (larger pages than search()).
+
+        ``status`` is an exact code or a class such as "4xx"; ``path_contains``
+        is a substring of the path; ``since``/``until`` bound ``created_at``;
+        ``after_rowid`` returns only rows indexed after that cursor (live tail).
+        Each row's ``cursor`` is its insertion order in this index.
+        """
+        clause, args = self._browse_where(**filters)
+        limit = max(1, min(int(limit or 50), 1000))
+        order = "e.rowid ASC" if oldest_first else "e.created_at DESC, e.rowid DESC"
+        with self._lock:
+            total = int(self._db.execute(
+                f"SELECT COUNT(*) FROM exchanges e {clause}", args).fetchone()[0])
+            rows = self._db.execute(
+                f"SELECT {self._BROWSE_COLUMNS} FROM exchanges e {clause} ORDER BY {order} "
+                "LIMIT ? OFFSET ?", [*args, limit, max(0, int(offset or 0))]).fetchall()
+        return {"total": total, "items": [self._browse_row(r) for r in rows]}
+
+    def latest_cursor(self) -> int:
+        with self._lock:
+            row = self._db.execute("SELECT MAX(rowid) FROM exchanges").fetchone()
+        return int(row[0] or 0)
+
+    def hosts(self, limit: int = 500) -> List[Dict[str, Any]]:
+        """Distinct hosts with exchange counts, busiest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT host, COUNT(*), MAX(created_at) FROM exchanges GROUP BY host "
+                "ORDER BY COUNT(*) DESC, host LIMIT ?", (max(1, int(limit)),)).fetchall()
+        return [{"host": r[0] or "", "count": int(r[1]), "last_seen": r[2]} for r in rows]
+
+    def identities(self) -> List[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT DISTINCT identity FROM exchanges WHERE identity != '' "
+                "ORDER BY identity LIMIT 100").fetchall()
+        return [r[0] for r in rows]

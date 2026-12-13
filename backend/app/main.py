@@ -44,6 +44,7 @@ from app.api.routes import exceptions as exceptions_router
 from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
+from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_skills as agent_skills_router
 from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
@@ -217,6 +218,7 @@ app.include_router(exceptions_router.router, prefix=settings.API_PREFIX)
 app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skills_router.router, prefix=settings.API_PREFIX)
 app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
