@@ -1,0 +1,16 @@
+{
+  "include": [
+    "app/services/agent/david"
+  ],
+  "extraPaths": [
+    "."
+  ],
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.13",
+  "reportMissingTypeStubs": false,
+  "reportMissingParameterType": "error",
+  "reportUnusedImport": "error",
+  "reportDeprecated": "error",
+  "reportUnnecessaryComparison": "error",
+  "reportMatchNotExhaustive": "error"
+}

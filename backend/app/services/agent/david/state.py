@@ -8,6 +8,7 @@ for the typed payloads stored in ``DavidNode.payload``.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from enum import StrEnum
 from typing import Any, Dict, List
 
 # --- node kinds -------------------------------------------------------------
@@ -96,6 +97,50 @@ PROVENANCE_OPERATOR = "operator_input"
 PROVENANCE_UNVERIFIED = "unverified"
 
 
+# --- typed vocabularies -----------------------------------------------------
+#
+# The string constants above stay for storage and the legend; these enums give
+# the code a closed set to match on (``match`` + ``assert_never``), so an
+# unhandled verdict or state is a type error rather than a silent fall-through.
+
+
+class IntentState(StrEnum):
+    OPEN = INTENT_OPEN
+    RUNNING = INTENT_RUNNING
+    PAUSED = INTENT_PAUSED
+    DONE = INTENT_DONE
+    BLOCKED = INTENT_BLOCKED
+    EXHAUSTED = INTENT_EXHAUSTED
+    STOPPED = INTENT_STOPPED
+
+
+class Verdict(StrEnum):
+    """How a worker says its intent ended."""
+
+    PROVEN = "proven"          # the hypothesis is true, with evidence
+    KILLED = "killed"          # the hypothesis is false, with evidence
+    BLOCKED = "blocked"        # could not test (guard, scope, error)
+    RETRY = "retry"            # try again differently
+    INCONCLUSIVE = "inconclusive"
+
+    @classmethod
+    def parse(cls, value: Any) -> "Verdict":
+        try:
+            return cls(str(value or "").strip().lower())
+        except ValueError:
+            return cls.INCONCLUSIVE
+
+
+class StopReason(StrEnum):
+    DONE = "done"
+    EXHAUSTED = "exhausted"     # ran out of ideas or budget
+    BLOCKED = "blocked"
+    ERROR = "error"
+    DETECTOR = "detector"       # a stall detector aborted the worker
+    OPERATOR = "operator"       # paused for, or stopped by, the operator
+    TIMEOUT = "timeout"
+
+
 # --- payload shapes ---------------------------------------------------------
 
 
@@ -142,6 +187,25 @@ class IntentPayload:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+@dataclass
+class WorkerReport:
+    """What a worker hands back for one intent, whatever ran it."""
+
+    summary: str = ""
+    key_findings: List[str] = field(default_factory=list)
+    verdict: str = Verdict.INCONCLUSIVE.value
+    stop_reason: str = ""
+    error: str = ""
+    rewrite_hint: str = ""
+    tool_calls: List[Any] = field(default_factory=list)
+    token_usage: Dict[str, Any] = field(default_factory=dict)
+    # Set when the worker paused to ask the operator a question.
+    question: str = ""
+    # Facts and findings the worker already wrote to the graph itself.
+    facts_written: int = 0
+    findings_written: int = 0
 
 
 @dataclass

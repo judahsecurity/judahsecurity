@@ -10,7 +10,7 @@ expired cannot write back over a node another worker has since taken.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import and_, or_
@@ -31,6 +31,11 @@ HEARTBEAT_SECONDS = 15
 RUN_STALE_SECONDS = 120
 # How many claimable intents one claim call considers (deferred ones are skipped).
 CLAIM_SCAN_LIMIT = 25
+
+
+def utcnow() -> datetime:
+    """Naive UTC, as the David tables store it."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _new_id(prefix: str) -> str:
@@ -93,17 +98,17 @@ def latest_run_for_session(
 def touch_run(db: Session, run_id: str) -> None:
     """Heartbeat a run: a live engine keeps ``updated_at`` fresh."""
     db.query(DavidRun).filter(DavidRun.id == run_id).update(
-        {DavidRun.updated_at: datetime.utcnow()}, synchronize_session=False
+        {DavidRun.updated_at: utcnow()}, synchronize_session=False
     )
     db.commit()
 
 
 def _stale_before(now: Optional[datetime] = None) -> datetime:
-    return (now or datetime.utcnow()) - timedelta(seconds=RUN_STALE_SECONDS)
+    return (now or utcnow()) - timedelta(seconds=RUN_STALE_SECONDS)
 
 
 def is_stale(run: DavidRun, now: Optional[datetime] = None) -> bool:
-    return run.status == "running" and run.updated_at is not None and run.updated_at < _stale_before(now)
+    return run.status == "running" and run.updated_at < _stale_before(now)
 
 
 def mark_stale_runs_interrupted(db: Session, now: Optional[datetime] = None) -> int:
@@ -119,7 +124,7 @@ def mark_stale_runs_interrupted(db: Session, now: Optional[datetime] = None) -> 
             {
                 DavidRun.status: "interrupted",
                 DavidRun.reason: "the process running it stopped; send \"continue\" to resume",
-                DavidRun.updated_at: datetime.utcnow(),
+                DavidRun.updated_at: utcnow(),
             },
             synchronize_session=False,
         )
@@ -195,7 +200,7 @@ def set_run_status(
     if reason:
         run.reason = reason
     if status in ("done", "needs_attention", "error", "stopped"):
-        run.ended_at = datetime.utcnow()
+        run.ended_at = utcnow()
     db.commit()
 
 
@@ -312,7 +317,7 @@ def claim_next_intent(
     expired (the previous owner died). The lease is a fresh unclaim token and
     a heartbeat; a stale owner's later write is rejected by that token.
     """
-    now = datetime.utcnow()
+    now = utcnow()
     expiry = now - timedelta(seconds=LEASE_TTL_SECONDS)
     # Snapshot (id, state, token) as plain values when the row matched the
     # claimable filter. The ORM objects must not be reused for the swap: a
@@ -382,7 +387,7 @@ def heartbeat_intent(db: Session, run_id: str, node_id: str, token: str) -> bool
             DavidNode.unclaim_token == token,
             DavidNode.state == S.INTENT_RUNNING,
         )
-        .update({DavidNode.heartbeat: datetime.utcnow()}, synchronize_session=False)
+        .update({DavidNode.heartbeat: utcnow()}, synchronize_session=False)
     )
     db.commit()
     return n == 1
@@ -414,7 +419,7 @@ def finish_intent(
         DavidNode.state: state,
         DavidNode.heartbeat: None,
         DavidNode.unclaim_token: "",
-        DavidNode.updated_at: datetime.utcnow(),
+        DavidNode.updated_at: utcnow(),
     }
     if blocked_reason:
         values[DavidNode.blocked_reason] = blocked_reason[:300]

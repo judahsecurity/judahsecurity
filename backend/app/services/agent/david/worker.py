@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import logging
 
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Dict, List, Optional, assert_never
 
 from sqlalchemy.orm import Session
 
@@ -85,14 +85,20 @@ def _report_verdict_to_state(report: Any) -> str:
     it as success and should try something different, not the same thing.
     """
     stop = getattr(report, "stop_reason", "") or ""
-    verdict = (getattr(report, "verdict", "") or "").lower()
-    if stop == "blocked" or verdict == "blocked" or getattr(report, "error", None):
+    if stop == S.StopReason.BLOCKED or getattr(report, "error", None):
         return S.INTENT_BLOCKED
-    if verdict in ("proven", "killed"):
-        return S.INTENT_DONE
-    if stop == "exhausted" or verdict in ("inconclusive", "retry", ""):
-        return S.INTENT_EXHAUSTED
-    return S.INTENT_DONE
+    if stop == S.StopReason.OPERATOR and getattr(report, "question", ""):
+        return S.INTENT_PAUSED
+    verdict = S.Verdict.parse(getattr(report, "verdict", ""))
+    match verdict:
+        case S.Verdict.BLOCKED:
+            return S.INTENT_BLOCKED
+        case S.Verdict.PROVEN | S.Verdict.KILLED:
+            return S.INTENT_DONE
+        case S.Verdict.RETRY | S.Verdict.INCONCLUSIVE:
+            return S.INTENT_EXHAUSTED
+        case _:
+            assert_never(verdict)
 
 
 def _record_finding(db: Session, run_id: str, intent_id: str, f: dict) -> bool:

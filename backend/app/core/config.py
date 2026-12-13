@@ -206,6 +206,8 @@ class Settings(BaseSettings):
     # coverage cells, assigned probes, independent verify); "direct" calls the
     # specialist without leases.
     AGENT_DAVID_WORKER_PATH: str = "dispatch"
+    # Judah layer: independently verify and publish candidates as findings.
+    AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.
     AGENT_DAVID_MAP_SURFACE: bool = True
     AGENT_DAVID_MAP_MAX_STEPS: int = 30

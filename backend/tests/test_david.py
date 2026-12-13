@@ -1130,3 +1130,22 @@ async def test_agent_status_reports_whether_david_is_enabled(monkeypatch):
         monkeypatch.setattr(settings, "AGENT_DAVID_ENABLED", enabled)
         status = await agent_routes.get_agent_status()
         assert status["agents"] == {"david": enabled}
+
+
+def test_judah_layer_flags_and_core_only(monkeypatch):
+    from app.core.config import settings
+    from app.services.agent.david.judah import JudahLayer
+
+    core = JudahLayer.core_only()
+    assert (core.map_surface, core.worker_path, core.publish) == (False, "generic", False)
+    assert not core.uses_specialists
+    monkeypatch.setattr(settings, "AGENT_DAVID_WORKER_PATH", "nonsense", raising=False)
+    assert JudahLayer.from_settings().worker_path == "dispatch"  # unknown falls back
+    monkeypatch.setattr(settings, "AGENT_DAVID_PUBLISH", False, raising=False)
+    assert JudahLayer.from_settings().publish is False
+
+
+def test_verdicts_parse_to_a_closed_set():
+    assert S.Verdict.parse("PROVEN") is S.Verdict.PROVEN
+    assert S.Verdict.parse("weird") is S.Verdict.INCONCLUSIVE
+    assert S.Verdict.parse(None) is S.Verdict.INCONCLUSIVE
