@@ -134,6 +134,168 @@ export interface AgentInterceptionRule {
   session_id?: string | null;
 }
 
+/** Engine memory (backend: api/routes/agent_engine_memory.py). */
+export interface AgentGraphNode {
+  id: number;
+  ref: string;
+  kind: string;
+  title: string;
+  status: string;
+  origin: string;
+  asset_ids: number[];
+  created_at: string | null;
+  updated_at: string | null;
+  payload?: Record<string, unknown>;
+}
+
+export interface AgentGraphEdge {
+  id: number;
+  src: number;
+  dst: number;
+  kind: string;
+}
+
+export interface AgentEngineGraph {
+  session_id: string;
+  nodes: AgentGraphNode[];
+  edges: AgentGraphEdge[];
+  counts: Record<string, Record<string, number>>;
+  enabled: boolean;
+}
+
+export interface AgentGraphNeighbour {
+  id: number;
+  ref?: string;
+  kind?: string;
+  title?: string;
+  status?: string;
+  edge: string;
+}
+
+export interface AgentGraphNodeDetail extends AgentGraphNode {
+  outgoing?: AgentGraphNeighbour[];
+  incoming?: AgentGraphNeighbour[];
+}
+
+export interface AgentEngineFact {
+  id: number;
+  summary: string;
+  detail: string;
+  outcome: string;
+  source: string;
+  origin: string;
+  origin_detail: string;
+  confidence: string;
+  verified: boolean;
+  host: string;
+  path: string;
+  method: string;
+  actor: string;
+  status_code: number | null;
+  untested_dimensions: string[];
+  evidence_ids: number[];
+  asset_ids: number[];
+  intent_ref: string;
+  scope: string;
+  created_at: string | null;
+}
+
+export interface AgentCapabilityEntry {
+  id: number;
+  status: 'held' | 'required' | 'closed' | string;
+  holder: string;
+  verb: string;
+  object: string;
+  precondition: string;
+  evidence: string;
+  close_reason: string;
+  proving_ids: number[];
+  verified: boolean;
+  origin: string;
+  history: Array<Record<string, unknown>>;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AgentPlanningWait {
+  id: number;
+  ref: string;
+  reason: string;
+  revisit_condition: string;
+  checkpoint: string;
+  since: string | null;
+}
+
+export interface AgentSpecialistRun {
+  run_key: string;
+  specialist: string;
+  tools: number;
+  failed_tools: number;
+  report_id: number | null;
+  verdict: string;
+  summary: string;
+  last_at: string | null;
+}
+
+export interface AgentSpecialistTrace {
+  id: number;
+  run_key: string;
+  specialist: string;
+  kind: string;
+  tool: string | null;
+  success: boolean;
+  summary: string;
+  error: string | null;
+  excerpt?: string;
+  offset?: number;
+  total_chars?: number;
+  next_offset?: number | null;
+  [key: string]: unknown;
+}
+
+export interface AgentCoverageWaiver {
+  id: number;
+  session_id: string | null;
+  asset_id: number;
+  asset_value: string;
+  reason: string;
+  created_by: string;
+  created_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string;
+  scope: 'organization' | 'session';
+}
+
+export interface AgentCoverageFrontier {
+  total: number;
+  tested: number;
+  waived: Array<{ asset_id: number; value: string; host?: string; waiver_id: number; reason: string }>;
+  untested: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
+  tested_assets: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
+  scope_hosts: string[];
+}
+
+export interface AgentDreamerState {
+  session_id: string;
+  enabled: boolean;
+  generation: number;
+  last_run_at: string | null;
+  runs_today: number;
+  daily_cap: number;
+  total_runs: number;
+  last_error: string;
+  last_output: Record<string, unknown> | null;
+  updated_by: string;
+  updated_at: string | null;
+  global_enabled: boolean;
+}
+
+export interface AgentLessonUsageSummary {
+  modes: Record<string, { rows: number; sessions: number; negative: number; caution: number; positive: number; specialist_rows: number; negative_rereports: number }>;
+  current_mode: string;
+  specialists_enabled: boolean;
+}
+
 /** Run control (backend: api/routes/agent_run_control.py). */
 export interface AgentOperatorConstraint {
   id: number;
@@ -3984,6 +4146,87 @@ class ApiClient {
       tool_name: toolName, tool_args: toolArgs,
     });
     return response.data as { rule: AgentInterceptionRule | null; action: string | null; risk: ApprovalRisk };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Engine memory: exploration graph, facts, capabilities, waits, traces, coverage
+  // ---------------------------------------------------------------------------
+
+  async getAgentEngineGraph(sessionId: string, params?: { kind?: string; asset_id?: number; status?: string; limit?: number }) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/graph`, { params });
+    return response.data as AgentEngineGraph;
+  }
+
+  async getAgentEngineGraphNode(sessionId: string, node: string | number) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/graph/nodes/${encodeURIComponent(String(node))}`);
+    return response.data as AgentGraphNodeDetail;
+  }
+
+  async getAgentEngineFacts(sessionId: string, params?: { outcome?: string; origin?: string; q?: string; limit?: number }) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/facts`, { params });
+    return response.data as { facts: AgentEngineFact[] };
+  }
+
+  async getAgentCapabilities(sessionId: string, status?: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/capabilities`, { params: status ? { status } : undefined });
+    return response.data as { capabilities: AgentCapabilityEntry[]; strict: boolean };
+  }
+
+  async getAgentPlanningWaits(sessionId: string, q?: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/planning-waits`, { params: q ? { q } : undefined });
+    return response.data as { waits: AgentPlanningWait[] };
+  }
+
+  async getAgentSpecialistRuns(sessionId: string, specialist?: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/specialist-traces`, { params: specialist ? { specialist } : undefined });
+    return response.data as { runs: AgentSpecialistRun[] };
+  }
+
+  async searchAgentSpecialistTraces(sessionId: string, q: string, specialist?: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/specialist-traces/search`, { params: { q, specialist: specialist || undefined } });
+    return response.data as { hits: AgentSpecialistTrace[] };
+  }
+
+  async getAgentSpecialistTrace(sessionId: string, traceId: number, offset = 0) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/specialist-traces/${traceId}`, { params: { offset } });
+    return response.data as AgentSpecialistTrace;
+  }
+
+  async getAgentCoverageFrontier(sessionId: string, scope?: string[]) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/frontier`, { params: scope?.length ? { scope: scope.join(',') } : undefined });
+    return response.data as AgentCoverageFrontier;
+  }
+
+  async getAgentCoverageWaivers(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/coverage-waivers`);
+    return response.data as { waivers: AgentCoverageWaiver[] };
+  }
+
+  async addAgentCoverageWaiver(sessionId: string, assetId: number, reason: string, organizationWide = false) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/coverage-waivers`, {
+      asset_id: assetId, reason, organization_wide: organizationWide,
+    });
+    return response.data as AgentCoverageWaiver;
+  }
+
+  async revokeAgentCoverageWaiver(sessionId: string, waiverId: number) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/coverage-waivers/${waiverId}`);
+    return response.data as AgentCoverageWaiver;
+  }
+
+  async getAgentDreamer(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/dreamer`);
+    return response.data as AgentDreamerState;
+  }
+
+  async setAgentDreamer(sessionId: string, enabled: boolean) {
+    const response = await this.client.put(`/agent/sessions/${sessionId}/dreamer`, { enabled });
+    return response.data as AgentDreamerState;
+  }
+
+  async getAgentLessonUsage(sessionId?: string) {
+    const response = await this.client.get('/agent/lessons/usage', { params: sessionId ? { session_id: sessionId } : undefined });
+    return response.data as AgentLessonUsageSummary;
   }
 
   // ---------------------------------------------------------------------------

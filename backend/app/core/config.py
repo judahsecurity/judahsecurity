@@ -512,6 +512,43 @@ class Settings(BaseSettings):
     # Closing a hypothesis needs a close_reason; reopening a closed one (or
     # adding a close variant) needs new_evidence and a reopen_reason.
     AGENT_HYPOTHESIS_REOPEN_GATE: bool = False
+    # P13a engine memory. Additive persistence and read-only tools default on;
+    # anything that changes what the planner or a specialist sees defaults off.
+    # Exploration graph (agent_graph_nodes/edges) populated from run events.
+    AGENT_EXPLORATION_GRAPH: bool = True
+    # Persist specialist tool results and reports (agent_specialist_traces).
+    AGENT_PERSIST_SPECIALIST_TRACES: bool = True
+    # Add facts, open planning checkpoints, the capability ledger and the
+    # untested-asset frontier to the commander's context each turn.
+    AGENT_PLANNER_MEMORY_BLOCK: bool = False
+    # Refuse a specialist directive that assumes a closed capability (shadow
+    # logging only when off).
+    AGENT_CAPABILITY_STRICT: bool = False
+    # Give specialists the finding lessons of their lane (needs
+    # AGENT_FINDING_LESSONS=inject to change prompts; shadow only records usage).
+    AGENT_LESSONS_SPECIALISTS: bool = False
+    # Background reflection over long runs (per-session switch also required).
+    AGENT_DREAMER: bool = False
+    AGENT_DREAMER_DAILY_CAP: int = 24
+    AGENT_DREAMER_INTERVAL_SECONDS: int = 600
+    # Replace collapsed trace blocks with model-written digests that
+    # expand_digest can restore (originals kept in the run snapshot).
+    AGENT_DIGEST_COMPACTION: bool = False
+    # Project the planner's tool list per turn by BM25 relevance to the
+    # objective and recent steps, on top of phase gating (core tools kept).
+    AGENT_TOOL_RAG: bool = False
+    AGENT_TOOL_RAG_TOP_K: int = 30
+    # Refuse runtime writes to prompts, skills and methodology packs from agent
+    # tools (RSI Loop C contract, docs/RSI_CONTRACT.md).
+    AGENT_RSI_GUARD: bool = True
+    # Add the field_discipline skill pack (ownership before first packet,
+    # scoped negatives, re-probe before publishing) to every hunter's prompt.
+    AGENT_FIELD_DISCIPLINE_PACK: bool = False
+    # Directory ingest_scan_output may read files from (empty: path input off).
+    AGENT_SCAN_INGEST_DIR: str = ""
+    # "<org_id>:<sha256 revision>" pairs (comma separated): materialize an org's
+    # custom Nuclei templates only when the active catalog matches its pin.
+    NUCLEI_TEMPLATE_PINNED_REVISION: str = ""
     # Scoped runs: allow POST/PUT/PATCH to any in-scope path (an operator
     # policy's allow_writes overrides). Every successful write is recorded as
     # a created_record in the run ledger; DELETE always needs a person's

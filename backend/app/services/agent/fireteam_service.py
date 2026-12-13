@@ -1256,6 +1256,8 @@ class SpecialistReport:
     # Hunt-engine facts: one summarized conclusion each, positive or negative,
     # with the worker's confidence (observed | inferred). Raw, unvalidated.
     facts: list[dict] = field(default_factory=list)
+    # Key of this run's rows in agent_specialist_traces and its graph node.
+    run_key: str = ""
 
 
 @dataclass
@@ -1777,14 +1779,108 @@ def _tenant_org() -> Optional[int]:
 
 
 async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any) -> "SpecialistReport":
-    """Run one specialist with its name visible to the MCP registry checks."""
+    """Run one specialist with its name visible to the MCP registry checks.
+
+    Before the run, a directive that assumes a closed capability is refused in
+    strict mode (capability_ledger.py). After it, the report is persisted
+    (specialist_traces.py), its facts are stored with provenance
+    (fact_store.py) and the run becomes an exploration-graph intent node.
+    """
     from app.services import mcp_registry as _mcp_registry
 
+    refused = await _capability_refusal(profile, *args, **kwargs)
+    if refused is not None:
+        return refused
     token = _mcp_registry.current_specialist.set(profile.name)
     try:
-        return await _run_specialist_impl(profile, *args, **kwargs)
+        report = await _run_specialist_impl(profile, *args, **kwargs)
     finally:
         _mcp_registry.current_specialist.reset(token)
+    await _record_specialist_memory(profile, report, kwargs.get("directive") or
+                                    (args[4] if len(args) > 4 else None),
+                                    args[1] if len(args) > 1 else kwargs.get("targets"))
+    return report
+
+
+def _memory_ids() -> tuple:
+    try:
+        from app.services.agent.tools import current_session_id, get_tenant_context
+
+        _uid, org_id = get_tenant_context()
+        return org_id, str(current_session_id.get() or "")
+    except Exception:
+        return None, ""
+
+
+async def _capability_refusal(profile: SpecialistProfile, *args: Any, **kwargs: Any):
+    directive = kwargs.get("directive") or (args[4] if len(args) > 4 else None)
+    if directive is None:
+        return None
+    org_id, session_id = _memory_ids()
+    if not org_id or not session_id:
+        return None
+    try:
+        from app.services.agent.capability_ledger import check_directive
+
+        refusal = await asyncio.to_thread(check_directive, org_id, session_id, directive)
+    except Exception:
+        logger.debug("capability check skipped", exc_info=True)
+        return None
+    if refusal is None:
+        return None
+    hypothesis_ids = list(getattr(directive, "hypothesis_ids", None) or [])
+    mission = args[0] if args else kwargs.get("mission", "")
+    return SpecialistReport(
+        specialist=profile.name,
+        role=f"{profile.epithet}: {profile.role}",
+        mission=str(mission or ""),
+        summary=("Not started: the directive " + refusal["reason"] + ". Re-plan with new "
+                 "evidence or a different holder, verb or object."),
+        verdict="blocked", stop_reason="blocked", rewrite_hint="capability_closed",
+        hypothesis_ids=hypothesis_ids,
+        assigned_hypothesis_id=hypothesis_ids[0] if len(hypothesis_ids) == 1 else "",
+        lease_id=str(getattr(directive, "lease_id", "") or ""),
+        coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
+        coverage_lease_id=str(getattr(directive, "coverage_lease_id", "") or ""),
+    )
+
+
+async def _record_specialist_memory(profile: SpecialistProfile, report: "SpecialistReport",
+                                    directive: Any, targets: Any) -> None:
+    org_id, session_id = _memory_ids()
+    if not org_id or not session_id or report is None:
+        return
+    if not getattr(report, "run_key", ""):
+        try:
+            report.run_key = uuid.uuid4().hex
+        except Exception:
+            return
+    target = str(getattr(directive, "target", "") or "")
+    if not target and targets:
+        try:
+            target = str(list(targets)[0])
+        except Exception:
+            target = ""
+
+    def _write() -> None:
+        from app.services.agent import exploration_graph, fact_store, specialist_traces
+
+        specialist_traces.persist_report(org_id, session_id, report)
+        evidence = [e for call in report.tool_calls[-6:] for e in (call.evidence_ids or [])][:6]
+        dispatch_ref = f"dispatch:{report.run_key}"
+        exploration_graph.record_dispatch(
+            org_id, session_id, run_key=report.run_key, specialist=profile.name,
+            mission=report.mission, verdict=report.verdict or report.stop_reason or "done",
+            summary=report.summary, hypothesis_ids=report.hypothesis_ids, target=target)
+        refs = fact_store.ingest_specialist_facts(org_id, session_id, profile.name, report.facts,
+                                                  intent_ref=dispatch_ref, evidence_ids=evidence)
+        for ref in refs:
+            exploration_graph.link_refs(org_id, session_id, dispatch_ref, ref, "yields")
+
+    try:
+        await asyncio.to_thread(_write)
+    except Exception:
+        logger.debug("specialist memory not recorded", exc_info=True)
 
 
 async def _run_specialist_impl(
@@ -2119,6 +2215,7 @@ async def _run_specialist_body(
     # Bounded pilots keep their exact tool list; everyone else may read peers.
     peer_board = _peer_board(tools_manager) if pilot is None else None
     run_key = uuid.uuid4().hex
+    report.run_key = run_key
     peer_searches_left = _PEER_SEARCH_MAX
     # Paused questions to a person only make sense when someone is watching:
     # off by default, and never inside a bounded pilot.
@@ -2154,6 +2251,19 @@ async def _run_specialist_body(
         logger.debug("specialist constraints skipped", exc_info=True)
     if constraints_seen:
         sys_prompt = f"{sys_prompt}\n\n{constraints_seen}"
+    # Lessons of this specialist's lane (finding_lessons.py; usage recorded in
+    # shadow mode, injected only with AGENT_LESSONS_SPECIALISTS and inject mode).
+    try:
+        from app.services.agent.finding_lessons import specialist_lessons_block
+
+        lesson_target = str(getattr(directive, "target", "") or (target_list[0] if target_list else ""))
+        lessons_text = await asyncio.to_thread(specialist_lessons_block, org_id, lesson_target,
+                                               profile.name, constraint_session or "")
+    except Exception:
+        logger.debug("specialist lessons skipped", exc_info=True)
+        lessons_text = ""
+    if lessons_text:
+        sys_prompt = f"{sys_prompt}\n\n{lessons_text}"
 
     messages: list = [SystemMessage(content=sys_prompt)]
     opening = _specialist_opening(tools_manager, profile.name)
@@ -2412,6 +2522,11 @@ async def _run_specialist_body(
             control.tool_count = len(report.tool_calls)
         if peer_board is not None:
             peer_board.record(run_key, profile.name, tool_results)
+        # Persisted copy for the commander's trace tools (E30).
+        from app.services.agent import specialist_traces
+
+        await specialist_traces.persist_async(org_id, session_id or "", run_key, profile.name,
+                                              tool_results)
 
         feedback = {
             "tool_results": [
