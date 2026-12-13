@@ -1247,6 +1247,138 @@ export interface AgentTrafficReplayRequest {
   allow_state_change?: boolean;
 }
 
+// ── Runs as objects (docs/parity/p9-runs.md) ───────────────────────────────
+export interface RunGoal {
+  id: string;
+  title: string;
+  verify: string;
+  status: 'open' | 'proven' | 'waived';
+  source: string;
+  evidence_ids: string[];
+  finding_ids: number[];
+  note: string;
+  proven_at: string | null;
+  waived_by: number | null;
+  waiver_reason: string | null;
+  waived_at: string | null;
+}
+
+export interface RunOutcome {
+  session_id: string;
+  title: string | null;
+  status: string | null;
+  runs: number;
+  started_at: string | null;
+  ended_at: string | null;
+  wall_seconds: number;
+  findings: {
+    total: number;
+    confirmed: number;
+    by_severity: Record<string, number>;
+    by_status: Record<string, number>;
+    by_poe: Record<string, number>;
+    items: { id: number; title: string; severity: string; status: string; poe_level: number | null; confirmed: boolean }[];
+  };
+  retests: { total: number; by_verdict: Record<string, number>; items: { finding_id: number; title: string; verdict: string }[] };
+  usage: { source: string; llm_calls: number; input_tokens: number; output_tokens: number; cost_usd: number;
+    by_model: { model: string; calls: number; cost_usd: number }[] };
+  tool_calls: { total: number; failed: number; top: { tool: string; count: number }[] };
+  specialists: string[];
+  cost_per_confirmed_finding_usd: number | null;
+  goals: { id: string; title: string; status: string }[];
+  skill_misses: number | null;
+}
+
+export interface RunRelation {
+  id: number;
+  kind: 'retest_of' | 'follow_up_of' | 'spawned_from_finding' | 'retargeted_from' | 'triggered_by';
+  parent_session_id: string | null;
+  child_session_id: string;
+  finding_id: number | null;
+  other_session_id: string | null;
+  other_title: string | null;
+  created_at: string | null;
+}
+
+export interface RunCategory { id: number; name: string; color: string }
+
+export interface RunTemplate {
+  id: number;
+  name: string;
+  description: string;
+  objective_template: string;
+  targets: string[];
+  mode: 'assist' | 'agent';
+  assessment_mode: 'standard' | 'deep' | null;
+  playbook_id: string | null;
+  llm_profile_ids: number[];
+  llm_rotate: boolean;
+  assessment_policy: Record<string, unknown> | null;
+  interception_rules: Record<string, unknown>[];
+  flags: { targetless?: boolean; price_limit_usd?: number };
+  category_id: number | null;
+}
+
+export interface RunTrigger {
+  id: number;
+  name: string;
+  event_kind: 'finding.created' | 'run.finished' | 'asset.added' | 'retest.verdict';
+  min_severity: string;
+  template_id: number;
+  enabled: boolean;
+  cooldown_seconds: number;
+  max_concurrent: number;
+  max_per_day: number;
+  run_as_user_id: number;
+  last_fired_at: string | null;
+}
+
+export interface RunTriggerFire {
+  id: number;
+  trigger_id: number;
+  event_kind: string;
+  status: 'pending' | 'started' | 'skipped' | 'refused' | 'failed';
+  reason: string;
+  target: string;
+  session_id: string | null;
+  created_at: string | null;
+}
+
+export interface RunArchive {
+  id: number;
+  session_id: string;
+  storage: string;
+  location: string;
+  sha256: string;
+  manifest_sha256: string | null;
+  size_bytes: number;
+  counts: Record<string, number | boolean>;
+  files: number;
+  status: string;
+  trimmed: boolean;
+  error: string | null;
+  created_at: string | null;
+  verified_at: string | null;
+  restored_at: string | null;
+}
+
+export interface FindingRunGroup {
+  session_id: string;
+  title: string | null;
+  exists: boolean;
+  total: number;
+  by_severity: Record<string, number>;
+  latest_at: string | null;
+  items: { id: number; title: string; severity: string; status: string; asset: string }[];
+}
+
+export interface FindingAssetGroup {
+  root: string;
+  total: number;
+  by_severity: Record<string, number>;
+  assets: { asset_id: number; value: string; asset_type: string; total: number; by_severity: Record<string, number> }[];
+}
+
 export type LlmProviderFormat = 'anthropic' | 'openai' | 'openai_compatible' | 'ollama' | 'bedrock_gateway';
 
 export interface LlmProfile {
@@ -3623,6 +3755,8 @@ class ApiClient {
       priceLimitUsd?: number;
       llmProfileIds?: number[];
       llmRotate?: boolean;
+      targetless?: boolean;
+      templateId?: number;
       assessmentPolicy?: {
         body_replay_paths: string[];
         stored_xss_cleanup_paths: string[];
@@ -3644,6 +3778,8 @@ class ApiClient {
       assessment_policy: options?.assessmentPolicy ?? undefined,
       llm_profile_ids: options?.llmProfileIds?.length ? options.llmProfileIds : undefined,
       llm_rotate: options?.llmProfileIds?.length ? Boolean(options?.llmRotate) : undefined,
+      targetless: options?.targetless || undefined,
+      template_id: options?.templateId ?? undefined,
     }, { timeout: 180000 });
     return response.data;
   }
@@ -3780,8 +3916,14 @@ class ApiClient {
   // Agent Conversation History
   // ---------------------------------------------------------------------------
 
-  async getAgentConversations(limit: number = 50) {
-    const response = await this.client.get('/agent/conversations', { params: { limit } });
+  async getAgentConversations(limit: number = 50, filters?: { categoryId?: number; pinned?: boolean }) {
+    const response = await this.client.get('/agent/conversations', {
+      params: {
+        limit,
+        ...(filters?.categoryId !== undefined ? { category_id: filters.categoryId } : {}),
+        ...(filters?.pinned !== undefined ? { pinned: filters.pinned } : {}),
+      },
+    });
     return response.data;
   }
 
@@ -3902,6 +4044,122 @@ class ApiClient {
   async deleteAgentConversation(sessionId: string) {
     const response = await this.client.delete(`/agent/conversations/${sessionId}`);
     return response.data;
+  }
+
+  // ── Runs as objects (goals, outcome, relations, templates, triggers, archives) ──
+  async getRunGoals(sessionId: string): Promise<{ enabled: boolean; goals: RunGoal[]; complete_allowed: boolean }> {
+    return (await this.client.get(`/agent/sessions/${sessionId}/goals`)).data;
+  }
+
+  async waiveRunGoal(sessionId: string, goalId: string, reason: string): Promise<RunGoal> {
+    return (await this.client.post(`/agent/sessions/${sessionId}/goals/${goalId}/waive`, { reason })).data;
+  }
+
+  async getRunOutcome(sessionId: string): Promise<RunOutcome> {
+    return (await this.client.get(`/agent/sessions/${sessionId}/outcome`)).data;
+  }
+
+  async getRunRelations(sessionId: string): Promise<{ parents: RunRelation[]; children: RunRelation[] }> {
+    return (await this.client.get(`/agent/sessions/${sessionId}/relations`)).data;
+  }
+
+  async retargetRun(sessionId: string, body: { host_map: Record<string, string>; objective?: string; start?: boolean }) {
+    return (await this.client.post(`/agent/sessions/${sessionId}/retarget`, body)).data as {
+      session_id: string; objective: string; target: string; host_map: Record<string, string>;
+      cloned: { hypotheses: number; constraints: number; goals: number; capability_map: boolean }; started?: boolean;
+    };
+  }
+
+  async updateAgentConversation(sessionId: string, body: { title?: string; pinned?: boolean; category_id?: number; clear_category?: boolean }) {
+    return (await this.client.patch(`/agent/conversations/${sessionId}`, body)).data;
+  }
+
+  async batchDeleteAgentConversations(sessionIds: string[]): Promise<{ deleted: string[]; refused: { session_id: string; reason: string }[] }> {
+    return (await this.client.post('/agent/conversations/batch-delete', { session_ids: sessionIds })).data;
+  }
+
+  async batchStopAgentSessions(sessionIds: string[]): Promise<{ stopped: string[]; not_running: string[]; refused: { session_id: string; reason: string }[] }> {
+    return (await this.client.post('/agent/sessions/batch-stop', { session_ids: sessionIds })).data;
+  }
+
+  async getRunCategories(): Promise<RunCategory[]> {
+    return (await this.client.get('/agent/run-categories')).data;
+  }
+
+  async createRunCategory(body: { name: string; color?: string }): Promise<RunCategory> {
+    return (await this.client.post('/agent/run-categories', body)).data;
+  }
+
+  async updateRunCategory(id: number, body: { name: string; color?: string }): Promise<RunCategory> {
+    return (await this.client.patch(`/agent/run-categories/${id}`, body)).data;
+  }
+
+  async deleteRunCategory(id: number) {
+    return (await this.client.delete(`/agent/run-categories/${id}`)).data;
+  }
+
+  async getRunTemplates(): Promise<RunTemplate[]> {
+    return (await this.client.get('/agent/run-templates')).data;
+  }
+
+  async createRunTemplate(body: Partial<RunTemplate>): Promise<RunTemplate> {
+    return (await this.client.post('/agent/run-templates', body)).data;
+  }
+
+  async updateRunTemplate(id: number, body: Partial<RunTemplate>): Promise<RunTemplate> {
+    return (await this.client.patch(`/agent/run-templates/${id}`, body)).data;
+  }
+
+  async deleteRunTemplate(id: number) {
+    return (await this.client.delete(`/agent/run-templates/${id}`)).data;
+  }
+
+  async getRunTriggers(): Promise<{ triggers: RunTrigger[]; event_kinds: string[] }> {
+    return (await this.client.get('/agent/run-triggers')).data;
+  }
+
+  async createRunTrigger(body: Partial<RunTrigger>): Promise<RunTrigger> {
+    return (await this.client.post('/agent/run-triggers', body)).data;
+  }
+
+  async updateRunTrigger(id: number, body: Partial<RunTrigger>): Promise<RunTrigger> {
+    return (await this.client.patch(`/agent/run-triggers/${id}`, body)).data;
+  }
+
+  async deleteRunTrigger(id: number) {
+    return (await this.client.delete(`/agent/run-triggers/${id}`)).data;
+  }
+
+  async getRunTriggerFires(id: number, limit = 50): Promise<RunTriggerFire[]> {
+    return (await this.client.get(`/agent/run-triggers/${id}/fires`, { params: { limit } })).data;
+  }
+
+  async archiveRun(sessionId: string, trim = false): Promise<RunArchive> {
+    return (await this.client.post(`/agent/sessions/${sessionId}/archive`, { trim }, { timeout: 300000 })).data;
+  }
+
+  async getRunArchives(sessionId?: string): Promise<RunArchive[]> {
+    return (await this.client.get('/agent/archives', { params: sessionId ? { session_id: sessionId } : undefined })).data;
+  }
+
+  async verifyRunArchive(id: number): Promise<{ ok: boolean; error?: string; archive: RunArchive }> {
+    return (await this.client.post(`/agent/archives/${id}/verify`, {}, { timeout: 300000 })).data;
+  }
+
+  async restoreRunArchive(id: number): Promise<{ restored: Record<string, unknown>; archive: RunArchive }> {
+    return (await this.client.post(`/agent/archives/${id}/restore`, {}, { timeout: 300000 })).data;
+  }
+
+  async batchArchiveRuns(body: { older_than_days: number; trim?: boolean; limit?: number }) {
+    return (await this.client.post('/agent/archives/batch', body, { timeout: 600000 })).data as {
+      archived: RunArchive[]; skipped: { session_id: string; reason: string }[]; failed: { session_id: string; error: string }[];
+    };
+  }
+
+  async getFindingGroups(by: 'run' | 'asset', params?: { status?: string; include_out_of_scope?: boolean }): Promise<{
+    by: string; groups: FindingRunGroup[] | FindingAssetGroup[];
+  }> {
+    return (await this.client.get('/vulnerabilities/groups', { params: { by, ...(params || {}) } })).data;
   }
 
   async getAgentSessionChain(sessionId: string, includeAttackPaths = false) {

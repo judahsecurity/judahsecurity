@@ -679,6 +679,17 @@ async def refresh_email_dns_health(
     return {"snapshots": results}
 
 
+def _emit_asset_added(asset) -> None:
+    """Event for run triggers (asset.added); never fails the request."""
+    try:
+        from app.services.notification_service import emit_asset_added
+
+        emit_asset_added(asset.organization_id, asset_id=asset.id, value=asset.value,
+                         asset_type=str(getattr(asset.asset_type, "value", asset.asset_type) or ""))
+    except Exception:
+        logger.debug("asset.added event skipped", exc_info=True)
+
+
 @router.post("/", response_model=AssetResponse, status_code=status.HTTP_201_CREATED)
 def create_asset(
     asset_data: AssetCreate,
@@ -719,6 +730,7 @@ def create_asset(
     db.add(new_asset)
     db.commit()
     db.refresh(new_asset)
+    _emit_asset_added(new_asset)
 
     # Auto-kick subdomain enumeration when a root domain is onboarded
     if new_asset.asset_type == AssetType.DOMAIN:
@@ -784,6 +796,7 @@ def create_assets_bulk(
     db.commit()
     for asset in created_assets:
         db.refresh(asset)
+        _emit_asset_added(asset)
     
     return created_assets
 

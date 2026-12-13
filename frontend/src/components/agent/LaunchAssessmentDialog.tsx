@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowDown, ArrowUp, Rocket } from 'lucide-react';
 
-import { api, type LlmProfile } from '@/lib/api';
+import { api, type LlmProfile, type RunTemplate } from '@/lib/api';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
@@ -62,6 +62,9 @@ export function LaunchAssessmentDialog({
   // Ordered per-run model chain (profile ids); empty = org default routing.
   const [chain, setChain] = React.useState<number[]>([]);
   const [rotate, setRotate] = React.useState(false);
+  const [templates, setTemplates] = React.useState<RunTemplate[]>([]);
+  const [templateId, setTemplateId] = React.useState<string>('none');
+  const [targetless, setTargetless] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
@@ -72,7 +75,29 @@ export function LaunchAssessmentDialog({
       .getLlmProfiles()
       .then((res) => setProfiles(res.profiles.filter((p) => p.enabled)))
       .catch(() => setProfiles([]));
+    api.getRunTemplates().then(setTemplates).catch(() => setTemplates([]));
+    setTemplateId('none');
+    setTargetless(false);
   }, [open, defaultTarget, defaultPlaybookId]);
+
+  // A saved template fills every field; the operator can still edit them.
+  const applyTemplate = (value: string) => {
+    setTemplateId(value);
+    const tpl = templates.find((t) => String(t.id) === value);
+    if (!tpl) return;
+    const chosenTarget = target.trim() || tpl.targets[0] || '';
+    setTarget(chosenTarget);
+    if (tpl.playbook_id) {
+      setPlaybookId(tpl.playbook_id);
+    } else {
+      setPlaybookId(CUSTOM);
+      setQuestion(tpl.objective_template.split('{target}').join(chosenTarget || 'the target'));
+    }
+    setMode(tpl.mode === 'assist' ? 'assist' : 'agent');
+    setChain(tpl.llm_profile_ids || []);
+    setRotate(Boolean(tpl.llm_rotate));
+    setTargetless(Boolean(tpl.flags?.targetless));
+  };
 
   const toggleProfile = (id: number, on: boolean) =>
     setChain((prev) => (on ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
@@ -106,6 +131,8 @@ export function LaunchAssessmentDialog({
       params.set('llm', chain.join(','));
       if (rotate && chain.length > 1) params.set('llm_rotate', '1');
     }
+    if (templateId !== 'none') params.set('template', templateId);
+    if (targetless) params.set('targetless', '1');
     params.set('autostart', '1');
     setOpen(false);
     router.push(`/agent?${params.toString()}`);
@@ -131,6 +158,29 @@ export function LaunchAssessmentDialog({
         </DialogHeader>
 
         <div className="space-y-4">
+          {templates.length > 0 && (
+            <div className="space-y-2">
+              <Label htmlFor="launch-template">Template</Label>
+              <Select value={templateId} onValueChange={applyTemplate}>
+                <SelectTrigger id="launch-template">
+                  <SelectValue placeholder="No template" />
+                </SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="none">No template</SelectItem>
+                  {templates.map((t) => (
+                    <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {templateId !== 'none' && (
+                <p className="text-xs text-muted-foreground">
+                  {templates.find((t) => String(t.id) === templateId)?.description
+                    || 'Fields below come from the template. Its interception rules and category apply to the new run.'}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="space-y-2">
             <Label htmlFor="launch-playbook">Playbook</Label>
             <Select value={playbookId} onValueChange={setPlaybookId}>
@@ -186,6 +236,15 @@ export function LaunchAssessmentDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {mode === 'agent' && !target.trim() && (
+            <div className="flex items-center gap-2">
+              <Checkbox id="launch-targetless" checked={targetless} onCheckedChange={(v) => setTargetless(v === true)} />
+              <Label htmlFor="launch-targetless" className="text-xs font-normal">
+                This run has no target (analysis only). Autonomous runs otherwise need a URL, host, IP or asset id.
+              </Label>
+            </div>
+          )}
 
           {profiles.length > 0 && (
             <div className="space-y-2">

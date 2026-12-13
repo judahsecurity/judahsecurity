@@ -25,7 +25,7 @@ import {
   RefreshCw, BookOpen, Globe, BarChart2, Code2, ShieldCheck, Mail,
   ArrowRightLeft, Key, Package, MoveRight, Search, ChevronDown, ChevronUp,
   Terminal, Brain, Zap, ShieldQuestion, Square, DollarSign, Minimize2, FolderInput,
-  PanelLeft, PanelRight, Workflow,
+  PanelLeft, PanelRight, Workflow, Pin, PinOff, Pencil, Settings2,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRouter } from 'next/navigation';
@@ -39,6 +39,8 @@ import { FindingValidationPanel } from '@/components/agent/FindingValidationPane
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
+import { RunObjectsPanel } from '@/components/agent/RunObjectsPanel';
+import type { RunCategory } from '@/lib/api';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -210,6 +212,10 @@ interface ConversationSummary {
   message_count: number;
   created_at: string;
   updated_at: string;
+  pinned?: boolean;
+  category_id?: number | null;
+  archived?: boolean;
+  running?: boolean;
 }
 
 interface StatusUpdate {
@@ -750,6 +756,14 @@ function AgentPageContent() {
   const stopRequestedRef = useRef(false);
   const handleWsMessageRef = useRef<(data: Record<string, unknown>, sid: string) => void>(() => {});
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // Run management (P31/P36): category filter, multi-select, inline rename.
+  const [runCategories, setRunCategories] = useState<RunCategory[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [selectedRuns, setSelectedRuns] = useState<Set<string>>(new Set());
+  const [renaming, setRenaming] = useState<{ sid: string; title: string } | null>(null);
+  // Launch-time template and targetless flag from the launch dialog.
+  const [launchTemplateId, setLaunchTemplateId] = useState<number | null>(null);
+  const [launchTargetless, setLaunchTargetless] = useState(false);
   const [showHistory, setShowHistory] = useState(true);
   const [chainData, setChainData] = useState<ChainData | null>(null);
   const [engagementReplay, setEngagementReplay] = useState<ReplayStep[]>([]);
@@ -823,6 +837,9 @@ function AgentPageContent() {
       const ids = llm.split(',').map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0);
       setLlmChain(ids.length ? { ids, rotate: searchParams.get('llm_rotate') === '1' } : null);
     }
+    const tpl = searchParams.get('template');
+    if (tpl && Number(tpl) > 0) setLaunchTemplateId(Number(tpl));
+    if (searchParams.get('targetless') === '1') setLaunchTargetless(true);
     if (auto === '1' || auto === 'true') setPendingAutostart(true);
     // Handle tab param
     if (tab === 'cve' || tab === 'opes') setActiveTab(tab);
@@ -978,10 +995,20 @@ function AgentPageContent() {
   }, [agentAvailable]);
 
   const loadConversations = useCallback(() => {
-    api.getAgentConversations(50)
+    const filters = categoryFilter === 'all' ? undefined
+      : { categoryId: categoryFilter === 'none' ? 0 : Number(categoryFilter) };
+    api.getAgentConversations(50, filters)
       .then((data: ConversationSummary[]) => setConversations(data || []))
       .catch(() => setConversations([]));
+  }, [categoryFilter]);
+
+  useEffect(() => {
+    api.getRunCategories().then(setRunCategories).catch(() => setRunCategories([]));
   }, []);
+
+  useEffect(() => {
+    loadConversations();
+  }, [loadConversations]);
 
   // ── WebSocket ─────────────────────────────────────────────────
   const connectWebSocket = useCallback((sid: string) => {
@@ -1481,6 +1508,12 @@ function AgentPageContent() {
           wsMsg.load_session_id = pendingLoadSessionId;
           setPendingLoadSessionId(null);
         }
+        const templateForRun = launchTemplateId;
+        const targetlessForRun = launchTargetless;
+        if (templateForRun) wsMsg.template_id = templateForRun;
+        if (targetlessForRun) wsMsg.targetless = true;
+        setLaunchTemplateId(null);
+        setLaunchTargetless(false);
         await waitForAgentSocket(5000);
         const sent = sendViaWs(wsMsg);
         if (!sent) {
@@ -1493,6 +1526,8 @@ function AgentPageContent() {
             ...(mode !== 'pilot' ? { assessmentPolicy } : {}),
             ...(pendingLoadSessionId ? { loadSessionId: pendingLoadSessionId } : {}),
             ...(chainForRun ? { llmProfileIds: chainForRun.ids, llmRotate: chainForRun.rotate } : {}),
+            ...(templateForRun ? { templateId: templateForRun } : {}),
+            ...(targetlessForRun ? { targetless: true } : {}),
           });
           setPendingLoadSessionId(null);
           if (data.session_id) setSessionId(data.session_id);
@@ -1734,6 +1769,91 @@ function AgentPageContent() {
       api.getAgentSessionChain(sid, true).then(setChainData).catch(() => setChainData(null));
     } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Could not load conversation' });
+    }
+  };
+
+  // Deep link: /agent?session=<id> opens that run (used by findings grouping).
+  const deepLinkedSession = useRef<string | null>(null);
+  useEffect(() => {
+    const sid = searchParams.get('session');
+    if (!sid || deepLinkedSession.current === sid) return;
+    deepLinkedSession.current = sid;
+    loadConversation(sid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  const togglePin = async (c: ConversationSummary) => {
+    try {
+      await api.updateAgentConversation(c.session_id, { pinned: !c.pinned });
+      loadConversations();
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Could not update conversation' });
+    }
+  };
+
+  const saveRename = async () => {
+    if (!renaming || !renaming.title.trim()) { setRenaming(null); return; }
+    try {
+      await api.updateAgentConversation(renaming.sid, { title: renaming.title.trim() });
+      setRenaming(null);
+      loadConversations();
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Could not rename conversation' });
+    }
+  };
+
+  const setRunCategory = async (sid: string, value: string) => {
+    try {
+      await api.updateAgentConversation(sid, value === 'none' ? { clear_category: true } : { category_id: Number(value) });
+      loadConversations();
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Could not set the category' });
+    }
+  };
+
+  const addRunCategory = async () => {
+    const name = window.prompt('New run category name');
+    if (!name || !name.trim()) return;
+    try {
+      const cat = await api.createRunCategory({ name: name.trim() });
+      setRunCategories((prev) => [...prev, cat].sort((a, b) => a.name.localeCompare(b.name)));
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Could not create the category (name in use?)' });
+    }
+  };
+
+  const toggleSelected = (sid: string) => setSelectedRuns((prev) => {
+    const next = new Set(prev);
+    if (next.has(sid)) next.delete(sid); else next.add(sid);
+    return next;
+  });
+
+  const batchDeleteSelected = async () => {
+    const ids = Array.from(selectedRuns);
+    if (!ids.length || !window.confirm(`Delete ${ids.length} conversation(s) and their work records?`)) return;
+    try {
+      const res = await api.batchDeleteAgentConversations(ids);
+      setSelectedRuns(new Set());
+      if (sessionId && res.deleted.includes(sessionId)) startNewConversation();
+      toast({
+        title: `Deleted ${res.deleted.length}`,
+        description: res.refused.length ? `${res.refused.length} refused (running or not yours)` : undefined,
+      });
+      loadConversations();
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Batch delete failed' });
+    }
+  };
+
+  const batchStopSelected = async () => {
+    const ids = Array.from(selectedRuns);
+    if (!ids.length) return;
+    try {
+      const res = await api.batchStopAgentSessions(ids);
+      toast({ title: `Stopped ${res.stopped.length}`, description: `${res.not_running.length} were not running` });
+      loadConversations();
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'Batch stop failed' });
     }
   };
 
@@ -2050,20 +2170,93 @@ function AgentPageContent() {
             </div>
             <div className="flex items-center gap-1.5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
               <History className="h-3 w-3" /> History
+              <Link href="/agent/automation" className="ml-auto normal-case tracking-normal hover:text-foreground" title="Templates, triggers and archives">
+                <Settings2 className="h-3 w-3" />
+              </Link>
             </div>
+            <div className="flex items-center gap-1 px-3 pb-1">
+              <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                <SelectTrigger className="h-7 flex-1 text-xs" aria-label="Filter by category"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All categories</SelectItem>
+                  <SelectItem value="none">Uncategorized</SelectItem>
+                  {runCategories.map((cat) => <SelectItem key={cat.id} value={String(cat.id)}>{cat.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Button variant="ghost" size="icon" className="h-7 w-7" title="New category" onClick={addRunCategory}>
+                <Plus className="h-3 w-3" />
+              </Button>
+            </div>
+            {selectedRuns.size > 0 && (
+              <div className="flex items-center gap-1 px-3 pb-1 text-[11px]">
+                <span className="flex-1 text-muted-foreground">{selectedRuns.size} selected</span>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchStopSelected}>Stop</Button>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchDeleteSelected}>Delete</Button>
+                <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setSelectedRuns(new Set())}>Clear</Button>
+              </div>
+            )}
             <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
   {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
   {conversations.map((c) => (
     <div
       key={c.session_id}
-      className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
+      className={`group flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer text-sm hover:bg-muted/60 transition-colors ${c.session_id === sessionId ? 'bg-muted' : ''}`}
       onClick={() => { if (activeTab !== 'chat') handleTabChange('chat'); loadConversation(c.session_id); }}
     >
+      <input
+        type="checkbox"
+        className="h-3 w-3 shrink-0"
+        aria-label="Select conversation"
+        checked={selectedRuns.has(c.session_id)}
+        onClick={(e) => e.stopPropagation()}
+        onChange={() => toggleSelected(c.session_id)}
+      />
       <div className="flex-1 min-w-0">
-        <p className="truncate font-medium text-xs">{c.title || c.session_id.slice(0, 8)}</p>
-        <p className="text-[10px] text-muted-foreground">{new Date(c.updated_at).toLocaleDateString()} · {c.message_count} msgs</p>
+        {renaming?.sid === c.session_id ? (
+          <Input
+            autoFocus
+            className="h-6 text-xs"
+            value={renaming.title}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenaming({ sid: c.session_id, title: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(null); }}
+            onBlur={saveRename}
+          />
+        ) : (
+          <p className="truncate font-medium text-xs">
+            {c.pinned && <Pin className="mr-1 inline h-2.5 w-2.5" />}
+            {c.title || c.session_id.slice(0, 8)}
+          </p>
+        )}
+        <p className="text-[10px] text-muted-foreground">
+          {new Date(c.updated_at).toLocaleDateString()} · {c.message_count} msgs
+          {c.running ? ' · running' : ''}{c.archived ? ' · archived' : ''}
+          {c.category_id ? ` · ${runCategories.find((cat) => cat.id === c.category_id)?.name ?? ''}` : ''}
+        </p>
       </div>
       <Badge variant="outline" className="text-[10px] shrink-0">{c.current_phase}</Badge>
+      <div className="hidden shrink-0 items-center group-hover:flex" onClick={(e) => e.stopPropagation()}>
+        <Button variant="ghost" size="icon" className="h-5 w-5 opacity-50 hover:opacity-100"
+          title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => togglePin(c)}>
+          {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+        </Button>
+        <Button variant="ghost" size="icon" className="h-5 w-5 opacity-50 hover:opacity-100"
+          title="Rename" onClick={() => setRenaming({ sid: c.session_id, title: c.title || '' })}>
+          <Pencil className="h-3 w-3" />
+        </Button>
+        {runCategories.length > 0 && (
+          <select
+            className="h-5 w-5 cursor-pointer appearance-none rounded bg-transparent text-[0px] opacity-50 hover:opacity-100"
+            title="Category"
+            value={c.category_id ? String(c.category_id) : 'none'}
+            onChange={(e) => setRunCategory(c.session_id, e.target.value)}
+            style={{ backgroundImage: 'none' }}
+          >
+            <option value="none" className="text-xs">No category</option>
+            {runCategories.map((cat) => <option key={cat.id} value={String(cat.id)} className="text-xs">{cat.name}</option>)}
+          </select>
+        )}
+      </div>
       <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
         title="Use as context for this hunt"
         onClick={(e) => { e.stopPropagation(); useHuntAsContext(c.session_id); }}>
@@ -2900,6 +3093,13 @@ function AgentPageContent() {
                     )}
                   </TabsContent>
                   <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+                    {sessionId && runPanelTab === 'details' && (
+                      <RunObjectsPanel
+                        sessionId={sessionId}
+                        runActive={loading}
+                        onOpenSession={(sid) => { loadConversations(); loadConversation(sid); }}
+                      />
+                    )}
                     {runLedger?.run_id && <RunLedgerPanel run={runLedger} />}
                     {ledgerError && loading && (
                       <p className="text-xs text-amber-400" role="status">

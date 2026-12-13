@@ -2298,6 +2298,16 @@ class AgentOrchestrator:
                 constraints_text = ""
             if constraints_text:
                 combined_knowledge = f"{combined_knowledge}\n\n{constraints_text}"
+            # Run goals (AGENT_GOALS, run_goals.py): restated as the closing
+            # anchor of the turn's message, after the constraints.
+            goals_anchor = ""
+            if state.get("mode") != "pilot":
+                try:
+                    from app.services.agent.run_goals import goals_block_async
+
+                    goals_anchor = await goals_block_async(org_id, session_id)
+                except Exception:
+                    logger.debug("run goals anchor skipped", exc_info=True)
 
             # Auto tool recommendations based on discovered state
             primary_target = target_info_raw.get("primary_target") or ""
@@ -2409,6 +2419,8 @@ class AgentOrchestrator:
                     + "\n\n"
                     + steer_prompt
                 )
+            if goals_anchor:
+                steer_prompt = f"{steer_prompt}\n\n{goals_anchor}"
             llm = await asyncio.to_thread(self._resolve_llm, state, LLMTask.REASONING)
             from app.services.agent.prompt_cache import system_message_for
 
@@ -2593,6 +2605,28 @@ class AgentOrchestrator:
                 updates["_decision"] = blocked
                 updates["_current_step"] = step.model_dump()
                 updates["messages"] = [AIMessage(content=bg_block)]
+                return updates
+            # Run goals gate (AGENT_GOALS): no completion text overrides it;
+            # only proof (prove_goal) or an operator waiver closes a goal.
+            goal_block = None
+            if state.get("mode") != "pilot":
+                try:
+                    from app.services.agent.run_goals import completion_block
+
+                    goal_block = await asyncio.to_thread(
+                        completion_block, state.get("organization_id"), state.get("session_id"))
+                except Exception:
+                    logger.exception("run goals complete-gate failed")
+                    goal_block = None
+            if goal_block:
+                step.thought = (step.thought or "") + " | Complete blocked — run goals open."
+                step.tool_name = None
+                blocked = decision.model_dump()
+                blocked["action"] = "use_tool"
+                blocked["tool_name"] = None
+                updates["_decision"] = blocked
+                updates["_current_step"] = step.model_dump()
+                updates["messages"] = [AIMessage(content=goal_block)]
                 return updates
             from app.services.agent.tester_loop import (
                 complete_blocked_reason,
@@ -4720,6 +4754,13 @@ class AgentOrchestrator:
             # SessionValue then isolates it from other organizations and runs.
             set_tenant_context(int(user_id), organization_id, session_id)
             await self._arm_operator_controls(organization_id, session_id)
+            if mode != "pilot":
+                from app.services.agent.run_goals import ensure_goals, goals_enabled
+
+                if goals_enabled():
+                    goals = await ensure_goals(organization_id, session_id, question)
+                    if goals:
+                        await self._emit_status({"type": "run_goals", "goals": goals})
             if mode != "pilot":
                 # The bounded pilot keeps its own Redis budget; every other run
                 # gets the operator's hard request ceiling, if one is set.

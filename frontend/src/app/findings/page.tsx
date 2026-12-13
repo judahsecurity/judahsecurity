@@ -71,6 +71,7 @@ import { RemediationPanel } from '@/components/remediation/RemediationPanel';
 import { type AgentDetection } from '@/components/findings/DemonstratedChain';
 import { type ScannerDetection } from '@/components/findings/DetectionPanel';
 import { FindingDetailWorkspace } from '@/components/findings/FindingDetailWorkspace';
+import { FindingGroupsView } from '@/components/findings/FindingGroupsView';
 import { PoeBadge } from '@/components/findings/FindingEvidencePanel';
 import { RiskAssessmentPanel, raStatusLabel, type RiskAssessment } from '@/components/findings/RiskAssessmentPanel';
 import {
@@ -929,6 +930,7 @@ export default function FindingsPage() {
   const [assignDialogOpen, setAssignDialogOpen] = useState(false);
   const [assignee, setAssignee] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('opes');
+  const [groupBy, setGroupBy] = useState<'none' | 'run' | 'asset'>('none');
   const [onlyKev, setOnlyKev] = useState(false);
   const [onlyAgent, setOnlyAgent] = useState(false);
   const [onlyNeedsTriage, setOnlyNeedsTriage] = useState(false);
@@ -2121,6 +2123,16 @@ export default function FindingsPage() {
                 <SelectItem value="recent">Sort: Most recent</SelectItem>
               </SelectContent>
             </Select>
+            <Select value={groupBy} onValueChange={(v) => setGroupBy(v as 'none' | 'run' | 'asset')}>
+              <SelectTrigger className="h-9 w-[170px] text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Group: none</SelectItem>
+                <SelectItem value="run">Group: by agent run</SelectItem>
+                <SelectItem value="asset">Group: by asset</SelectItem>
+              </SelectContent>
+            </Select>
             <Button
               variant={onlyKev ? 'default' : 'outline'}
               size="sm"
@@ -2312,6 +2324,17 @@ export default function FindingsPage() {
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {groupBy !== 'none' && (
+          <FindingGroupsView
+            by={groupBy}
+            onOpenFinding={(id) => {
+              const hit = findings.find((f) => f.id === id);
+              if (hit) handleSelectFinding(hit);
+              else toast({ title: 'Finding not in the current list', description: 'Clear filters or search for it.' });
+            }}
+          />
         )}
 
         {/* Findings Table */}

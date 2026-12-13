@@ -1,0 +1,613 @@
+"""Run archives (P38/T45): package a finished run, store it, verify, trim, restore.
+
+A package (``run_archive_package``) holds:
+
+* ``data/conversation.json``  transcript and run summary fields;
+* ``data/ledger.json``        run ledger rows, action receipts, hypothesis coverage;
+* ``data/brain_snapshot.json`` the redacted run snapshot (brain, capability map);
+* ``data/findings.json``      references to findings created or retested by the run;
+* ``data/goals.json``, ``data/relations.json``, ``data/constraints.json``;
+* ``data/evidence/<id>.json`` persisted evidence records (``AEGIS_EVIDENCE_DIR``);
+* ``data/traffic.har``        the redacted HAR export of the run's traffic (P2).
+
+The manifest lists every file with its SHA-256. The package digest and the
+manifest digest are kept in ``agent_run_archives``; restore re-checks both.
+Storage is a local directory (``AGENT_RUN_ARCHIVE_DIR``, default
+``~/.aegis/archives``) or S3 (``AGENT_RUN_ARCHIVE_STORAGE=s3``, boto3).
+
+Only after the stored copy has been read back and verified may the live
+conversation's bulky JSON (messages, engagement replay) be trimmed.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.services.agent.run_archive_package import (
+    ArchiveError, build_package, sha256_bytes, verify_package, read_package,
+)
+
+logger = logging.getLogger(__name__)
+
+TRIM_KEEP_MESSAGES = 2
+BATCH_LIMIT = 50
+
+
+class ArchiveConflict(Exception):
+    """The run cannot be archived now (running, missing)."""
+
+
+# ---------------------------------------------------------------------------
+# Storage backends
+# ---------------------------------------------------------------------------
+
+
+class LocalStore:
+    kind = "local"
+
+    def __init__(self, root: Optional[str] = None):
+        from app.core.config import settings
+
+        configured = root or getattr(settings, "AGENT_RUN_ARCHIVE_DIR", "") or ""
+        self.root = Path(configured or (Path.home() / ".aegis" / "archives")).resolve()
+
+    def put(self, name: str, data: bytes) -> str:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        destination = self.root / name
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+        return str(destination)
+
+    def _checked(self, location: str) -> Path:
+        path = Path(location)
+        if path.is_symlink():
+            raise ArchiveError("archive path is a symlink")
+        resolved = path.resolve()
+        if self.root not in resolved.parents:
+            raise ArchiveError("archive is outside the configured archive directory")
+        if not resolved.is_file():
+            raise ArchiveError("archive file is missing")
+        return resolved
+
+    def fetch(self, location: str) -> Tuple[str, bool]:
+        """(local path, is_temporary)."""
+        return str(self._checked(location)), False
+
+    def delete(self, location: str) -> None:
+        try:
+            self._checked(location).unlink()
+        except (ArchiveError, FileNotFoundError):
+            pass
+
+
+class S3Store:
+    kind = "s3"
+
+    def __init__(self):
+        from app.core.config import settings
+
+        try:
+            import boto3  # noqa: F401
+        except ImportError as exc:  # pragma: no cover - depends on install
+            raise ArchiveError("AGENT_RUN_ARCHIVE_STORAGE=s3 needs boto3 installed") from exc
+        self.bucket = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_BUCKET", "") or "").strip()
+        if not self.bucket:
+            raise ArchiveError("AGENT_RUN_ARCHIVE_S3_BUCKET is required for S3 archives")
+        self.prefix = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", "") or "").strip("/")
+        self.sse = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_SSE", "") or "AES256").strip()
+        if self.sse not in ("AES256", "aws:kms"):
+            raise ArchiveError("AGENT_RUN_ARCHIVE_S3_SSE must be AES256 or aws:kms")
+        self.region = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_REGION", "") or "").strip() or None
+        self.endpoint = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_ENDPOINT", "") or "").strip() or None
+
+    def _client(self):
+        import boto3
+
+        return boto3.client("s3", region_name=self.region, endpoint_url=self.endpoint)
+
+    def put(self, name: str, data: bytes) -> str:
+        key = f"{self.prefix}/{name}" if self.prefix else name
+        client = self._client()
+        client.put_object(Bucket=self.bucket, Key=key, Body=data, ServerSideEncryption=self.sse,
+                          ContentType="application/gzip")
+        head = client.head_object(Bucket=self.bucket, Key=key)
+        if int(head.get("ContentLength") or -1) != len(data):
+            raise ArchiveError("S3 object size differs from the package")
+        if head.get("ServerSideEncryption") != self.sse:
+            raise ArchiveError("S3 did not confirm the requested server-side encryption")
+        return f"s3://{self.bucket}/{key}"
+
+    def _key(self, location: str) -> str:
+        prefix = f"s3://{self.bucket}/"
+        if not location.startswith(prefix):
+            raise ArchiveError("archive is in a different bucket")
+        return location[len(prefix):]
+
+    def fetch(self, location: str) -> Tuple[str, bool]:
+        fd, path = tempfile.mkstemp(prefix="prowl-archive-", suffix=".tar.gz")
+        os.close(fd)
+        self._client().download_file(self.bucket, self._key(location), path)
+        return path, True
+
+    def delete(self, location: str) -> None:
+        self._client().delete_object(Bucket=self.bucket, Key=self._key(location))
+
+
+def get_store(kind: Optional[str] = None):
+    from app.core.config import settings
+
+    kind = (kind or getattr(settings, "AGENT_RUN_ARCHIVE_STORAGE", "local") or "local").lower()
+    if kind == "s3":
+        return S3Store()
+    if kind == "local":
+        return LocalStore()
+    raise ArchiveError(f"unknown archive storage {kind!r}")
+
+
+# ---------------------------------------------------------------------------
+# Collect
+# ---------------------------------------------------------------------------
+
+
+def _iso(value: Any) -> Any:
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _row(row: Any, fields: List[str]) -> Dict[str, Any]:
+    return {f: _iso(getattr(row, f, None)) for f in fields}
+
+
+def _dump(value: Any) -> bytes:
+    return json.dumps(value, default=str, sort_keys=True, indent=1).encode()
+
+
+CONV_FIELDS = ["session_id", "user_id", "organization_id", "title", "mode", "current_phase",
+               "is_active", "messages", "execution_summary", "todo_list", "engagement_replay",
+               "token_usage", "cost_usd", "llm_chain", "pinned", "category_id", "created_at",
+               "updated_at"]
+RUN_FIELDS = ["id", "session_id", "organization_id", "user_id", "objective", "mode", "status",
+              "reason", "started_at", "deadline_at", "ended_at"]
+RECEIPT_FIELDS = ["run_id", "action_id", "event", "tool_name", "target", "phase", "detail",
+                  "evidence_ids", "fingerprint", "created_at"]
+COVERAGE_FIELDS = ["run_id", "hypothesis_id", "title", "specialist", "status", "attempts",
+                   "blocked_reason", "evidence_ids", "updated_at"]
+
+
+def _evidence_files(organization_id: int, session_id: str) -> List[Tuple[str, bytes]]:
+    from app.services.agent.evidence_store import EvidenceStore, session_namespace
+
+    directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
+    if not directory:
+        return []
+    root = Path(directory) / session_namespace(organization_id, session_id)
+    if not root.is_dir() or root.is_symlink():
+        return []
+    out = []
+    for path in sorted(root.glob("*.json")):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 3 * 1024 * 1024:
+            continue
+        try:
+            data = path.read_bytes()
+            record = json.loads(data)
+        except (OSError, ValueError):
+            continue
+        if EvidenceStore._valid_record(record, path.stem):
+            out.append((f"evidence/{path.stem}.json", data))
+    return out
+
+
+def _traffic_har(organization_id: int, session_id: str) -> Optional[bytes]:
+    try:
+        from app.services.agent import traffic_workbench as tw
+
+        har = tw.har_document(tw.session_store(organization_id, session_id))
+        return _dump(har)
+    except Exception:
+        logger.debug("archive HAR export skipped", exc_info=True)
+        return None
+
+
+def collect(db: Any, organization_id: int, session_id: str) -> Tuple[List[Tuple[str, bytes]], Dict[str, Any]]:
+    from app.models.agent_conversation import AgentConversation
+    from app.models.agent_operator_control import AgentOperatorConstraint
+    from app.models.agent_run_ledger import AgentActionReceipt, AgentHypothesisCoverage, AgentRunLedger
+    from app.models.agent_run_objects import AgentRunGoal, AgentRunRelation
+    from app.services.agent.run_outcome import session_findings
+    from app.services.agent.run_snapshot import load_run_snapshot
+
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.organization_id == int(organization_id)).first()
+    if conv is None:
+        raise ArchiveConflict("Conversation not found")
+    runs = (db.query(AgentRunLedger).filter(AgentRunLedger.organization_id == int(organization_id),
+                                            AgentRunLedger.session_id == session_id)
+            .order_by(AgentRunLedger.started_at).all())
+    run_ids = [r.id for r in runs]
+    receipts = (db.query(AgentActionReceipt).filter(AgentActionReceipt.run_id.in_(run_ids))
+                .order_by(AgentActionReceipt.id).all()) if run_ids else []
+    coverage = (db.query(AgentHypothesisCoverage)
+                .filter(AgentHypothesisCoverage.run_id.in_(run_ids)).all()) if run_ids else []
+    findings = []
+    for row in session_findings(db, organization_id, session_id):
+        meta = row.metadata_ if isinstance(row.metadata_, dict) else {}
+        findings.append({
+            "id": row.id, "title": row.title, "asset_id": row.asset_id,
+            "severity": str(getattr(row.severity, "value", row.severity)),
+            "status": str(getattr(row.status, "value", row.status)),
+            "verification_level": row.verification_level,
+            "created_by_session": str(meta.get("session_id") or "") == session_id,
+            "poe": meta.get("poe"), "fingerprint": meta.get("fingerprint"),
+            "evidence_ids": [b.get("evidence_id") for b in (meta.get("evidence") or {}).get("bindings") or []
+                             if isinstance(b, dict)] if isinstance(meta.get("evidence"), dict) else [],
+        })
+    goals = db.query(AgentRunGoal).filter(AgentRunGoal.organization_id == int(organization_id),
+                                          AgentRunGoal.session_id == session_id).all()
+    relations = db.query(AgentRunRelation).filter(
+        AgentRunRelation.organization_id == int(organization_id),
+        (AgentRunRelation.child_session_id == session_id)
+        | (AgentRunRelation.parent_session_id == session_id)).all()
+    constraints = db.query(AgentOperatorConstraint).filter(
+        AgentOperatorConstraint.organization_id == int(organization_id),
+        AgentOperatorConstraint.session_id == session_id).all()
+
+    files: List[Tuple[str, bytes]] = [
+        ("conversation.json", _dump(_row(conv, CONV_FIELDS))),
+        ("ledger.json", _dump({
+            "runs": [_row(r, RUN_FIELDS) for r in runs],
+            "receipts": [_row(r, RECEIPT_FIELDS) for r in receipts],
+            "hypothesis_coverage": [_row(r, COVERAGE_FIELDS) for r in coverage],
+        })),
+        ("brain_snapshot.json", _dump(load_run_snapshot(organization_id, session_id) or {})),
+        ("findings.json", _dump(findings)),
+        ("goals.json", _dump([_row(g, ["goal_key", "title", "verify", "status", "source",
+                                       "evidence_ids", "finding_ids", "note", "proven_at",
+                                       "waived_by", "waiver_reason", "waived_at", "created_at"])
+                              for g in goals])),
+        ("relations.json", _dump([_row(r, ["parent_session_id", "child_session_id", "kind",
+                                           "finding_id", "detail", "created_by", "created_at"])
+                                  for r in relations])),
+        ("constraints.json", _dump([_row(c, ["kind", "text", "origin", "created_by", "active",
+                                             "created_at"]) for c in constraints])),
+    ]
+    evidence = _evidence_files(organization_id, session_id)
+    files.extend(evidence)
+    har = _traffic_har(organization_id, session_id)
+    if har is not None:
+        files.append(("traffic.har", har))
+    counts = {"messages": len(conv.messages or []), "runs": len(runs), "receipts": len(receipts),
+              "findings": len(findings), "evidence_records": len(evidence),
+              "goals": len(goals), "traffic_har": har is not None}
+    return files, counts
+
+
+# ---------------------------------------------------------------------------
+# Archive / verify / trim
+# ---------------------------------------------------------------------------
+
+
+def _session():
+    from app.db.database import SessionLocal
+
+    return SessionLocal()
+
+
+def run_is_live(db: Any, organization_id: int, session_id: str) -> bool:
+    from app.models.agent_run_ledger import AgentRunLedger
+    from app.services.agent.run_control import has_running_task
+
+    if has_running_task(session_id):
+        return True
+    row = db.query(AgentRunLedger).filter(
+        AgentRunLedger.organization_id == int(organization_id),
+        AgentRunLedger.session_id == session_id,
+        AgentRunLedger.status == "running", AgentRunLedger.ended_at.is_(None)).first()
+    return bool(row and (row.deadline_at is None or row.deadline_at > datetime.utcnow()))
+
+
+def view(row: Any) -> Dict[str, Any]:
+    manifest = row.manifest or {}
+    return {
+        "id": row.id, "session_id": row.session_id, "storage": row.storage,
+        "location": row.location, "sha256": row.sha256, "size_bytes": row.size_bytes,
+        "manifest_sha256": manifest.get("_manifest_sha256"),
+        "counts": manifest.get("counts") or {}, "files": len(manifest.get("files") or []),
+        "status": row.status, "trimmed": bool(row.trimmed), "error": row.error,
+        "created_by": row.created_by,
+        "created_at": _iso(row.created_at), "verified_at": _iso(row.verified_at),
+        "restored_at": _iso(row.restored_at),
+    }
+
+
+def _verify_stored(store: Any, location: str, sha: str, manifest_sha: Optional[str]) -> Dict[str, Any]:
+    path, temporary = store.fetch(location)
+    try:
+        return verify_package(path, expect_sha256=sha, expect_manifest_sha256=manifest_sha)
+    finally:
+        if temporary:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def trim_conversation(conv: Any, archive_id: int) -> None:
+    messages = list(conv.messages or [])
+    kept = messages[-TRIM_KEEP_MESSAGES:]
+    conv.messages = [{"role": "system", "content": (
+        f"Earlier messages of this run are in archive #{archive_id}. Restore it to see them.")}] + kept
+    conv.engagement_replay = []
+    conv.archived_at = datetime.utcnow()
+
+
+def archive_session(organization_id: int, session_id: str, *, created_by: str,
+                    trim: bool = False, store: Any = None) -> Dict[str, Any]:
+    """Package, store, read back and verify; optionally trim the live row."""
+    from app.models.agent_conversation import AgentConversation
+    from app.models.agent_run_objects import AgentRunArchive
+
+    store = store or get_store()
+    with _session() as db:
+        if run_is_live(db, organization_id, session_id):
+            raise ArchiveConflict("Stop the run before archiving it")
+        files, counts = collect(db, organization_id, session_id)
+        created_at = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+        package, manifest = build_package(files, {
+            "session_id": session_id, "organization_id": int(organization_id),
+            "created_at": created_at, "created_by": created_by, "counts": counts})
+        manifest_bytes_sha = None
+        sha = sha256_bytes(package)
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id)[:64]
+        name = f"{int(organization_id)}/{safe}-{datetime.utcnow():%Y%m%dT%H%M%S}-{sha[:12]}.tar.gz"
+        row = AgentRunArchive(organization_id=int(organization_id), session_id=session_id,
+                              storage=store.kind, location="", sha256=sha, size_bytes=len(package),
+                              manifest={}, status="archived", trimmed=False,
+                              created_by=str(created_by)[:64])
+        try:
+            row.location = store.put(name, package)
+            result = _verify_stored(store, row.location, sha, None)
+            manifest_bytes_sha = result["manifest_sha256"]
+        except Exception as exc:
+            row.status = "failed"
+            row.error = str(exc)[:1000]
+            row.location = row.location or name
+            db.add(row)
+            db.commit()
+            raise ArchiveError(f"archive was not verified: {exc}") from exc
+        row.manifest = {"_manifest_sha256": manifest_bytes_sha, "counts": counts,
+                        "files": manifest["files"], "created_at": created_at}
+        row.status = "verified"
+        row.verified_at = datetime.utcnow()
+        db.add(row)
+        db.flush()
+        if trim:
+            conv = db.query(AgentConversation).filter(
+                AgentConversation.session_id == session_id,
+                AgentConversation.organization_id == int(organization_id)).first()
+            if conv is not None:
+                trim_conversation(conv, row.id)
+                row.trimmed = True
+        db.commit()
+        return view(row)
+
+
+def verify_archive(organization_id: int, archive_id: int) -> Dict[str, Any]:
+    from app.models.agent_run_objects import AgentRunArchive
+
+    with _session() as db:
+        row = db.query(AgentRunArchive).filter(AgentRunArchive.id == int(archive_id),
+                                               AgentRunArchive.organization_id == int(organization_id)).first()
+        if row is None:
+            raise LookupError("Archive not found")
+        try:
+            result = _verify_stored(get_store(row.storage), row.location, row.sha256,
+                                    (row.manifest or {}).get("_manifest_sha256"))
+        except ArchiveError as exc:
+            return {"ok": False, "error": str(exc), "archive": view(row)}
+        row.verified_at = datetime.utcnow()
+        db.commit()
+        return {**result, "archive": view(row)}
+
+
+# ---------------------------------------------------------------------------
+# Restore
+# ---------------------------------------------------------------------------
+
+
+def _parse_dt(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", ""))
+    except ValueError:
+        return None
+
+
+def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> Dict[str, Any]:
+    """Verify the package, then put back what the live database lacks."""
+    from app.models.agent_autonomy_work import AgentRunSnapshot
+    from app.models.agent_conversation import AgentConversation
+    from app.models.agent_run_ledger import AgentActionReceipt, AgentHypothesisCoverage, AgentRunLedger
+    from app.models.agent_run_objects import AgentRunArchive, AgentRunGoal
+    from app.models.user import User
+
+    with _session() as db:
+        row = db.query(AgentRunArchive).filter(AgentRunArchive.id == int(archive_id),
+                                               AgentRunArchive.organization_id == int(organization_id)).first()
+        if row is None:
+            raise LookupError("Archive not found")
+        store = get_store(row.storage)
+        path, temporary = store.fetch(row.location)
+        try:
+            verify_package(path, expect_sha256=row.sha256,
+                           expect_manifest_sha256=(row.manifest or {}).get("_manifest_sha256"))
+            manifest, members = read_package(path)
+        finally:
+            if temporary:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        if manifest.get("session_id") != row.session_id or int(manifest.get("organization_id") or 0) != int(organization_id):
+            raise ArchiveError("package belongs to a different run")
+
+        def load(name: str, default: Any) -> Any:
+            raw = members.get("data/" + name)
+            return json.loads(raw) if raw is not None else default
+
+        restored: Dict[str, Any] = {"conversation": None, "runs": 0, "receipts": 0,
+                                    "snapshot": False, "goals": 0, "evidence_records": 0}
+        conv_data = load("conversation.json", {})
+        conv = db.query(AgentConversation).filter(AgentConversation.session_id == row.session_id).first()
+        if conv is not None and conv.organization_id != int(organization_id):
+            raise ArchiveError("session id is used by another organization")
+        if conv is None:
+            owner = conv_data.get("user_id")
+            owner_ok = owner and db.query(User.id).filter(
+                User.id == int(owner), User.organization_id == int(organization_id)).first()
+            conv = AgentConversation(session_id=row.session_id, organization_id=int(organization_id),
+                                     user_id=int(owner) if owner_ok else int(user_id))
+            db.add(conv)
+            restored["conversation"] = "recreated"
+        else:
+            restored["conversation"] = "refilled"
+        for field in ("title", "mode", "current_phase", "messages", "execution_summary", "todo_list",
+                      "engagement_replay", "token_usage", "cost_usd", "llm_chain"):
+            if field in conv_data:
+                setattr(conv, field, conv_data[field])
+        conv.is_active = False
+        conv.archived_at = None
+        ledger = load("ledger.json", {})
+        for run in ledger.get("runs") or []:
+            if db.get(AgentRunLedger, run["id"]) is not None:
+                continue
+            db.add(AgentRunLedger(**{**{k: run[k] for k in ("id", "session_id", "objective", "mode",
+                                                            "status", "reason")},
+                                     "organization_id": int(organization_id),
+                                     "user_id": conv.user_id,
+                                     "started_at": _parse_dt(run.get("started_at")) or datetime.utcnow(),
+                                     "deadline_at": _parse_dt(run.get("deadline_at")),
+                                     "ended_at": _parse_dt(run.get("ended_at"))}))
+            db.flush()
+            restored["runs"] += 1
+            for receipt in [r for r in ledger.get("receipts") or [] if r.get("run_id") == run["id"]]:
+                db.add(AgentActionReceipt(**{**{k: receipt.get(k) for k in RECEIPT_FIELDS if k != "created_at"},
+                                             "created_at": _parse_dt(receipt.get("created_at")) or datetime.utcnow()}))
+                restored["receipts"] += 1
+            for cov in [c for c in ledger.get("hypothesis_coverage") or [] if c.get("run_id") == run["id"]]:
+                if db.get(AgentHypothesisCoverage, (cov.get("run_id"), cov.get("hypothesis_id"))) is not None:
+                    continue
+                db.add(AgentHypothesisCoverage(**{**{k: cov.get(k) for k in COVERAGE_FIELDS if k != "updated_at"},
+                                                  "updated_at": _parse_dt(cov.get("updated_at")) or datetime.utcnow()}))
+        snapshot = load("brain_snapshot.json", {})
+        if snapshot and db.get(AgentRunSnapshot, row.session_id) is None and len(row.session_id) <= 64:
+            db.add(AgentRunSnapshot(session_id=row.session_id, organization_id=int(organization_id),
+                                    payload=snapshot))
+            restored["snapshot"] = True
+        has_goals = db.query(AgentRunGoal.id).filter(AgentRunGoal.session_id == row.session_id).first()
+        if not has_goals:
+            for goal in load("goals.json", []):
+                db.add(AgentRunGoal(organization_id=int(organization_id), session_id=row.session_id,
+                                    goal_key=goal["goal_key"], title=goal["title"],
+                                    verify=goal.get("verify") or "", status=goal.get("status") or "open",
+                                    source=goal.get("source") or "model",
+                                    evidence_ids=goal.get("evidence_ids") or [],
+                                    finding_ids=goal.get("finding_ids") or [], note=goal.get("note") or "",
+                                    proven_at=_parse_dt(goal.get("proven_at")),
+                                    waived_by=goal.get("waived_by"), waiver_reason=goal.get("waiver_reason"),
+                                    waived_at=_parse_dt(goal.get("waived_at"))))
+                restored["goals"] += 1
+        restored["evidence_records"] = _restore_evidence(organization_id, row.session_id, members)
+        row.trimmed = False
+        row.restored_at = datetime.utcnow()
+        db.commit()
+        return {"restored": restored, "archive": view(row)}
+
+
+def _restore_evidence(organization_id: int, session_id: str, members: Dict[str, bytes]) -> int:
+    from app.services.agent.evidence_store import EvidenceStore, session_namespace
+
+    directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
+    if not directory:
+        return 0
+    root = Path(directory) / session_namespace(organization_id, session_id)
+    count = 0
+    for name, data in members.items():
+        if not name.startswith("data/evidence/") or not name.endswith(".json"):
+            continue
+        artifact_id = name[len("data/evidence/"):-len(".json")]
+        target = root / f"{artifact_id}.json"
+        if target.exists():
+            continue
+        try:
+            record = json.loads(data)
+        except ValueError:
+            continue
+        if not EvidenceStore._valid_record(record, artifact_id):
+            continue
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        count += 1
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Batch
+# ---------------------------------------------------------------------------
+
+
+def batch_archive(organization_id: Optional[int], *, older_than_days: int, trim: bool,
+                  created_by: str, limit: int = BATCH_LIMIT) -> Dict[str, Any]:
+    """Archive finished, not yet archived runs untouched for N days (admin)."""
+    from app.models.agent_conversation import AgentConversation
+    from app.models.agent_run_objects import AgentRunArchive
+
+    cutoff = datetime.utcnow() - timedelta(days=max(1, int(older_than_days)))
+    with _session() as db:
+        archived = {sid for (sid,) in db.query(AgentRunArchive.session_id).filter(
+            AgentRunArchive.status == "verified").all()}
+        query = db.query(AgentConversation.organization_id, AgentConversation.session_id).filter(
+            AgentConversation.updated_at < cutoff, AgentConversation.archived_at.is_(None))
+        if organization_id is not None:
+            query = query.filter(AgentConversation.organization_id == int(organization_id))
+        candidates = [(o, s) for o, s in query.order_by(AgentConversation.updated_at).limit(limit * 4).all()
+                      if s not in archived][:max(1, min(int(limit), 200))]
+    done, skipped, failed = [], [], []
+    for org, sid in candidates:
+        try:
+            done.append(archive_session(org, sid, created_by=created_by, trim=trim))
+        except ArchiveConflict as exc:
+            skipped.append({"session_id": sid, "reason": str(exc)})
+        except Exception as exc:
+            failed.append({"session_id": sid, "error": str(exc)[:300]})
+    return {"archived": done, "skipped": skipped, "failed": failed, "cutoff": cutoff.isoformat()}
+
+
+def list_archives(db: Any, organization_id: int, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    from app.models.agent_run_objects import AgentRunArchive
+
+    query = db.query(AgentRunArchive).filter(AgentRunArchive.organization_id == int(organization_id))
+    if session_id:
+        query = query.filter(AgentRunArchive.session_id == session_id)
+    return [view(r) for r in query.order_by(AgentRunArchive.id.desc()).limit(200).all()]

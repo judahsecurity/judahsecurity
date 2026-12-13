@@ -46,6 +46,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import agent_runs as agent_runs_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import notification_channels as notification_channels_router
@@ -74,6 +75,10 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.agent_run_objects import (  # noqa: F401 — goals, categories, templates, relations, triggers, archives
+    AgentRunArchive, AgentRunCategory, AgentRunGoal, AgentRunRelation, AgentRunTemplate,
+    AgentRunTrigger, AgentRunTriggerFire,
+)
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
 )
@@ -235,6 +240,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_runs_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)
@@ -345,6 +351,7 @@ def api_info():
 _stalled_run_task = None
 _notification_task = None
 _chat_bridge_task = None
+_run_trigger_task = None
 
 
 async def _stalled_run_loop():
@@ -408,7 +415,7 @@ async def startup_event():
     # default "memory"; a Postgres failure is logged and falls back to memory.
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
-    global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task
+    global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task, _run_trigger_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
     _stalled_run_task = asyncio.create_task(_stalled_run_loop())
     if settings.NOTIFICATION_CHANNELS_ENABLED:
@@ -419,6 +426,10 @@ async def startup_event():
         from app.services.chat_bridge import bridge_loop
 
         _chat_bridge_task = asyncio.create_task(bridge_loop())
+    if settings.AGENT_RUN_TRIGGERS_ENABLED:
+        from app.services.agent.run_triggers import trigger_loop
+
+        _run_trigger_task = asyncio.create_task(trigger_loop())
 
 
 @app.on_event("shutdown")
@@ -820,6 +831,9 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS llm_chain JSONB",
+        "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
+        "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",

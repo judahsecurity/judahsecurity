@@ -858,6 +858,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "add_hypothesis": self.add_hypothesis,
             "record_operation_constraint": self.record_operation_constraint,
             "propose_test_identity": self.propose_test_identity,
+            "prove_goal": self.prove_goal,
             "queue_finding_followups": self.queue_finding_followups,
             "suggest_capability_chains": self.suggest_capability_chains,
             "analyze_screenshot": self.analyze_screenshot,
@@ -12466,6 +12467,73 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             return json.dumps({"error": str(exc)})
         return json.dumps({"recorded": row})
 
+    async def _bind_dispatch_goal(self, goal_id: str) -> str:
+        """Cite a run goal for this dispatch (AGENT_GOALS). Returns an error
+        payload for an unknown or closed goal; with no goal_id the first open
+        goal is cited. Specialists read it from ``run_goals.current_goal``."""
+        from app.services.agent import run_goals
+
+        run_goals.current_goal.set(None)
+        if not run_goals.goals_enabled():
+            return ""
+        _uid, org_id = get_tenant_context()
+        session_id = current_session_id.get()
+        if not org_id or not session_id:
+            return ""
+        try:
+            goals = await asyncio.to_thread(run_goals.list_goals, int(org_id), str(session_id))
+        except Exception:
+            logger.debug("dispatch goal lookup skipped", exc_info=True)
+            return ""
+        if not goals:
+            return ""
+        open_goals = [g for g in goals if g["status"] == "open"]
+        if goal_id:
+            goal = run_goals.find_goal(goals, goal_id)
+            if goal is None or goal["status"] != "open":
+                return json.dumps({
+                    "error": f"goal_id {goal_id!r} is not an open goal of this run",
+                    "open_goals": [{"id": g["id"], "title": g["title"]} for g in open_goals],
+                })
+        elif open_goals:
+            goal = open_goals[0]
+        else:
+            return ""
+        run_goals.current_goal.set({"id": goal["id"], "title": goal["title"]})
+        return ""
+
+    async def prove_goal(self, goal_id: str, evidence_ids: Any = None, finding_ids: Any = None,
+                         note: str = "") -> str:
+        """Close one run goal (e.g. "G1") with proof from this run: evidence ids
+        recorded by this session and/or finding ids it created or retested.
+        Unknown or foreign ids are refused; only a person can waive a goal."""
+        from app.services.agent import run_goals
+        from app.services.agent.evidence_store import evidence_store, session_namespace
+
+        if not run_goals.goals_enabled():
+            return json.dumps({"error": "run goals are not enabled for this deployment"})
+        _uid, org_id = get_tenant_context()
+        session_id = current_session_id.get()
+        if not org_id or not session_id:
+            return json.dumps({"error": "no session to prove a goal in"})
+        live: set = set()
+        try:
+            store = evidence_store(self)
+            if getattr(store, "namespace", None) == session_namespace(org_id, session_id):
+                live = {str(k).lower() for k in store.records.keys()}
+        except Exception:
+            logger.debug("live evidence ids unavailable for prove_goal", exc_info=True)
+        try:
+            goal = await asyncio.to_thread(
+                run_goals.prove_goal, int(org_id), str(session_id), goal_id,
+                evidence_ids=evidence_ids, finding_ids=finding_ids, note=note,
+                live_evidence_ids=live)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
+        remaining = [g["id"] for g in await asyncio.to_thread(
+            run_goals.list_goals, int(org_id), str(session_id)) if g["status"] == "open"]
+        return json.dumps({"proven": goal, "open_goals": remaining})
+
     async def propose_test_identity(self, name: str, target: str, cookies: Any = None,
                                     headers: Any = None, username: str = "", password: str = "",
                                     role: str = "", tenant: str = "") -> str:
@@ -14388,6 +14456,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         pending_input_count: int = 0,
         pending_coverage_count: int = 0,
         completed_coverage_count: int = 0,
+        goal_id: str = "",
     ) -> str:
         """Scatter-gather: spawn N parallel specialist sub-agents on the same mission.
 
@@ -14408,7 +14477,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             pending_input_count: Number of untested observed input cells when queued.
             pending_coverage_count: Number of unattempted non-SQLi/XSS checks when queued.
             completed_coverage_count: Number of completed coverage checks when queued.
+            goal_id: Run goal this wave serves (``G1``...), when run goals are on.
         """
+        goal_error = await self._bind_dispatch_goal(goal_id)
+        if goal_error:
+            return goal_error
         from app.services.agent.capability_map import (
             build_capability_map_from_dict,
             mission_from_capability_map,
