@@ -12,3 +12,6 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 # once-per-target exposure check (on by default in production) sits between
 # first pass and enrichment; test_exposure_check.py turns it on where tested.
 os.environ.setdefault("AGENT_EXPOSURE_CHECK", "false")
+# Notification channel emission writes delivery rows from a background pool;
+# tests that cover it switch it on explicitly (test_notification_channels.py).
+os.environ.setdefault("NOTIFICATION_CHANNELS_ENABLED", "false")

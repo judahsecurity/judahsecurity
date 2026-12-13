@@ -109,6 +109,7 @@ READONLY_TOOLS = {
     "wait_tool_execution",
     "cancel_tool_execution",
     "list_tool_executions",
+    "mcp_registry_list",  # reads the org's MCP registry; no traffic
 }
 
 # Passive / light recon: always auto-allow unless explicitly denied.
@@ -637,6 +638,15 @@ async def gate(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
         tool_name, organization_id, session_id, pc.token,
     )
+    try:
+        # Notification channels (background pool; never blocks the gate). The
+        # chat bridge sends its own Allow/Deny buttons from list_pending.
+        from app.services.notification_service import emit_approval_pending
+
+        emit_approval_pending(organization_id, session_id=session_id, tool_name=tool_name,
+                              risk=pc.risk, expires_at=pc.created_at + pc.timeout_seconds)
+    except Exception:
+        logger.debug("approval notification skipped", exc_info=True)
     from app.services.agent.approval_reviewer import eligible as ai_eligible
 
     return {

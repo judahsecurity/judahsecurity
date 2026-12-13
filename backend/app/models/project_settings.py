@@ -422,6 +422,10 @@ def default_notifications_config():
         "notify_findings": True,
         "notify_run_finished": True,
         "min_severity": "high",
+        # Organization-wide switches that also gate the notification channels
+        # (notification_service.ORG_SWITCH): approvals and retest verdicts.
+        "notify_approvals": True,
+        "notify_retests": True,
     }
 
 

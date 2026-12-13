@@ -479,6 +479,31 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     # Base URL of the web app, used for links in notifications (optional).
     PUBLIC_APP_URL: str = ""
+    # Notification channels (notification_service.py): per-org Slack/Teams/
+    # Discord/webhook/e-mail/Telegram destinations with filters, a delivery
+    # log and retries. Additive: nothing is sent until an admin adds a channel.
+    NOTIFICATION_CHANNELS_ENABLED: bool = True
+    # Allow webhook/channel URLs on private networks (loopback, RFC 1918).
+    # Link-local / cloud metadata addresses are refused regardless.
+    NOTIFY_ALLOW_PRIVATE_TARGETS: bool = False
+    # Default SMTP relay for e-mail channels that do not set their own.
+    NOTIFY_SMTP_HOST: str = ""
+    NOTIFY_SMTP_PORT: int = 587
+    NOTIFY_SMTP_USERNAME: str = ""
+    NOTIFY_SMTP_PASSWORD: str = ""
+    NOTIFY_SMTP_FROM: str = ""
+    # Inbound chat bridge (chat_bridge.py): Telegram long-polling worker that
+    # accepts commands, steers and Allow/Deny approval presses from
+    # allowlisted chats. Off by default: it is a remote control surface.
+    CHAT_BRIDGE_ENABLED: bool = False
+    CHAT_BRIDGE_POLL_TIMEOUT_SECONDS: int = 25
+    # MCP server exposing the platform (mcp_platform_server.py) at
+    # /api/v1/mcp/platform. Additive: requires an agent API key that carries
+    # the mcp:read (and, to start runs, mcp:run) scope.
+    MCP_SERVER_ENABLED: bool = True
+    # Registered MCP servers (mcp_server_registry): the agent may call their
+    # tools with mcp_registry_call. Additive: an admin must register a server.
+    AGENT_MCP_REGISTRY_ENABLED: bool = True
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

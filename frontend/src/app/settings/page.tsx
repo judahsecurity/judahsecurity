@@ -19,7 +19,6 @@ import {
 import { 
   Settings, 
   Key, 
-  Bell, 
   Shield, 
   Database, 
   Loader2, 
@@ -39,6 +38,7 @@ import {
 import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
 import { TelegramNotificationsCard } from '@/components/settings/TelegramNotificationsCard';
+import { NotificationEventsCard } from '@/components/settings/NotificationEventsCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
 import { InterceptionRulesCard } from '@/components/settings/InterceptionRulesCard';
 import { useToast } from '@/hooks/use-toast';
@@ -1027,45 +1027,8 @@ export default function SettingsPage() {
         {/* Severity evaluation: organization default factor weights */}
         <SeverityWeightsCard />
 
-        {/* Notifications */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Bell className="h-5 w-5" />
-              Notifications
-            </CardTitle>
-            <CardDescription>Configure alert and notification preferences</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">Critical Vulnerability Alerts</p>
-                <p className="text-sm text-muted-foreground">
-                  Get notified when critical vulnerabilities are discovered
-                </p>
-              </div>
-              <Switch defaultChecked />
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">New Asset Discovery</p>
-                <p className="text-sm text-muted-foreground">
-                  Get notified when new assets are discovered
-                </p>
-              </div>
-              <Switch defaultChecked />
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">Scan Completion</p>
-                <p className="text-sm text-muted-foreground">
-                  Get notified when scans complete
-                </p>
-              </div>
-              <Switch />
-            </div>
-          </CardContent>
-        </Card>
+        {/* Notifications: organization-wide event switches; channels live on /settings/notifications */}
+        <NotificationEventsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
 
         {/* Delphi Enrichment (CISA KEV + FIRST EPSS) */}
         <Card className="border-purple-500/20">

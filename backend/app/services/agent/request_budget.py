@@ -44,7 +44,7 @@ _sleep = time.sleep
 # sandbox_shell and run_custom_probe are not listed.
 UNMETERED_TOOLS = frozenset({
     "spawn_recon_workers", "wait_recon_workers", "execute_interceptor",
-    "mcp_call", "mcp_connect",
+    "mcp_call", "mcp_connect", "mcp_registry_call",
 })
 # Requests one sandbox job may spend (probe-egress refuses the rest).
 SANDBOX_JOB_REQUESTS = 100

@@ -45,6 +45,9 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import notification_channels as notification_channels_router
+from app.api.routes import mcp_platform as mcp_platform_router
+from app.api.routes import mcp_registry as mcp_registry_router
 from app.api.routes import agent_skills as agent_skills_router
 from app.api.routes import roe as roe_router
 from app.api.routes import delphi as delphi_router
@@ -67,6 +70,9 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.notification_channel import NotificationChannel, NotificationDelivery  # noqa: F401 — notification channels + delivery log
+from app.models.chat_bridge import ChatBridgeConfig, ChatBridgeChat, ChatApprovalMessage  # noqa: F401 — inbound chat bridge
+from app.models.mcp_server_registry import McpServerRegistration  # noqa: F401 — registered MCP servers
 from app.models.agent_autonomy_work import AgentAutonomyWork, AgentRunSnapshot  # noqa: F401 — scheduled continuation queue
 from app.models.scoped_assessment_run import ScopedAssessmentRun  # noqa: F401 — private service capabilities
 from app.models.prowl_publication import ProwlPublication  # noqa: F401 — finding idempotency
@@ -220,6 +226,9 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)
+app.include_router(mcp_platform_router.router, prefix=settings.API_PREFIX)
+app.include_router(mcp_registry_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skills_router.router, prefix=settings.API_PREFIX)
 app.include_router(roe_router.router, prefix=settings.API_PREFIX)
 app.include_router(delphi_router.router, prefix=settings.API_PREFIX)
@@ -322,6 +331,8 @@ def api_info():
 
 
 _stalled_run_task = None
+_notification_task = None
+_chat_bridge_task = None
 
 
 async def _stalled_run_loop():
@@ -385,9 +396,17 @@ async def startup_event():
     # default "memory"; a Postgres failure is logged and falls back to memory.
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
-    global _evidence_cleanup_task, _stalled_run_task
+    global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
     _stalled_run_task = asyncio.create_task(_stalled_run_loop())
+    if settings.NOTIFICATION_CHANNELS_ENABLED:
+        from app.services.notification_service import delivery_loop
+
+        _notification_task = asyncio.create_task(delivery_loop())
+    if settings.CHAT_BRIDGE_ENABLED:
+        from app.services.chat_bridge import bridge_loop
+
+        _chat_bridge_task = asyncio.create_task(bridge_loop())
 
 
 @app.on_event("shutdown")
@@ -399,6 +418,9 @@ async def shutdown_event():
     await close_checkpointer()
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
+    for task in (_notification_task, _chat_bridge_task):
+        if task is not None:
+            task.cancel()
     logger.info("Shutting down application")
 
 
