@@ -16,18 +16,19 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 59 | 16 | 42 | 0 | 0 | 1 |
-| Traffic, evidence, control | 53 | 12 | 38 | 3 | 0 | 0 |
-| Platform, integrations | 51 | 5 | 45 | 1 | 0 | 0 |
-| **Total** | **163** | **33** | **125** | **4** | **0** | **1** |
+| Traffic, evidence, control | 53 | 12 | 41 | 0 | 0 | 0 |
+| Platform, integrations | 51 | 5 | 46 | 0 | 0 | 0 |
+| **Total** | **163** | **33** | **129** | **0** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-Four rows are PARTIAL: T37 per-run containers, P22 MCP containers and
-T13/T1 transparent proxy. The code is in and tested against fakes; live
-Docker verification is in progress (P14a).
+No rows are PARTIAL or MISSING. The container features (T37, P22, T13) were
+verified against a live Docker daemon in P14a; see `docs/parity/p14a-containers.md`
+for the commands and the limits (no Kubernetes backend, transparent capture on the
+shared runner only).
 
 Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
 section of each `docs/parity/*.md`.
@@ -50,7 +51,7 @@ Each phase ships behind its own flags with tests, and updates this table.
 | **P10 Shared browser** (done) | Live view of the agent's browser, take-over/hand-back, operator lock | T42, P50 | L |
 | **P11 Traffic shaping** (done) | Rewrite rules, tamper hooks, target-gate approval flow, scanner UA per engagement, retention/encryption controls | T9, T10, T15, T16, T34, T46 | L |
 | **P12 Sandbox hardening** (done) | Per-run containers, egress card, global kill switch, isolation self-test, egress-guard overlay | T37–T41 | L |
-| **P13 Long tail** (done: P13a engine, P13b integrations) | Graph-aware compaction, dreamer, capability ledger, tool RAG, knowledge lookup, bbot ingest, Ghidra, search backends, proxy pool, logs view, tool stats, ScopeSentry, SOCKS5 UDP, transparent proxy, WebSocket recording, retarget, VEDAS | remaining | L |
+| **P13 Long tail** (done: P13a engine, P13b integrations, P14a/P14b follow-ups) | Graph-aware compaction, dreamer, capability ledger, tool RAG, knowledge lookup, bbot ingest, Ghidra, search backends, proxy pool, logs view, tool stats, ScopeSentry, SOCKS5 UDP, transparent proxy, WebSocket recording, retarget, VEDAS | remaining | L |
 
 ## P1 Interception (done)
 
@@ -164,7 +165,7 @@ accepts target approvals).
 
 | # | ARTEX feature | Status | Prowl today / gap |
 |---|---|---|---|
-| T1 | Recording MITM proxy + CA | PARTIAL | P11: CA download; P12 transparent proxy built but untested live |
+| T1 | Recording MITM proxy + CA | DONE | P11 + P14a: CA download; transparent capture + scope-checked DNS for tools that ignore proxy env (shared runner, opt-in) |
 | T2 | Traffic list/search API + page | DONE | P2: traffic API + Traffic tab (`agent_traffic.py`) |
 | T3 | Live traffic stream | DONE | P2: SSE live tail |
 | T4 | HAR import | HAVE | Per session/identity |
@@ -176,7 +177,7 @@ accepts target approvals).
 | T10 | Tamper hooks | DONE | P11: declarative signing DSL (HMAC/JWT/nonce), versions, dry run; no script VM |
 | T11 | SOCKS5 inbound | DONE | P12: per-connection byte counts + capped first bytes |
 | T12 | SOCKS5 UDP | DONE | P12: scope-checked UDP ASSOCIATE (`PROBE_SOCKS_UDP`) |
-| T13 | Transparent proxy | PARTIAL | P12: iptables REDIRECT behind `PROBE_TRANSPARENT`; never run live, no DNS/UDP |
+| T13 | Transparent proxy | DONE | P14a: verified live; iptables REDIRECT + DNS resolver (`PROBE_TRANSPARENT`, `PROBE_DNS_RESOLVER`); no IPv6/DNS-over-TCP |
 | T14 | WebSocket/SSE recording | DONE | P11: WebSocket/SSE capture from the Playwright browser |
 | T15 | Traffic retention controls | DONE | P11: per-org retention setting, bound evidence kept |
 | T16 | Traffic encrypted at rest | DONE | P11: AES-GCM evidence/index at rest, legacy plaintext readable |
@@ -200,7 +201,7 @@ accepts target approvals).
 | T34 | Target gate approval flow | DONE | P11: `request_network_access` + approval queue; RoE exclusions never approvable |
 | T35 | Scope rows, block lists | HAVE | RoE service, tool guard |
 | T36 | Constraints CRUD | DONE | P5: see E6 |
-| T37 | Per-task sandbox containers | PARTIAL | P12: `SANDBOX_BACKEND=docker` per-session workers; fake-Docker tested only, no k8s |
+| T37 | Per-task sandbox containers | DONE | P12 + P14a: docker backend verified live (hardening, isolation, cancel, reaping); no Kubernetes backend |
 | T38 | Egress denials surfaced | DONE | P12: `egress_ledger.py`, egress card, denial note to the agent |
 | T39 | Host egress-guard overlay | DONE | P12: nftables/ipset allowlist export + compose overlay |
 | T40 | Kill switch | DONE | P12: `/stop` cancels jobs/workers; org emergency stop + banner |
@@ -243,7 +244,7 @@ accepts target approvals).
 | P19 | Notification page | DONE | P7: `/settings/notifications` |
 | P20 | MCP server exposing the platform | DONE | P7: `/api/v1/mcp/platform` JSON-RPC MCP server |
 | P21 | MCP client registry + UI | DONE | P7: `mcp_server_registrations` + registry tools |
-| P22 | Task-scoped stdio MCP containers | PARTIAL | P12: MCP container profiles via docker backend; no network, untested live |
+| P22 | Task-scoped stdio MCP containers | DONE | P12 + P14a: verified live through the MCP registry; containers have no network by design |
 | P23 | Custom tools | DONE | P8: `http` and `sandbox_script` custom tools, gated |
 | P24 | Tool catalog page | DONE | P8: tool catalog with per-tool policy editing |
 | P25 | Skills management (zip, editor) | DONE | P8: DB org skills, zip import/export, editor |
