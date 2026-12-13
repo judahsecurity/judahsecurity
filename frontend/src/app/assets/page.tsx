@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { AssetInventoryToolbar, BulkEditButton } from '@/components/assets/AssetInventoryToolbar';
+import { BbotImportButton } from '@/components/assets/BbotImportButton';
 import { useRouter } from 'next/navigation';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
@@ -661,6 +662,13 @@ export default function AssetsPage() {
           }}
           onImported={() => fetchData(1)}
         />
+
+        <div className="flex justify-end -mt-3">
+          <BbotImportButton
+            organizationId={orgFilter !== 'all' ? parseInt(orgFilter) : undefined}
+            onImported={() => fetchData(1)}
+          />
+        </div>
 
         {/* Bulk Action Bar */}
         {selectedAssets.size > 0 && (

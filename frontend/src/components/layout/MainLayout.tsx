@@ -3,6 +3,7 @@
 import { ReactNode, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
+import { UpdateBanner } from './UpdateBanner';
 import { useAuth } from '@/store/auth';
 
 interface MainLayoutProps {
@@ -43,7 +44,10 @@ export function MainLayout({ children }: MainLayoutProps) {
   return (
     <div className="flex h-screen bg-background">
       <Sidebar />
-      <main className="flex-1 overflow-auto">{children}</main>
+      <main className="flex-1 overflow-auto">
+        {(user?.role === 'admin' || user?.is_superuser) && <UpdateBanner />}
+        {children}
+      </main>
     </div>
   );
 }

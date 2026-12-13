@@ -1,9 +1,17 @@
-"""Chat model for Bedrock behind a bearer-token gateway (Converse-style JSON).
+"""Chat model for Bedrock Converse: bearer gateway or native SigV4.
 
 Works against any endpoint that accepts the Bedrock Runtime Converse request
-shape at ``POST {base_url}/model/{model_id}/converse`` with
-``Authorization: Bearer <key>``: an internal LLM gateway in front of Bedrock,
-or Bedrock Runtime itself with a Bedrock API key. No SigV4 signing is done.
+shape at ``POST {base_url}/model/{model_id}/converse``. Two auth modes, chosen
+by the profile's API key:
+
+- a bearer token (an internal LLM gateway in front of Bedrock, or Bedrock
+  Runtime with a Bedrock API key) -> ``Authorization: Bearer <key>``;
+- AWS credentials written ``ACCESS_KEY_ID:SECRET_ACCESS_KEY`` or
+  ``ACCESS_KEY_ID:SECRET_ACCESS_KEY:SESSION_TOKEN`` (the access key id starts
+  with ``AKIA`` / ``ASIA``) -> the request is signed with AWS Signature V4
+  (service ``bedrock``) using botocore's signer. The region comes from the
+  base URL host (``bedrock-runtime.<region>.amazonaws.com``, FIPS and VPC
+  endpoint hosts included).
 
 Supports text, system prompts, tool binding (OpenAI-format tool dicts are
 converted to ``toolSpec``), tool calls and tool results, and usage including
@@ -13,8 +21,10 @@ prompt-cache read/write counts.
 from __future__ import annotations
 
 import json
-from typing import Any, List, Optional, Sequence
-from urllib.parse import quote
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence
+from urllib.parse import quote, urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -32,6 +42,56 @@ class BedrockGatewayError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         super().__init__(f"Bedrock gateway HTTP {status_code}: {message}")
         self.status_code = status_code
+
+
+class AwsCredentials(NamedTuple):
+    access_key: str
+    secret_key: str
+    session_token: Optional[str] = None
+
+
+_AWS_KEY = re.compile(r"^((?:AKIA|ASIA)[A-Z0-9]{16}):([^:\s]+)(?::(\S+))?$")
+_REGION_HOST = re.compile(
+    r"(?:^|\.)bedrock(?:-runtime)?(?:-fips)?\.([a-z]{2}(?:-[a-z]+)+-\d)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$")
+
+
+def parse_aws_credentials(key: Optional[str]) -> Optional[AwsCredentials]:
+    """AWS credentials from ``AKID:SECRET[:TOKEN]``, else None (bearer key)."""
+    match = _AWS_KEY.match((key or "").strip())
+    if not match:
+        return None
+    return AwsCredentials(match.group(1), match.group(2), match.group(3) or None)
+
+
+def region_from_url(url: str) -> Optional[str]:
+    host = (urlsplit(url or "").hostname or "").lower()
+    match = _REGION_HOST.search(host)
+    return match.group(1) if match else None
+
+
+def sigv4_headers(method: str, url: str, headers: Dict[str, str], body: bytes,
+                  credentials: AwsCredentials, region: str, service: str = "bedrock",
+                  now: Optional[datetime] = None) -> Dict[str, str]:
+    """Return ``headers`` plus SigV4 auth headers (botocore signer).
+
+    ``now`` pins the signing time (tests use AWS's published vectors).
+    """
+    from botocore.auth import SIGV4_TIMESTAMP, SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+
+    creds = Credentials(credentials.access_key, credentials.secret_key, credentials.session_token)
+    request = AWSRequest(method=method, url=url, data=body or b"", headers=dict(headers))
+    signer = SigV4Auth(creds, service, region)
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    # Same steps as SigV4Auth.add_auth with an explicit timestamp, so the
+    # signature does not depend on botocore's clock helper.
+    request.context["timestamp"] = stamp.strftime(SIGV4_TIMESTAMP)
+    signer._modify_request_before_signing(request)
+    canonical = signer.canonical_request(request)
+    signature = signer.signature(signer.string_to_sign(request, canonical), request)
+    signer._inject_signature_to_request(request, signature)
+    return {str(k): str(v) for k, v in request.headers.items()}
 
 
 def _text_of(content: Any) -> str:
@@ -171,11 +231,20 @@ class BedrockGatewayChatModel(BaseChatModel):
     def _url(self) -> str:
         return f"{self.base_url.rstrip('/')}/model/{quote(self.model, safe='')}/converse"
 
-    def _headers(self) -> dict:
+    def _headers(self, body: bytes = b"") -> dict:
         headers = {"Content-Type": "application/json", "Accept": "application/json",
                    **{str(k): str(v) for k, v in (self.headers or {}).items()}}
-        if self.api_key is not None and self.api_key.get_secret_value():
-            headers["Authorization"] = f"Bearer {self.api_key.get_secret_value()}"
+        secret = self.api_key.get_secret_value() if self.api_key is not None else ""
+        aws = parse_aws_credentials(secret)
+        if aws is not None:
+            region = region_from_url(self.base_url)
+            if not region:
+                raise BedrockGatewayError(
+                    400, "SigV4 credentials need a bedrock-runtime.<region>.amazonaws.com base URL")
+            headers.pop("Authorization", None)
+            return sigv4_headers("POST", self._url(), headers, body, aws, region)
+        if secret:
+            headers["Authorization"] = f"Bearer {secret}"
         return headers
 
     def _payload(self, messages: List[BaseMessage], stop: Optional[List[str]], **kwargs: Any) -> dict:
@@ -212,10 +281,10 @@ class BedrockGatewayChatModel(BaseChatModel):
                   run_manager: Optional[CallbackManagerForLLMRun] = None, **kwargs: Any) -> ChatResult:
         import httpx
 
+        body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
         transport = httpx.HTTPTransport(retries=max(0, int(self.max_retries)))
         with httpx.Client(timeout=self.timeout, follow_redirects=False, transport=transport) as client:
-            resp = client.post(self._url(), headers=self._headers(),
-                               content=json.dumps(self._payload(messages, stop, **kwargs)))
+            resp = client.post(self._url(), headers=self._headers(body), content=body)
         return self._parse(resp)
 
     async def _agenerate(self, messages: List[BaseMessage], stop: Optional[List[str]] = None,
@@ -223,13 +292,14 @@ class BedrockGatewayChatModel(BaseChatModel):
                          **kwargs: Any) -> ChatResult:
         import httpx
 
+        body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
         transport = httpx.AsyncHTTPTransport(retries=max(0, int(self.max_retries)))
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False,
                                      transport=transport) as client:
-            resp = await client.post(self._url(), headers=self._headers(),
-                                     content=json.dumps(self._payload(messages, stop, **kwargs)))
+            resp = await client.post(self._url(), headers=self._headers(body), content=body)
         return self._parse(resp)
 
 
 __all__ = ["BedrockGatewayChatModel", "BedrockGatewayError", "to_converse_messages",
-           "to_tool_config", "from_converse_response"]
+           "to_tool_config", "from_converse_response", "AwsCredentials",
+           "parse_aws_credentials", "region_from_url", "sigv4_headers"]

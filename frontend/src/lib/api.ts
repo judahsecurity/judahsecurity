@@ -335,6 +335,151 @@ export interface AuditLogEntry {
   detail: Record<string, unknown>;
 }
 
+// ── P13b: integrations long tail ──────────────────────────────────────
+export interface BbotImportResult {
+  dry_run: boolean;
+  events_total: number;
+  imported: number;
+  invalid_lines: number;
+  unsupported: Record<string, number>;
+  out_of_scope_count: number;
+  out_of_scope: { type: string; host: string; scope_distance: number | null; reason: string }[];
+  by_type: Record<string, number>;
+  truncated: boolean;
+  assets_created: number;
+  assets_updated: number;
+  ports_created: number;
+  ports_updated: number;
+  technologies_linked: number;
+  urls_created: number;
+  urls_updated: number;
+  findings_created: number;
+  findings_duplicate: number;
+}
+
+export type ScopeSentryAssetType = 'subdomain' | 'asset' | 'url';
+
+export interface ScopeSentryConnection {
+  id: number;
+  name: string;
+  base_url: string;
+  api_key_masked: string;
+  auth_header: string;
+  dimension: 'project' | 'task';
+  targets: string[];
+  asset_types: ScopeSentryAssetType[];
+  page_size: number;
+  max_items_per_type: number;
+  is_active: boolean;
+  last_tested_at: string | null;
+  last_test_ok: boolean | null;
+  last_sync_at: string | null;
+  last_sync_ok: boolean | null;
+  last_sync_stats: Record<string, unknown>;
+  last_error: string | null;
+  test_message?: string;
+}
+
+export interface ScopeSentryConnectionInput {
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+  auth_header?: string;
+  dimension?: 'project' | 'task';
+  targets?: string[];
+  asset_types?: ScopeSentryAssetType[];
+  page_size?: number;
+  max_items_per_type?: number;
+  is_active?: boolean;
+}
+
+export interface ScopeSentrySyncReport {
+  ok: boolean;
+  error: string | null;
+  imported: number;
+  skipped: number;
+  out_of_scope_count: number;
+  out_of_scope: { type: string; host: string; reason: string }[];
+  fetched: Record<string, number>;
+  truncated: string[];
+  assets_created: number;
+  ports_created: number;
+  urls_created: number;
+  technologies_linked: number;
+}
+
+export interface BackendLogItem {
+  seq: number;
+  ts: string;
+  level: string;
+  levelno: number;
+  logger: string;
+  message: string;
+  exc: string;
+  where: string;
+  thread: string;
+}
+
+export interface BackendLogFilters {
+  level?: string;
+  logger?: string;
+  q?: string;
+}
+
+export interface UpdateCheckStatus {
+  enabled: boolean;
+  current: string;
+  latest: string;
+  update_available: boolean;
+  checked_at: number | null;
+  release_url: string;
+  error: string;
+}
+
+export interface ToolStatRow {
+  tool: string;
+  calls: number;
+  errors: number;
+  interrupted: number;
+  skipped: number;
+  running: number;
+  error_rate: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
+}
+
+export interface ToolStatsResponse {
+  since: string;
+  period: string;
+  totals: { calls: number; errors: number; tools: number; runs: number };
+  tools: ToolStatRow[];
+  timeline: { period: string; calls: number; errors: number; tools: Record<string, { calls: number; errors: number }> }[];
+  organizations: { organization_id: number; calls: number; errors: number }[];
+}
+
+export interface CommandHistoryItem {
+  run_id: string;
+  action_id: string;
+  tool: string;
+  target: string;
+  phase: string;
+  organization_id: number;
+  session_id: string;
+  user_id: number;
+  started_at: string | null;
+  ended_at: string | null;
+  status: string;
+  detail: string;
+  duration_ms: number | null;
+}
+
+export interface WorkspaceFile {
+  name: string;
+  size: number;
+  modified_at: string;
+}
+
 /** One bound evidence snapshot on a finding (GET /vulnerabilities/{id}/evidence). */
 export interface FindingEvidenceBinding {
   position: number;
@@ -1858,6 +2003,131 @@ class ApiClient {
   async exportAuditLogs(params: { action?: string; outcome?: string; actor?: string }): Promise<string> {
     const response = await this.client.get('/audit/logs/export', { params, responseType: 'text' });
     return response.data;
+  }
+
+  // ── P13b: bbot import, ScopeSentry, backend logs, update check, tool stats ──
+  async importBbot(file: File, opts: { dryRun?: boolean; organizationId?: number } = {}): Promise<BbotImportResult> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('dry_run', String(Boolean(opts.dryRun)));
+    if (opts.organizationId) form.append('organization_id', String(opts.organizationId));
+    const response = await this.client.post('/imports/bbot', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+    });
+    return response.data;
+  }
+
+  async listScopeSentryConnections(): Promise<ScopeSentryConnection[]> {
+    return (await this.client.get('/integrations/scopesentry')).data;
+  }
+
+  async createScopeSentryConnection(data: ScopeSentryConnectionInput): Promise<ScopeSentryConnection> {
+    return (await this.client.post('/integrations/scopesentry', data)).data;
+  }
+
+  async updateScopeSentryConnection(id: number, data: ScopeSentryConnectionInput): Promise<ScopeSentryConnection> {
+    return (await this.client.put(`/integrations/scopesentry/${id}`, data)).data;
+  }
+
+  async deleteScopeSentryConnection(id: number): Promise<void> {
+    await this.client.delete(`/integrations/scopesentry/${id}`);
+  }
+
+  async testScopeSentryConnection(id: number): Promise<{ ok: boolean; message: string }> {
+    return (await this.client.post(`/integrations/scopesentry/${id}/test`)).data;
+  }
+
+  async listScopeSentryProjects(id: number, search = ''): Promise<{ projects: { id: string; name: string; asset_count: number; tag: string }[] }> {
+    return (await this.client.get(`/integrations/scopesentry/${id}/projects`, { params: { search, size: 100 } })).data;
+  }
+
+  async listScopeSentryTasks(id: number, search = ''): Promise<{ tasks: { id: string; name: string; status: string; created: string }[] }> {
+    return (await this.client.get(`/integrations/scopesentry/${id}/tasks`, { params: { search, size: 100 } })).data;
+  }
+
+  async syncScopeSentryConnection(id: number): Promise<ScopeSentrySyncReport> {
+    return (await this.client.post(`/integrations/scopesentry/${id}/sync`, undefined, { timeout: 600000 })).data;
+  }
+
+  async getAdminLogs(params: BackendLogFilters & { since_seq?: number; limit?: number; source?: 'memory' | 'db'; before_id?: number }): Promise<{ items: BackendLogItem[]; latest_seq?: number }> {
+    return (await this.client.get('/admin/logs', { params })).data;
+  }
+
+  async getAdminLogsMeta(): Promise<{ enabled: boolean; persist: boolean; retention_days: number; buffer_size: number; min_level: string; loggers: string[]; dropped: number }> {
+    return (await this.client.get('/admin/logs/meta')).data;
+  }
+
+  /** Live tail of backend logs over server-sent events (superusers). */
+  async streamAdminLogs(
+    filters: BackendLogFilters & { since_seq?: number },
+    onItems: (items: BackendLogItem[]) => void,
+    signal: AbortSignal,
+  ) {
+    const token = await this.ensureFreshToken();
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') params.set(k, String(v));
+    });
+    const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
+    const response = await fetch(`${base}/admin/logs/stream?${params}`, {
+      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`Live tail failed (${response.status})`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf('\n\n');
+      while (split >= 0) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        if (block.includes('event: logs')) {
+          const data = block.split('\n').find((line) => line.startsWith('data: '));
+          if (data) {
+            try {
+              onItems((JSON.parse(data.slice(6)) as { items: BackendLogItem[] }).items);
+            } catch {
+              // ignore a malformed event
+            }
+          }
+        }
+        split = buffer.indexOf('\n\n');
+      }
+    }
+  }
+
+  async getUpdateCheck(): Promise<UpdateCheckStatus> {
+    return (await this.client.get('/system/update-check')).data;
+  }
+
+  async getAgentToolStats(params: { days?: number; period?: 'hour' | 'day' | 'week'; organization_id?: number; all_orgs?: boolean }): Promise<ToolStatsResponse> {
+    return (await this.client.get('/agent/analytics/tools', { params })).data;
+  }
+
+  async getAgentCommandHistory(params: { days?: number; tool?: string; status?: string; session_id?: string; target?: string; limit?: number; offset?: number; organization_id?: number; all_orgs?: boolean }): Promise<{ total: number; items: CommandHistoryItem[]; tools: string[] }> {
+    return (await this.client.get('/agent/analytics/commands', { params })).data;
+  }
+
+  async listAgentWorkspaceFiles(sessionId: string): Promise<{ files: WorkspaceFile[] }> {
+    return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/files`)).data;
+  }
+
+  async uploadAgentWorkspaceFile(sessionId: string, file: File): Promise<WorkspaceFile> {
+    const form = new FormData();
+    form.append('file', file);
+    return (await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/files`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+    })).data;
+  }
+
+  async deleteAgentWorkspaceFile(sessionId: string, name: string): Promise<void> {
+    await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(name)}`);
   }
 
   async sendTestNotification(organizationId: number): Promise<{ results: Record<string, string> }> {

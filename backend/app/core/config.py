@@ -145,6 +145,33 @@ class Settings(BaseSettings):
     LLM_RECORDS_MAX_BYTES: int = 262144
     LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
 
+    # ── P13b: integrations long tail ─────────────────────────────────────
+    # In-process ring buffer of backend log records for /admin/logs
+    # (superusers only). Secrets are masked before a record is stored.
+    LOG_VIEW_ENABLED: bool = True
+    LOG_VIEW_BUFFER_SIZE: int = 5000
+    LOG_VIEW_MIN_LEVEL: str = "INFO"
+    # Optional persistence of the same masked records to the database.
+    LOG_VIEW_PERSIST: bool = False
+    LOG_VIEW_PERSIST_MIN_LEVEL: str = "WARNING"
+    LOG_VIEW_RETENTION_DAYS: int = 7
+    # Opt-in check for a newer release (GitHub releases API). Off by default:
+    # no request is made at all unless enabled. Sends no identifiers.
+    UPDATE_CHECK_ENABLED: bool = False
+    UPDATE_CHECK_URL: str = "https://api.github.com/repos/judahsecurity/judahsecurity/releases/latest"
+    # Optional Ghidra headless REST sidecar (docker-compose.ghidra.yml). Empty
+    # = the ghidra_* agent tools are hidden.
+    GHIDRA_URL: str = ""
+    GHIDRA_API_KEY: str = ""
+    GHIDRA_TIMEOUT_SECONDS: int = 60
+    GHIDRA_MAX_UPLOAD_BYTES: int = 536870912
+    # Per-session file workspace (uploads the agent may hand to Ghidra).
+    AGENT_WORKSPACE_DIR: str = "/tmp/prowl-workspace"
+    AGENT_WORKSPACE_MAX_FILE_BYTES: int = 104857600
+    # bbot output import limits.
+    BBOT_IMPORT_MAX_BYTES: int = 52428800
+    BBOT_IMPORT_MAX_EVENTS: int = 200000
+
     @field_validator("AGENT_CHECKPOINTER")
     @classmethod
     def validate_agent_checkpointer(cls, v: str) -> str:
