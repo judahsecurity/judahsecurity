@@ -34,6 +34,7 @@ from app.models.cloudflare_integration import CloudflareWafIntegration  # noqa: 
 from app.models.custom_nuclei_template import CustomNucleiTemplate  # noqa: F401 — ensure table is created
 from app.api.routes import auth, users, organizations, assets, vulnerabilities, scans, discovery, nuclei, ports, screenshots, external_discovery, waybackurls, netblocks, labels, scan_schedules, scan_profiles, tools, sni_discovery, scan_config, acquisitions, oracle, agent
 from app.api.routes import integrations
+from app.api.routes import finding_evidence as finding_evidence_router
 from app.api.routes import business_apps as business_apps_router
 from app.api.routes import scoring as scoring_router
 from app.api.routes import posture as posture_router
@@ -189,6 +190,7 @@ app.include_router(users.router, prefix=settings.API_PREFIX)
 app.include_router(organizations.router, prefix=settings.API_PREFIX)
 app.include_router(assets.router, prefix=settings.API_PREFIX)
 app.include_router(vulnerabilities.router, prefix=settings.API_PREFIX)
+app.include_router(finding_evidence_router.router, prefix=settings.API_PREFIX)
 app.include_router(business_apps_router.router, prefix=settings.API_PREFIX)
 app.include_router(scans.router, prefix=settings.API_PREFIX)
 app.include_router(discovery.router, prefix=settings.API_PREFIX)
@@ -687,6 +689,8 @@ def apply_oracle_migrations():
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS detection_confidence   VARCHAR(50) DEFAULT 'unknown'",
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS verification_level     VARCHAR(30)",
         "CREATE INDEX IF NOT EXISTS ix_vuln_verification_level ON vulnerabilities (verification_level)",
+        "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS report_state           VARCHAR(20)",
+        "CREATE INDEX IF NOT EXISTS ix_vulnerabilities_report_state ON vulnerabilities (report_state)",
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS oracle_opes_score      FLOAT",
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS oracle_opes_category   VARCHAR(50)",
         "ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS oracle_opes_label      VARCHAR(100)",

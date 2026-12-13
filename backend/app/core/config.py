@@ -282,6 +282,14 @@ class Settings(BaseSettings):
     # create_finding refuses a web finding of medium severity or higher with no
     # bound proof snapshot (finding_evidence.missing_required_proof).
     AGENT_REQUIRE_FINDING_PROOF: bool = True
+    # When on, the agent's create_finding / bind_finding_evidence refuse a
+    # proof binding whose indicator text is not in the bound response body
+    # (finding_evidence.check_indicator). Off: the result is only recorded as
+    # indicator_found. Analyst binding through the API is always strict.
+    AGENT_PROOF_INDICATOR_STRICT: bool = False
+    # Batch evidence ZIP (POST /vulnerabilities/evidence-bundle) limits.
+    EVIDENCE_BATCH_MAX_FINDINGS: int = 200
+    EVIDENCE_BATCH_MAX_BYTES: int = 200 * 1024 * 1024
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model

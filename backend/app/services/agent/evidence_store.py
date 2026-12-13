@@ -101,6 +101,62 @@ def prune_expired_evidence() -> int:
     return removed
 
 
+def session_namespace(organization_id: Any, session_id: str) -> str:
+    """Directory name of a session's persisted evidence (same scheme as evidence_store)."""
+    return hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
+
+
+def read_persisted_record(organization_id: Any, session_id: str, artifact_id: str) -> dict | None:
+    """One persisted, integrity-checked record of a session, read without a live run.
+
+    Used by analyst evidence binding: the record must exist under the
+    session's own namespace (so under that tenant), and its payload must still
+    match its storage hash. None when persistence is off or it is not there.
+    """
+    directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
+    artifact_id = str(artifact_id or "").strip().lower()
+    if not directory or not session_id or not re_full_artifact_id(artifact_id):
+        return None
+    path = Path(directory) / session_namespace(organization_id, session_id) / f"{artifact_id}.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 3 * 1024 * 1024:
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return record if EvidenceStore._valid_record(record, artifact_id) else None
+
+
+def list_persisted_records(organization_id: Any, session_id: str, *, kind: str = "http_exchange",
+                           limit: int = 100) -> list[dict]:
+    """Newest persisted records of a session, summarized for a picker (no bodies)."""
+    directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
+    if not directory or not session_id:
+        return []
+    root = Path(directory) / session_namespace(organization_id, session_id)
+    if not root.is_dir() or root.is_symlink():
+        return []
+    paths = sorted((p for p in root.glob("*.json") if not p.is_symlink()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    rows: list[dict] = []
+    for path in paths:
+        if len(rows) >= max(1, min(int(limit), 500)):
+            break
+        record = read_persisted_record(organization_id, session_id, path.stem)
+        if not record or (kind and record.get("kind") != kind):
+            continue
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+        response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+        rows.append({
+            "evidence_id": record["id"], "kind": record.get("kind"), "target": record.get("target"),
+            "identity": record.get("identity"), "created_at": record.get("created_at"),
+            "method": request.get("method"), "url": request.get("url"), "status": response.get("status"),
+            "length": response.get("length"),
+        })
+    return rows
+
+
 class _RecordsView(Mapping):
     """Read-only snapshots; consumers cannot mutate the execution-owned ledger."""
 

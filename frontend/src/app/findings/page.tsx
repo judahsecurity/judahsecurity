@@ -71,6 +71,7 @@ import { RemediationPanel } from '@/components/remediation/RemediationPanel';
 import { type AgentDetection } from '@/components/findings/DemonstratedChain';
 import { type ScannerDetection } from '@/components/findings/DetectionPanel';
 import { FindingDetailWorkspace } from '@/components/findings/FindingDetailWorkspace';
+import { PoeBadge } from '@/components/findings/FindingEvidencePanel';
 import { RiskAssessmentPanel, raStatusLabel, type RiskAssessment } from '@/components/findings/RiskAssessmentPanel';
 import {
   RiskFactorTriagePanel,
@@ -208,6 +209,19 @@ interface Finding {
   sev_status?: 'triaged' | 'needs_analyst' | 'incomplete' | null;
   sev_pending?: number | null;
   business_app?: BusinessAppSummary | null;
+  // Proof strength (backend finding_proof.proof_fields)
+  verification_level?: string | null;
+  poe_level?: number | null;
+  poe_label?: string | null;
+  poe_basis?: string | null;
+  last_replay_verdict?: string | null;
+  last_replay_at?: string | null;
+  evidence_count?: number | null;
+  evidence_digest?: string | null;
+  evidence_stale?: string[];
+  report_state?: string | null;
+  confidence_rationale?: string | null;
+  counterevidence?: string | null;
 }
 
 interface OracleEnrichment {
@@ -1657,6 +1671,28 @@ export default function FindingsPage() {
     }
   };
 
+  // One ZIP holding each selected finding's evidence bundle plus a manifest.
+  const handleBulkEvidenceDownload = async () => {
+    if (selectedFindingIds.size === 0) return;
+    setBulkUpdating(true);
+    try {
+      const { blob, sha256, skipped } = await api.downloadFindingsEvidenceBundle(Array.from(selectedFindingIds));
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `findings-evidence-${new Date().toISOString().split('T')[0]}.zip`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      toast({
+        title: 'Evidence ZIP downloaded',
+        description: `${skipped ? `${skipped} finding(s) skipped; see manifest.json. ` : ''}${sha256 ? `SHA-256 ${sha256.slice(0, 16)}…` : ''}`,
+      });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: 'Evidence ZIP failed', description: getApiErrorMessage(err) });
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
+
   // Handle bulk assignment
   const handleBulkAssign = async () => {
     if (selectedFindingIds.size === 0 || !assignee.trim()) return;
@@ -1846,6 +1882,17 @@ export default function FindingsPage() {
         matched_at: f.matched_at || '',
         first_detected: f.first_detected || f.created_at,
         description: f.description || '',
+        verification_level: f.verification_level || '',
+        poe_level: f.poe_level ?? '',
+        poe_basis: f.poe_basis || '',
+        last_replay_verdict: f.last_replay_verdict || '',
+        last_replay_at: f.last_replay_at || '',
+        evidence_count: f.evidence_count ?? 0,
+        evidence_digest: f.evidence_digest || '',
+        evidence_stale: (f.evidence_stale || []).join(' '),
+        report_state: f.report_state || 'none',
+        confidence_rationale: f.confidence_rationale || '',
+        counterevidence: f.counterevidence || '',
       })),
       'findings'
     );
@@ -2235,6 +2282,16 @@ export default function FindingsPage() {
                   False Positive
                 </Button>
                 <div className="h-6 w-px bg-border mx-2" />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleBulkEvidenceDownload}
+                  disabled={bulkUpdating}
+                  title="One ZIP with each selected finding's evidence bundle and a manifest"
+                >
+                  <Download className="h-4 w-4 mr-1" />
+                  Evidence ZIP
+                </Button>
                 <Button 
                   variant="outline" 
                   size="sm" 
@@ -2300,7 +2357,7 @@ export default function FindingsPage() {
               }
             }}
           >
-            <div className="h-px w-[3408px]" />
+            <div className="h-px w-[3813px]" />
           </div>
           <div
             ref={tableScroll}
@@ -2311,9 +2368,9 @@ export default function FindingsPage() {
               }
             }}
           >
-            <table className="w-[3408px] table-fixed caption-bottom text-sm">
+            <table className="w-[3813px] table-fixed caption-bottom text-sm">
             <colgroup>
-              {[44, 380, 210, 135, 190, 100, 120, 100, 100, 95, 105, 100, 155, 80, 100, 95, 120, 190, 100, 80, 125, 95, 120, 120, 125, 180, 44].map((width, index) => (
+              {[44, 380, 210, 135, 190, 100, 120, 100, 100, 95, 105, 100, 155, 80, 100, 95, 175, 110, 120, 120, 190, 100, 80, 125, 95, 120, 120, 125, 180, 44].map((width, index) => (
                 <col key={index} style={{ width }} />
               ))}
             </colgroup>
@@ -2341,6 +2398,9 @@ export default function FindingsPage() {
                 <TableHead>CVSS</TableHead>
                 <TableHead>Source</TableHead>
                 <TableHead>Agent steps</TableHead>
+                <TableHead>Proof (POE)</TableHead>
+                <TableHead>Last retest</TableHead>
+                <TableHead>Report state</TableHead>
                 <TableHead>Scanner severity</TableHead>
                 <TableHead>App</TableHead>
                 <TableHead>App ID</TableHead>
@@ -2357,7 +2417,7 @@ export default function FindingsPage() {
             <TableBody className="[&_td]:px-3 [&_td]:py-3">
               {loading ? (
                 <TableRow>
-                  <TableCell colSpan={27} className="text-center !py-12">
+                  <TableCell colSpan={30} className="text-center !py-12">
                     <div className="flex flex-col items-center gap-2">
                       <Loader2 className="h-8 w-8 animate-spin text-primary" />
                       <p className="text-muted-foreground">Loading findings...</p>
@@ -2366,7 +2426,7 @@ export default function FindingsPage() {
                 </TableRow>
               ) : filteredFindings.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={27} className="text-center !py-12">
+                  <TableCell colSpan={30} className="text-center !py-12">
                     <div className="flex flex-col items-center gap-2">
                       <Shield className="h-12 w-12 text-muted-foreground/50" />
                       <p className="text-muted-foreground">
@@ -2491,6 +2551,12 @@ export default function FindingsPage() {
                     <TableCell className="font-mono tabular-nums">
                       {finding.agent_detection?.step_count != null ? finding.agent_detection.step_count : '—'}
                     </TableCell>
+                    <TableCell title={finding.poe_basis || undefined}>
+                      <PoeBadge level={finding.poe_level} title={finding.poe_basis || undefined} />
+                      {!!finding.evidence_stale?.length && <span className="ml-1 text-xs text-amber-600" title={finding.evidence_stale.join(' ')}>stale</span>}
+                    </TableCell>
+                    <TableCell className="capitalize">{finding.last_replay_verdict || '—'}</TableCell>
+                    <TableCell className="capitalize">{finding.report_state && finding.report_state !== 'none' ? finding.report_state : '—'}</TableCell>
                     <TableCell className="capitalize">{finding.severity || '—'}</TableCell>
                     <TableCell title={finding.business_app?.name || undefined}>
                       <span className="block truncate">{finding.business_app?.name || '—'}</span>

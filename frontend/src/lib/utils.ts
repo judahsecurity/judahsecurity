@@ -57,7 +57,7 @@ export function downloadCSV(data: Record<string, any>[], filename: string) {
         const value = row[header];
         const stringValue = String(value ?? '');
         // Escape quotes and wrap in quotes if contains comma
-        if (stringValue.includes(',') || stringValue.includes('"')) {
+        if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n')) {
           return `"${stringValue.replace(/"/g, '""')}"`;
         }
         return stringValue;

@@ -40,6 +40,18 @@ def _tool_output_max_chars() -> int:
 logger = logging.getLogger(__name__)
 
 
+def _reasoning_text(value: Any) -> Optional[str]:
+    """create_finding's optional confidence_rationale / counterevidence as capped text."""
+    if value in (None, "", [], {}):
+        return None
+    if isinstance(value, (list, tuple)):
+        value = "\n".join(f"- {item}" for item in value if str(item).strip())
+    elif isinstance(value, dict):
+        value = "\n".join(f"{k}: {v}" for k, v in value.items())
+    text = str(value).strip()
+    return text[:4000] or None
+
+
 def fit_tool_arguments(tool: Any, tool_args: Dict[str, Any]) -> tuple:
     """(arguments the tool accepts, sorted names it does not). Tools that take
     **kwargs receive everything."""
@@ -5947,6 +5959,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
           capped at medium severity until a runtime proof upgrades them. A finding confirmed
           by the independent verifier is recorded as "exploit_verified" automatically; you
           cannot claim exploit_verified without that runtime proof.
+        - confidence_rationale (optional): why you believe the finding is real.
+        - counterevidence (optional): what was tried that argued against it and
+          failed (benign explanations ruled out, controls that did not block).
         """
         from app.services.agent.independent_verify import finding_publish_allowed
 
@@ -6027,9 +6042,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         )
 
         _records = _evidence_store(self).records
+        _strict = bool(getattr(settings, "AGENT_PROOF_INDICATOR_STRICT", False))
         explicit_refs, ref_errors = _normalize_refs(kwargs.get("evidence_refs") or [])
         if not ref_errors:
-            _, _, ref_errors = _bind_evidence({}, _records, explicit_refs)
+            _, _, ref_errors = _bind_evidence({}, _records, explicit_refs, strict_indicator=_strict)
         if ref_errors:
             return ("Error: evidence_refs rejected, nothing was filed: " + "; ".join(ref_errors[:5])
                     + ". Cite execution-owned evidence ids from this run (read_evidence / "
@@ -6046,7 +6062,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         _raws = _raw_requests(self)
         evidence_meta: Dict[str, Any] = {}
         evidence_meta, _, _ = _bind_evidence(evidence_meta, _records, explicit_refs,
-                                             raw_requests=_raws, sealer=_seal)
+                                             raw_requests=_raws, sealer=_seal,
+                                             strict_indicator=_strict)
         for ref in auto_refs:
             evidence_meta, _, _ = _bind_evidence(evidence_meta, _records, [ref],
                                                  raw_requests=_raws, sealer=_seal)
@@ -6220,8 +6237,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                            "fingerprint": fingerprint or None,
                            "regression_of": regression_of,
                            "variant_of": variant_of,
+                           # Optional reasoning: why the finder believes it, and
+                           # what was tried that argued against it.
+                           "confidence_rationale": _reasoning_text(kwargs.get("confidence_rationale")),
+                           "counterevidence": _reasoning_text(kwargs.get("counterevidence")),
                            **evidence_meta},
             )
+            from app.services.finding_proof import refresh_poe as _refresh_poe
+
+            vuln.metadata_ = _refresh_poe(vuln.metadata_, vuln)
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
@@ -6483,12 +6507,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
             meta, added, errors = bind_evidence(
                 vuln.metadata_ or {}, evidence_store(self).records, refs,
-                raw_requests=raw_requests(self), sealer=seal,
+                raw_requests=raw_requests(self), sealer=seal, audit=True,
+                strict_indicator=bool(getattr(settings, "AGENT_PROOF_INDICATOR_STRICT", False)),
             )
             if errors:
                 db.rollback()
                 return json.dumps({"error": "nothing was bound", "details": errors[:5]})
-            vuln.metadata_ = meta
+            from app.services.finding_proof import refresh_poe
+
+            vuln.metadata_ = refresh_poe(meta, vuln)
+            meta = vuln.metadata_
             db.commit()
             return json.dumps({"finding_id": vuln.id, "added": added,
                                "evidence": summary(meta)}, indent=2, default=str)[:6000]
@@ -6834,7 +6862,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
                 vuln.status = VulnerabilityStatus(new_status)
                 vuln.resolved_at = _dt.utcnow() if new_status == "resolved" else None
-            vuln.metadata_ = meta
+            from app.services.finding_proof import refresh_poe
+
+            vuln.metadata_ = refresh_poe(meta, vuln)
             db.commit()
             self._retest_recorded = set(getattr(self, "_retest_recorded", set())) | {fid}
             return json.dumps({

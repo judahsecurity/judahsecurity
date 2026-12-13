@@ -181,6 +181,18 @@
         .finding-section {
             margin-bottom: 15px;
         }
+
+        .stale-warning {
+            border-left: 4px solid #d97706;
+            background: #fffbeb;
+            color: #92400e;
+            padding: 8px 12px;
+            font-size: 12px;
+            margin-bottom: 15px;
+        }
+
+        .coverage-table { border-collapse: collapse; margin: 8px 0 12px; font-size: 12px; }
+        .coverage-table td, .coverage-table th { border: 1px solid #ddd; padding: 4px 10px; text-align: left; }
         
         .finding-section:last-child {
             margin-bottom: 0;
@@ -478,6 +490,32 @@
         {% endfor %}
     </div>
     
+    {% if evidence_coverage %}
+    <h2>Evidence Coverage</h2>
+    <table class="coverage-table">
+        <tr><th>Proof-of-exploit level</th><th>Findings</th></tr>
+        {% for row in evidence_coverage.levels %}
+        <tr><td>L{{ row.level }} {{ row.label }}</td><td>{{ row.count }}</td></tr>
+        {% endfor %}
+    </table>
+    {% if evidence_coverage.gaps %}
+    <p>Medium or higher findings without a bound HTTP response (below L2):</p>
+    <ul>
+        {% for gap in evidence_coverage.gaps %}
+        <li>#{{ gap.id }} {{ gap.title }} ({{ gap.severity }}, L{{ gap.poe_level }})</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    {% if evidence_coverage.stale %}
+    <p>Findings whose evidence may be stale:</p>
+    <ul>
+        {% for item in evidence_coverage.stale %}
+        <li>#{{ item.id }} {{ item.title }}: {{ item.reasons|join(' ') }}</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+
     <!-- Detailed Findings -->
     <h1>Detailed Findings</h1>
     
@@ -637,6 +675,10 @@
             {% endif %}
             {% endif %}
 
+            {% if finding.evidence_stale %}
+            <div class="stale-warning"><strong>Stale evidence:</strong> {{ finding.evidence_stale|join(' ') }}</div>
+            {% endif %}
+
             <!-- Status and Meta Info -->
             <div class="finding-section">
                 <div class="info-grid">
@@ -662,6 +704,36 @@
                         <div class="info-value">{{ finding.detected_by }}</div>
                     </div>
                     {% endif %}
+                    {% if finding.verification_level %}
+                    <div class="info-item">
+                        <div class="info-label">Verification Level</div>
+                        <div class="info-value">{{ finding.verification_level|replace('_', ' ') }}</div>
+                    </div>
+                    {% endif %}
+                    {% if finding.poe_level is not none %}
+                    <div class="info-item">
+                        <div class="info-label">Proof of Exploit</div>
+                        <div class="info-value">L{{ finding.poe_level }} {{ finding.poe_label }}</div>
+                    </div>
+                    {% endif %}
+                    {% if finding.last_replay_verdict %}
+                    <div class="info-item">
+                        <div class="info-label">Last Retest</div>
+                        <div class="info-value">{{ finding.last_replay_verdict }}{% if finding.last_replay_at %} ({{ finding.last_replay_at }}){% endif %}</div>
+                    </div>
+                    {% endif %}
+                    {% if finding.report_state and finding.report_state != 'none' %}
+                    <div class="info-item">
+                        <div class="info-label">Report State</div>
+                        <div class="info-value">{{ finding.report_state }}</div>
+                    </div>
+                    {% endif %}
+                    {% if finding.evidence_digest %}
+                    <div class="info-item">
+                        <div class="info-label">Evidence Digest</div>
+                        <div class="info-value" style="font-family: monospace; font-size: 9px; word-break: break-all;">{{ finding.evidence_digest }}</div>
+                    </div>
+                    {% endif %}
                 </div>
             </div>
             
@@ -673,6 +745,20 @@
             </div>
             {% endif %}
             
+            {% if finding.confidence_rationale %}
+            <div class="finding-section">
+                <div class="section-title">Confidence Rationale</div>
+                <div class="section-content">{{ finding.confidence_rationale }}</div>
+            </div>
+            {% endif %}
+
+            {% if finding.counterevidence %}
+            <div class="finding-section">
+                <div class="section-title">Counterevidence (tried and failed)</div>
+                <div class="section-content">{{ finding.counterevidence }}</div>
+            </div>
+            {% endif %}
+
             <!-- Affected Component (Manual findings) -->
             {% if finding.affected_component %}
             <div class="finding-section">

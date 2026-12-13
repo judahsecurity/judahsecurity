@@ -67,6 +67,94 @@ export interface AuditLogEntry {
   detail: Record<string, unknown>;
 }
 
+/** One bound evidence snapshot on a finding (GET /vulnerabilities/{id}/evidence). */
+export interface FindingEvidenceBinding {
+  position: number;
+  snapshot_sha256: string;
+  evidence_id?: string;
+  role: 'baseline' | 'proof' | 'verification' | 'retest' | 'supporting' | string;
+  note: string;
+  indicator: string;
+  indicator_found: boolean | null;
+  indicator_reason?: string | null;
+  indicator_override?: { reason: string; by: string; at: number } | null;
+  bound_by?: string;
+  bound_at?: number;
+  kind?: string;
+  target?: string;
+  identity?: string;
+  captured_at?: number;
+  truncated: boolean;
+  hash_verified: boolean;
+  exact_replay_available: boolean;
+  referenced_by: string[];
+  request?: { method?: string; url?: string; headers: Record<string, string>; body: string; body_clipped: boolean };
+  response?: { status?: number; url?: string; headers: Record<string, string>; body: string; body_clipped: boolean; length?: number; decoding?: string };
+  content?: string;
+}
+
+export interface FindingRetestEntry {
+  verdict: 'reproduced' | 'fixed' | 'inconclusive' | string;
+  at?: number;
+  by?: string;
+  basis?: string;
+  summary?: string;
+  evidence_ids?: string[];
+  session_id?: string;
+}
+
+export interface FindingEvidenceHistoryEntry {
+  action: 'bind' | 'unbind' | 'edit' | 'reorder' | string;
+  by: string;
+  at: number;
+  snapshot_sha256?: string;
+  evidence_id?: string;
+  role?: string;
+  reason?: string;
+  referenced_by?: string[];
+  forced?: boolean;
+  changes?: Record<string, { from: unknown; to: unknown }>;
+}
+
+export interface FindingEvidenceView {
+  finding_id: number;
+  version: number;
+  count: number;
+  intact: boolean;
+  problems: string[];
+  bindings: FindingEvidenceBinding[];
+  poe: { level: number; label: string; basis: string };
+  verification_level?: string | null;
+  last_replay_verdict?: string | null;
+  last_replay_at?: string | null;
+  evidence_digest?: string | null;
+  evidence_stale: string[];
+  report_state: string;
+  confidence_rationale?: string | null;
+  counterevidence?: string | null;
+  retest_status?: string | null;
+  retests: FindingRetestEntry[];
+  history: FindingEvidenceHistoryEntry[];
+  removed: Array<{ snapshot_sha256?: string; evidence_id?: string; role?: string; unbound_by?: string; unbound_at?: number; unbind_reason?: string }>;
+  session_id?: string | null;
+  report_state_history: Array<{ from: string; to: string; note: string; by: string; at: number }>;
+  added?: number;
+}
+
+export interface SessionEvidenceRecord {
+  evidence_id: string;
+  kind?: string;
+  target?: string;
+  identity?: string;
+  created_at?: number;
+  method?: string;
+  url?: string;
+  status?: number;
+  length?: number;
+}
+
+export const REPORT_STATES = ['none', 'submitted', 'accepted', 'rejected', 'duplicate', 'paid'] as const;
+
 export function getApiErrorMessage(error: any, fallback: string = 'An error occurred'): string {
   const detail = error?.response?.data?.detail;
   const status = error?.response?.status;
@@ -1414,6 +1502,64 @@ class ApiClient {
 
   async getVulnerability(vulnId: number) {
     const response = await this.client.get(`/vulnerabilities/${vulnId}`);
+    return response.data;
+  }
+
+  // ── Evidence bound to findings (P3) ─────────────────────────────────
+  async getFindingEvidence(vulnId: number): Promise<FindingEvidenceView> {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/evidence`);
+    return response.data;
+  }
+
+  async listSessionEvidence(vulnId: number, sessionId: string, limit = 100): Promise<{ session_id: string; records: SessionEvidenceRecord[] }> {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/evidence/session-records`, {
+      params: { session_id: sessionId, limit },
+    });
+    return response.data;
+  }
+
+  async bindFindingEvidence(vulnId: number, body: {
+    session_id: string;
+    refs: Array<{ evidence_id: string; role: string; note?: string; indicator?: string }>;
+    force_reason?: string;
+  }): Promise<FindingEvidenceView> {
+    const response = await this.client.post(`/vulnerabilities/${vulnId}/evidence/bindings`, body);
+    return response.data;
+  }
+
+  async editFindingEvidence(vulnId: number, snapshotSha256: string, body: {
+    role?: string; note?: string; indicator?: string; force_reason?: string;
+  }): Promise<FindingEvidenceView> {
+    const response = await this.client.patch(`/vulnerabilities/${vulnId}/evidence/bindings/${snapshotSha256}`, body);
+    return response.data;
+  }
+
+  async unbindFindingEvidence(vulnId: number, snapshotSha256: string, reason: string): Promise<FindingEvidenceView> {
+    const response = await this.client.post(`/vulnerabilities/${vulnId}/evidence/bindings/${snapshotSha256}/unbind`, { reason });
+    return response.data;
+  }
+
+  async reorderFindingEvidence(vulnId: number, order: string[]): Promise<FindingEvidenceView> {
+    const response = await this.client.put(`/vulnerabilities/${vulnId}/evidence/order`, { order });
+    return response.data;
+  }
+
+  async downloadFindingEvidenceBundle(vulnId: number): Promise<Blob> {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/evidence-bundle`, { responseType: 'blob' });
+    return response.data as Blob;
+  }
+
+  async downloadFindingsEvidenceBundle(ids: number[]): Promise<{ blob: Blob; sha256?: string; skipped: number }> {
+    const response = await this.client.post('/vulnerabilities/evidence-bundle', { ids }, { responseType: 'blob' });
+    return {
+      blob: response.data as Blob,
+      sha256: response.headers?.['x-bundle-sha256'],
+      skipped: Number(response.headers?.['x-evidence-skipped'] || 0),
+    };
+  }
+
+  async setFindingReportState(vulnId: number, reportState: string, note = ''): Promise<{ finding_id: number; report_state: string }> {
+    const response = await this.client.put(`/vulnerabilities/${vulnId}/report-state`, { report_state: reportState, note });
     return response.data;
   }
 

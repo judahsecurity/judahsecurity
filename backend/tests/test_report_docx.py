@@ -86,3 +86,52 @@ def test_empty_report_renders():
     data = build_findings_docx(findings=[], severity_counts={}, generated_at="now")
     text = "\n".join(p.text for p in Document(BytesIO(data)).paragraphs)
     assert "No findings matched this report." in text
+
+
+def _proven_finding():
+    from app.services.agent.finding_evidence import bind_evidence
+
+    record = {
+        "id": "a" * 32, "kind": "http_exchange", "target": "https://app.example.com/o/7",
+        "identity": "anonymous", "created_at": 1700000000.0, "sha256": "f" * 64,
+        "payload": {"request": {"method": "GET", "url": "https://app.example.com/o/7", "headers": {}, "body": ""},
+                    "response": {"status": 200, "headers": {}, "body": "owner bob@victim.test"}},
+    }
+    meta, _, _ = bind_evidence({}, {record["id"]: record}, [
+        {"evidence_id": record["id"], "role": "proof", "note": "", "indicator": "bob@victim.test"}])
+    meta["retests"] = [{"verdict": "inconclusive", "at": 1700000500.0}]
+    meta["confidence_rationale"] = "victim email echoed only for id 7"
+    meta["counterevidence"] = "random ids return 404"
+    finding = _finding(1, 10, Severity.HIGH, "IDOR on /o")
+    finding.metadata_ = meta
+    finding.verification_level = "exploit_verified"
+    finding.report_state = "submitted"
+    gap = _finding(2, 10, Severity.MEDIUM, "Unproven claim")
+    gap.verification_level = None
+    gap.report_state = None
+    return FakeDb(findings=[finding, gap], assets=[_asset(10, "app.example.com")])
+
+
+def test_docx_carries_proof_strength_stale_warning_and_coverage():
+    data = _service(_proven_finding()).generate_findings_report_docx([1, 2])
+    document = Document(BytesIO(data))
+    text = "\n".join(p.text for p in document.paragraphs)
+    cells = "\n".join(c.text for t in document.tables for row in t.rows for c in row.cells)
+    assert "Evidence coverage" in text and "#2 Unproven claim (medium, L1)" in text
+    assert "Stale evidence: The latest retest" in text and "inconclusive" in text
+    assert "L3 proof with indicator" in cells and "exploit_verified" in cells
+    assert "submitted" in cells and "inconclusive" in cells
+    assert "victim email echoed" in text and "random ids return 404" in text
+
+
+def test_html_report_carries_proof_strength_and_coverage():
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    from app.services.report_service import TEMPLATE_DIR
+
+    service = _service(_proven_finding())
+    service.jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)),
+                                    autoescape=select_autoescape(["html", "xml"]))
+    html = service.generate_findings_report_html([1, 2])
+    assert "Evidence Coverage" in html and "Proof of Exploit" in html and "L3 proof with indicator" in html
+    assert "Stale evidence:" in html and "Counterevidence" in html and "Verification Level" in html

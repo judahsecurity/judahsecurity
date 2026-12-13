@@ -32,11 +32,14 @@ independent implementation.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
+import re
 import time
 import zipfile
+import zlib
 from copy import deepcopy
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -128,11 +131,126 @@ def is_http(snapshot: Mapping[str, Any]) -> bool:
 
 
 def evidence_state(metadata: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Bindings plus the audit trail (``history``) and unbound copies (``removed``)."""
     raw = (metadata or {}).get("evidence") if isinstance(metadata, Mapping) else None
     if not isinstance(raw, Mapping):
         return {"version": 0, "bindings": []}
-    return {"version": int(raw.get("version") or 0),
-            "bindings": [dict(b) for b in raw.get("bindings") or [] if isinstance(b, Mapping)]}
+    state: Dict[str, Any] = {
+        "version": int(raw.get("version") or 0),
+        "bindings": [dict(b) for b in raw.get("bindings") or [] if isinstance(b, Mapping)],
+    }
+    for key in ("history", "removed"):
+        if raw.get(key):
+            state[key] = [dict(item) for item in raw.get(key) or [] if isinstance(item, Mapping)]
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Indicator check: does the claimed text appear in the bound response body?
+# ---------------------------------------------------------------------------
+
+MIN_INDICATOR_CHARS = 4
+MAX_DECODED_BYTES = 4 * 1024 * 1024
+_B64 = re.compile(r"^[A-Za-z0-9+/=\s]+$")
+
+
+def _content_encoding(headers: Any) -> str:
+    for key, value in (headers or {}).items() if isinstance(headers, Mapping) else []:
+        if str(key).strip().lower() == "content-encoding":
+            codings = [c.strip().lower() for c in str(value).split(",") if c.strip()]
+            codings = [c for c in codings if c != "identity"]
+            return codings[-1] if len(codings) == 1 else ("stacked" if codings else "")
+    return ""
+
+
+def _inflate(raw: bytes, coding: str) -> Optional[bytes]:
+    """One layer of gzip or deflate (zlib or bare), capped; None when it does not decode."""
+    attempts = (16 + zlib.MAX_WBITS,) if coding == "gzip" else (zlib.MAX_WBITS, -zlib.MAX_WBITS)
+    for wbits in attempts:
+        try:
+            decoder = zlib.decompressobj(wbits)
+            out = decoder.decompress(raw, MAX_DECODED_BYTES)
+            if out or decoder.eof:
+                return out
+        except zlib.error:
+            continue
+    return None
+
+
+def decoded_response_body(snapshot: Mapping[str, Any]) -> Tuple[Optional[str], str]:
+    """(text, note) of the bound response body with gzip/deflate undone.
+
+    Capture pipelines usually store the already-decoded text but keep the
+    ``Content-Encoding`` header, so a body that does not decompress is used as
+    stored. A compressed body may be stored base64 or as latin-1 text. Binary
+    content (NUL bytes) yields ``None``: it is never claimed as a match.
+    """
+    if not is_http(snapshot):
+        return None, "not an HTTP exchange"
+    response = snapshot["content"]["response"]
+    body = response.get("body")
+    text = body if isinstance(body, str) else ("" if body is None else str(body))
+    coding = _content_encoding(response.get("headers"))
+    looks_gzip = text[:2] == "\x1f\x8b"
+    if coding in ("gzip", "deflate", "x-gzip") or looks_gzip:
+        coding = "gzip" if coding in ("x-gzip", "") else coding
+        candidates: List[bytes] = []
+        compact = re.sub(r"\s+", "", text)
+        if compact and _B64.match(text) and len(compact) % 4 == 0:
+            try:
+                candidates.append(base64.b64decode(compact, validate=True))
+            except ValueError:
+                pass
+        try:
+            candidates.append(text.encode("latin-1"))
+        except UnicodeEncodeError:
+            pass
+        for raw in candidates:
+            out = _inflate(raw, coding)
+            if out is not None:
+                decoded = out.decode("utf-8", "replace")
+                return (None, f"{coding} body is binary") if "\x00" in decoded else (decoded, f"{coding} decoded")
+        note = "stored decoded"
+    elif coding and coding not in ("gzip", "deflate"):
+        note = f"content-encoding {coding} not decoded; checked as stored"
+    else:
+        note = ""
+    if "\x00" in text:
+        return None, "binary body"
+    return text, note
+
+
+def _normalize(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def check_indicator(snapshot: Mapping[str, Any], indicator: str) -> Dict[str, Any]:
+    """``{"found": True|False|None, "reason": str}``; None when there is nothing to check."""
+    needle = _normalize(indicator)
+    if not needle:
+        return {"found": None, "reason": "no indicator"}
+    if not is_http(snapshot):
+        return {"found": False, "reason": "the bound snapshot has no HTTP response"}
+    if len(needle) < MIN_INDICATOR_CHARS:
+        return {"found": False, "reason": f"indicator shorter than {MIN_INDICATOR_CHARS} characters proves nothing"}
+    text, note = decoded_response_body(snapshot)
+    if text is None:
+        return {"found": False, "reason": note or "response body is not text"}
+    if needle in _normalize(text):
+        return {"found": True, "reason": "found in the response body" + (f" ({note})" if note else "")}
+    reason = "not in the response body" + (f" ({note})" if note else "")
+    if snapshot.get("truncated"):
+        reason += "; the stored body was truncated, so it may lie beyond the cap"
+    return {"found": False, "reason": reason}
+
+
+def indicator_found(binding: Mapping[str, Any]) -> Optional[bool]:
+    """Stored result, or computed for bindings made before the check existed."""
+    if not str(binding.get("indicator") or "").strip():
+        return None
+    if isinstance(binding.get("indicator_found"), bool):
+        return binding["indicator_found"]
+    return check_indicator(binding.get("snapshot") or {}, binding.get("indicator") or "")["found"]
 
 
 def normalize_refs(refs: Any, *, default_role: str = "proof") -> Tuple[List[Dict[str, str]], List[str]]:
@@ -180,12 +298,21 @@ def bind_evidence(
     bound_by: str = "agent",
     raw_requests: Optional[Mapping[str, Any]] = None,
     sealer: Any = None,
+    strict_indicator: bool = False,
+    force_reason: str = "",
+    audit: bool = False,
 ) -> Tuple[Dict[str, Any], int, List[str]]:
     """Return (new metadata, number added, errors). Errors mean nothing changed.
 
     With ``raw_requests`` and ``sealer`` (replay_vault), a proof or baseline
     binding also keeps a sealed copy of the exact request for replay. It is
     outside the snapshot hash and never exported.
+
+    A binding with an ``indicator`` records ``indicator_found`` (the text is
+    in the bound response body, gzip/deflate undone). With
+    ``strict_indicator`` a ``proof`` whose indicator is absent is refused
+    unless ``force_reason`` explains why; the override is recorded. With
+    ``audit`` each added binding is written to the evidence history.
     """
     meta = dict(metadata or {})
     state = evidence_state(meta)
@@ -209,6 +336,17 @@ def bind_evidence(
             "bound_at": time.time(),
             "snapshot": snapshot,
         }
+        if binding["indicator"]:
+            check = check_indicator(snapshot, binding["indicator"])
+            binding["indicator_found"] = bool(check["found"])
+            binding["indicator_reason"] = check["reason"]
+            if strict_indicator and ref["role"] == "proof" and not check["found"]:
+                if not str(force_reason or "").strip():
+                    errors.append(f"{ref['evidence_id']}: proof indicator {check['reason']}; "
+                                  "fix the indicator or force with a reason")
+                    continue
+                binding["indicator_override"] = {"reason": str(force_reason)[:MAX_NOTE_CHARS],
+                                                 "by": bound_by, "at": binding["bound_at"]}
         raw = (raw_requests or {}).get(ref["evidence_id"]) if raw_requests is not None else None
         if raw and sealer and ref["role"] in ("proof", "baseline"):
             try:
@@ -224,8 +362,161 @@ def bind_evidence(
         return meta, 0, []
     state["bindings"].extend(staged)
     state["version"] += 1
+    if audit:
+        for binding in staged:
+            _log(state, "bind", bound_by, binding,
+                 forced=bool(binding.get("indicator_override")))
     meta["evidence"] = state
     return meta, len(staged), []
+
+
+# ---------------------------------------------------------------------------
+# Analyst edits: unbind, edit binding metadata, reorder. Snapshots never change.
+# ---------------------------------------------------------------------------
+
+MAX_HISTORY = 200
+MAX_REMOVED = 24
+
+
+def _log(state: Dict[str, Any], action: str, by: str, binding: Mapping[str, Any], **extra: Any) -> None:
+    snapshot = binding.get("snapshot") or {}
+    entry = {"action": action, "by": by, "at": time.time(),
+             "snapshot_sha256": snapshot.get("sha256"), "evidence_id": snapshot.get("evidence_id"),
+             "role": binding.get("role")}
+    entry.update({k: v for k, v in extra.items() if v not in (None, "", [], {})})
+    state["history"] = (list(state.get("history") or []) + [entry])[-MAX_HISTORY:]
+
+
+def _find(state: Mapping[str, Any], snapshot_sha256: str) -> int:
+    for index, binding in enumerate(state["bindings"]):
+        if (binding.get("snapshot") or {}).get("sha256") == snapshot_sha256:
+            return index
+    return -1
+
+
+def references_to(metadata: Optional[Mapping[str, Any]], binding: Mapping[str, Any]) -> List[str]:
+    """Retests and verification receipts that cite this snapshot."""
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    snapshot = binding.get("snapshot") or {}
+    eid, sha = snapshot.get("evidence_id"), snapshot.get("sha256")
+    refs: List[str] = []
+    for retest in meta.get("retests") or []:
+        if not isinstance(retest, Mapping):
+            continue
+        cited = eid and eid in (retest.get("evidence_ids") or [])
+        cited = cited or any(isinstance(r, Mapping) and r.get("snapshot_sha256") == sha
+                             for r in retest.get("results") or [])
+        if cited:
+            refs.append(f"retest {retest.get('verdict')} at {retest.get('at')}")
+    verification = meta.get("verification")
+    if isinstance(verification, Mapping) and eid and eid in (verification.get("evidence_ids") or []):
+        refs.append("independent verification receipt")
+    if binding.get("role") == "verification" and "independent verification receipt" not in refs:
+        refs.append("verification binding")
+    return refs
+
+
+def unbind_evidence(metadata: Optional[Mapping[str, Any]], snapshot_sha256: str, *, by: str,
+                    reason: str) -> Tuple[Dict[str, Any], List[str]]:
+    """Remove one binding. The removed binding is kept under ``removed`` and the
+    history records who, why, and which retests or verifications cited it."""
+    reason = str(reason or "").strip()
+    if len(reason) < 5:
+        return dict(metadata or {}), ["a reason (at least 5 characters) is required to unbind evidence"]
+    meta = dict(metadata or {})
+    state = evidence_state(meta)
+    index = _find(state, snapshot_sha256)
+    if index < 0:
+        return dict(metadata or {}), [f"{snapshot_sha256}: not bound to this finding"]
+    binding = state["bindings"].pop(index)
+    referenced = references_to(meta, binding)
+    kept = {k: v for k, v in binding.items() if k != "replay"}
+    kept.update({"unbound_by": by, "unbound_at": time.time(), "unbind_reason": reason[:MAX_NOTE_CHARS]})
+    state["removed"] = (list(state.get("removed") or []) + [kept])[-MAX_REMOVED:]
+    _log(state, "unbind", by, binding, reason=reason[:MAX_NOTE_CHARS], referenced_by=referenced)
+    state["version"] += 1
+    meta["evidence"] = state
+    return meta, []
+
+
+def edit_binding(metadata: Optional[Mapping[str, Any]], snapshot_sha256: str, *, by: str,
+                 role: Optional[str] = None, note: Optional[str] = None,
+                 indicator: Optional[str] = None, force_reason: str = "") -> Tuple[Dict[str, Any], List[str]]:
+    """Change role, note or indicator (outside the snapshot hash).
+
+    A proof whose indicator is not in the bound response is refused unless
+    ``force_reason`` says why."""
+    meta = dict(metadata or {})
+    state = evidence_state(meta)
+    index = _find(state, snapshot_sha256)
+    if index < 0:
+        return dict(metadata or {}), [f"{snapshot_sha256}: not bound to this finding"]
+    binding = dict(state["bindings"][index])
+    before = {k: binding.get(k) for k in ("role", "note", "indicator")}
+    if role is not None:
+        role = str(role).strip().lower()
+        if role not in ROLES:
+            return dict(metadata or {}), [f"role must be one of {', '.join(ROLES)}"]
+        binding["role"] = role
+    if note is not None:
+        binding["note"] = str(note)[:MAX_NOTE_CHARS]
+    if indicator is not None:
+        binding["indicator"] = str(indicator)[:MAX_INDICATOR_CHARS]
+    after = {k: binding.get(k) for k in ("role", "note", "indicator")}
+    if after == before:
+        return meta, []
+    for key in ("indicator_found", "indicator_reason"):
+        binding.pop(key, None)
+    if binding.get("indicator"):
+        check = check_indicator(binding.get("snapshot") or {}, binding["indicator"])
+        binding["indicator_found"] = bool(check["found"])
+        binding["indicator_reason"] = check["reason"]
+    proof_unbacked = binding["role"] == "proof" and binding.get("indicator") and not binding.get("indicator_found")
+    indicator_touched = before["indicator"] != after["indicator"] or before["role"] != after["role"]
+    if proof_unbacked and indicator_touched:
+        if not str(force_reason or "").strip():
+            return dict(metadata or {}), [f"proof indicator {binding.get('indicator_reason')}; "
+                                          "fix the indicator or force with a reason"]
+        binding["indicator_override"] = {"reason": str(force_reason)[:MAX_NOTE_CHARS], "by": by, "at": time.time()}
+    elif not proof_unbacked:
+        binding.pop("indicator_override", None)
+    state["bindings"][index] = binding
+    changed = {k: {"from": before[k], "to": after[k]} for k in before if before[k] != after[k]}
+    _log(state, "edit", by, binding, changes=changed, forced=bool(binding.get("indicator_override")))
+    state["version"] += 1
+    meta["evidence"] = state
+    return meta, []
+
+
+def reorder_bindings(metadata: Optional[Mapping[str, Any]], order: List[str], *,
+                     by: str) -> Tuple[Dict[str, Any], List[str]]:
+    """Put bindings in ``order`` (snapshot hashes); it must name every binding once."""
+    meta = dict(metadata or {})
+    state = evidence_state(meta)
+    current = [(b.get("snapshot") or {}).get("sha256") for b in state["bindings"]]
+    order = [str(x) for x in order or []]
+    if sorted(order) != sorted(current) or len(set(order)) != len(order):
+        return dict(metadata or {}), ["order must list every bound snapshot hash exactly once"]
+    if order == current:
+        return meta, []
+    by_sha = {(b.get("snapshot") or {}).get("sha256"): b for b in state["bindings"]}
+    state["bindings"] = [by_sha[sha] for sha in order]
+    state["history"] = (list(state.get("history") or []) + [
+        {"action": "reorder", "by": by, "at": time.time(), "order": order}])[-MAX_HISTORY:]
+    state["version"] += 1
+    meta["evidence"] = state
+    return meta, []
+
+
+def evidence_digest(metadata: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """SHA-256 over the ordered snapshot hashes: names exactly which evidence is bound.
+
+    Recorded in the bundle manifest and in exports, so a report row can be tied
+    to the bundle that carries the same evidence."""
+    hashes = [(b.get("snapshot") or {}).get("sha256") for b in evidence_state(metadata)["bindings"]]
+    if not hashes:
+        return None
+    return sha256_hex(canonical_json({"format": BUNDLE_FORMAT, "snapshots": hashes}))
 
 
 _PROOF_SEVERITIES = {"medium", "high", "critical"}
@@ -282,6 +573,7 @@ def summary(metadata: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         "intact": not verify_bindings(metadata),
         "bindings": [
             {"index": i, "role": b.get("role"), "note": b.get("note"),
+             "indicator": b.get("indicator") or "", "indicator_found": indicator_found(b),
              "kind": (b.get("snapshot") or {}).get("kind"),
              "snapshot_sha256": (b.get("snapshot") or {}).get("sha256"),
              "captured_at": (b.get("snapshot") or {}).get("captured_at"),
@@ -339,13 +631,22 @@ def build_bundle(finding: Mapping[str, Any], metadata: Optional[Mapping[str, Any
         "finding_id": finding.get("id"),
         "evidence_version": state["version"],
         "finding_sha256": sha256_hex(files["finding.json"]),
+        "evidence_digest": evidence_digest(metadata),
         "bindings": entries,
     }
+    return _zip({"manifest.json": json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"),
+                 **files})
+
+
+def _zip(files: Mapping[str, bytes]) -> bytes:
+    """Deterministic ZIP: fixed timestamps, so the same content has the same digest."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
         for name, data in files.items():
-            archive.writestr(name, data)
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, data)
     return buffer.getvalue()
 
 
@@ -448,6 +749,14 @@ def verify_bundle(data: bytes, expected_sha256: str = "") -> Dict[str, Any]:
 
 __all__ = [
     "ROLES",
+    "check_indicator",
+    "decoded_response_body",
+    "edit_binding",
+    "evidence_digest",
+    "indicator_found",
+    "references_to",
+    "reorder_bindings",
+    "unbind_evidence",
     "missing_required_proof",
     "bind_evidence",
     "build_bundle",

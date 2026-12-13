@@ -13,6 +13,7 @@ import { FindingWriteup } from './FindingWriteup';
 import { FindingProse } from './FindingProse';
 import { FindingAssetContext } from './FindingAssetContext';
 import { FindingScreenshot, FindingTechnicalEvidence } from './FindingEvidence';
+import { FindingEvidencePanel } from './FindingEvidencePanel';
 import { emptyDecision, FindingRecord, ReviewDecision, TriageState } from './finding-record';
 
 interface Props<T extends FindingRecord> {
@@ -199,7 +200,7 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
           </div>
         </>}
       </TabsContent>
-      <TabsContent value="evidence" className="space-y-6 pt-4"><FindingTechnicalEvidence finding={finding} /><FindingScreenshot finding={finding} />{validation}</TabsContent>
+      <TabsContent value="evidence" className="space-y-6 pt-4"><FindingEvidencePanel findingId={finding.id} /><FindingTechnicalEvidence finding={finding} /><FindingScreenshot finding={finding} />{validation}</TabsContent>
       <TabsContent value="remediation" className="space-y-5 pt-4"><FindingWriteup recommendation={finding.remediation} />{remediation}{statusActions}</TabsContent>
       <TabsContent value="assets" className="pt-4"><FindingAssetContext finding={finding} onOpenFinding={onOpenFinding} /></TabsContent>
       <TabsContent value="activity" className="space-y-5 pt-4">
