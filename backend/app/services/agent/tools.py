@@ -602,6 +602,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _proof_plans = SessionValue(dict)
     # Fireteam specialist model calls awaiting the orchestrator's token_usage.
     _pending_llm_usage = SessionValue(list)
+    # Run-level budget specialists draw from (run_budget.py).
+    _run_budget = SessionValue(lambda: None)
     _captured_proof_plans = SessionValue(dict)
     _request_capture_store = SessionValue(lambda: None)
     _pilot_request_cookie_headers = SessionValue(dict)
@@ -886,6 +888,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "client_first_pass": self.client_first_pass,
             "request_delete_approval": self.request_delete_approval,
             "list_created_records": self.list_created_records,
+            "lease_status": self.lease_status,
             "scoped_assessment_candidate": self.scoped_assessment_candidate,
             "scoped_assessment_publish": self.scoped_assessment_publish,
             "scoped_assessment_status": self.scoped_assessment_status,
@@ -1750,6 +1753,25 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         return {"success": True, "created_records": rows,
                 "output": (f"{len(rows)} records created or changed this session:\n"
                            + "\n".join(lines)) if rows else "No records created this session."}
+
+    async def lease_status(self, **_: Any) -> Dict[str, Any]:
+        """Who holds a per-host mutation lease in this run, and who is waiting.
+        State-changing calls (POST/PUT/PATCH/DELETE, intruder, credential spray)
+        on one host run one at a time across specialists; read-only work does
+        not wait. Sends no target traffic."""
+        from app.services.agent.mutation_leases import lease_status, leases_enabled
+
+        if not leases_enabled():
+            return {"success": True, "leases": [],
+                    "output": "Mutation leases are off for this run; nothing is serialized."}
+        rows = lease_status()
+        if not rows:
+            return {"success": True, "leases": [], "output": "No mutation lease is held."}
+        lines = [f"- {row['host']}: {row['holder'] or '(free)'}"
+                 + (f" via {row['tool']} for {row['held_seconds']}s" if row["holder"] else "")
+                 + (f"; waiting: {', '.join(row['waiting'])}" if row["waiting"] else "")
+                 for row in rows]
+        return {"success": True, "leases": rows, "output": "\n".join(lines)}
 
     async def client_first_pass(self, target: str = "", **_: Any) -> Dict[str, Any]:
         """Client-side first pass: vulnerable library versions in first-party
@@ -3384,6 +3406,37 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             logger.debug("record_invocation skipped", exc_info=True)
 
     async def execute(self, tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
+        """Run one tool behind the run-level engine gates.
+
+        A probe of a route that answers every input identically is refused
+        (constant_gate.py, AGENT_CONSTANT_RESPONSE_GATE), and a state-changing
+        call takes its host's mutation lease first (mutation_leases.py,
+        AGENT_MUTATION_LEASES). Both are no-ops when their flag is off.
+        """
+        from app.services.agent.action_ledger import active_run_id, append_action_async
+        from app.services.agent.constant_gate import refusal_for
+        from app.services.agent.mutation_leases import LeaseBusy, mutation_lease
+
+        try:
+            refusal = refusal_for(self, tool_name, tool_args)
+        except Exception:
+            logger.debug("constant gate check failed", exc_info=True)
+            refusal = None
+        if refusal is not None:
+            await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                      tool_name, target=current_seed_target.get() or "",
+                                      detail="constant_response_gate")
+            return refusal
+        try:
+            async with mutation_lease(tool_name, tool_args):
+                return await self._execute_shared(tool_name, tool_args)
+        except LeaseBusy as busy:
+            await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                      tool_name, target=busy.host,
+                                      detail="mutation_lease_busy")
+            return busy.refusal(tool_name)
+
+    async def _execute_shared(self, tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute once for concurrent identical recon calls in this run."""
         from app.services.agent.action_fingerprint import action_fingerprint
         from app.services.agent.action_ledger import active_run_id, append_action_async
@@ -5905,6 +5958,51 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                        "It was marked reconfirmed with this verifier run."),
         })
 
+    async def _triage_new_finding(self, db: Any, org_id: Any, asset_id: int, *, title: str,
+                                  description: str, target: str, component: str,
+                                  vulnerability_class: str) -> Optional[Dict[str, Any]]:
+        """Advisory semantic duplicate check (duplicate_triage.py); never raises."""
+        try:
+            from app.services.agent.duplicate_triage import (
+                FindingSummary, model_asker, summary_from_row, triage_duplicate, triage_enabled,
+            )
+
+            if not triage_enabled():
+                return None
+            from app.models.vulnerability import VulnerabilityStatus
+            from app.services.agent.model_router import LLMTask, get_llm_for_task, resolved_model_label
+
+            def _load():
+                rows = (
+                    db.query(Vulnerability)
+                    .filter(Vulnerability.asset_id == asset_id,
+                            Vulnerability.detected_by == "agent",
+                            Vulnerability.status.in_([VulnerabilityStatus.OPEN,
+                                                      VulnerabilityStatus.IN_PROGRESS]))
+                    .order_by(Vulnerability.id.desc())
+                    .limit(200)
+                    .all()
+                )
+                return [summary_from_row(row) for row in rows]
+
+            existing = await asyncio.to_thread(_load)
+            if not existing:
+                return None
+            new = FindingSummary(id=None, title=title, description=description, target=target,
+                                 component=component, vulnerability_class=vulnerability_class)
+            llm = await asyncio.to_thread(
+                get_llm_for_task, db, org_id, LLMTask.RECON, max_tokens=300, timeout=30,
+            )
+            pending = self._pending_llm_usage
+            return await triage_duplicate(
+                new, existing,
+                model_asker(llm, usage_sink=pending if isinstance(pending, list) else None),
+                model=resolved_model_label(llm),
+            )
+        except Exception:
+            logger.debug("finding triage failed open", exc_info=True)
+            return None
+
     async def create_finding(
         self,
         title: str,
@@ -6193,6 +6291,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                              "status": decision.existing_status}
             except Exception:
                 logger.debug("create_finding fingerprint check failed", exc_info=True)
+            triage_record = None
+            if regression_of is None and variant_of is None and asset.id:
+                triage_record = await self._triage_new_finding(
+                    db, org_id, asset.id,
+                    title=title or "", description=description or "", target=target or "",
+                    component=str(component or ""),
+                    vulnerability_class=str(kwargs.get("vulnerability_class")
+                                            or getattr(verified, "vulnerability_class", "") or ""),
+                )
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -6220,6 +6327,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                            "fingerprint": fingerprint or None,
                            "regression_of": regression_of,
                            "variant_of": variant_of,
+                           "triage": triage_record,
                            **evidence_meta},
             )
             db.add(vuln)
@@ -6329,6 +6437,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 f"{f', demonstrated_chain={chain_n} steps' if chain_n else ''}"
                 f"{ra_msg}"
             )
+            try:
+                from app.services.agent.duplicate_triage import triage_note
+
+                msg += triage_note(triage_record)
+            except Exception:
+                logger.debug("triage note skipped", exc_info=True)
             # CVE→CWE loop-back into engagement brain methodologies
             if vuln.cve_id:
                 try:

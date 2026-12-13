@@ -128,6 +128,8 @@ class EngagementBrain:
     # Facts, tried routes and to-do carried from one hunt to the next
     # (hunt_engine.HuntEngine.memory).
     hunt_memory: Dict[str, Any] = field(default_factory=dict)
+    # Routes that answered every input identically (constant_gate.py).
+    gate_constants: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -161,6 +163,7 @@ class EngagementBrain:
             "followup_proposals": list(self.followup_proposals or []),
             "assignment_chains": list(self.assignment_chains or []),
             "hunt_memory": dict(self.hunt_memory or {}),
+            "gate_constants": list(self.gate_constants or [])[-200:],
         }
 
 
@@ -3042,6 +3045,13 @@ def format_engagement_brain_for_prompt(
             lines.append(format_threat_model_for_prompt(brain.threat_model))
         except Exception:
             lines.append(f"Threat model: {len((brain.threat_model or {}).get('threats') or [])} threats")
+
+    if brain.gate_constants:
+        from app.services.agent.constant_gate import format_gates_for_prompt
+
+        gates_text = format_gates_for_prompt({"gate_constants": brain.gate_constants})
+        if gates_text:
+            lines.append(gates_text)
 
     if brain.credentials:
         lines.append("Credentials (reuse for authenticated follow-ups):")

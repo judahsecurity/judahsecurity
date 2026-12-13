@@ -1335,6 +1335,17 @@ def _record_specialist_usage(
             pending.append({**report.token_usage["calls"][-1], "agent": report.specialist})
     except Exception:
         logger.debug("specialist usage queue skipped", exc_info=True)
+    try:
+        from app.services.agent.run_budget import current_run_budget
+
+        run_budget = current_run_budget(tools_manager)
+        if run_budget is not None:
+            run_budget.charge(
+                tokens=int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0),
+                cost_usd=float(usage.get("cost_usd") or 0.0),
+            )
+    except Exception:
+        logger.debug("run budget charge skipped", exc_info=True)
     return float(usage.get("cost_usd") or 0.0)
 
 
@@ -1828,6 +1839,19 @@ async def _run_specialist(
         mission_for_prompt = mission
         max_iter = turn_budget or profile.max_iterations
     max_iter = _scaled_turns(max_iter)
+    from app.services.agent.mutation_leases import current_specialist
+
+    current_specialist.set(profile.name)
+    # Hierarchical budget: this run draws from what the whole run has left.
+    spend_cap = float(directive.max_spend_usd or 0.0) if isinstance(directive, OperationDirective) else 0.0
+    token_cap = 0
+    from app.services.agent.run_budget import current_run_budget
+
+    run_budget = current_run_budget(tools_manager)
+    if run_budget is not None:
+        spend_cap, token_cap, max_iter = run_budget.clamp(
+            spend_usd=spend_cap, tokens=0, turns=max_iter,
+        )
 
     allowed_tools = list(profile.allowed_tools)
     if not getattr(tools_manager, "_oob_callbacks_allowed", False):
@@ -1866,6 +1890,11 @@ async def _run_specialist(
         allowed_tools.extend(t for t in ("check_test_identity", "test_authorization_boundary", "run_assessment_workflow") if t not in allowed_tools)
     if "search_memory" not in allowed_tools:
         allowed_tools.append("search_memory")
+    from app.services.agent.mutation_leases import leases_enabled
+
+    leases_on = leases_enabled()
+    if leases_on and "lease_status" not in allowed_tools and (set(allowed_tools) & SENDS_HTTP_TOOLS):
+        allowed_tools.append("lease_status")
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.
@@ -1987,7 +2016,15 @@ async def _run_specialist(
     )
 
     messages: list = [SystemMessage(content=sys_prompt)]
-    messages.append(HumanMessage(content=_specialist_opening(tools_manager, profile.name)))
+    opening = _specialist_opening(tools_manager, profile.name)
+    if leases_on:
+        # Task brief: who holds which host's mutation lease right now.
+        from app.services.agent.mutation_leases import format_lease_brief
+
+        lease_brief = format_lease_brief(exclude_holder=profile.name)
+        if lease_brief:
+            opening = lease_brief + "\n\n" + opening
+    messages.append(HumanMessage(content=opening))
 
     iteration = 0
     max_tool_calls = directive.max_tool_calls if isinstance(directive, OperationDirective) else 0
@@ -2009,10 +2046,16 @@ async def _run_specialist(
     exhausted_by = ""
     looped_turns = 0
     while iteration < max_iter:
-        if budget and directive.max_spend_usd and report.reported_spend_usd >= directive.max_spend_usd:
+        if spend_cap and report.reported_spend_usd >= spend_cap:
             report.verdict = "inconclusive"
             report.rewrite_hint = "specialist reported spend budget exhausted"
             report.summary = "Stopped at the specialist reported spend threshold."
+            exhausted_by = "spend"
+            break
+        if token_cap and int((report.token_usage or {}).get("total_tokens") or 0) >= token_cap:
+            report.verdict = "inconclusive"
+            report.rewrite_hint = "specialist token budget exhausted"
+            report.summary = "Stopped at the run's remaining token budget."
             exhausted_by = "spend"
             break
         if max_tool_calls and len(report.tool_calls) >= max_tool_calls:
@@ -2039,9 +2082,9 @@ async def _run_specialist(
             cost = _record_specialist_usage(
                 report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
             )
-            if budget and directive.max_spend_usd:
+            if spend_cap:
                 report.reported_spend_usd += cost
-                if report.reported_spend_usd >= directive.max_spend_usd:
+                if report.reported_spend_usd >= spend_cap:
                     report.verdict = "inconclusive"
                     report.rewrite_hint = "specialist reported spend budget exhausted"
                     report.summary = "Stopped after the model call reached the reported spend threshold."
@@ -2188,6 +2231,12 @@ async def _run_specialist(
             feedback["tool_results"].extend(loop_refusals)
         if peer_results:
             feedback["peer_results"] = peer_results
+        if leases_on:
+            from app.services.agent.mutation_leases import format_lease_brief
+
+            lease_brief = format_lease_brief(exclude_holder=profile.name)
+            if lease_brief:
+                feedback["mutation_leases"] = lease_brief
         messages.append(HumanMessage(content=json.dumps(feedback)))
     else:
         # The loop condition ended the run: the turn budget ran out.
@@ -2516,10 +2565,43 @@ async def run_fireteam(
             lease_id=str(getattr(directive, "lease_id", "") or ""),
         )
 
+    from app.services.agent.run_budget import ADMISSION_DENIED_HINT, current_run_budget
+
+    def _admission_denied(p: SpecialistProfile, reason: str) -> SpecialistReport:
+        directive = directives.get(p.name)
+        hypothesis_ids = list(getattr(directive, "hypothesis_ids", None) or [])
+        return SpecialistReport(
+            specialist=p.name,
+            role=f"{p.epithet}: {p.role}",
+            mission=mission,
+            summary=f"Not started: {reason}. The run keeps its budget for the final round.",
+            verdict="retry",
+            stop_reason="exhausted",
+            rewrite_hint=ADMISSION_DENIED_HINT,
+            hypothesis_ids=hypothesis_ids,
+            assigned_hypothesis_id=hypothesis_ids[0] if len(hypothesis_ids) == 1 else "",
+            lease_id=str(getattr(directive, "lease_id", "") or ""),
+        )
+
     async def _run(p: SpecialistProfile, execution_progress: Dict[str, Any]) -> SpecialistReport:
         async with sem:
             from app.services.agent.action_ledger import active_run_id, append_action, append_action_async
 
+            run_budget = current_run_budget(tools_manager)
+            if run_budget is not None:
+                admitted, why = run_budget.admit_specialist()
+                if not admitted:
+                    logger.info("fireteam: %s not admitted: %s", p.name, why)
+                    await append_action_async(
+                        active_run_id.get(), uuid.uuid4().hex, "skipped", f"specialist:{p.name}",
+                        target=targets_list[0] if targets_list else "", detail=ADMISSION_DENIED_HINT,
+                    )
+                    if progress_callback:
+                        try:
+                            await progress_callback(p.name, "skipped")
+                        except Exception:
+                            pass
+                    return _admission_denied(p, why)
             action_id = uuid.uuid4().hex
             run_id = active_run_id.get()
             await append_action_async(run_id, action_id, "started", f"specialist:{p.name}",
@@ -2577,6 +2659,8 @@ async def run_fireteam(
                     p, f"specialist failed: {exc}",
                     execution_progress=execution_progress,
                 )
+            if run_budget is not None:
+                run_budget.record_specialist(float((rep.token_usage or {}).get("cost_usd") or 0.0))
             if progress_callback:
                 try:
                     await progress_callback(label, "error" if rep.error else "done")

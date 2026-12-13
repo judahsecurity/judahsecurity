@@ -213,6 +213,11 @@ async def _ledger_llm_call(llm, messages, *, kind: str, target: str = "",
     action_id = uuid.uuid4().hex
     await append_action_async(run_id, action_id, "started", kind, target=target, phase=phase)
     try:
+        from app.services.agent.context_guard import guard_messages
+
+        # Compact, or refuse clearly, instead of sending a request whose
+        # protected part cannot fit the model's context window.
+        messages = guard_messages(llm, messages)
         call = llm.ainvoke(messages)
         response = await asyncio.wait_for(call, timeout=timeout) if timeout else await call
     except asyncio.CancelledError:
@@ -702,6 +707,18 @@ class AgentOrchestrator:
         run can overshoot by at most the step in flight.
         """
         usage = state.get("token_usage") or {}
+        from app.services.agent.run_budget import RunBudget, hierarchical_enabled, reserve_share
+
+        if hierarchical_enabled():
+            # Stop planning at ceiling minus the wrap-up reserve, so the final
+            # commander/settlement round still has budget to run.
+            run = RunBudget(
+                cost_cap_usd=float(settings.AGENT_RUN_COST_BUDGET_USD or 0),
+                token_cap=int(settings.AGENT_RUN_TOKEN_BUDGET or 0),
+                reserve=reserve_share(),
+            )
+            run.sync_from_usage(usage)
+            return run.planner_exhausted()
         token_cap = int(settings.AGENT_RUN_TOKEN_BUDGET or 0)
         if token_cap > 0 and int(usage.get("total_tokens") or 0) >= token_cap:
             return f"Token budget reached ({token_cap:,} tokens); reporting partial coverage"
@@ -1583,6 +1600,14 @@ class AgentOrchestrator:
                 }
 
         limit_usd = price_limit_usd(get_price_limit(session_id) or state.get("price_limit_usd"))
+        try:
+            # Specialists started during this step draw from the run's remainder
+            # (run_budget.py); after a resume the spend comes from token_usage.
+            from app.services.agent.run_budget import sync_run_budget
+
+            sync_run_budget(self.tool_manager, state.get("token_usage"), price_limit_usd=limit_usd)
+        except Exception:
+            logger.debug("run budget sync skipped", exc_info=True)
         # Planning stops a little short of the cap: the rest pays for verifying
         # what was found before the run ends (final_verification.py).
         planning_limit = limit_usd
@@ -3543,6 +3568,13 @@ class AgentOrchestrator:
                 records = list(pending)
                 pending.clear()
                 add_usage_records(state, records)
+            from app.services.agent.run_budget import current_run_budget
+
+            run_budget = current_run_budget(self.tool_manager)
+            if run_budget is not None and isinstance(state.get("token_usage"), dict):
+                # Persist finished-specialist stats so admission control and
+                # turn clamping survive a resume.
+                state["token_usage"]["specialist_runs"] = run_budget.specialist_runs()
         except Exception:
             logger.debug("specialist usage merge skipped", exc_info=True)
 

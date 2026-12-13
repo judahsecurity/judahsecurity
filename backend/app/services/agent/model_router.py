@@ -650,6 +650,75 @@ def per_model_kwargs(llm, kwargs: dict) -> dict:
     return out
 
 
+# Provider signals that a completion was withheld for content policy reasons.
+_REFUSAL_STOP_REASONS = frozenset({
+    "refusal",                 # Anthropic stop_reason
+    "content_filter",          # OpenAI / Azure / OpenAI-compatible finish_reason
+    "safety", "prohibited_content", "blocklist", "spii",  # Gemini finish_reason
+})
+_REFUSAL_ERROR_MARKERS = (
+    "content_filter", "content filter", "content_policy_violation",
+    "responsibleaipolicyviolation", "content management policy",
+)
+_REFUSAL_TEXT = re.compile(
+    r"^\s*(?:i'?m sorry|sorry|i apologi[sz]e)?[,.!\s]*(?:but\s+)?i\s+(?:can(?:no|')t|cannot|won'?t|"
+    r"am (?:not able|unable)|'m (?:not able|unable)) (?:help|assist|comply|provide|do that|"
+    r"continue|engage|support)",
+    re.IGNORECASE,
+)
+
+
+def content_refusal_reason(result: Any) -> str:
+    """Why a completion counts as a content refusal ("" when it does not).
+
+    Structured provider signals (Anthropic ``stop_reason: refusal``, OpenAI
+    ``finish_reason: content_filter``, Gemini safety stops) are always used.
+    A short, tool-less reply that is only a refusal sentence counts too when
+    ``AGENT_REFUSAL_TEXT_FAILOVER`` is on.
+    """
+    generations = getattr(result, "generations", None) or []
+    if not generations:
+        return ""
+    gen = generations[0]
+    message = getattr(gen, "message", None)
+    meta: dict = {}
+    for source in (getattr(message, "response_metadata", None), getattr(gen, "generation_info", None)):
+        if isinstance(source, dict):
+            meta.update(source)
+    for key in ("stop_reason", "finish_reason"):
+        value = str(meta.get(key) or "").strip().lower()
+        if value in _REFUSAL_STOP_REASONS:
+            return f"{key}={value}"
+    if not getattr(settings, "AGENT_REFUSAL_TEXT_FAILOVER", False):
+        return ""
+    if getattr(message, "tool_calls", None):
+        return ""
+    content = getattr(message, "content", "")
+    if isinstance(content, list):
+        content = " ".join(
+            str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content
+        )
+    text = str(content or "").strip()
+    if not text:
+        return "empty_completion" if str(meta.get("stop_reason") or meta.get("finish_reason") or "") else ""
+    if len(text) <= 300 and _REFUSAL_TEXT.search(text):
+        return "refusal_text"
+    return ""
+
+
+def is_content_refusal_error(exc: BaseException) -> bool:
+    """A provider error raised because the prompt or output hit a content filter."""
+    haystack = " ".join(
+        [str(exc), type(exc).__name__]
+        + [str(getattr(exc, attr, "") or "") for attr in ("message", "body", "code")]
+    ).lower()
+    return any(marker in haystack for marker in _REFUSAL_ERROR_MARKERS)
+
+
+def _refusal_failover_enabled() -> bool:
+    return bool(getattr(settings, "AGENT_REFUSAL_FAILOVER", True))
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -757,10 +826,29 @@ class ResilientFallbackChatModel(BaseChatModel):
                         adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
                         **per_model_kwargs(llm, kwargs)
                     )
+                    has_next = pos < len(order) - 1
+                    refusal = (content_refusal_reason(result)
+                               if has_next and _refusal_failover_enabled() else "")
+                    if refusal:
+                        # A content refusal is about this request, not the
+                        # credential: try the next model for this call only,
+                        # without tripping the breaker.
+                        logger.warning(
+                            "LLM provider %s refused the request (%s); failing over to %s "
+                            "for this call", labels[i], refusal, labels[order[pos + 1]],
+                        )
+                        continue
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result
                 except Exception as exc:
                     last_exc = exc
+                    if (pos < len(order) - 1 and _refusal_failover_enabled()
+                            and is_content_refusal_error(exc)):
+                        logger.warning(
+                            "LLM provider %s rejected the request by content filter; "
+                            "failing over to %s for this call", labels[i], labels[order[pos + 1]],
+                        )
+                        continue
                     if not is_llm_credit_or_quota_error(exc):
                         raise
                     _PROVIDER_BREAKERS.trip(keys[i])
@@ -811,10 +899,29 @@ class ResilientFallbackChatModel(BaseChatModel):
                         adapt_messages(llm, messages), stop=stop, run_manager=run_manager,
                         **per_model_kwargs(llm, kwargs)
                     )
+                    has_next = pos < len(order) - 1
+                    refusal = (content_refusal_reason(result)
+                               if has_next and _refusal_failover_enabled() else "")
+                    if refusal:
+                        # A content refusal is about this request, not the
+                        # credential: try the next model for this call only,
+                        # without tripping the breaker.
+                        logger.warning(
+                            "LLM provider %s refused the request (%s); failing over to %s "
+                            "for this call", labels[i], refusal, labels[order[pos + 1]],
+                        )
+                        continue
                     _PROVIDER_BREAKERS.reset(keys[i])
                     return result
                 except Exception as exc:
                     last_exc = exc
+                    if (pos < len(order) - 1 and _refusal_failover_enabled()
+                            and is_content_refusal_error(exc)):
+                        logger.warning(
+                            "LLM provider %s rejected the request by content filter; "
+                            "failing over to %s for this call", labels[i], labels[order[pos + 1]],
+                        )
+                        continue
                     if not is_llm_credit_or_quota_error(exc):
                         raise
                     _PROVIDER_BREAKERS.trip(keys[i])
