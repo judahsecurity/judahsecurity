@@ -1,0 +1,15 @@
+{"type": "SCAN", "id": "SCAN:1", "data": {"name": "demo_scan", "id": "SCAN:1"}, "scope_distance": 0}
+{"type": "DNS_NAME", "id": "DNS_NAME:a", "data": "www.acme.test", "host": "www.acme.test", "resolved_hosts": ["203.0.113.10"], "scope_distance": 0, "module": "subdomaincenter", "tags": ["a-record", "in-scope"]}
+{"type": "DNS_NAME", "id": "DNS_NAME:b", "data": "api.acme.test", "host": "api.acme.test", "resolved_hosts": ["203.0.113.11"], "scope_distance": 0, "module": "crt"}
+{"type": "DNS_NAME", "id": "DNS_NAME:c", "data": "cdn.thirdparty.test", "host": "cdn.thirdparty.test", "scope_distance": 1, "module": "speculate"}
+{"type": "DNS_NAME", "id": "DNS_NAME:d", "data": "evil.other.test", "host": "evil.other.test", "scope_distance": 0, "module": "crt"}
+{"type": "IP_ADDRESS", "id": "IP_ADDRESS:a", "data": "203.0.113.10", "host": "203.0.113.10", "scope_distance": 0, "module": "dnsresolve"}
+{"type": "OPEN_TCP_PORT", "id": "OPEN_TCP_PORT:a", "data": "www.acme.test:443", "host": "www.acme.test", "scope_distance": 0, "module": "portscan"}
+{"type": "OPEN_TCP_PORT", "id": "OPEN_TCP_PORT:b", "data": "www.acme.test:8443", "host": "www.acme.test", "scope_distance": 0, "module": "portscan"}
+{"type": "URL", "id": "URL:a", "data": "https://www.acme.test/", "host": "www.acme.test", "scope_distance": 0, "module": "httpx", "tags": ["status-200", "in-scope"]}
+{"type": "TECHNOLOGY", "id": "TECHNOLOGY:a", "data": {"host": "www.acme.test", "technology": "nginx", "url": "https://www.acme.test/"}, "host": "www.acme.test", "scope_distance": 0, "module": "wappalyzer"}
+{"type": "FINDING", "id": "FINDING:a", "data": {"host": "www.acme.test", "description": "<script>alert(1)</script> Directory listing enabled\u0007", "url": "https://www.acme.test/files/"}, "host": "www.acme.test", "scope_distance": 0, "module": "badsecrets"}
+{"type": "VULNERABILITY", "id": "VULN:a", "data": {"host": "api.acme.test", "severity": "HIGH", "description": "Exposed .git directory", "url": "https://api.acme.test/.git/config"}, "host": "api.acme.test", "scope_distance": 0, "module": "git"}
+{"type": "VULNERABILITY", "id": "VULN:b", "data": {"host": "cdn.thirdparty.test", "severity": "CRITICAL", "description": "Out of scope vuln"}, "host": "cdn.thirdparty.test", "scope_distance": 1, "module": "nuclei"}
+{"type": "STORAGE_BUCKET", "id": "X:1", "data": {"name": "bucket"}, "host": "acme.test", "scope_distance": 0}
+this is not json

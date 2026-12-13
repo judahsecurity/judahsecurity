@@ -661,6 +661,11 @@ These tools implement specialized offensive test workflows and require the explo
 
     tools = informational_tools
 
+    # Ghidra sidecar tools exist only when GHIDRA_URL is set.
+    from app.services.agent import ghidra_tools
+    if ghidra_tools.tool_map():
+        tools += "\n### Static binary analysis (Ghidra sidecar)" + ghidra_tools.TOOL_DOCS
+
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
     from app.core.config import settings
@@ -858,6 +863,11 @@ TOOL_PHASE_MAP = {
     "mcp_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_call": ["informational", "exploitation", "post_exploitation"],
     "mcp_disconnect": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_analyze": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_functions": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_decompile": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_strings": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_attack_surface": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_call": ["informational", "exploitation", "post_exploitation"],
     "run_custom_probe": ["informational", "exploitation", "post_exploitation"],

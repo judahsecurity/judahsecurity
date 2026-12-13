@@ -421,13 +421,29 @@ def list_models(profile: Any, *, http_get=None) -> list[str]:
         root = base[:-3] if base.endswith("/v1") else base
         data = http_get(f"{root}/api/tags", headers)
         return sorted({str(m.get("name")) for m in (data or {}).get("models", []) if m.get("name")})
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
     if fmt == "bedrock_gateway":
-        data = http_get(f"{base}/foundation-models", headers)
+        from app.services.agent.bedrock_gateway import (
+            parse_aws_credentials, region_from_url, sigv4_headers,
+        )
+
+        aws = parse_aws_credentials(key)
+        if aws is not None:
+            region = region_from_url(base)
+            if not region:
+                raise BaseUrlRejected(
+                    "SigV4 credentials need a bedrock-runtime.<region>.amazonaws.com base URL")
+            # Model listing is a control-plane call (bedrock, not bedrock-runtime).
+            url = f"https://bedrock.{region}.amazonaws.com/foundation-models"
+            data = http_get(url, sigv4_headers("GET", url, headers, b"", aws, region))
+        else:
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            data = http_get(f"{base}/foundation-models", headers)
         rows = (data or {}).get("modelSummaries") or (data or {}).get("data") or []
         return sorted({str(m.get("modelId") or m.get("id")) for m in rows
                        if m.get("modelId") or m.get("id")})
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     data = http_get(f"{base}/models", headers)
     return sorted({str(m.get("id")) for m in (data or {}).get("data", []) if m.get("id")})
 

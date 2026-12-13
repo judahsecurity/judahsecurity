@@ -46,6 +46,12 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import asset_imports as asset_imports_router
+from app.api.routes import scopesentry as scopesentry_router
+from app.api.routes import admin_logs as admin_logs_router
+from app.api.routes import system_updates as system_updates_router
+from app.api.routes import agent_tool_stats as agent_tool_stats_router
+from app.api.routes import agent_workspace as agent_workspace_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import notification_channels as notification_channels_router
@@ -74,6 +80,8 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.scopesentry_integration import ScopeSentryIntegration  # noqa: F401 — ScopeSentry connector (P13b)
+from app.models.backend_log import BackendLogRecord  # noqa: F401 — optional persisted backend logs (P13b)
 from app.models.agent_operator_control import (  # noqa: F401 — constraints, deepen, side questions, credentials
     AgentDeepenRequest, AgentOperatorConstraint, AgentSessionCredential, AgentSideQuestion,
 )
@@ -103,6 +111,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 _evidence_cleanup_task = None
+
+# Backend log view (/admin/logs, superusers): masked in-process ring buffer.
+try:
+    from app.services import log_view as _log_view
+
+    _log_view.install()
+except Exception:  # never block startup on the log view
+    logger.exception("Backend log view could not be installed")
 
 
 async def _evidence_cleanup_loop() -> None:
@@ -235,6 +251,12 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(asset_imports_router.router, prefix=settings.API_PREFIX)
+app.include_router(scopesentry_router.router, prefix=settings.API_PREFIX)
+app.include_router(admin_logs_router.router, prefix=settings.API_PREFIX)
+app.include_router(system_updates_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_workspace_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(notification_channels_router.router, prefix=settings.API_PREFIX)

@@ -1,0 +1,51 @@
+# Optional Ghidra headless sidecar for the agent's ghidra_* tools (docs/ghidra.md).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
+#
+# Without this overlay GHIDRA_URL stays empty and the ghidra_* tools are not
+# offered to the agent at all.
+services:
+  backend:
+    environment:
+      GHIDRA_URL: ${GHIDRA_URL:-http://ghidra:9090}
+      GHIDRA_API_KEY: ${GHIDRA_API_KEY:-}
+      AGENT_WORKSPACE_DIR: ${AGENT_WORKSPACE_DIR:-/app/data/workspace}
+    networks:
+      - asm_network
+      - ghidra_internal
+
+  ghidra:
+    # Public headless Ghidra REST image (linux/amd64). Pin a digest
+    # (image: ...@sha256:...) in production so the tag cannot move under you.
+    image: ${GHIDRA_IMAGE:-biniamfd/ghidra-headless-rest:1.2.1}
+    container_name: asm_ghidra
+    restart: unless-stopped
+    # The image has no authentication of its own: no published port, and only
+    # the internal network (no internet egress).
+    networks:
+      - ghidra_internal
+    volumes:
+      - ghidra_data:/data/ghidra_projects
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+      - /var/tmp:rw,noexec,nosuid,size=128m
+      - /home/ghidra:rw,nosuid,size=128m,uid=10001,gid=10001,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2.0
+    environment:
+      MAX_CONCURRENT_ANALYSES: "1"
+      MAX_UPLOAD_SIZE: "536870912"
+
+networks:
+  ghidra_internal:
+    internal: true
+
+volumes:
+  ghidra_data:
+    driver: local
