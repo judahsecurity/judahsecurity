@@ -1,0 +1,313 @@
+"""Addressable running specialists: list, steer, kill, ask_operator (E8, E9, T43).
+
+Every fireteam specialist registers a :class:`SpecialistHandle` for as long as
+it runs. The operator can then, per specialist and without stopping the run:
+
+* **steer**: queue a message. ``fireteam_service`` drains the queue before each
+  model turn and again before each tool batch; a steer that arrives between
+  the model's choice and the tools holds that batch so the specialist
+  re-plans with the message in view.
+* **kill**: cancel just that specialist. Its report comes back with
+  ``rewrite_hint`` ``operator_killed`` (no tool in flight: the task-graph node
+  is blocked, lease released) or ``operator_killed_inflight`` (a tool was in
+  flight: the node is quarantined with ``recovery_required``, exactly like an
+  expired lease, so an unknown side effect is never replayed).
+* **message a waiting specialist**: when a specialist is paused on
+  ``ask_operator``, a message answers its question and it resumes.
+
+State is in-memory and process-local, like the specialists themselves.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+MAX_STEERS = 10
+MAX_MESSAGE = 4000
+
+STATUS_RUNNING = "running"
+STATUS_WAITING = "waiting_operator"
+STATUS_KILLING = "killing"
+
+
+@dataclass
+class SpecialistHandle:
+    id: str
+    session_id: str
+    organization_id: Optional[int]
+    specialist: str
+    role: str = ""
+    lease_id: str = ""
+    coverage_cell_id: str = ""
+    hypothesis_ids: List[str] = field(default_factory=list)
+    target: str = ""
+    started_at: float = field(default_factory=time.time)
+    tool_count: int = 0
+    status: str = STATUS_RUNNING
+    tool_inflight: bool = False
+    steers: List[Dict[str, Any]] = field(default_factory=list)
+    killed: bool = False
+    kill_reason: str = ""
+    killed_by: str = ""
+    task: Optional[asyncio.Task] = None
+    question: Optional[Dict[str, Any]] = None
+    report: Any = None
+    _answer: Optional[asyncio.Future] = None
+    _loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def view(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "session_id": self.session_id,
+            "specialist": self.specialist,
+            "role": self.role,
+            "lease_id": self.lease_id,
+            "coverage_cell_id": self.coverage_cell_id,
+            "hypothesis_ids": list(self.hypothesis_ids),
+            "target": self.target,
+            "started_at": self.started_at,
+            "running_seconds": round(max(0.0, time.time() - self.started_at), 1),
+            "tool_count": self.tool_count,
+            "status": self.status,
+            "tool_inflight": self.tool_inflight,
+            "pending_steers": len(self.steers),
+            "question": dict(self.question) if self.question else None,
+        }
+
+
+_handles: Dict[str, SpecialistHandle] = {}
+_status_sinks: Dict[str, Callable[[Dict[str, Any]], Awaitable[None]]] = {}
+current_handle: contextvars.ContextVar[Optional[SpecialistHandle]] = contextvars.ContextVar(
+    "current_specialist_handle", default=None)
+
+
+def ask_operator_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_SPECIALIST_ASK_OPERATOR", False))
+
+
+def ask_timeout_seconds() -> float:
+    from app.core.config import settings
+
+    return float(max(5, int(getattr(settings, "AGENT_SPECIALIST_ASK_TIMEOUT_SECONDS", 600) or 600)))
+
+
+# ------------------------------------------------------------------ registry
+
+
+def register(*, session_id: Optional[str], organization_id: Optional[int], specialist: str,
+             role: str = "", directive: Any = None, target: str = "",
+             task: Optional[asyncio.Task] = None) -> SpecialistHandle:
+    handle = SpecialistHandle(
+        id=uuid.uuid4().hex[:12],
+        session_id=str(session_id or ""),
+        organization_id=organization_id,
+        specialist=specialist,
+        role=role,
+        lease_id=str(getattr(directive, "lease_id", "") or ""),
+        coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
+        hypothesis_ids=[str(h) for h in (getattr(directive, "hypothesis_ids", None) or [])][:10],
+        target=target,
+        task=task,
+    )
+    try:
+        handle._loop = asyncio.get_running_loop()
+    except RuntimeError:
+        handle._loop = None
+    _handles[handle.id] = handle
+    return handle
+
+
+def unregister(handle: Optional[SpecialistHandle]) -> None:
+    if handle is None:
+        return
+    _handles.pop(handle.id, None)
+    if handle._answer is not None and not handle._answer.done():
+        handle._answer.cancel()
+
+
+def list_specialists(session_id: str) -> List[Dict[str, Any]]:
+    return [h.view() for h in _handles.values() if h.session_id == str(session_id)]
+
+
+def get(session_id: str, handle_id: str) -> Optional[SpecialistHandle]:
+    handle = _handles.get(str(handle_id))
+    if handle is None or handle.session_id != str(session_id):
+        return None
+    return handle
+
+
+def pending_questions(session_id: str) -> List[Dict[str, Any]]:
+    return [
+        {"specialist_id": h.id, "specialist": h.specialist, **(h.question or {})}
+        for h in _handles.values()
+        if h.session_id == str(session_id) and h.question and h.status == STATUS_WAITING
+    ]
+
+
+def set_status_sink(session_id: str, sink: Optional[Callable[[Dict[str, Any]], Awaitable[None]]]) -> None:
+    if not session_id:
+        return
+    if sink is None:
+        _status_sinks.pop(session_id, None)
+    else:
+        _status_sinks[session_id] = sink
+
+
+async def _emit(handle: SpecialistHandle, payload: Dict[str, Any]) -> None:
+    sink = _status_sinks.get(handle.session_id)
+    if sink is None:
+        return
+    try:
+        await sink({"specialist_id": handle.id, "specialist": handle.specialist, **payload})
+    except Exception:
+        logger.debug("specialist status emit failed", exc_info=True)
+
+
+# ------------------------------------------------------------------ operator actions
+
+
+def _clean(message: str) -> str:
+    text = (message or "").strip()
+    if not text:
+        raise ValueError("message must not be empty")
+    if len(text) > MAX_MESSAGE:
+        raise ValueError(f"message must be at most {MAX_MESSAGE} characters")
+    return text
+
+
+def _resolve_answer(handle: SpecialistHandle, text: str, by: str) -> bool:
+    future = handle._answer
+    if future is None or future.done():
+        return False
+    payload = {"answer": text, "by": by}
+
+    def _set() -> None:
+        if not future.done():
+            future.set_result(payload)
+
+    loop = handle._loop
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if loop is not None and running is not loop:
+        loop.call_soon_threadsafe(_set)
+    else:
+        _set()
+    return True
+
+
+def steer(session_id: str, handle_id: str, message: str, *, by: str = "") -> Dict[str, Any]:
+    """Queue a message for one specialist, or answer it if it is waiting.
+
+    Returns ``{"delivered": "answer"|"queued"}``. Raises LookupError for an
+    unknown specialist and ValueError for a bad message.
+    """
+    text = _clean(message)
+    handle = get(session_id, handle_id)
+    if handle is None:
+        raise LookupError("specialist not running")
+    if handle.status == STATUS_WAITING and _resolve_answer(handle, text, by):
+        return {"delivered": "answer", "specialist": handle.view()}
+    if len(handle.steers) >= MAX_STEERS:
+        raise ValueError(f"at most {MAX_STEERS} undelivered messages per specialist")
+    handle.steers.append({"message": text, "by": by, "at": time.time()})
+    return {"delivered": "queued", "specialist": handle.view()}
+
+
+def answer(session_id: str, handle_id: str, question_id: str, message: str, *, by: str = "") -> bool:
+    text = _clean(message)
+    handle = get(session_id, handle_id)
+    if handle is None or not handle.question:
+        raise LookupError("no pending question for this specialist")
+    if question_id and handle.question.get("question_id") != question_id:
+        raise LookupError("question is no longer pending")
+    return _resolve_answer(handle, text, by)
+
+
+def kill(session_id: str, handle_id: str, *, reason: str = "", by: str = "") -> Dict[str, Any]:
+    handle = get(session_id, handle_id)
+    if handle is None:
+        raise LookupError("specialist not running")
+    handle.killed = True
+    handle.kill_reason = (reason or "stopped by operator").strip()[:300]
+    handle.killed_by = by
+    handle.status = STATUS_KILLING
+    task = handle.task
+    cancelled = False
+    if task is not None and not task.done():
+        loop = handle._loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is not None and running is not loop:
+            loop.call_soon_threadsafe(task.cancel)
+        else:
+            task.cancel()
+        cancelled = True
+    return {"killed": True, "cancelled": cancelled, "tool_inflight": handle.tool_inflight,
+            "specialist": handle.view()}
+
+
+# ------------------------------------------------------------------ specialist side
+
+
+def drain_steers(handle: Optional[SpecialistHandle]) -> List[str]:
+    if handle is None or not handle.steers:
+        return []
+    notes = [s["message"] for s in handle.steers]
+    handle.steers.clear()
+    return notes
+
+
+def steer_message(specialist: str, notes: List[str], *, held_tools: List[str] = ()) -> str:
+    body = "\n".join(f"- {n}" for n in notes)
+    text = (f"OPERATOR MESSAGE to you ({specialist}), highest priority this turn:\n{body}\n")
+    if held_tools:
+        text += ("The tool calls you just chose (" + ", ".join(held_tools[:6])
+                 + ") were NOT run. Re-plan with this message in view, then reply with JSON.")
+    else:
+        text += "Take it into account in your next step."
+    return text
+
+
+async def ask(handle: Optional[SpecialistHandle], question: str, *, screenshot_ref: str = "",
+              timeout: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Pause the specialist until the operator answers. ``None`` on timeout."""
+    if handle is None:
+        return None
+    loop = asyncio.get_running_loop()
+    handle._loop = loop
+    handle._answer = loop.create_future()
+    wait = float(timeout if timeout is not None else ask_timeout_seconds())
+    handle.question = {
+        "question_id": uuid.uuid4().hex[:12],
+        "question": str(question or "").strip()[:2000],
+        "screenshot_ref": str(screenshot_ref or "").strip()[:500],
+        "asked_at": time.time(),
+        "timeout_seconds": wait,
+    }
+    handle.status = STATUS_WAITING
+    await _emit(handle, {"type": "specialist_question", **handle.question})
+    try:
+        return await asyncio.wait_for(asyncio.shield(handle._answer), timeout=wait)
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        if handle._answer is not None and not handle._answer.done():
+            handle._answer.cancel()
+        handle._answer = None
+        handle.question = None
+        if handle.status == STATUS_WAITING:
+            handle.status = STATUS_RUNNING

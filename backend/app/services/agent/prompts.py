@@ -634,7 +634,10 @@ These tools implement specialized offensive test workflows and require the explo
 - **sync_engagement_brain**: Seed observation→methodology hypothesis cards AND a threat model from the capability map (call after deep_crawl / ingest_urls_into_map).
 - **build_threat_model**: Explicit threat-model bootstrap. source=auto|url|map|code. URL uses the crawl map (or a bare URL); code inventories a local checkout (never executes target code). Optional repo_path, languages, frameworks, owner_notes, rebuild.
 - **get_threat_model** / **update_threat_model**: Read or refine a threat row (status, likelihood, controls, deprioritize_reason) after an owner interview.
-- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence.
+- **update_hypothesis**: Mark hypothesis open|in_progress|proven|killed with evidence. Killing records close_reason (what the evidence showed); reopening a killed/proven card needs new_evidence and reopen_reason.
+- **add_hypothesis**: Add one hunt card (title, test, specialist, optional target/parameter/operation_id/priority). A card repeating a closed one needs new_evidence and reopen_reason.
+- **record_operation_constraint**: Record a narrowing rule (kind deny or hint) every specialist sees for this session, e.g. a path that must not be touched. Only a person adds allow rules.
+- **propose_test_identity**: Propose saving a test identity (name, target, cookies/headers or username/password). Stored encrypted and inactive until a person approves it.
 - **queue_finding_followups**: After a confirmed finding, enqueue chain cards; optional **cve_id** / **cwe_ids** boost related methodology cards (CVE→CWE loop-back).
 - **get_methodology_progress**: Assessment checklist — ready_for_coverage_spray / ready_to_complete / blockers. Also lists open procedure packs.
 - **lookup_methodology_procedure**: Load short Burp-style HOW-TO packs for a methodology_id (CSRF, IDOR, XSS, session tokens, …). Call when an open card needs concrete steps. Args: methodology_id or methodology_ids.
@@ -965,6 +968,9 @@ TOOL_PHASE_MAP = {
     "compare_requests": ["exploitation", "post_exploitation"],
     "sync_engagement_brain": ["informational", "exploitation", "post_exploitation"],
     "update_hypothesis": ["informational", "exploitation", "post_exploitation"],
+    "add_hypothesis": ["informational", "exploitation", "post_exploitation"],
+    "record_operation_constraint": ["informational", "exploitation", "post_exploitation"],
+    "propose_test_identity": ["informational", "exploitation", "post_exploitation"],
     "queue_finding_followups": ["informational", "exploitation", "post_exploitation"],
     "log_engagement_approach": ["informational", "exploitation", "post_exploitation"],
     "add_engagement_credential": ["informational", "exploitation", "post_exploitation"],

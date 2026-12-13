@@ -841,6 +841,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "compare_requests": self.compare_requests,
             "sync_engagement_brain": self.sync_engagement_brain,
             "update_hypothesis": self.update_hypothesis,
+            "add_hypothesis": self.add_hypothesis,
+            "record_operation_constraint": self.record_operation_constraint,
+            "propose_test_identity": self.propose_test_identity,
             "queue_finding_followups": self.queue_finding_followups,
             "suggest_capability_chains": self.suggest_capability_chains,
             "analyze_screenshot": self.analyze_screenshot,
@@ -12144,10 +12147,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         status: str,
         evidence: str = "",
         evidence_ids: Optional[List[str]] = None,
+        close_reason: str = "",
+        new_evidence: str = "",
+        reopen_reason: str = "",
     ) -> str:
-        """Mark a hypothesis open|in_progress|proven|killed with evidence."""
+        """Mark a hypothesis open|in_progress|proven|killed with evidence.
+
+        Killing it records close_reason (what the evidence showed). Reopening a
+        killed/proven one needs new_evidence (what changed) and reopen_reason."""
         from app.services.agent.engagement_brain import (
+            HypothesisGateError,
             engagement_brain_from_dict,
+            reopen_gate_enabled,
             update_hypothesis as _update,
         )
 
@@ -12167,7 +12178,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                     or r["payload"].get("response", {}).get("status", 500) >= 500 for r in rows):
                 return json.dumps({"error": "Killing a hypothesis requires its own HTTP evidence IDs"})
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
-        hyp = _update(brain, hypothesis_id, status=status, evidence=evidence)
+        try:
+            hyp = _update(brain, hypothesis_id, status=status, evidence=evidence,
+                          close_reason=close_reason, new_evidence=new_evidence,
+                          reopen_reason=reopen_reason, gate=reopen_gate_enabled())
+        except HypothesisGateError as exc:
+            return json.dumps({"error": str(exc)})
         if not hyp:
             return json.dumps(
                 {"error": f"hypothesis not found: {hypothesis_id}", "known": [h.id for h in brain.hypotheses]},
@@ -12178,6 +12194,99 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             {"updated": hyp.to_dict(), "engagement": self._brain_digest()},
             indent=2,
         )[:_tool_output_max_chars()]
+
+    async def add_hypothesis(
+        self,
+        title: str,
+        test: str,
+        specialist: str,
+        target: str = "",
+        assumption: str = "",
+        pass_criteria: str = "",
+        kill_criteria: str = "",
+        priority: str = "medium",
+        parameter: str = "",
+        operation_id: str = "",
+        new_evidence: str = "",
+        reopen_reason: str = "",
+    ) -> str:
+        """Add one hunt card to the task graph. A card that repeats a killed or
+        proven one (same lane and target, same parameter or near-same title)
+        needs new_evidence and reopen_reason, or it is refused."""
+        from app.services.agent.engagement_brain import (
+            Hypothesis,
+            _hyp_id,
+            add_hypothesis_checked,
+            engagement_brain_from_dict,
+        )
+        from app.services.agent.fireteam_service import get_specialist
+
+        title = " ".join(str(title or "").split())[:300]
+        if not title or not (test or "").strip():
+            return json.dumps({"error": "title and test are required"})
+        if get_specialist(specialist) is None:
+            return json.dumps({"error": f"unknown specialist: {specialist}"})
+        if priority not in ("high", "medium", "low"):
+            priority = "medium"
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        target = target or brain.target
+        hyp = Hypothesis(
+            id=_hyp_id(target, "agent", specialist, title, parameter, operation_id),
+            title=title, assumption=(assumption or "")[:1000], test=str(test)[:2000],
+            pass_criteria=(pass_criteria or "Evidence-backed impact")[:500],
+            kill_criteria=(kill_criteria or "Disciplined probes show no effect")[:500],
+            specialist=specialist, priority=priority, target=target, source="manual",
+            parameter=(parameter or "")[:200], operation_id=(operation_id or "")[:200],
+        )
+        outcome = add_hypothesis_checked(brain, hyp, new_evidence=new_evidence,
+                                         reopen_reason=reopen_reason)
+        if outcome.get("error") or outcome.get("duplicate_of"):
+            return json.dumps({k: v for k, v in outcome.items() if k != "added"})
+        self._engagement_brain = brain.to_dict()
+        return json.dumps({"added": outcome["added"].to_dict(),
+                           "reopens": outcome.get("closed_variant") or None,
+                           "engagement": self._brain_digest()})[:_tool_output_max_chars()]
+
+    async def record_operation_constraint(self, text: str, kind: str = "deny") -> str:
+        """Record a narrowing rule for this session that every specialist will
+        see (kind deny, or hint), e.g. "Do not touch /billing: it charges real
+        cards". Only a person can add an allow."""
+        from app.services.agent.operator_constraints import add_constraint
+
+        _uid, org_id = get_tenant_context()
+        session_id = current_session_id.get()
+        if not org_id or not session_id:
+            return json.dumps({"error": "no session to attach the constraint to"})
+        try:
+            row = await asyncio.to_thread(add_constraint, int(org_id), str(session_id),
+                                          kind=(kind or "deny").lower(), text=text,
+                                          origin="agent", created_by="agent")
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
+        return json.dumps({"recorded": row})
+
+    async def propose_test_identity(self, name: str, target: str, cookies: Any = None,
+                                    headers: Any = None, username: str = "", password: str = "",
+                                    role: str = "", tenant: str = "") -> str:
+        """Propose saving a test identity for this session (credentials tab).
+        It is stored encrypted as pending_approval and is never used, shown or
+        loaded until a person approves it in the Run control panel."""
+        from app.services.agent.session_credentials import add_credential
+
+        _uid, org_id = get_tenant_context()
+        session_id = current_session_id.get()
+        if not org_id or not session_id:
+            return json.dumps({"error": "no session to attach the identity to"})
+        try:
+            row = await asyncio.to_thread(
+                add_credential, int(org_id), str(session_id), name=name, target=target,
+                secret={"cookies": cookies, "headers": headers, "username": username,
+                        "password": password},
+                role=role, tenant=tenant, origin="agent", created_by="agent")
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
+        return json.dumps({"proposed": {k: row[k] for k in ("id", "name", "target", "status")},
+                           "note": "Waiting for operator approval; it is not active yet."})
 
     async def queue_finding_followups(
         self,
@@ -14791,7 +14900,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         for summary, report in zip(executor_summaries, result.reports):
             if id(report) not in applied_live:
                 spawned.extend(apply_executor_summary(graph, brain, summary))
-            if summary.rewrite_hint.startswith("execution_timeout"):
+            if summary.rewrite_hint.startswith(("execution_timeout", "operator_killed")):
                 continue
             rewrite = should_rewrite(graph, summary, report)
             if rewrite:

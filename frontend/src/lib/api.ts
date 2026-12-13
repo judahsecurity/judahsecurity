@@ -44,6 +44,114 @@ export interface AgentInterceptionRule {
   session_id?: string | null;
 }
 
+/** Run control (backend: api/routes/agent_run_control.py). */
+export interface AgentOperatorConstraint {
+  id: number;
+  session_id: string;
+  kind: 'allow' | 'deny' | 'hint';
+  text: string;
+  origin: 'human' | 'agent';
+  created_by: string;
+  active: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AgentSpecialistQuestion {
+  question_id: string;
+  question: string;
+  screenshot_ref: string;
+  asked_at: number;
+  timeout_seconds: number;
+}
+
+export interface AgentRunningSpecialist {
+  id: string;
+  specialist: string;
+  role: string;
+  lease_id: string;
+  coverage_cell_id: string;
+  hypothesis_ids: string[];
+  target: string;
+  started_at: number;
+  running_seconds: number;
+  tool_count: number;
+  status: 'running' | 'waiting_operator' | 'killing';
+  tool_inflight: boolean;
+  pending_steers: number;
+  question: AgentSpecialistQuestion | null;
+}
+
+export interface AgentDeepenRequest {
+  id: number;
+  title: string;
+  vuln_type: string;
+  target: string;
+  note: string;
+  finding_ref: string;
+  status: 'pending' | 'applied' | 'failed';
+  result: { hypothesis_ids?: string[]; specialist?: string; error?: string };
+  created_by: string;
+  created_at: string | null;
+  applied_at: string | null;
+}
+
+export interface AgentDeepenableFinding {
+  ref: string;
+  title: string;
+  kind: 'confirmed' | 'candidate';
+  status?: string;
+  vuln_type?: string;
+  target?: string;
+}
+
+export interface AgentSideQuestion {
+  id: number;
+  question: string;
+  answer: string;
+  status: 'answered' | 'failed';
+  model: string;
+  created_at: string | null;
+}
+
+export interface AgentSessionCredential {
+  id: string;
+  name: string;
+  target: string;
+  role: string;
+  tenant: string;
+  status: 'active' | 'pending_approval';
+  origin: 'human' | 'agent';
+  version: number;
+  masked: {
+    username: string;
+    password: string;
+    cookies: { name: string; value: string }[];
+    headers: Record<string, string>;
+    fingerprint: string;
+  };
+  created_by: string;
+  approved_by: string;
+  updated_at: string | null;
+}
+
+export interface AgentCredentialSecret {
+  username?: string;
+  password?: string;
+  cookies?: string;
+  headers?: Record<string, string>;
+}
+
+export interface AgentRunControlView {
+  session_id: string;
+  run_in_progress: boolean;
+  specialists: AgentRunningSpecialist[];
+  pending_questions: (AgentSpecialistQuestion & { specialist_id: string; specialist: string })[];
+  constraints: AgentOperatorConstraint[];
+  deepen_requests: AgentDeepenRequest[];
+  flags: { constraints: boolean; specialist_ask_operator: boolean; side_questions: boolean; hypothesis_reopen_gate: boolean };
+}
+
 export interface AssetImportResult {
   created: number;
   updated: number;
@@ -3135,6 +3243,98 @@ class ApiClient {
       tool_name: toolName, tool_args: toolArgs,
     });
     return response.data as { rule: AgentInterceptionRule | null; action: string | null; risk: ApprovalRisk };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Run control: constraints, specialists, deepen, side questions, credentials
+  // ---------------------------------------------------------------------------
+
+  async getAgentRunControl(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/run-control`);
+    return response.data as AgentRunControlView;
+  }
+
+  async addAgentConstraint(sessionId: string, kind: AgentOperatorConstraint['kind'], text: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/constraints`, { kind, text });
+    return response.data as AgentOperatorConstraint;
+  }
+
+  async updateAgentConstraint(
+    sessionId: string, id: number,
+    patch: { kind?: AgentOperatorConstraint['kind']; text?: string; active?: boolean },
+  ) {
+    const response = await this.client.patch(`/agent/sessions/${sessionId}/constraints/${id}`, patch);
+    return response.data as AgentOperatorConstraint;
+  }
+
+  async deleteAgentConstraint(sessionId: string, id: number) {
+    await this.client.delete(`/agent/sessions/${sessionId}/constraints/${id}`);
+  }
+
+  async steerAgentSpecialist(sessionId: string, specialistId: string, message: string) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/specialists/${specialistId}/steer`, { message });
+    return response.data as { delivered: 'answer' | 'queued' };
+  }
+
+  async killAgentSpecialist(sessionId: string, specialistId: string, reason = '') {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/specialists/${specialistId}/kill`, { reason });
+    return response.data as { killed: boolean; tool_inflight: boolean };
+  }
+
+  async answerAgentSpecialist(sessionId: string, specialistId: string, questionId: string, answer: string) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/specialists/${specialistId}/answer`, { question_id: questionId, answer });
+    return response.data as { delivered: boolean };
+  }
+
+  async getAgentDeepenableFindings(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/findings/deepenable`);
+    return response.data as { findings: AgentDeepenableFinding[] };
+  }
+
+  async deepenAgentFinding(sessionId: string, body: {
+    title: string; vuln_type?: string; target?: string; evidence?: string; note?: string; finding_ref?: string;
+  }) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/findings/deepen`, body);
+    return response.data as AgentDeepenRequest & { run_in_progress: boolean };
+  }
+
+  async getAgentSideQuestions(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/side-questions`);
+    return response.data as { items: AgentSideQuestion[] };
+  }
+
+  async askAgentSideQuestion(sessionId: string, question: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/side-questions`, { question });
+    return response.data as AgentSideQuestion;
+  }
+
+  async getAgentSessionCredentials(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/credentials`);
+    return response.data as { credentials: AgentSessionCredential[] };
+  }
+
+  async addAgentSessionCredential(sessionId: string, body: AgentCredentialSecret & {
+    name: string; target: string; role?: string; tenant?: string;
+  }) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/credentials`, body);
+    return response.data as AgentSessionCredential;
+  }
+
+  async rotateAgentSessionCredential(sessionId: string, id: string, secret: AgentCredentialSecret) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/credentials/${id}/rotate`, secret);
+    return response.data as AgentSessionCredential;
+  }
+
+  async approveAgentSessionCredential(sessionId: string, id: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/credentials/${id}/approve`);
+    return response.data as AgentSessionCredential;
+  }
+
+  async deleteAgentSessionCredential(sessionId: string, id: string) {
+    await this.client.delete(`/agent/sessions/${sessionId}/credentials/${id}`);
   }
 
   // ---------------------------------------------------------------------------

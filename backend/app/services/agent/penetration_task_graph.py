@@ -680,7 +680,19 @@ def apply_executor_summary(
         result = rows.get(node.id)
         if not result:
             if node.status == NODE_RUNNING:
-                if summary.rewrite_hint == "execution_timeout":
+                if summary.rewrite_hint in ("operator_killed", "operator_killed_inflight"):
+                    # The operator stopped this worker. It is not retried on its
+                    # own; a tool that was in flight is quarantined like an
+                    # expired lease so its unknown effect is reconciled first.
+                    node.status = NODE_BLOCKED
+                    node.recovery_required = summary.rewrite_hint == "operator_killed_inflight"
+                    node.blocked_reason = (
+                        "Stopped by operator while a tool was in flight; reconcile its "
+                        "effect before retrying"
+                        if node.recovery_required else "Stopped by operator"
+                    )
+                    node.last_failure = summary.summary[:500]
+                elif summary.rewrite_hint == "execution_timeout":
                     node.status = NODE_BLOCKED
                     node.recovery_required = True
                     node.blocked_reason = (

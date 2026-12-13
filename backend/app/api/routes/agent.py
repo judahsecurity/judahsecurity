@@ -837,14 +837,20 @@ async def steer_agent_run(
     """Inject an operator instruction into a live hunt without cancelling it."""
     if request.session_id != session_id:
         raise HTTPException(status_code=400, detail="session_id mismatch")
-    _require_session_org(db, current_user, session_id)
+    org_id = _require_session_org(db, current_user, session_id)
+    from app.services.agent.operator_constraints import record_hint
     from app.services.agent.run_control import has_running_task, queue_steer
 
     in_flight = queue_steer(session_id, request.message)
+    # Also durable, with its origin: survives a restart and reaches specialists.
+    hint = await asyncio.to_thread(record_hint, org_id, session_id, request.message,
+                                   origin="human",
+                                   created_by=current_user.email or current_user.username or "")
     return {
         "ok": True,
         "session_id": session_id,
         "queued": True,
+        "hint_id": (hint or {}).get("id"),
         "run_in_progress": in_flight or has_running_task(session_id),
     }
 
@@ -1981,9 +1987,12 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         "message": "message must be at most 4,000 characters",
                     })
                     continue
+                from app.services.agent.operator_constraints import record_hint
                 from app.services.agent.run_control import has_running_task, queue_steer
 
                 in_flight = queue_steer(session_id, message)
+                await asyncio.to_thread(record_hint, org_id, session_id, message,
+                                        origin="human", created_by=f"user:{user_id}")
                 await websocket.send_json({
                     "type": "steer_queued",
                     "queued": True,

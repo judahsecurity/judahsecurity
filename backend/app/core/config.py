@@ -433,6 +433,21 @@ class Settings(BaseSettings):
     # Give specialists sandbox_shell (bash + curl/sqlmap/ffuf/python) inside
     # probe-runner. Needs AGENT_CUSTOM_PROBE_MODE=isolated; never runs in-process.
     AGENT_SANDBOX_SHELL: bool = False
+    # Operator control of a live run (docs/parity/p5-control.md).
+    # Durable allow/deny constraints and steer hints rendered into the
+    # commander and every specialist prompt (additive: empty with no rows).
+    AGENT_OPERATOR_CONSTRAINTS: bool = True
+    # Specialists may pause on ask_operator until a person answers; with no
+    # answer before the timeout the specialist ends as blocked. Off: an
+    # unattended run must not wait for someone who is not watching.
+    AGENT_SPECIALIST_ASK_OPERATOR: bool = False
+    AGENT_SPECIALIST_ASK_TIMEOUT_SECONDS: int = 600
+    # Side questions about a running session, answered by the recon-task
+    # model from a read-only snapshot (never written into the run).
+    AGENT_SIDE_QUESTIONS: bool = True
+    # Closing a hypothesis needs a close_reason; reopening a closed one (or
+    # adding a close variant) needs new_evidence and a reopen_reason.
+    AGENT_HYPOTHESIS_REOPEN_GATE: bool = False
     # Scoped runs: allow POST/PUT/PATCH to any in-scope path (an operator
     # policy's allow_writes overrides). Every successful write is recorded as
     # a created_record in the run ledger; DELETE always needs a person's
