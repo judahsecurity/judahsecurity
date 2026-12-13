@@ -18,7 +18,7 @@ import { api, getApiErrorMessage, type AuditLogEntry } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
 const PAGE = 50;
-const ACTIONS = ['all', 'auth.*', 'user.*', 'settings.*', 'agent.*', 'report.*', 'mcp.*', 'notifications.*', 'audit.*'];
+const ACTIONS = ['all', 'auth.*', 'user.*', 'settings.*', 'agent.*', 'report.*', 'mcp.*', 'notifications.*', 'chatbridge.*', 'audit.*'];
 
 const outcomeVariant = (outcome: string) =>
   outcome === 'success' ? 'secondary' : outcome === 'denied' ? 'destructive' : 'outline';

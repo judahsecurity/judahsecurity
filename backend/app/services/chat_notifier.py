@@ -1,6 +1,9 @@
 """Chat notifications (Telegram first): run finished, new agent finding.
 
-Notifications only — the bot accepts no commands. Each organization lists its
+This is the original per-org Telegram path and keeps working unchanged. Each
+event is also handed to the notification channels (notification_service.py),
+and the inbound chat bridge (chat_bridge.py) is where commands are accepted.
+Each organization lists its
 own chat IDs in the ``notifications`` project-settings module, so one tenant's
 events never reach another tenant's chat. The bot token is a platform secret
 (``TELEGRAM_BOT_TOKEN``) and is never logged.
@@ -166,8 +169,23 @@ def finding_message(*, finding_id: Any, title: str, severity: str, asset: str,
             + _app_link("/findings"))
 
 
+def _emit_channels(fn_name: str, *args: Any, **kwargs: Any) -> None:
+    """Also deliver to the org's notification channels (notification_service)."""
+    try:
+        from app.services import notification_service
+
+        getattr(notification_service, fn_name)(*args, **kwargs)
+    except Exception:
+        logger.debug("notification channel emit skipped", exc_info=True)
+
+
 def notify_finding(organization_id: Optional[int], *, finding_id: Any, title: str,
                    severity: str, asset: str, verified: bool, **kwargs) -> Optional[Any]:
+    if kwargs.pop("channels", True):
+        _emit_channels("emit_finding", organization_id, finding_id=finding_id, title=title,
+                       severity=severity, asset=asset, verified=verified,
+                       text=finding_message(finding_id=finding_id, title=title,
+                                            severity=severity, asset=asset, verified=verified))
     if kwargs.get("notifier") is None and default_notifier() is None:
         return None
     cfg = kwargs.pop("config", None)
@@ -199,4 +217,13 @@ def notify_run_finished(organization_id: Optional[int], *, objective: str, statu
         return None
     text = run_message(objective=objective, status=status, reason=reason,
                        session_id=session_id)
+    if kwargs.pop("channels", True):
+        _emit_channels("emit_run_end", organization_id, session_id=session_id, status=status,
+                       text=text, objective=objective)
+        try:
+            from app.services.chat_bridge import announce_run_end
+
+            announce_run_end(organization_id, session_id=session_id, status=status, reason=reason)
+        except Exception:
+            logger.debug("chat bridge run announcement skipped", exc_info=True)
     return dispatch(organization_id, "run_finished", text, **kwargs)

@@ -28,6 +28,96 @@ export interface ApprovalRisk {
   factors: string[];
 }
 
+/** Per-org notification channel (backend: services/notification_service.py). */
+export interface NotificationChannel {
+  id: number;
+  type: 'slack' | 'teams' | 'discord' | 'webhook' | 'email' | 'telegram';
+  name: string;
+  enabled: boolean;
+  min_severity: string;
+  event_kinds: string[];
+  /** Secrets come back masked ("********abcd"); send them back unchanged to keep them. */
+  config: Record<string, unknown>;
+  last_status: string;
+  last_error: string;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface NotificationChannelInput {
+  type: NotificationChannel['type'];
+  name: string;
+  enabled: boolean;
+  min_severity: string;
+  event_kinds: string[];
+  config: Record<string, unknown>;
+}
+
+export interface NotificationDelivery {
+  id: number;
+  channel_id: number;
+  channel_name: string;
+  event_kind: string;
+  title: string;
+  severity: string;
+  status: 'pending' | 'sending' | 'sent' | 'failed';
+  attempts: number;
+  max_attempts: number;
+  last_error: string;
+  next_attempt_at: string | null;
+  created_at: string | null;
+  sent_at: string | null;
+}
+
+export interface NotificationsMeta {
+  channel_types: NotificationChannel['type'][];
+  event_kinds: string[];
+  severities: string[];
+  severity_filtered_kinds: string[];
+  secret_fields: Record<string, string[]>;
+  webhook_methods: string[];
+  template_fields: string[];
+}
+
+/** Inbound Telegram bot settings (backend: services/chat_bridge.py). */
+export interface ChatBridgeSettings {
+  kind: 'telegram';
+  worker_enabled: boolean;
+  platform_token_configured: boolean;
+  enabled: boolean;
+  bot_token: string;
+  uses_platform_token: boolean;
+  allowed_chat_ids: string[];
+  allowed_user_ids: string[];
+  share_text: boolean;
+  status: { state: string; last_error: string; bot_username: string };
+}
+
+/** Registered external MCP server (backend: services/mcp_registry.py). */
+export interface McpServerRegistration {
+  id: number;
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  headers: Record<string, string>;
+  enabled: boolean;
+  allowed_specialists: string[];
+  tools: { name: string; description?: string }[];
+  tools_refreshed_at: string | null;
+  last_error: string;
+  created_by: string;
+}
+
+export interface McpServerInput {
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  headers: Record<string, string>;
+  enabled: boolean;
+  allowed_specialists: string[];
+}
+
 /** Argument-aware approval rule (backend: services/agent/interception_rules.py). */
 export interface AgentInterceptionRule {
   id?: string;
@@ -1725,6 +1815,86 @@ class ApiClient {
 
   async sendTestNotification(organizationId: number): Promise<{ results: Record<string, string> }> {
     const response = await this.client.post(`/organizations/${organizationId}/notifications/test`);
+    return response.data;
+  }
+
+  // Notification channels, delivery log, chat bridge
+  async getNotificationsMeta(): Promise<NotificationsMeta> {
+    const response = await this.client.get('/notifications/meta');
+    return response.data;
+  }
+
+  async listNotificationChannels(): Promise<NotificationChannel[]> {
+    const response = await this.client.get('/notifications/channels');
+    return response.data;
+  }
+
+  async createNotificationChannel(body: NotificationChannelInput): Promise<NotificationChannel> {
+    const response = await this.client.post('/notifications/channels', body);
+    return response.data;
+  }
+
+  async updateNotificationChannel(id: number, body: NotificationChannelInput): Promise<NotificationChannel> {
+    const response = await this.client.put(`/notifications/channels/${id}`, body);
+    return response.data;
+  }
+
+  async deleteNotificationChannel(id: number): Promise<void> {
+    await this.client.delete(`/notifications/channels/${id}`);
+  }
+
+  async testNotificationChannel(id: number): Promise<{ ok: boolean; error: string; delivery_id: number }> {
+    const response = await this.client.post(`/notifications/channels/${id}/test`);
+    return response.data;
+  }
+
+  async listNotificationDeliveries(params?: { channel_id?: number; status?: string; limit?: number }): Promise<NotificationDelivery[]> {
+    const response = await this.client.get('/notifications/deliveries', { params });
+    return response.data;
+  }
+
+  async retryNotificationDelivery(id: number): Promise<NotificationDelivery> {
+    const response = await this.client.post(`/notifications/deliveries/${id}/retry`);
+    return response.data;
+  }
+
+  async getChatBridge(): Promise<ChatBridgeSettings> {
+    const response = await this.client.get('/notifications/chat-bridge');
+    return response.data;
+  }
+
+  async updateChatBridge(body: Partial<Pick<ChatBridgeSettings, 'enabled' | 'bot_token' | 'allowed_chat_ids' | 'allowed_user_ids' | 'share_text'>>): Promise<ChatBridgeSettings> {
+    const response = await this.client.put('/notifications/chat-bridge', body);
+    return response.data;
+  }
+
+  async testChatBridge(): Promise<{ ok: boolean; error?: string; bot_username?: string }> {
+    const response = await this.client.post('/notifications/chat-bridge/test');
+    return response.data;
+  }
+
+  // Registered MCP servers
+  async listMcpServers(): Promise<McpServerRegistration[]> {
+    const response = await this.client.get('/mcp/servers');
+    return response.data;
+  }
+
+  async createMcpServer(body: McpServerInput): Promise<McpServerRegistration> {
+    const response = await this.client.post('/mcp/servers', body);
+    return response.data;
+  }
+
+  async updateMcpServer(id: number, body: McpServerInput): Promise<McpServerRegistration> {
+    const response = await this.client.put(`/mcp/servers/${id}`, body);
+    return response.data;
+  }
+
+  async deleteMcpServer(id: number): Promise<void> {
+    await this.client.delete(`/mcp/servers/${id}`);
+  }
+
+  async refreshMcpServer(id: number): Promise<McpServerRegistration> {
+    const response = await this.client.post(`/mcp/servers/${id}/refresh`);
     return response.data;
   }
 

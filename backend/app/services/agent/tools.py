@@ -923,6 +923,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             "mcp_list": self.mcp_list,
             "mcp_call": self.mcp_call,
             "mcp_disconnect": self.mcp_disconnect,
+            "mcp_registry_list": self.mcp_registry_list,
+            "mcp_registry_call": self.mcp_registry_call,
             "run_custom_probe": self.run_custom_probe,
             "run_poc_python": self.run_custom_probe,
             "sandbox_shell": self.sandbox_shell,
@@ -6338,6 +6340,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 references=parsed_refs or None,
                 verification_level=verification_level,
                 metadata_={"agent_detection": agent_detection,
+                           "session_id": current_session_id.get() or "",
                            "verification": self._verify_receipts.get(verify_receipt_key(title, target)) if str(gate_msg).startswith("verify_ok") else None,
                            "verification_level": verification_level,
                            "severity_cap": {"requested": requested_severity,
@@ -6986,6 +6989,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             vuln.metadata_ = refresh_poe(meta, vuln)
             db.commit()
             self._retest_recorded = set(getattr(self, "_retest_recorded", set())) | {fid}
+            try:
+                from app.services.notification_service import emit_retest_verdict
+
+                emit_retest_verdict(
+                    getattr(vuln, "organization_id", None) or get_tenant_context()[1],
+                    finding_id=fid, title=vuln.title or "",
+                    severity=str(getattr(vuln.severity, "value", vuln.severity) or "info"),
+                    verdict=verdict, status=str(getattr(vuln.status, "value", vuln.status)))
+            except Exception:
+                logger.debug("retest notification skipped", exc_info=True)
             return json.dumps({
                 "finding_id": fid, "verdict": verdict, "recorded": True, "basis": basis,
                 "status": str(getattr(vuln.status, "value", vuln.status)),
@@ -8299,6 +8312,50 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             )
         except Exception as exc:
             return f"mcp_call failed: {exc}"
+        text = json.dumps(result, default=str) if not isinstance(result, str) else result
+        return text[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
+
+    async def mcp_registry_list(self) -> str:
+        """List MCP servers an admin registered for this organization, with their tools."""
+        import asyncio
+        from app.services import mcp_registry
+
+        if not getattr(settings, "AGENT_MCP_REGISTRY_ENABLED", True):
+            return "The MCP server registry is disabled on this platform."
+        _, org_id = get_tenant_context()
+        if not org_id:
+            return "Error: organization context required"
+        return await asyncio.to_thread(mcp_registry.describe_for_agent, org_id,
+                                       mcp_registry.current_specialist.get())
+
+    async def mcp_registry_call(
+        self,
+        server: str,
+        tool: str,
+        arguments: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Call a tool on an MCP server registered by an admin (see mcp_registry_list)."""
+        import asyncio
+        from app.services import mcp_registry
+        from app.services.platform_audit import record as audit
+
+        if not getattr(settings, "AGENT_MCP_REGISTRY_ENABLED", True):
+            return "The MCP server registry is disabled on this platform."
+        user_id, org_id = get_tenant_context()
+        if not org_id:
+            return "Error: organization context required"
+        specialist = mcp_registry.current_specialist.get()
+        try:
+            result = await asyncio.to_thread(
+                mcp_registry.call, org_id, server, tool, arguments or {}, specialist,
+            )
+        except Exception as exc:
+            audit("mcp.registry_call", organization_id=org_id, actor=f"user:{user_id}",
+                  target=f"{server}/{tool}", outcome="failed",
+                  detail={"specialist": specialist, "error": str(exc)[:300]})
+            return f"mcp_registry_call failed: {exc}"
+        audit("mcp.registry_call", organization_id=org_id, actor=f"user:{user_id}",
+              target=f"{server}/{tool}", detail={"specialist": specialist})
         text = json.dumps(result, default=str) if not isinstance(result, str) else result
         return text[: int(getattr(settings, "AGENT_TOOL_OUTPUT_MAX_CHARS", 20000) or 20000)]
 

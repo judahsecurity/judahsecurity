@@ -1767,7 +1767,27 @@ async def _wrap_up_specialist(
         report.progress = f"Stopped by {exhausted_by.replace('_', ' ')}; last tools: {last}"
 
 
-async def _run_specialist(
+def _tenant_org() -> Optional[int]:
+    try:
+        from app.services.agent.tools import get_tenant_context
+
+        return get_tenant_context()[1]
+    except Exception:
+        return None
+
+
+async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any) -> "SpecialistReport":
+    """Run one specialist with its name visible to the MCP registry checks."""
+    from app.services import mcp_registry as _mcp_registry
+
+    token = _mcp_registry.current_specialist.set(profile.name)
+    try:
+        return await _run_specialist_impl(profile, *args, **kwargs)
+    finally:
+        _mcp_registry.current_specialist.reset(token)
+
+
+async def _run_specialist_impl(
     profile: SpecialistProfile,
     mission: str,
     targets: Iterable[str],
@@ -1991,6 +2011,12 @@ async def _run_specialist_body(
     leases_on = leases_enabled()
     if leases_on and "lease_status" not in allowed_tools and (set(allowed_tools) & SENDS_HTTP_TOOLS):
         allowed_tools.append("lease_status")
+    # Registered MCP servers that list this specialist (mcp_server_registry).
+    from app.services import mcp_registry as _mcp_registry
+
+    if await asyncio.to_thread(_mcp_registry.specialist_has_servers, _tenant_org(), profile.name):
+        allowed_tools.extend(t for t in ("mcp_registry_list", "mcp_registry_call")
+                             if t not in allowed_tools)
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.

@@ -15,3 +15,6 @@ os.environ.setdefault("AGENT_EXPOSURE_CHECK", "false")
 # Per-call llm_usage rows are written by a background thread to the app DB;
 # tests that cover the write path turn it on against their own sqlite engine.
 os.environ.setdefault("LLM_USAGE_LOG_ENABLED", "false")
+# Notification channel emission writes delivery rows from a background pool;
+# tests that cover it switch it on explicitly (test_notification_channels.py).
+os.environ.setdefault("NOTIFICATION_CHANNELS_ENABLED", "false")

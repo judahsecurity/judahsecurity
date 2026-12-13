@@ -414,6 +414,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **mcp_connect**: Attach an external MCP server the operator already runs (Burp/Caido). Args: **url** (e.g. http://127.0.0.1:9876/sse), **name** (default burp). Then mcp_call.
 - **mcp_list** / **mcp_disconnect**: List or detach attached MCP servers.
 - **mcp_call**: Invoke a tool on an attached MCP server. Args: **server**, **tool**, **arguments** (object).
+- **mcp_registry_list** / **mcp_registry_call**: MCP servers an admin registered for this organization (no mcp_connect needed). mcp_registry_list shows them and their tools; mcp_registry_call invokes one. Args: **server**, **tool**, **arguments** (object).
 - **run_custom_probe** / **run_poc_python**: Sandboxed Python HTTP PoC (json/re/httpx only). In-scope hosts plus Interactsh/OAST. Never metadata/localhost. Args: **source** (Python that prints results), allowed_hosts (optional), timeout_sec (default 20). Not a shell.
 - **sandbox_browser**: Run a Playwright (Python sync API) script in headless Chromium inside the isolated probe runner when enabled. `from prowl_browser import open_page; with open_page() as (page, dialogs): page.goto(url)`; dialogs lists alert/confirm/prompt messages. Every request goes through the scope-checking proxy, counts against the request ceiling and is recorded as evidence. For exploring DOM sinks, client-side template injection, prototype pollution and client-side redirects; prove findings with the structured browser checks. Args: script, allowed_hosts (optional), timeout_sec (default 90, max 120). Inside a hunt task it shares the task's persistent workspace.
 - **sandbox_shell**: Run a shell command in the isolated probe runner when enabled (bash, curl, jq, sqlmap, ffuf, python with requests/httpx/pyjwt). Args: command, allowed_hosts (optional), timeout_sec (default 60, max 120). Only in-scope hosts and OAST are reachable, over HTTP(S); every exchange is recorded as evidence. Pass ffuf -x "$PROBE_PROXY" and sqlmap --proxy="$PROBE_PROXY". For non-HTTP TCP prefix with proxychains4 (e.g. proxychains4 nmap -sT -Pn -sV -p 22,6379 host; connect scans only, logged under tcp). Destructive flags (--os-shell, --dump-all, --risk=3, brute/dos/exploit NSE scripts, brute-force tools) are refused.
@@ -857,6 +858,8 @@ TOOL_PHASE_MAP = {
     "mcp_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_call": ["informational", "exploitation", "post_exploitation"],
     "mcp_disconnect": ["informational", "exploitation", "post_exploitation"],
+    "mcp_registry_list": ["informational", "exploitation", "post_exploitation"],
+    "mcp_registry_call": ["informational", "exploitation", "post_exploitation"],
     "run_custom_probe": ["informational", "exploitation", "post_exploitation"],
     "sandbox_shell": ["informational", "exploitation", "post_exploitation"],
     "sandbox_browser": ["informational", "exploitation", "post_exploitation"],

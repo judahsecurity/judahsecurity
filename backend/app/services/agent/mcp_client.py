@@ -129,8 +129,11 @@ def _global_semaphore() -> threading.BoundedSemaphore:
 
 
 class McpSession:
-    def __init__(self, name: str, url: str, transport: str):
+    def __init__(self, name: str, url: str, transport: str,
+                 headers: Optional[Dict[str, str]] = None, follow_redirects: bool = True):
         self.name = name
+        # Extra headers (e.g. an API key) for registered servers; never logged.
+        self.headers = dict(headers or {})
         self.url = url.rstrip("/")
         self.transport = transport  # "http" | "sse"
         self.message_url = self.url
@@ -147,7 +150,7 @@ class McpSession:
         )
         self._client = httpx.Client(
             timeout=float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8),
-            follow_redirects=True,
+            follow_redirects=follow_redirects,
         )
 
     def close(self) -> None:
@@ -168,6 +171,7 @@ class McpSession:
         if not notify:
             payload["id"] = self._next_id()
         headers = {
+            **self.headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
@@ -240,8 +244,9 @@ def _key(org_id: int, name: str) -> str:
     return f"{int(org_id)}:{(name or '').strip().lower()}"
 
 
-def _handshake_http(url: str, name: str) -> McpSession:
-    session = McpSession(name, url, "http")
+def _handshake_http(url: str, name: str, headers: Optional[Dict[str, str]] = None,
+                    follow_redirects: bool = True) -> McpSession:
+    session = McpSession(name, url, "http", headers, follow_redirects)
     session.initialize()
     return session
 
@@ -261,15 +266,16 @@ def _parse_sse_endpoint(block: str, base_url: str) -> Optional[str]:
     return None
 
 
-def _handshake_sse(url: str, name: str) -> McpSession:
+def _handshake_sse(url: str, name: str, headers: Optional[Dict[str, str]] = None,
+                   follow_redirects: bool = True) -> McpSession:
     """Classic MCP SSE: GET /sse yields an endpoint event, then POST JSON-RPC there."""
     timeout = float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8)
     with httpx.stream(
         "GET",
         url,
-        headers={"Accept": "text/event-stream"},
+        headers={**(headers or {}), "Accept": "text/event-stream"},
         timeout=timeout,
-        follow_redirects=True,
+        follow_redirects=follow_redirects,
     ) as resp:
         if resp.status_code >= 400:
             raise McpError(f"SSE handshake HTTP {resp.status_code}")
@@ -284,7 +290,9 @@ def _handshake_sse(url: str, name: str) -> McpSession:
                     break
         if not endpoint:
             raise McpError("SSE handshake did not yield an endpoint event")
-    session = McpSession(name, url, "sse")
+    session = McpSession(name, url, "sse", headers, follow_redirects)
+    if follow_redirects is False and urlparse(endpoint).netloc != urlparse(url).netloc:
+        raise McpError("SSE endpoint event points to another host")
     session.message_url = endpoint
     parsed = urlparse(endpoint)
     qs = parsed.query
@@ -363,6 +371,55 @@ def call_tool(org_id: int, server: str, tool_name: str, arguments: Optional[dict
         session = _sessions.get(_key(org_id, server))
     if not session:
         raise McpError(f"not connected: {server}. Call mcp_connect first.")
+    return _call_session(session, server, tool_name, arguments)
+
+
+# ---------------------------------------------------------------------------
+# Registered servers (mcp_server_registrations): sessions kept apart from the
+# ad-hoc mcp_connect ones, keyed by registration id and its last update, so an
+# edit in the registry starts a fresh handshake.
+# ---------------------------------------------------------------------------
+
+_registered: Dict[str, McpSession] = {}
+
+
+def registered_handshake(url: str, name: str, transport: str,
+                         headers: Optional[Dict[str, str]] = None) -> McpSession:
+    """Handshake with a registered server. Redirects are not followed."""
+    factory = _handshake_sse if transport == "sse" else _handshake_http
+    return factory(url, name, headers, False)
+
+
+def call_registered(org_id: int, reg_key: str, name: str, url: str, transport: str,
+                    headers: Optional[Dict[str, str]], tool_name: str,
+                    arguments: Optional[dict] = None) -> Any:
+    key = f"{int(org_id)}:{reg_key}"
+    with _lock:
+        session = _registered.get(key)
+    if session is None:
+        session = registered_handshake(url, name, transport, headers)
+        with _lock:
+            old = _registered.pop(key, None)
+            stale = [k for k in _registered if k.split(":", 2)[:2] == key.split(":", 2)[:2]]
+            for k in stale:
+                _registered.pop(k).close()
+            _registered[key] = session
+        if old is not None:
+            old.close()
+    return _call_session(session, name, tool_name, arguments)
+
+
+def drop_registered(org_id: int, reg_id: int) -> None:
+    prefix = f"{int(org_id)}:{int(reg_id)}:"
+    with _lock:
+        keys = [k for k in _registered if k.startswith(prefix)]
+        sessions = [_registered.pop(k) for k in keys]
+    for session in sessions:
+        session.close()
+
+
+def _call_session(session: McpSession, server: str, tool_name: str,
+                  arguments: Optional[dict] = None) -> Any:
     session.breaker.before_call()
     wait = _setting("AGENT_MCP_QUEUE_TIMEOUT_SECONDS", 30)
     verdict = False
