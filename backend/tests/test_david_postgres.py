@@ -18,7 +18,10 @@ from sqlalchemy.orm import sessionmaker
 PG_URL = os.environ.get("DAVID_PG_TEST_URL")
 pytestmark = pytest.mark.skipif(not PG_URL, reason="set DAVID_PG_TEST_URL to run")
 
-MIGRATION = Path(__file__).resolve().parents[2] / "db" / "migrations" / "add_david_exploration.sql"
+MIGRATIONS = [
+    Path(__file__).resolve().parents[2] / "db" / "migrations" / name
+    for name in ("add_david_exploration.sql", "add_david_parity.sql")
+]
 
 
 @pytest.fixture(scope="module")
@@ -26,17 +29,18 @@ def engine():
     eng = create_engine(PG_URL, pool_size=12, max_overflow=4)
     with eng.begin() as c:
         c.execute(text(
-            "DROP TABLE IF EXISTS david_anchors, david_edges, david_nodes, david_runs CASCADE"
+            "DROP TABLE IF EXISTS david_host_state, david_activities, "
+            "david_anchors, david_edges, david_nodes, david_runs CASCADE"
         ))
         # Stand-ins for the platform tables the migration references.
         c.execute(text("CREATE TABLE IF NOT EXISTS organizations (id SERIAL PRIMARY KEY)"))
         c.execute(text("CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY)"))
         c.execute(text("INSERT INTO organizations (id) VALUES (1) ON CONFLICT DO NOTHING"))
         c.execute(text("INSERT INTO users (id) VALUES (1) ON CONFLICT DO NOTHING"))
-    sql = MIGRATION.read_text()
-    for _ in range(2):  # the migration must be safe to re-run
-        with eng.begin() as c:
-            c.exec_driver_sql(sql)
+    for _ in range(2):  # the migrations must be safe to re-run
+        for migration in MIGRATIONS:
+            with eng.begin() as c:
+                c.exec_driver_sql(migration.read_text())
     yield eng
     eng.dispose()
 
@@ -47,10 +51,12 @@ def Session(engine):
 
 
 def test_migration_covers_every_model_column(engine):
-    from app.models.david_exploration import DavidAnchor, DavidEdge, DavidNode, DavidRun
+    from app.models.david_exploration import (
+        DavidActivity, DavidAnchor, DavidEdge, DavidHostState, DavidNode, DavidRun,
+    )
 
     insp = inspect(engine)
-    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor):
+    for model in (DavidRun, DavidNode, DavidEdge, DavidAnchor, DavidActivity, DavidHostState):
         table = model.__table__.name
         have = {c["name"] for c in insp.get_columns(table)}
         want = {c.name for c in model.__table__.columns}
@@ -169,5 +175,37 @@ def test_expired_lease_is_reclaimed_and_stale_owner_rejected(Session):
         assert second is not None and second.id == first.id and second.owner == "alive"
         assert not gs.finish_intent(db, run_id, first.id, old_token, state=S.INTENT_DONE)
         assert gs.finish_intent(db, run_id, second.id, second.unclaim_token, state=S.INTENT_DONE)
+    finally:
+        db.close()
+
+
+def test_host_lease_has_one_winner_under_contention(Session):
+    """Many workers race for one host's mutation lease: exactly one wins."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.agent.david import graph_store as gs
+    from app.services.agent.david import hostlock
+
+    db = Session()
+    try:
+        run_id = gs.create_run(db, session_id="pg-lease", organization_id=1, user_id=1, objective="x").id
+        hostlock.mark_baseline(db, run_id, "shop.test")
+    finally:
+        db.close()
+
+    def take(n):
+        s = Session()
+        try:
+            return hostlock.acquire(s, run_id, "shop.test", f"intent-{n}")
+        finally:
+            s.close()
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        tokens = list(pool.map(take, range(10)))
+    assert sum(1 for t in tokens if t) == 1
+    db = Session()
+    try:
+        assert hostlock.holder(db, run_id, "shop.test").startswith("intent-")
+        assert hostlock.has_baseline(db, run_id, "shop.test")
     finally:
         db.close()

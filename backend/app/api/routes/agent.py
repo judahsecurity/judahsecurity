@@ -1373,6 +1373,43 @@ async def get_david_graph(
     }
 
 
+class DavidExtendRequest(BaseModel):
+    seconds: int = Field(..., ge=60, le=86400)
+
+
+@router.post("/david/{session_id}/extend")
+async def extend_david_run(
+    session_id: str,
+    body: DavidExtendRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Extend the wall-clock limit of a session's latest David run.
+
+    A running run keeps going past its old deadline. A run that stopped on
+    its time limit becomes resumable: the next David message continues it.
+    """
+    import time as _time
+
+    from app.services.agent.david import graph_store as david_graph
+
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.user_id == current_user.id,
+    ).first()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    run = david_graph.latest_run_for_session(db, session_id, organization_id=conv.organization_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No David run for this session")
+    deadline = david_graph.extend_deadline(db, run.id, body.seconds, _time.time())
+    if deadline is None:
+        raise HTTPException(status_code=409, detail=f"Run is {run.status}; only a running or timed-out run can be extended")
+    db.refresh(run)
+    return {"run_id": run.id, "status": run.status, "deadline": deadline,
+            "resume_required": run.status == "interrupted"}
+
+
 @router.delete("/conversations/{session_id}")
 async def delete_conversation(
     session_id: str,

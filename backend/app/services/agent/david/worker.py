@@ -31,6 +31,8 @@ from app.services.agent.david.budget import Budget
 
 # A specialist runner: (profile, mission, targets, llm, tools_manager) -> report.
 SpecialistRunner = Callable[..., Awaitable[Any]]
+# David's generic worker: (db, run_id, intent, budget, targets, constraints_block) -> WorkerReport.
+GenericRunner = Callable[..., Awaitable[S.WorkerReport]]
 # A verifier: (tools_manager) -> list of confirmed finding dicts.
 Verifier = Callable[..., Awaitable[List[Dict[str, Any]]]]
 
@@ -45,6 +47,9 @@ class WorkerDeps:
     verify_candidates: Verifier
     # Validates the planner's specialist pick, else picks one by vuln class.
     choose_specialist: Callable[[Dict[str, Any]], str] = roster.choose_specialist
+    # David's own worker (core). When set it runs intents instead of the
+    # specialist runner: (db, run_id, intent, budget, targets, constraints).
+    generic_runner: Optional[GenericRunner] = None
 
 
 @dataclass
@@ -120,13 +125,20 @@ def _record_finding(db: Session, run_id: str, intent_id: str, f: dict) -> bool:
         candidate_id=candidate_id,
         target=str(f.get("target", ""))[:500],
         verified=verified,
+        proof=S.PROOF_PLATFORM if verified else "",
+        verify_reason="independently verified and published" if verified else "",
     ).to_dict()
 
     existing = gs.finding_node_for_candidate(db, run_id, candidate_id) if candidate_id else None
     if existing is not None:
-        if (existing.payload or {}).get("verified") or not verified:
+        # Upgrade once: a node that already carries a platform finding is
+        # final. A core-verified node (bound traffic, no finding id yet) keeps
+        # its citations and gains the platform proof.
+        if (existing.payload or {}).get("finding_id") or not verified:
             return False
-        existing.payload = payload
+        merged = dict(existing.payload or {})
+        merged.update({k: payload[k] for k in ("finding_id", "verified", "proof", "verify_reason", "severity")})
+        existing.payload = merged
         db.commit()
         node = existing
     else:
@@ -180,13 +192,19 @@ async def run_intent(
     outcome = IntentOutcome(intent_id=intent.id, state=S.INTENT_DONE)
 
     try:
-        report = await deps.specialist_runner(
-            profile=profile,
-            mission=mission,
-            targets=list(targets or []),
-            llm=deps.llm,
-            tools_manager=deps.tools_manager,
-        )
+        if deps.generic_runner is not None:
+            specialist = "david"
+            report: Any = await deps.generic_runner(
+                db, run_id, intent, budget, list(targets or []), constraints_block,
+            )
+        else:
+            report = await deps.specialist_runner(
+                profile=profile,
+                mission=mission,
+                targets=list(targets or []),
+                llm=deps.llm,
+                tools_manager=deps.tools_manager,
+            )
     except Exception as exc:  # a crashed worker must free its lease, not hang
         gs.finish_intent(
             db, run_id, intent.id, token, state=S.INTENT_BLOCKED,
@@ -199,14 +217,24 @@ async def run_intent(
     # Account spend for the nested budget (best-effort from the report).
     tu = getattr(report, "token_usage", None) or {}
     outcome.spent_tokens = int(tu.get("total_tokens") or 0)
-    outcome.spent_turns = len(getattr(report, "tool_calls", []) or []) or 1
-    budget.spend(tokens=outcome.spent_tokens, turns=outcome.spent_turns)
+    generic = deps.generic_runner is not None
+    if generic:
+        # The generic worker spends its own budget turn by turn.
+        outcome.spent_turns = int(getattr(report, "turns", 0) or 0)
+        outcome.facts_written = int(getattr(report, "facts_written", 0) or 0)
+        outcome.findings_written = int(getattr(report, "findings_written", 0) or 0)
+        outcome.graph_changed = bool(outcome.facts_written or outcome.findings_written)
+        outcome.paused_question = str(getattr(report, "question", "") or "")
+    else:
+        outcome.spent_turns = len(getattr(report, "tool_calls", []) or []) or 1
+        budget.spend(tokens=outcome.spent_tokens, turns=outcome.spent_turns)
 
     outcome.summary = (getattr(report, "summary", "") or "")[:2000]
 
     # Record narrative key findings as *inferred* facts: planner context only,
-    # never enough to prove a goal (see goal_gate.fact_proves).
-    for kf in (getattr(report, "key_findings", []) or [])[:20]:
+    # never enough to prove a goal (see goal_gate.fact_proves). The generic
+    # worker writes its own facts and findings with citations.
+    for kf in ([] if generic else (getattr(report, "key_findings", []) or [])[:20]):
         gs.add_node(
             db, run_id,
             kind=S.KIND_FACT,
@@ -242,7 +270,7 @@ async def run_intent(
     gs.finish_intent(
         db, run_id, intent.id, token,
         state=final_state,
-        blocked_reason=(getattr(report, "rewrite_hint", "") or "")[:300]
+        blocked_reason=(getattr(report, "rewrite_hint", "") or getattr(report, "error", "") or "")[:300]
         if final_state == S.INTENT_BLOCKED else "",
         outcome={
             "specialist": specialist,

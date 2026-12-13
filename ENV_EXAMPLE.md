@@ -300,8 +300,16 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AGENT_DAVID_RUN_TURN_BUDGET=120
 # AGENT_DAVID_MAX_ROUNDS=40
 # AGENT_DAVID_MAX_CONCURRENCY=3
-# Workers run through fireteam_dispatch (leased coverage cells) unless "direct".
+# Worker path: "generic" (David's own worker: cited facts, bound-traffic
+# findings), "dispatch" (fireteam_dispatch, leased coverage cells) or "direct".
 # AGENT_DAVID_WORKER_PATH=dispatch
+# AGENT_DAVID_WORKER_MAX_TURNS=12
+# Verify and file findings on the platform. On: a goal needs a platform finding.
+# Off: the core's bound-traffic proof is enough.
+# AGENT_DAVID_PUBLISH=true
+# Wall-clock limit per run in seconds (0 = none). Extend a run with
+# POST /agent/david/{session_id}/extend {"seconds": N}.
+# AGENT_DAVID_TIME_LIMIT_SECONDS=3600
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

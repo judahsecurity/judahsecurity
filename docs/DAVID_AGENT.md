@@ -84,8 +84,8 @@ unchanged:
 
 ## The exploration graph
 
-Four tables, created by `Base.metadata.create_all` and by
-`db/migrations/add_david_exploration.sql`:
+Six tables, created by `Base.metadata.create_all` and by
+`db/migrations/add_david_exploration.sql` and `add_david_parity.sql`:
 
 - `david_runs` — one row per `david`-mode session: status, round counter, the
   open-goal signature (quiet mode) and no-progress counter (backoff).
@@ -94,6 +94,11 @@ Four tables, created by `Base.metadata.create_all` and by
   intents) a heartbeat lease and unclaim token.
 - `david_edges` — `spawns | derived_from | yields | proves`.
 - `david_anchors` — join a node to a shared `assets` row (the two-graph link).
+- `david_activities` — every tool call a generic worker made: arguments,
+  output (capped), evidence id, and the HTTP signature (method, host, path,
+  status, body length and hash). Facts and findings cite these by id.
+- `david_host_state` — per (run, host): when the read-only baseline was
+  taken, and who holds the mutation lease until when.
 
 Keeping this in its own tables (rather than inside a run snapshot) is the
 ARTEX-native choice: it is queryable, survives a restart, and can drive a graph
@@ -126,8 +131,102 @@ view without replaying the run.
    proven or killed verdict; inconclusive or retry is `exhausted`, and the
    outcome is stored on the intent for the planner.
 6. **Terminate.** Done when no goal is open and the intent frontier has
-   drained; `needs_attention` when the budget is spent or no round changes the
-   graph for `no_progress_limit` rounds.
+   drained; `needs_attention` when the budget is spent, no round changes the
+   graph for `no_progress_limit` rounds, or the time limit is reached.
+
+### Wall-clock limit
+
+`AGENT_DAVID_TIME_LIMIT_SECONDS` (default 3600; 0 = none) sets a deadline on
+the first round, stored in the run context. The run settles in order:
+
+1. It stops claiming at the deadline.
+2. A running wave gets `settle_grace_seconds` (60s) more. Then its workers
+   are cancelled and their intents go back to `open`, with transcripts
+   saved.
+3. A final deterministic proof pass runs.
+4. The run ends `done` or `needs_attention` with the reason `time limit
+   reached`.
+
+`POST /agent/david/{session_id}/extend` with `{"seconds": N}` (60–86400)
+pushes the deadline out. A running wave sees the new deadline. A run that
+already settled on its time limit becomes `interrupted`, and the session's
+next David turn resumes it.
+
+## The generic worker (ARTEX core)
+
+`AGENT_DAVID_WORKER_PATH=generic` runs intents with David's own worker
+(`david/agent_worker.py`) instead of a Prowl specialist. It is ARTEX's worker
+shape, our implementation. One worker runs one leased intent:
+
+- **Projection, not the whole graph.** Each turn it sees its intent, the goal
+  it serves, facts and findings on its host or lineage (framed as untrusted),
+  and each host's baseline and lease state.
+- **JSON protocol.** It replies with up to three tool `calls` and/or
+  `actions`: `record_fact`, `report_finding`, `ask_operator`, `finish`.
+  Calls are limited to a read-and-request kit (`WORKER_TOOLS`).
+- **Every call is an activity.** Results are stored in `david_activities` and
+  shown to the model with their `act_...` id, inside untrusted-data markers.
+- **Cited facts.** A fact is *observed* only when its quote appears verbatim
+  in an activity this intent made; otherwise it is *inferred*. Scope (host,
+  method, path) comes from the activity; a negative result without actor,
+  method and path carries a "do not generalize" warning.
+- **Bound findings.** A finding is verified (`proof: bound_traffic`) only when
+  every cited activity is an HTTP exchange this intent made, with the
+  finding's host, and every quote is verbatim in one of them. The same class
+  and endpoint is linked, not duplicated.
+- **Self-challenge.** Before reporting, the worker argues against its claim
+  (`challenge`: reachability, preconditions, downstream controls, scope,
+  benign explanation, strongest objection, disproof test).
+- **Resumable.** The transcript is saved on the intent after every turn.
+  Queued operator steering (`payload.steer`) is injected at the next turn,
+  and an `ask_operator` pauses the intent (`paused`) until an answer is
+  stored in `payload.operator_answer`.
+
+### Stall detectors
+
+`david/detectors.py` watches every call and stops the worker with a named
+reason (recorded as a fact, intent `blocked`):
+
+| Detector | Fires when | Effect |
+|---|---|---|
+| constant gate | 5 different inputs to one host+path all get the same status, length and body hash | note at 5, abort at 8 |
+| poll loop | the same read-only call returns the same response 3 times in a row (a mutation resets it) | abort |
+| fail loop | the same call fails with the same error 3 times (a success clears it; budget refusals ignored) | abort |
+| idle | 3 turns in a row with no call and no action | abort |
+
+### Per-host mutation lease and baseline
+
+`david/hostlock.py` wraps the run's tool chokepoint once (`MutationGuard`),
+so the rules hold for the generic worker and Prowl specialists alike:
+
+1. A state-changing call (non-GET/HEAD/OPTIONS on a method tool, or an
+   always-mutating tool such as a race or intruder batch) is refused until a
+   read-only call to that host has succeeded.
+2. Only one intent at a time may mutate a host. Each mutating call takes or
+   renews a 900s lease (a compare-and-swap on the previous holder); another
+   intent's mutating call is refused with a reason, read-only calls never
+   are. Leases are released when the intent ends.
+
+The engine sets the calling intent in a context variable per worker task.
+
+### Proof bar
+
+Which findings prove goals depends on the layer: with
+`AGENT_DAVID_PUBLISH=true` the bar is `platform` (independently verified
+and filed: a finding id); with publishing off it is `bound_traffic` (the
+core's own proof). The bar is stored in the run context; the final answer
+counts only findings that meet it and lists core-proven findings awaiting
+platform verification separately.
+
+When publishing, a core-verified generic finding is submitted with
+`submit_finding_candidate`, citing its activities' evidence ids. A refusal
+(for example a missing self-challenge field) is returned to the worker, and
+the finding is not recorded until the platform accepts it. The platform's
+injection validators (SSTI, command injection, traversal, NoSQL) accept
+only a receipt from Prowl's leased-cell probe
+(`scoped_injection_probe_assigned`). So for those classes, use the
+`dispatch` path to publish. On the generic path such a finding stays
+core-proven and the goal stays open (fail closed).
 
 ## Hostile target content
 
@@ -199,12 +298,13 @@ carries `token_usage` and `cost_usd`.
 
 ## Testing on Postgres
 
-`backend/tests/test_david_postgres.py` applies the migration (twice, to show
-it can be re-run) to a real Postgres database. It then checks that the
+`backend/tests/test_david_postgres.py` applies both migrations (twice, to show
+they can be re-run) to a real Postgres database. It then checks that the
 migration covers every model column and that JSONB payloads round-trip. It
 also runs ten concurrent claimers against three intents and checks that each
 intent is leased exactly once, and that an expired lease is reclaimed while
-the stale owner's write is rejected. It is skipped unless
+the stale owner's write is rejected. Ten threads also race for one host's
+mutation lease, and exactly one wins. It is skipped unless
 `DAVID_PG_TEST_URL` names a disposable database:
 
 ```bash
@@ -223,7 +323,10 @@ plain-value snapshot, so it is safe across threads and processes.
 | `AGENT_DAVID_RUN_TURN_BUDGET` | `120` | Whole-run turn allowance |
 | `AGENT_DAVID_MAX_ROUNDS` | `40` | Planner-round cap |
 | `AGENT_DAVID_MAX_CONCURRENCY` | `3` | Workers per wave |
-| `AGENT_DAVID_WORKER_PATH` | `dispatch` | `dispatch` (leased cells) or `direct` |
+| `AGENT_DAVID_WORKER_PATH` | `dispatch` | `generic` (David's own worker), `dispatch` (leased cells) or `direct` |
+| `AGENT_DAVID_WORKER_MAX_TURNS` | `12` | Model turns per generic-worker intent |
+| `AGENT_DAVID_PUBLISH` | `true` | Verify and file findings on the platform (sets the proof bar) |
+| `AGENT_DAVID_TIME_LIMIT_SECONDS` | `3600` | Wall-clock limit per run (0 = none) |
 | `AGENT_DAVID_MAP_SURFACE` | `true` | Run Prowl's mapping steps before planning |
 | `AGENT_DAVID_MAP_MAX_STEPS` | `30` | Mapping steps per run |
 
@@ -258,12 +361,21 @@ two rounds. The negative lab ends `needs_attention` with no finding. Lictor
 still blocks the CLI crawler on loopback, by design; the scoped browser crawl
 covers it.
 
+On the `generic` path with publishing off, the worker runs a baseline GET
+and then the `{{7*7}}` probe. It records an observed fact citing the probe's
+activity (`<p>49</p>`) and reports a bound-traffic finding. The run ends
+**done** in two rounds. The host shows a baseline and no leftover lease. The
+negative lab records "echoed literally" and files no finding.
+
 ## Not yet built (Phase 2 controls, Phase 3)
 
-- Operator controls: `ask_operator` (worker pauses for an answer), steer a
-  running worker, deepen a finding. The resume plumbing they need now exists.
-- Hypothesis ledger with a reopen rule, the gate-constant/poll-loop detectors,
-  and per-host mutation leases (ARTEX ideas noted for a later phase).
+- Operator controls API and UI: answer a paused worker, steer, kill, pause,
+  rerun, deepen a finding. The worker already honours `payload.steer`,
+  `payload.operator_answer` and the `paused` state.
+- Planner parity: event-driven wake, full intent fields (`parent_ids`,
+  `hypothesis_id`, `wait_for_lease`), hypothesis ledger with a reopen rule,
+  capability ledger, seed fingerprint, discovery exhaustion gate.
+- Memory: trace search, task brief, cold-graph digests, cross-run lessons.
 
 ## Code map
 
@@ -276,6 +388,12 @@ backend/app/services/agent/david/
   budget.py       nested run/round/intent budgets
   planner.py      prove goals, then propose intents
   worker.py       run one intent, write results back
+  agent_worker.py David's generic worker (ARTEX core): projection, cited
+                  facts, bound findings, transcript resume
+  activity.py     recorded tool calls and their HTTP signatures
+  detectors.py    constant-gate / poll / fail / idle stall detectors
+  hostlock.py     per-host read-only baseline and mutation lease
+  judah.py        the Judah layer switches (mapping, worker path, publish)
   engine.py       the planner/worker loop
   roster.py       which Prowl specialists David dispatches, and when
   mapping.py      Prowl's deterministic mapping steps, before planning
@@ -285,12 +403,15 @@ backend/app/services/agent/david/
                   verify+publish
 backend/app/models/david_exploration.py   SQLAlchemy models
 db/migrations/add_david_exploration.sql    schema
+db/migrations/add_david_parity.sql         activities + host state
 backend/tests/test_david.py                tests
+backend/tests/test_david_parity.py         worker, detectors, leases, time limit
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)
   DavidExplorationGraph.tsx     polling React Flow panel
 ```
 
-Read API: `GET /agent/david/{session_id}/graph` in
+Read API: `GET /agent/david/{session_id}/graph`; time limit:
+`POST /agent/david/{session_id}/extend`; both in
 `backend/app/api/routes/agent.py`.

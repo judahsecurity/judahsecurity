@@ -167,6 +167,34 @@ def run_context(db: Session, run_id: str) -> Dict[str, Any]:
     return dict(node.payload or {}) if node is not None else {}
 
 
+TIME_LIMIT_REASON = "time limit reached"
+
+
+def extend_deadline(db: Session, run_id: str, seconds: float, now: float) -> Optional[float]:
+    """Push the run's wall-clock deadline out by ``seconds`` from now or the old deadline.
+
+    A run that already settled on its time limit is marked ``interrupted`` so
+    the session's next David turn resumes it with the new deadline. Returns
+    the new deadline, or None when the run is missing or ended for another
+    reason.
+    """
+    run = get_run(db, run_id)
+    if run is None:
+        return None
+    timed_out = run.status == "needs_attention" and (run.reason or "") == TIME_LIMIT_REASON
+    if run.status != "running" and not timed_out:
+        return None
+    current = float(run_context(db, run_id).get("deadline") or 0.0)
+    deadline = max(current, now) + max(0.0, float(seconds))
+    save_run_context(db, run_id, deadline=deadline)
+    if timed_out:
+        run.status = "interrupted"
+        run.reason = "time limit extended"
+        run.ended_at = None
+        db.commit()
+    return deadline
+
+
 def release_orphaned_intents(db: Session, run_id: str) -> int:
     """Return a dead process's running intents to ``open`` for the resumed run."""
     n = (
@@ -303,6 +331,28 @@ def update_node_state(
     db.commit()
     db.refresh(node)
     return node
+
+
+def patch_payload(db: Session, run_id: str, node_id: str, updates: Dict[str, Any]) -> bool:
+    """Merge ``updates`` into a node's payload without touching its state."""
+    node = get_node(db, run_id, node_id)
+    if not node:
+        return False
+    node.payload = {**(node.payload or {}), **updates}
+    db.commit()
+    return True
+
+
+def pop_steer(db: Session, run_id: str, node_id: str) -> List[str]:
+    """Take the operator's queued course corrections for a running intent."""
+    node = get_node(db, run_id, node_id)
+    if not node:
+        return []
+    msgs = [str(m) for m in (node.payload or {}).get("steer") or []]
+    if msgs:
+        node.payload = {**(node.payload or {}), "steer": []}
+        db.commit()
+    return msgs
 
 
 # --- intent leasing ---------------------------------------------------------

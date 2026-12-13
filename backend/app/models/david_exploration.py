@@ -136,3 +136,61 @@ class DavidAnchor(Base):
     node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     asset_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class DavidActivity(Base):
+    """One tool call a worker made: the recorded evidence behind facts.
+
+    A fact proves a goal only by quoting a line that appears verbatim in a
+    recorded activity's output, and a finding is bound to the activities it
+    cites. The HTTP signature columns (method, host, path, status, body hash)
+    feed the stall detectors and the per-host mutation rules.
+    """
+
+    __tablename__ = "david_activities"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("david_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    intent_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    tool: Mapped[str] = mapped_column(String(80), nullable=False)
+    args: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    ok: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    output_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # Platform evidence id (evidence_store) when the tool recorded one.
+    evidence_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    method: Mapped[str] = mapped_column(String(12), nullable=False, default="")
+    host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    body_len: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    body_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    mutating: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_david_activities_run_intent", "run_id", "intent_id"),
+        Index("ix_david_activities_run_host", "run_id", "host"),
+    )
+
+
+class DavidHostState(Base):
+    """Per (run, host): the read-only baseline and the mutation lease.
+
+    A state-changing request to a host is refused until a read-only request
+    to it has completed, and only one intent at a time may hold the host's
+    mutation lease (renewed by each call, stale after its TTL).
+    """
+
+    __tablename__ = "david_host_state"
+
+    run_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("david_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    host: Mapped[str] = mapped_column(String(255), primary_key=True)
+    baseline_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    lease_intent_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    lease_token: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

@@ -63,10 +63,30 @@ def _host(text: str) -> str:
     return (urlparse(url).hostname or "").lower()
 
 
+def meets_proof_bar(fp: Dict[str, Any], bar: str) -> bool:
+    """Whether a finding node's proof meets the run's bar.
+
+    ``platform``: independently verified and filed (has a finding id).
+    ``bound_traffic``: core-verified against recorded exchanges, or better.
+    No bar recorded (older runs): the node's ``verified`` flag alone.
+    """
+    if not fp.get("verified"):
+        return False
+    if bar == S.PROOF_PLATFORM:
+        return bool(fp.get("finding_id"))
+    if bar == S.PROOF_BOUND_TRAFFIC:
+        return fp.get("proof") in (S.PROOF_BOUND_TRAFFIC, S.PROOF_PLATFORM) or bool(fp.get("finding_id"))
+    return True
+
+
 def prove_open_goals(db: Session, run_id: str) -> int:
     """Close every open goal that some graph node already proves. Returns count."""
     proven = 0
-    findings = gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
+    bar = str(gs.run_context(db, run_id).get("proof_bar") or "")
+    findings = [
+        f for f in gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
+        if meets_proof_bar(f.payload or {}, bar)
+    ]
     for goal in gs.open_goals(db, run_id):
         gpayload = goal.payload or {}
         goal_class = (gpayload.get("vuln_class") or goal.vuln_class or "").strip()
@@ -278,6 +298,7 @@ async def propose_intents(
         ).to_dict()
         # The specialist chooser reads the class from the payload.
         payload["vuln_class"] = vuln_class
+        payload["goal_id"] = parent
         if _is_repeat(payload, choose_specialist(payload), existing):
             continue
         node = gs.add_node(

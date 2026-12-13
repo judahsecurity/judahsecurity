@@ -96,6 +96,10 @@ PROVENANCE_RECORDED = "recorded_activity"
 PROVENANCE_OPERATOR = "operator_input"
 PROVENANCE_UNVERIFIED = "unverified"
 
+# What a finding's ``verified`` rests on.
+PROOF_BOUND_TRAFFIC = "bound_traffic"   # cited activities + verbatim quotes
+PROOF_PLATFORM = "platform"             # an independently verified platform finding
+
 
 # --- typed vocabularies -----------------------------------------------------
 #
@@ -201,6 +205,7 @@ class WorkerReport:
     rewrite_hint: str = ""
     tool_calls: List[Any] = field(default_factory=list)
     token_usage: Dict[str, Any] = field(default_factory=dict)
+    turns: int = 0  # model turns (generic worker); 0 = count tool calls
     # Set when the worker paused to ask the operator a question.
     question: str = ""
     # Facts and findings the worker already wrote to the graph itself.
@@ -219,6 +224,11 @@ class FactPayload:
     source: str = SOURCE_TOOL_OUTPUT
     provenance: str = PROVENANCE_UNVERIFIED
     provenance_activity_id: str = ""
+    # A negative result ("X is not vulnerable") only holds under the
+    # conditions it was observed in; recorded so it is not over-generalized.
+    negative: bool = False
+    scope: Dict[str, str] = field(default_factory=dict)   # actor, method, path, host
+    scope_warning: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -234,7 +244,13 @@ class FindingPayload:
     finding_id: str = ""          # vulnerabilities.id once filed
     candidate_id: str = ""        # engagement-brain candidate id while verifying
     target: str = ""              # affected URL, as filed (proof host match)
-    verified: bool = False        # True only once a vulnerabilities row exists
+    # True once the finding meets its proof bar: bound traffic with verbatim
+    # quotes (core), or a platform vulnerabilities row (Judah publish layer).
+    verified: bool = False
+    proof: str = ""               # bound_traffic | platform
+    activity_ids: List[str] = field(default_factory=list)
+    quotes: List[str] = field(default_factory=list)
+    verify_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

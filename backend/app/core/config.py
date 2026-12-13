@@ -202,10 +202,17 @@ class Settings(BaseSettings):
     # Engine loop caps.
     AGENT_DAVID_MAX_ROUNDS: int = 40
     AGENT_DAVID_MAX_CONCURRENCY: int = 3
-    # Worker path: "dispatch" runs intents through fireteam_dispatch (leased
-    # coverage cells, assigned probes, independent verify); "direct" calls the
-    # specialist without leases.
+    # Worker path: "generic" runs David's own ARTEX-style worker (any tool,
+    # cited facts, bound-traffic findings); "dispatch" runs intents through
+    # fireteam_dispatch (leased coverage cells, assigned probes, independent
+    # verify); "direct" calls the specialist without leases.
     AGENT_DAVID_WORKER_PATH: str = "dispatch"
+    # Model turns per generic-worker intent.
+    AGENT_DAVID_WORKER_MAX_TURNS: int = 12
+    # Wall-clock limit per run in seconds (0 = none). At the limit the run
+    # stops claiming, cancels workers after a grace period, runs a final proof
+    # pass and settles; POST /agent/david/{session}/extend moves the deadline.
+    AGENT_DAVID_TIME_LIMIT_SECONDS: int = 3600
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

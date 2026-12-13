@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
-from app.services.agent.david import goal_gate, graph_store as gs, planner as planner_mod, state as S
+from app.services.agent.david import goal_gate, graph_store as gs, hostlock, planner as planner_mod, state as S
 from app.services.agent.david.budget import RunBudget
 from app.services.agent.david.progress import Progress
 from app.services.agent.david.usage import UsageMeter
@@ -53,6 +54,12 @@ class EngineControl:
     # Optional surface mapper (david.mapping.SurfaceMapper): runs Prowl's
     # deterministic mapping steps before each planning pass.
     mapper: Optional[Any] = None
+    # Wall-clock limit for the run (0 = none). The deadline is stored in the
+    # run context, so an extend (or a restart) moves it without a new run.
+    time_limit_seconds: float = 0.0
+    # How long a wave may overrun the deadline before its workers are cancelled.
+    settle_grace_seconds: float = 60.0
+    clock: Callable[[], float] = field(default=time.time)
 
 
 @dataclass
@@ -63,6 +70,33 @@ class EngineResult:
     goals_met: int = 0
     findings: int = 0
     reason: str = ""
+
+
+CUTOFF_POLL_SECONDS = 5.0
+
+
+async def _await_wave(gathered: "asyncio.Future[Any]", cutoff: Optional[Callable[[], Optional[float]]]) -> Any:
+    """Wait for a wave; cancel it once ``cutoff()`` seconds-left reaches zero.
+
+    ``cutoff`` is re-read while waiting, so extending the run's time limit
+    also extends a wave that is already running.
+    """
+    if cutoff is None:
+        return await gathered
+    while True:
+        left = cutoff()
+        if left is None:
+            return await gathered
+        if left <= 0:
+            gathered.cancel()
+            try:
+                await gathered
+            except asyncio.CancelledError:
+                pass
+            raise asyncio.TimeoutError
+        done, _ = await asyncio.wait({gathered}, timeout=min(left, CUTOFF_POLL_SECONDS))
+        if done:
+            return gathered.result()
 
 
 async def _keepalive(
@@ -95,6 +129,7 @@ async def _run_wave(
     *,
     targets: List[str],
     constraints_block: str,
+    cutoff: Optional[Callable[[], Optional[float]]] = None,
 ) -> List[IntentOutcome]:
     """Claim and run up to ``max_concurrency`` intents concurrently."""
     claim_db = db_factory()
@@ -119,17 +154,20 @@ async def _run_wave(
 
     async def _one(intent: Any) -> IntentOutcome:
         payload = dict(intent.payload or {})
-        specialist = worker_deps.choose_specialist(payload)
+        specialist = "worker" if worker_deps.generic_runner is not None else worker_deps.choose_specialist(payload)
         await control.progress.intent_started(
             intent_id=intent.id, specialist=specialist, summary=payload.get("summary", ""),
         )
         db = db_factory()
+        lease = hostlock.current_intent.set((intent.id, intent.unclaim_token or ""))
         try:
             outcome = await run_intent(
                 db, run_id, intent, worker_deps, run_budget.worker_budget(),
                 targets=targets, constraints_block=constraints_block,
             )
         finally:
+            hostlock.current_intent.reset(lease)
+            _release_host_leases(db_factory, run_id, intent.id)
             db.close()
         await control.progress.intent_finished(
             specialist=specialist, state=outcome.state, summary=outcome.summary,
@@ -137,8 +175,19 @@ async def _run_wave(
         )
         return outcome
 
+    gathered = asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
     try:
-        outcomes = await asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
+        outcomes = await _await_wave(gathered, cutoff)
+    except asyncio.TimeoutError:
+        # Past the deadline and its grace: the cancelled workers' intents go
+        # back to open (their transcripts are saved) for an extended run.
+        logger.info("david: wave cancelled at the time limit")
+        outcomes = []
+        rdb = db_factory()
+        try:
+            gs.release_orphaned_intents(rdb, run_id)
+        finally:
+            rdb.close()
     finally:
         keepalive.cancel()
     results: List[IntentOutcome] = []
@@ -150,6 +199,48 @@ async def _run_wave(
                 turns=o.spent_turns,
             )
     return results
+
+
+def _release_host_leases(db_factory: DbFactory, run_id: str, intent_id: str) -> None:
+    db = db_factory()
+    try:
+        hostlock.release_for_intent(db, run_id, intent_id)
+    except Exception:
+        db.rollback()
+        logger.debug("david: host lease release failed", exc_info=True)
+    finally:
+        db.close()
+
+
+def _deadline(db_factory: DbFactory, run_id: str, control: EngineControl) -> Optional[float]:
+    """The run's wall-clock deadline (epoch seconds), set on first read."""
+    db = db_factory()
+    try:
+        ctx = gs.run_context(db, run_id)
+        stored = ctx.get("deadline")
+        if stored:
+            return float(stored)
+        if control.time_limit_seconds <= 0:
+            return None
+        deadline = control.clock() + control.time_limit_seconds
+        gs.save_run_context(db, run_id, deadline=deadline)
+        return deadline
+    finally:
+        db.close()
+
+
+def _settle(db_factory: DbFactory, run_id: str, rounds: int, reason: str) -> EngineResult:
+    """Ordered stop: no more claims, final deterministic proof pass, terminal state."""
+    db = db_factory()
+    try:
+        gs.release_orphaned_intents(db, run_id)
+        planner_mod.prove_open_goals(db, run_id)
+    finally:
+        db.close()
+    remaining = _open_goal_count(db_factory, run_id)
+    status = "done" if remaining == 0 else "needs_attention"
+    _set(db_factory, run_id, status, reason)
+    return _result(db_factory, run_id, status, rounds, reason)
 
 
 def _checkpoint_spend(db_factory: DbFactory, run_id: str, run_budget: RunBudget) -> None:
@@ -214,6 +305,10 @@ async def run_engine(
             _set(db_factory, run_id, "done", "all goals met or abandoned")
             return _result(db_factory, run_id, "done", rounds, "all goals met or abandoned")
 
+        deadline = _deadline(db_factory, run_id, control)
+        if deadline is not None and control.clock() >= deadline:
+            return _settle(db_factory, run_id, rounds, gs.TIME_LIMIT_REASON)
+
         _sync_spend(run_budget, control, worker_deps.tools_manager)
         if control.meter is not None and control.meter.over_price_limit():
             wdb = db_factory()
@@ -273,9 +368,13 @@ async def run_engine(
             proven=plan.goals_proven,
         )
 
+        def _seconds_left() -> Optional[float]:
+            d = _deadline(db_factory, run_id, control)
+            return None if d is None else d - control.clock() + control.settle_grace_seconds
+
         wave = await _run_wave(
             db_factory, run_id, worker_deps, run_budget, control,
-            targets=targets, constraints_block=constraints_block,
+            targets=targets, constraints_block=constraints_block, cutoff=_seconds_left,
         )
         worker_changed = any(o.graph_changed for o in wave)
         _sync_spend(run_budget, control, worker_deps.tools_manager)
@@ -426,7 +525,11 @@ def _result(db_factory: DbFactory, run_id: str, status: str, rounds: int, reason
     try:
         goals = gs.nodes_by_kind(db, run_id, S.KIND_GOAL)
         met = sum(1 for g in goals if g.state == S.GOAL_MET)
-        findings = len(gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"]))
+        bar = str(gs.run_context(db, run_id).get("proof_bar") or "")
+        findings = sum(
+            1 for f in gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
+            if planner_mod.meets_proof_bar(f.payload or {}, bar)
+        )
         return EngineResult(
             status=status, rounds=rounds, goals_total=len(goals),
             goals_met=met, findings=findings, reason=reason,

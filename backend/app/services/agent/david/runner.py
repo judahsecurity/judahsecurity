@@ -19,11 +19,14 @@ from typing import Any, Callable, List, Optional
 
 from app.core.config import settings
 from app.db.database import SessionLocal
+from app.services.agent.david import agent_worker
 from app.services.agent.david import goals as goals_mod
+from app.services.agent.david import hostlock
 from app.services.agent.david import graph_store as gs
 from app.services.agent.david import state as S
 from app.services.agent.david.budget import Budget, RunBudget
 from app.services.agent.david.engine import EngineControl, EngineResult, run_engine
+from app.services.agent.david.planner import meets_proof_bar
 from app.services.agent.david.progress import Progress
 from app.services.agent.david.worker import WorkerDeps
 from app.services.agent.state import InvokeResponse
@@ -39,6 +42,7 @@ from app.services.agent.david.judah import (  # Judah layer; re-exported for cal
     dispatch_specialist_runner as dispatch_specialist_runner,
     make_verify_and_publish as make_verify_and_publish,
     no_publish as no_publish,
+    submit_generic_candidate as submit_generic_candidate,
 )
 from app.services.agent.david.usage import UsageMeter
 
@@ -425,6 +429,17 @@ class DavidRunner:
     ) -> InvokeResponse:
         seed_scope(self.tool_manager, scope_targets)
         layer = JudahLayer.from_settings()
+        hostlock.MutationGuard.install(self.tool_manager, SessionLocal, run_id)
+        pdb = SessionLocal()
+        try:
+            # What counts as a verified finding for goal proof: a platform
+            # finding when publishing is on, the core's bound traffic otherwise.
+            gs.save_run_context(
+                pdb, run_id,
+                proof_bar=S.PROOF_PLATFORM if layer.publish else S.PROOF_BOUND_TRAFFIC,
+            )
+        finally:
+            pdb.close()
 
         run_budget = RunBudget(
             run=Budget(
@@ -443,6 +458,7 @@ class DavidRunner:
             meter=meter,
             progress=progress or Progress(),
             mapper=self._mapper(run_id, scope_targets, layer),
+            time_limit_seconds=float(getattr(settings, "AGENT_DAVID_TIME_LIMIT_SECONDS", 0) or 0),
         )
         worker_deps = WorkerDeps(
             llm=worker_llm,
@@ -450,6 +466,7 @@ class DavidRunner:
             specialist_runner=_specialist_runner(),
             verify_candidates=make_verify_and_publish() if layer.publish else no_publish,
             choose_specialist=_choose_specialist,
+            generic_runner=None if layer.uses_specialists else self._generic_runner(worker_llm, layer),
         )
 
         result = await run_engine(
@@ -465,11 +482,32 @@ class DavidRunner:
 
         return self._answer(run_id, result)
 
+    def _generic_runner(self, worker_llm: Any, layer: JudahLayer) -> Callable[..., Any]:
+        """David's own worker, with the platform candidate hook when publishing."""
+        config = agent_worker.GenericWorkerConfig(
+            max_turns=int(getattr(settings, "AGENT_DAVID_WORKER_MAX_TURNS", 12)),
+            submit_candidate=submit_generic_candidate if layer.publish else None,
+        )
+        tools_manager = self.tool_manager
+
+        async def run(db: Any, run_id: str, intent: Any, budget: Budget,
+                      targets: List[str], constraints_block: str) -> S.WorkerReport:
+            return await agent_worker.run_generic_intent(
+                db, run_id, intent, llm=worker_llm, tools_manager=tools_manager,
+                budget=budget, targets=targets, constraints_block=constraints_block,
+                config=config,
+            )
+
+        return run
+
     def _answer(self, run_id: str, result: EngineResult) -> InvokeResponse:
         db = SessionLocal()
         try:
             goals = gs.nodes_by_kind(db, run_id, S.KIND_GOAL)
-            findings = gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
+            bar = str(gs.run_context(db, run_id).get("proof_bar") or "")
+            confirmed = gs.nodes_by_kind(db, run_id, S.KIND_FINDING, ["confirmed"])
+            findings = [f for f in confirmed if meets_proof_bar(f.payload or {}, bar)]
+            pending = [f for f in confirmed if f not in findings and (f.payload or {}).get("verified")]
             lines = [
                 f"David run {result.status} after {result.rounds} rounds — "
                 f"{result.goals_met}/{result.goals_total} goals met, "
@@ -483,6 +521,12 @@ class DavidRunner:
                 lines.append("")
                 lines.append("Verified findings:")
                 for f in findings:
+                    fp = f.payload or {}
+                    lines.append(f"  • [{fp.get('severity', '?')}] {fp.get('title', '')[:160]}")
+            if pending:
+                lines.append("")
+                lines.append("Proven against recorded traffic, not yet published (awaiting platform verification):")
+                for f in pending:
                     fp = f.payload or {}
                     lines.append(f"  • [{fp.get('severity', '?')}] {fp.get('title', '')[:160]}")
             if result.status == "needs_attention":

@@ -22,14 +22,14 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, List
+from typing import Any, Dict, List
 
 from app.core.config import settings
 from app.services.agent.david.state import WorkerReport
 
 logger = logging.getLogger(__name__)
 
-WORKER_PATHS = ("dispatch", "direct")
+WORKER_PATHS = ("generic", "dispatch", "direct")
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,45 @@ class JudahLayer:
     def core_only(cls) -> "JudahLayer":
         """ARTEX-parity David with no Judah improvement switched on."""
         return cls(map_surface=False, worker_path="generic", publish=False)
+
+
+async def submit_generic_candidate(tools_manager: Any, spec: Dict[str, Any], rows: List[Any]) -> tuple[str, str]:
+    """Hand a core-verified generic-worker finding to the platform pipeline.
+
+    The candidate cites the worker's recorded exchanges by evidence id, so
+    independent verification re-derives the proof from the same traffic.
+    Returns (candidate id, note); the id is "" when the platform refused it
+    and the note says why, so the worker can correct and resubmit.
+    """
+    evidence_ids = [str(r.evidence_id) for r in rows if getattr(r, "evidence_id", "")]
+    quotes = [str(q) for q in spec.get("quotes") or []][:5]
+    args: Dict[str, Any] = {
+        "title": str(spec.get("title") or "")[:300],
+        "description": str(spec.get("description") or spec.get("title") or "")[:4000],
+        "severity": str(spec.get("severity") or "medium"),
+        "target": str(spec.get("target") or ""),
+        "evidence": "Verbatim response quotes: " + " | ".join(quotes),
+        "evidence_ids": evidence_ids,
+        "vulnerability_class": str(spec.get("vuln_class") or ""),
+    }
+    if isinstance(spec.get("challenge"), dict):
+        args["challenge"] = spec["challenge"]
+    result = await tools_manager.execute("submit_finding_candidate", args)
+    raw = str((result or {}).get("output") or "")
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return "", raw[:300] or "platform returned no candidate"
+    if not isinstance(data, dict):
+        return "", "platform returned no candidate"
+    cand = data.get("candidate")
+    if isinstance(cand, dict) and cand.get("id"):
+        return str(cand["id"]), "submitted for independent verification"
+    detail = data.get("detail") or data.get("error") or "platform refused the candidate"
+    missing = data.get("missing")
+    if missing:
+        detail = f"{detail} (missing: {', '.join(str(m) for m in missing)})"
+    return "", str(detail)[:600]
 
 
 async def no_publish(_tools_manager: Any) -> List[dict]:
