@@ -552,6 +552,29 @@ class Settings(BaseSettings):
     # Closing a hypothesis needs a close_reason; reopening a closed one (or
     # adding a close variant) needs new_evidence and a reopen_reason.
     AGENT_HYPOTHESIS_REOPEN_GATE: bool = False
+    # Runs as objects (docs/parity/p9-runs.md).
+    # Goals: a cheap model splits the objective into 1-6 verifiable goals at
+    # run start; prove_goal closes one with cited evidence; completion then
+    # needs every goal proven or waived by an operator. Off by default: it
+    # changes when a run may complete.
+    AGENT_GOALS: bool = False
+    AGENT_GOALS_MAX: int = 6
+    # Ambiguity gate: a new autonomous (mode=agent) run whose objective names
+    # no URL/host/IP/asset id and is shorter than the minimum is refused (422)
+    # unless the request sets targetless=true.
+    AGENT_OBJECTIVE_GATE: bool = True
+    AGENT_OBJECTIVE_GATE_MIN_CHARS: int = 60
+    # Run archives: local directory (default ~/.aegis/archives) or S3
+    # (boto3; bucket required). Packages are verified before any trim.
+    AGENT_RUN_ARCHIVE_STORAGE: str = "local"
+    AGENT_RUN_ARCHIVE_DIR: str = ""
+    AGENT_RUN_ARCHIVE_S3_BUCKET: str = ""
+    AGENT_RUN_ARCHIVE_S3_PREFIX: str = "prowl/run-archives"
+    AGENT_RUN_ARCHIVE_S3_REGION: str = ""
+    AGENT_RUN_ARCHIVE_S3_ENDPOINT: str = ""
+    AGENT_RUN_ARCHIVE_S3_SSE: str = "AES256"
+    # Event triggers worker. Each trigger is created disabled.
+    AGENT_RUN_TRIGGERS_ENABLED: bool = True
     # Scoped runs: allow POST/PUT/PATCH to any in-scope path (an operator
     # policy's allow_writes overrides). Every successful write is recorded as
     # a created_record in the run ledger; DELETE always needs a person's

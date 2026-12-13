@@ -263,6 +263,13 @@ def sample_event() -> Dict[str, Any]:
 def emit(organization_id: Optional[int], kind: str, event: Dict[str, Any], *,
          background: bool = True) -> Any:
     """Queue deliveries of ``event`` to every matching channel. Never raises."""
+    # Event triggers (run_triggers.py) see every event, channels or not.
+    try:
+        from app.services.agent.run_triggers import on_event
+
+        on_event(organization_id, kind, event)
+    except Exception:
+        logger.debug("run trigger hook skipped", exc_info=True)
     if not organization_id or kind not in EVENT_KINDS:
         return None
     from app.core.config import settings
@@ -636,3 +643,11 @@ def emit_retest_verdict(organization_id: Optional[int], *, finding_id: Any, titl
         "retest.verdict", title=f"Retest {verdict}: {(title or '')[:120]}", severity=severity,
         text=text, path="/findings",
         data={"finding_id": finding_id, "verdict": verdict, "status": status}))
+
+
+def emit_asset_added(organization_id: Optional[int], *, asset_id: Any, value: str,
+                     asset_type: str = "") -> Any:
+    """Asset creation event. Only event triggers consume it (no channel kind)."""
+    return emit(organization_id, "asset.added", make_event(
+        "asset.added", title=f"Asset added: {(value or '')[:200]}", text="", path="/assets",
+        data={"asset_id": asset_id, "asset": (value or "")[:500], "asset_type": asset_type}))

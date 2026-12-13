@@ -518,6 +518,30 @@ def find_duplicate_findings(
     }
 
 
+@router.get("/groups")
+def finding_groups(
+    by: str = Query("run", pattern="^(run|asset)$", description="Group by agent run or asset tree"),
+    status: Optional[VulnerabilityStatus] = None,
+    include_out_of_scope: bool = False,
+    organization_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Findings grouped by the agent run that produced them (metadata
+    ``session_id``) or by asset tree (root domain, then asset)."""
+    from app.services import findings_groups
+
+    if current_user.is_superuser:
+        org_id = organization_id
+    else:
+        if not current_user.organization_id:
+            return {"by": by, "groups": []}
+        org_id = current_user.organization_id
+    fn = findings_groups.by_run if by == "run" else findings_groups.by_asset
+    return fn(db, org_id, include_out_of_scope=include_out_of_scope,
+              status=status.value if status else None)
+
+
 @router.get("/{vuln_id}", response_model=VulnerabilityResponse)
 def get_vulnerability(
     vuln_id: int,

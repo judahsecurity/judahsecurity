@@ -1,0 +1,396 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Archive, CheckCircle2, GitBranch, Loader2, RefreshCw, RotateCcw, ShieldCheck, Target } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/hooks/use-toast";
+import { api, RunArchive, RunGoal, RunOutcome, RunRelation } from "@/lib/api";
+
+const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+const SEV_CLASS: Record<string, string> = {
+  critical: "text-red-500",
+  high: "text-orange-500",
+  medium: "text-yellow-500",
+  low: "text-blue-400",
+  info: "text-muted-foreground",
+};
+const RELATION_LABEL: Record<RunRelation["kind"], string> = {
+  retest_of: "Retest of",
+  follow_up_of: "Follow-up of",
+  spawned_from_finding: "Spawned from finding in",
+  retargeted_from: "Retargeted from",
+  triggered_by: "Triggered by",
+};
+
+function errorText(err: unknown): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && "message" in detail) return String((detail as { message: unknown }).message);
+  if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
+  return "Request failed";
+}
+
+function duration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const m = Math.floor(seconds / 60);
+  if (m < 60) return `${m}m ${seconds % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/**
+ * The run as an object: outcome card, goals (with operator waiver), relations
+ * to other runs, archives, and retarget to a new host.
+ */
+export function RunObjectsPanel({
+  sessionId,
+  runActive,
+  onOpenSession,
+}: {
+  sessionId: string;
+  runActive: boolean;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  const { toast } = useToast();
+  const [outcome, setOutcome] = useState<RunOutcome | null>(null);
+  const [goals, setGoals] = useState<{ enabled: boolean; goals: RunGoal[] } | null>(null);
+  const [relations, setRelations] = useState<{ parents: RunRelation[]; children: RunRelation[] } | null>(null);
+  const [archives, setArchives] = useState<RunArchive[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [waiveFor, setWaiveFor] = useState<string | null>(null);
+  const [waiveReason, setWaiveReason] = useState("");
+  const [trim, setTrim] = useState(false);
+  const [oldHost, setOldHost] = useState("");
+  const [newHost, setNewHost] = useState("");
+  const [startRetarget, setStartRetarget] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    const [o, g, r, a] = await Promise.allSettled([
+      api.getRunOutcome(sessionId),
+      api.getRunGoals(sessionId),
+      api.getRunRelations(sessionId),
+      api.getRunArchives(sessionId),
+    ]);
+    if (o.status === "fulfilled") setOutcome(o.value);
+    if (g.status === "fulfilled") setGoals(g.value);
+    if (r.status === "fulfilled") setRelations(r.value);
+    if (a.status === "fulfilled") setArchives(a.value);
+    setLoading(false);
+  }, [sessionId]);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, runActive ? 10000 : 30000);
+    return () => clearInterval(timer);
+  }, [refresh, runActive]);
+
+  const fail = (title: string, err: unknown) => toast({ title, description: errorText(err), variant: "destructive" });
+
+  const waive = async (goalId: string) => {
+    setBusy(`waive-${goalId}`);
+    try {
+      await api.waiveRunGoal(sessionId, goalId, waiveReason.trim());
+      setWaiveFor(null);
+      setWaiveReason("");
+      toast({ title: `Goal ${goalId} waived` });
+      refresh();
+    } catch (err) {
+      fail("Waive goal", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const archive = async () => {
+    setBusy("archive");
+    try {
+      const row = await api.archiveRun(sessionId, trim);
+      toast({ title: "Run archived", description: `${row.files} files verified (sha256 ${row.sha256.slice(0, 12)}…)` });
+      refresh();
+    } catch (err) {
+      fail("Archive", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const verify = async (id: number) => {
+    setBusy(`verify-${id}`);
+    try {
+      const res = await api.verifyRunArchive(id);
+      toast(res.ok
+        ? { title: "Archive verified", description: "Every file matches its recorded SHA-256." }
+        : { title: "Archive does not verify", description: res.error, variant: "destructive" });
+    } catch (err) {
+      fail("Verify", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restore = async (id: number) => {
+    setBusy(`restore-${id}`);
+    try {
+      await api.restoreRunArchive(id);
+      toast({ title: "Archive restored", description: "Reload the conversation to see the full transcript." });
+      refresh();
+    } catch (err) {
+      fail("Restore", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const retarget = async () => {
+    setBusy("retarget");
+    try {
+      const res = await api.retargetRun(sessionId, { host_map: { [oldHost.trim()]: newHost.trim() }, start: startRetarget });
+      toast({
+        title: "Retargeted run created",
+        description: `${res.cloned.hypotheses} hypotheses, ${res.cloned.constraints} constraints, ${res.cloned.goals} goals cloned${res.started ? "; run started" : ""}.`,
+      });
+      setOldHost("");
+      setNewHost("");
+      refresh();
+      onOpenSession?.(res.session_id);
+    } catch (err) {
+      fail("Retarget", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const allRelations = [
+    ...(relations?.parents ?? []).map((r) => ({ ...r, direction: "parent" as const })),
+    ...(relations?.children ?? []).map((r) => ({ ...r, direction: "child" as const })),
+  ];
+
+  return (
+    <div className="space-y-3">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 py-3">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <CheckCircle2 className="h-4 w-4" /> Outcome
+          </CardTitle>
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label="Refresh outcome">
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3 pb-4 text-xs">
+          {!outcome ? (
+            <p className="text-muted-foreground">No outcome yet.</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-md border p-2">
+                  <p className="text-muted-foreground">Findings</p>
+                  <p className="text-base font-semibold">{outcome.findings.total}</p>
+                  <p className="text-muted-foreground">{outcome.findings.confirmed} confirmed</p>
+                </div>
+                <div className="rounded-md border p-2">
+                  <p className="text-muted-foreground">Cost</p>
+                  <p className="text-base font-semibold">${outcome.usage.cost_usd.toFixed(2)}</p>
+                  <p className="text-muted-foreground">
+                    {outcome.cost_per_confirmed_finding_usd != null
+                      ? `$${outcome.cost_per_confirmed_finding_usd.toFixed(2)} / confirmed`
+                      : "no confirmed finding"}
+                  </p>
+                </div>
+                <div className="rounded-md border p-2">
+                  <p className="text-muted-foreground">Wall time</p>
+                  <p className="text-base font-semibold">{duration(outcome.wall_seconds)}</p>
+                  <p className="text-muted-foreground">{outcome.runs} run{outcome.runs === 1 ? "" : "s"}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                {SEVERITIES.map((s) => (
+                  <span key={s} className={SEV_CLASS[s]}>
+                    {s} {outcome.findings.by_severity[s] ?? 0}
+                  </span>
+                ))}
+              </div>
+              {Object.keys(outcome.findings.by_status).length > 0 && (
+                <p className="text-muted-foreground">
+                  Disposition: {Object.entries(outcome.findings.by_status).map(([k, v]) => `${k} ${v}`).join(" · ")}
+                </p>
+              )}
+              {Object.keys(outcome.findings.by_poe).length > 0 && (
+                <p className="text-muted-foreground">
+                  Proof of exploitation: {Object.entries(outcome.findings.by_poe).map(([k, v]) => `L${k} ${v}`).join(" · ")}
+                </p>
+              )}
+              {outcome.retests.total > 0 && (
+                <p className="text-muted-foreground">
+                  Retests: {Object.entries(outcome.retests.by_verdict).map(([k, v]) => `${k} ${v}`).join(" · ")}
+                </p>
+              )}
+              <p className="text-muted-foreground">
+                {outcome.usage.llm_calls} model calls · {outcome.usage.input_tokens.toLocaleString()} in /{" "}
+                {outcome.usage.output_tokens.toLocaleString()} out tokens · {outcome.tool_calls.total} tool calls
+                {outcome.tool_calls.failed ? ` (${outcome.tool_calls.failed} failed)` : ""}
+              </p>
+              {outcome.specialists.length > 0 && (
+                <p className="text-muted-foreground">Specialists: {outcome.specialists.join(", ")}</p>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {goals && goals.goals.length > 0 && (
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Target className="h-4 w-4" /> Goals
+              {!goals.enabled && <Badge variant="outline" className="text-[10px]">gate off</Badge>}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 pb-4 text-xs">
+            {goals.goals.map((g) => (
+              <div key={g.id} className="rounded-md border p-2">
+                <div className="flex items-start gap-2">
+                  <Badge variant={g.status === "open" ? "outline" : "secondary"} className="shrink-0 text-[10px]">
+                    {g.id} · {g.status}
+                  </Badge>
+                  <span className="flex-1">{g.title}</span>
+                  {g.status === "open" && waiveFor !== g.id && (
+                    <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setWaiveFor(g.id)}>
+                      Waive
+                    </Button>
+                  )}
+                </div>
+                {g.status === "proven" && (
+                  <p className="mt-1 text-muted-foreground">
+                    Proof: {[...g.evidence_ids.map((e) => e.slice(0, 10)), ...g.finding_ids.map((f) => `#${f}`)].join(", ")}
+                    {g.note ? ` — ${g.note}` : ""}
+                  </p>
+                )}
+                {g.status === "waived" && <p className="mt-1 text-muted-foreground">Waived: {g.waiver_reason}</p>}
+                {waiveFor === g.id && (
+                  <div className="mt-2 flex gap-2">
+                    <Input
+                      className="h-7 text-xs"
+                      placeholder="Why this goal no longer needs proof"
+                      value={waiveReason}
+                      onChange={(e) => setWaiveReason(e.target.value)}
+                    />
+                    <Button size="sm" className="h-7" disabled={waiveReason.trim().length < 5 || busy !== null}
+                      onClick={() => waive(g.id)}>
+                      Waive
+                    </Button>
+                    <Button size="sm" variant="ghost" className="h-7" onClick={() => setWaiveFor(null)}>Cancel</Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {allRelations.length > 0 && (
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <GitBranch className="h-4 w-4" /> Related runs
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1 pb-4 text-xs">
+            {allRelations.map((r) => (
+              <div key={`${r.direction}-${r.id}`} className="flex items-center gap-2">
+                <Badge variant="outline" className="text-[10px]">
+                  {r.direction === "parent" ? RELATION_LABEL[r.kind] : `${r.kind.replace(/_/g, " ")} (child)`}
+                </Badge>
+                {r.other_session_id ? (
+                  <button
+                    type="button"
+                    className="truncate text-left text-primary hover:underline"
+                    onClick={() => r.other_session_id && onOpenSession?.(r.other_session_id)}
+                  >
+                    {r.other_title || r.other_session_id.slice(0, 8)}
+                  </button>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+                {r.finding_id != null && <span className="text-muted-foreground">finding #{r.finding_id}</span>}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader className="py-3">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Archive className="h-4 w-4" /> Archive
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2 pb-4 text-xs">
+          <div className="flex items-center gap-2">
+            <Switch id="archive-trim" checked={trim} onCheckedChange={setTrim} />
+            <label htmlFor="archive-trim" className="flex-1">Trim the transcript after a verified archive</label>
+            <Button size="sm" className="h-7" disabled={runActive || busy !== null} onClick={archive}>
+              {busy === "archive" ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Archive className="mr-1 h-3 w-3" />}
+              Archive
+            </Button>
+          </div>
+          {runActive && <p className="text-muted-foreground">Stop the run before archiving it.</p>}
+          {archives.map((a) => (
+            <div key={a.id} className="flex items-center gap-2 rounded-md border p-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate">
+                  #{a.id} · {a.storage} · {a.files} files · {(a.size_bytes / 1024).toFixed(0)} KB
+                  {a.trimmed ? " · trimmed" : ""}
+                </p>
+                <p className="truncate font-mono text-[10px] text-muted-foreground">{a.sha256}</p>
+              </div>
+              <Badge variant={a.status === "verified" ? "secondary" : "destructive"} className="text-[10px]">{a.status}</Badge>
+              <Button variant="ghost" size="icon" className="h-6 w-6" title="Verify" disabled={busy !== null}
+                onClick={() => verify(a.id)}>
+                <ShieldCheck className="h-3 w-3" />
+              </Button>
+              <Button variant="ghost" size="icon" className="h-6 w-6" title="Restore" disabled={busy !== null || a.status !== "verified"}
+                onClick={() => restore(a.id)}>
+                <RotateCcw className="h-3 w-3" />
+              </Button>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="py-3">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <GitBranch className="h-4 w-4" /> Retarget
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2 pb-4 text-xs">
+          <p className="text-muted-foreground">
+            Clone this run&apos;s brain, hypotheses, constraints and goals into a new session for another host. The new
+            host must be an in-scope asset and pass the Rules of Engagement. Evidence is not copied.
+          </p>
+          <div className="flex gap-2">
+            <Input className="h-7 text-xs" placeholder="old host (app.example.com)" value={oldHost}
+              onChange={(e) => setOldHost(e.target.value)} />
+            <Input className="h-7 text-xs" placeholder="new host (staging.example.com)" value={newHost}
+              onChange={(e) => setNewHost(e.target.value)} />
+          </div>
+          <div className="flex items-center gap-2">
+            <Switch id="retarget-start" checked={startRetarget} onCheckedChange={setStartRetarget} />
+            <label htmlFor="retarget-start" className="flex-1">Start the new run now</label>
+            <Button size="sm" className="h-7" disabled={!oldHost.trim() || !newHost.trim() || busy !== null} onClick={retarget}>
+              {busy === "retarget" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              Retarget
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export default RunObjectsPanel;

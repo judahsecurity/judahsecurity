@@ -29,6 +29,10 @@ class AgentConversation(Base):
     cost_usd = Column(Float, nullable=True)
     # Per-run model chain chosen at launch: {"profile_ids": [...], "rotate": bool}
     llm_chain = Column(JSON, nullable=True)
+    # Run management (docs/parity/p9-runs.md)
+    pinned = Column(Boolean, nullable=False, default=False)
+    category_id = Column(Integer, nullable=True, index=True)
+    archived_at = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

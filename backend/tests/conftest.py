@@ -18,3 +18,6 @@ os.environ.setdefault("LLM_USAGE_LOG_ENABLED", "false")
 # Notification channel emission writes delivery rows from a background pool;
 # tests that cover it switch it on explicitly (test_notification_channels.py).
 os.environ.setdefault("NOTIFICATION_CHANNELS_ENABLED", "false")
+# Event triggers match every emitted event on a background pool against the
+# app DB; test_run_triggers.py drives matching directly.
+os.environ.setdefault("AGENT_RUN_TRIGGERS_ENABLED", "false")

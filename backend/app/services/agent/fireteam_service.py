@@ -1935,7 +1935,13 @@ async def _run_specialist_body(
         )
     suffix = "\n\n".join(suffix_parts)
 
+    from app.services.agent.run_goals import current_goal as _current_goal
+
+    cited_goal = _current_goal.get()
     if isinstance(directive, OperationDirective):
+        if cited_goal and not directive.goal_id:
+            directive.goal_id = str(cited_goal.get("id") or "")
+            directive.goal_title = str(cited_goal.get("title") or "")
         directive_block = directive.to_prompt_block()
         mission_for_prompt = merge_directive_into_mission(mission, None)  # directive shown separately
         max_iter = directive.max_iterations or profile.max_iterations
@@ -1949,8 +1955,10 @@ async def _run_specialist_body(
     else:
         directive_block = (
             f"Goal: execute your role ({profile.epithet}) against the shared mission.\n"
-            f"PASS: demonstrated impact with evidence.\n"
-            f"KILL: no impact after disciplined probes."
+            + (f"Run goal: {cited_goal.get('id')} ({str(cited_goal.get('title') or '')[:200]})\n"
+               if cited_goal else "")
+            + "PASS: demonstrated impact with evidence.\n"
+            "KILL: no impact after disciplined probes."
         )
         mission_for_prompt = mission
         max_iter = turn_budget or profile.max_iterations
@@ -2154,6 +2162,16 @@ async def _run_specialist_body(
         logger.debug("specialist constraints skipped", exc_info=True)
     if constraints_seen:
         sys_prompt = f"{sys_prompt}\n\n{constraints_seen}"
+    # Run goals anchor (AGENT_GOALS): closes the prompt after the constraints.
+    try:
+        from app.services.agent.run_goals import goals_block_async
+
+        goals_text = await goals_block_async(org_id, constraint_session, audience="specialist")
+    except Exception:
+        logger.debug("specialist goals anchor skipped", exc_info=True)
+        goals_text = ""
+    if goals_text:
+        sys_prompt = f"{sys_prompt}\n\n{goals_text}"
 
     messages: list = [SystemMessage(content=sys_prompt)]
     opening = _specialist_opening(tools_manager, profile.name)

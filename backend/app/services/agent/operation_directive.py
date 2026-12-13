@@ -56,6 +56,9 @@ class OperationDirective:
     proof_escalation_id: str = ""
     proof_strategy: str = ""
     proof_requirements: List[str] = field(default_factory=list)
+    # Run goal this directive serves (run_goals.py), e.g. "G2".
+    goal_id: str = ""
+    goal_title: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -69,10 +72,12 @@ class OperationDirective:
         cwes = ", ".join(self.cwe_ids[:8]) if self.cwe_ids else "—"
         capecs = ", ".join(self.capec_ids[:6]) if self.capec_ids else "—"
         owasp = "; ".join(self.owasp[:4]) if self.owasp else "—"
+        run_goal = (f"\n- Run goal: {self.goal_id} ({self.goal_title[:200]})"
+                    if self.goal_id else "")
         block = (
             f"OPERATION DIRECTIVE — {pantheon_line(self.specialist)}\n"
             f"- Target: {self.target}\n"
-            f"- Goal: {self.goal}\n"
+            f"- Goal: {self.goal}{run_goal}\n"
             f"- Assumption: {self.assumption or 'n/a'}\n"
             f"- Test: {self.test or 'n/a'}\n"
             f"- PASS: {self.pass_criteria or 'demonstrated impact with evidence'}\n"

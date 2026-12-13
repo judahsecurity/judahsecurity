@@ -167,6 +167,18 @@ class AgentQueryRequest(BaseModel):
     # whether successive worker runs rotate through them. Stored on the session.
     llm_profile_ids: Optional[list[int]] = Field(default=None, max_length=8)
     llm_rotate: bool = False
+    # Runs as objects (docs/parity/p9-runs.md).
+    # An autonomous run must name a target unless the operator says it has none.
+    targetless: bool = False
+    # Saved preset: fills launch fields the request leaves unset and applies its
+    # interception rules and category to the new session.
+    template_id: Optional[int] = None
+    category_id: Optional[int] = None
+    # Explicit relation of this new run to an earlier one.
+    parent_session_id: Optional[str] = Field(default=None, max_length=64)
+    relation_kind: Optional[Literal["retest_of", "follow_up_of", "spawned_from_finding",
+                                    "triggered_by"]] = None
+    relation_finding_id: Optional[int] = None
 
     @field_validator("question")
     @classmethod
@@ -368,6 +380,70 @@ class ConversationSummary(BaseModel):
     message_count: int = 0
     created_at: str
     updated_at: str
+    pinned: bool = False
+    category_id: Optional[int] = None
+    archived: bool = False
+    running: bool = False
+
+
+def _launch_gate_and_template(db: Session, org_id: int, session_id: str,
+                              request: "AgentQueryRequest") -> tuple:
+    """Apply a run template and the objective ambiguity gate to a new run.
+
+    Returns (request, template). Raises HTTPException 404 for an unknown
+    template and 422 for an objective with no concrete target (E4).
+    """
+    template = None
+    if request.template_id is not None:
+        from app.services.agent import run_templates
+
+        template = run_templates.get(db, org_id, request.template_id)
+        if template is None:
+            raise HTTPException(status_code=404, detail="Run template not found")
+        request = run_templates.merge_into_request(template, request)
+    mode = request.mode or "assist"
+    if mode == "agent" and getattr(settings, "AGENT_OBJECTIVE_GATE", True):
+        is_new = db.query(AgentConversation).filter_by(session_id=session_id).first() is None
+        if is_new:
+            from app.services.agent.run_goals import objective_gate_error
+
+            error = objective_gate_error(request.question, target=request.target,
+                                         targetless=request.targetless)
+            if error:
+                raise HTTPException(status_code=422, detail=error)
+    return request, template
+
+
+def _after_launch(org_id: int, session_id: str, request: "AgentQueryRequest", question: str,
+                  template, user_id: int) -> None:
+    """Session-level effects of a launch: template rules/category and relations."""
+    by = f"user:{user_id}"
+    if template is not None:
+        from app.services.agent.run_templates import apply_after_launch
+
+        apply_after_launch(org_id, session_id, template, by=by)
+    if request.category_id is not None:
+        try:
+            from app.models.agent_run_objects import AgentRunCategory
+
+            with SessionLocal() as session:
+                ok = session.query(AgentRunCategory.id).filter(
+                    AgentRunCategory.id == request.category_id,
+                    AgentRunCategory.organization_id == org_id).first()
+                conv = session.query(AgentConversation).filter(
+                    AgentConversation.session_id == session_id,
+                    AgentConversation.organization_id == org_id).first()
+                if ok and conv is not None:
+                    conv.category_id = request.category_id
+                    session.commit()
+        except Exception:
+            logger.debug("launch category skipped", exc_info=True)
+    from app.services.agent.run_relations import record_launch
+
+    record_launch(org_id, session_id, question=question, load_session_id=request.load_session_id,
+                  parent_session_id=request.parent_session_id,
+                  relation_kind=request.relation_kind,
+                  finding_id=request.relation_finding_id, created_by=by)
 
 
 # =============================================================================
@@ -629,7 +705,11 @@ async def query_agent(
     existing = db.query(AgentConversation).filter_by(session_id=session_id).first()
     if existing is not None and (existing.user_id != current_user.id or existing.organization_id != org_id):
         raise HTTPException(status_code=403, detail="Agent session belongs to another user or organization")
-    
+    try:
+        request, run_template = _launch_gate_and_template(db, org_id, session_id, request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     question = request.question
     initial_todos = None
     if request.playbook_id:
@@ -668,6 +748,7 @@ async def query_agent(
     if pilot_config is not None and not saved:
         raise HTTPException(status_code=503, detail="Pilot session could not be persisted")
     _store_llm_chain(session_id, llm_chain)
+    _after_launch(org_id, session_id, request, question, run_template, current_user.id)
 
     # Do not hold this HTTP request for the hunt. Playbooks against a live
     # target routinely exceed nginx/ALB idle timeouts; the UI then shows 504
@@ -1255,22 +1336,28 @@ async def list_conversations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     limit: int = Query(default=50, le=200),
+    category_id: Optional[int] = Query(default=None, description="0 = uncategorized"),
+    pinned: Optional[bool] = Query(default=None),
 ):
-    """List the current user's agent conversations."""
+    """List the current user's agent conversations (pinned first)."""
     org_id = _resolve_agent_organization_id(current_user, db)
     if not org_id:
         return []
 
+    query = db.query(AgentConversation).filter(
+        AgentConversation.user_id == current_user.id,
+        AgentConversation.organization_id == org_id,
+    )
+    if category_id is not None:
+        query = query.filter(AgentConversation.category_id == (None if category_id == 0 else category_id))
+    if pinned is not None:
+        query = query.filter(AgentConversation.pinned.is_(pinned))
     convs = (
-        db.query(AgentConversation)
-        .filter(
-            AgentConversation.user_id == current_user.id,
-            AgentConversation.organization_id == org_id,
-        )
-        .order_by(AgentConversation.updated_at.desc())
+        query.order_by(AgentConversation.pinned.desc(), AgentConversation.updated_at.desc())
         .limit(limit)
         .all()
     )
+    from app.services.agent.run_control import has_running_task
 
     return [
         ConversationSummary(
@@ -1282,6 +1369,10 @@ async def list_conversations(
             message_count=len(c.messages) if c.messages else 0,
             created_at=c.created_at.isoformat() if c.created_at else "",
             updated_at=c.updated_at.isoformat() if c.updated_at else "",
+            pinned=bool(c.pinned),
+            category_id=c.category_id,
+            archived=c.archived_at is not None,
+            running=has_running_task(c.session_id),
         )
         for c in convs
     ]
@@ -1870,8 +1961,33 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 db_check = SessionLocal()
                 try:
                     _check_pilot_session(db_check, session_id, user_id, mode)
+                    # The client sends the template's fields itself; the server
+                    # applies its targetless flag, rules and category.
+                    launch_fields = {
+                        "targetless": (bool(data["targetless"])
+                                       if data.get("targetless") is not None else None),
+                        "template_id": data.get("template_id"),
+                        "category_id": data.get("category_id"),
+                        "parent_session_id": data.get("parent_session_id"),
+                        "relation_kind": data.get("relation_kind"),
+                        "relation_finding_id": data.get("relation_finding_id"),
+                        "load_session_id": data.get("load_session_id") or None,
+                    }
+                    launch_request = AgentQueryRequest(
+                        question=question, target=target, mode=mode,
+                        **{k: v for k, v in launch_fields.items() if v is not None})
+                    _launch_request, ws_template = _launch_gate_and_template(
+                        db_check, org_id, session_id, launch_request)
                 except HTTPException as exc:
-                    await websocket.send_json({"type": "error", "message": exc.detail})
+                    detail = exc.detail
+                    if isinstance(detail, dict):
+                        await websocket.send_json({"type": "error", "message": detail.get("message"),
+                                                   "code": detail.get("code"), "detail": detail})
+                    else:
+                        await websocket.send_json({"type": "error", "message": detail})
+                    continue
+                except ValueError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)[:500]})
                     continue
                 finally:
                     db_check.close()
@@ -1955,6 +2071,8 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     continue
                 if llm_chain is not None:
                     await asyncio.to_thread(_store_llm_chain, session_id, llm_chain)
+                await asyncio.to_thread(_after_launch, org_id, session_id, launch_request,
+                                        question, ws_template, user_id)
 
                 async def _run_query(
                     q=question,
