@@ -1944,6 +1944,7 @@ export interface AgentTrafficSettings {
   identify_cli_tools: boolean;
   assessment_proxy_id: number | null;
   llm_proxy_id: number | null;
+  llm_egress_proxy_id?: number | null;
   search_backend: string;
   search_keys: Record<string, string>;
 }
@@ -2126,10 +2127,33 @@ export interface RunArchive {
   files: number;
   status: string;
   trimmed: boolean;
+  signed?: boolean;
+  signature_key_ids?: { hmac_key_id: string | null; ed25519_key_id: string | null } | null;
   error: string | null;
   created_at: string | null;
   verified_at: string | null;
   restored_at: string | null;
+}
+
+export interface RunArchiveSchedule {
+  organization_id: number | null;
+  enabled: boolean;
+  older_than_days: number;
+  trim: boolean;
+  interval_hours: number;
+  max_per_pass: number;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_result: { archived?: number; skipped?: number; failed?: number; error?: string } | null;
+  running: boolean;
+  worker_enabled: boolean;
+}
+
+export interface RunArchiveSigningKey {
+  signing_enabled: boolean;
+  hmac_key_id: string;
+  ed25519: { key_id: string; public_key_b64: string; public_key_pem: string } | null;
+  verify_command: string;
 }
 
 export interface FindingRunGroup {
@@ -5388,6 +5412,19 @@ class ApiClient {
     return (await this.client.post('/agent/archives/batch', body, { timeout: 600000 })).data as {
       archived: RunArchive[]; skipped: { session_id: string; reason: string }[]; failed: { session_id: string; error: string }[];
     };
+  }
+
+  async getRunArchiveSchedule(): Promise<RunArchiveSchedule> {
+    return (await this.client.get('/agent/archives/schedule')).data;
+  }
+
+  async updateRunArchiveSchedule(body: Partial<Pick<RunArchiveSchedule,
+    'enabled' | 'older_than_days' | 'trim' | 'interval_hours' | 'max_per_pass'>>): Promise<RunArchiveSchedule> {
+    return (await this.client.put('/agent/archives/schedule', body)).data;
+  }
+
+  async getRunArchiveSigningKey(): Promise<RunArchiveSigningKey> {
+    return (await this.client.get('/agent/archives/signing-key')).data;
   }
 
   async getFindingGroups(by: 'run' | 'asset', params?: { status?: string; include_out_of_scope?: boolean }): Promise<{

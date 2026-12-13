@@ -163,3 +163,25 @@ class AgentRunArchive(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     verified_at = Column(DateTime, nullable=True)
     restored_at = Column(DateTime, nullable=True)
+
+
+class AgentRunArchiveSchedule(Base):
+    """Per-org scheduled archiving settings and its worker lease (P38)."""
+
+    __tablename__ = "agent_run_archive_schedules"
+
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"),
+                             primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=False)
+    older_than_days = Column(Integer, nullable=False, default=30)
+    trim = Column(Boolean, nullable=False, default=False)
+    interval_hours = Column(Integer, nullable=False, default=24)
+    max_per_pass = Column(Integer, nullable=False, default=25)
+    next_run_at = Column(DateTime, nullable=True)
+    last_run_at = Column(DateTime, nullable=True)
+    # {"archived", "skipped", "failed", "errors": [...], "cutoff"}
+    last_result = Column(JSON, nullable=True)
+    lease_owner = Column(String(64), nullable=True)
+    lease_until = Column(DateTime, nullable=True)
+    updated_by = Column(String(64), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)

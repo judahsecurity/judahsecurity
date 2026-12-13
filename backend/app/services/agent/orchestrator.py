@@ -494,6 +494,7 @@ class AgentOrchestrator:
         from app.services.agent.model_router import (
             _settings_key_for_provider,
             global_runtime_model_spec,
+            llm_egress_proxy_url,
         )
 
         selection = global_runtime_model_spec()
@@ -508,6 +509,7 @@ class AgentOrchestrator:
             max_tokens=settings.AGENT_MAX_OUTPUT_TOKENS,
             timeout=120,
             max_retries=2,
+            proxy=llm_egress_proxy_url(None),  # process default: operator setting only
         )
         self._provider, self._model = provider, model
         logger.info("Setting up agent LLM provider=%s model=%s", provider, model)

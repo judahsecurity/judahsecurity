@@ -154,7 +154,7 @@ function ProxyPoolCard({ settings, onSave }: {
     }
   };
 
-  const pick = (key: 'assessment_proxy_id' | 'llm_proxy_id') => (e: React.ChangeEvent<HTMLSelectElement>) =>
+  const pick = (key: 'assessment_proxy_id' | 'llm_proxy_id' | 'llm_egress_proxy_id') => (e: React.ChangeEvent<HTMLSelectElement>) =>
     onSave({ [key]: e.target.value ? Number(e.target.value) : null });
 
   return (
@@ -182,6 +182,12 @@ function ProxyPoolCard({ settings, onSave }: {
               <option value="">Direct (no proxy)</option>
               {proxies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select></div>
+          <div className="space-y-1"><Label>LLM provider egress</Label>
+            <select className={`${SELECT} w-full`} value={settings.llm_egress_proxy_id ?? ''} onChange={pick('llm_egress_proxy_id')}>
+              <option value="">Direct (no proxy)</option>
+              {proxies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <p className="text-xs text-muted-foreground">Model API calls (OpenAI, Anthropic, Bedrock, compatible endpoints). Not used for Ollama.</p></div>
         </div>
         {proxies.length > 0 && (
           <Table>

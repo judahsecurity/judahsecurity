@@ -327,6 +327,18 @@ def ollama_fallback_available() -> bool:
     return ollama_is_reachable()
 
 
+def llm_egress_proxy_url(organization_id: Optional[int]) -> Optional[str]:
+    """Egress proxy for LLM provider clients (P49): the org's setting, else
+    ``LLM_EGRESS_PROXY_URL``; None for direct. Ollama never uses it."""
+    try:
+        from app.services.agent.traffic_shaping_store import llm_egress_proxy
+
+        return llm_egress_proxy(organization_id) or None
+    except Exception:
+        logger.debug("LLM egress proxy lookup failed", exc_info=True)
+        return None
+
+
 def build_ollama_chat_model(
     *,
     temperature: Optional[float] = 0,
@@ -1280,6 +1292,7 @@ def _build_runtime_fallback_models(
                     provider, model_name, api_key,
                     temperature=temperature, max_tokens=max_tokens,
                     timeout=timeout, max_retries=max_retries,
+                    proxy=llm_egress_proxy_url(organization_id),
                 )
             )
             labels.append(f"{provider}:{model_name}")
@@ -1621,6 +1634,7 @@ def get_llm_for_task(
         provider, model, api_key,
         temperature=temperature, max_tokens=max_tokens,
         timeout=timeout, max_retries=max_retries,
+        proxy=llm_egress_proxy_url(organization_id),
     )
     return _attach_credit_fallback(
         primary,

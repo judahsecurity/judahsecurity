@@ -421,6 +421,7 @@ def settings_dict(db, organization_id: int) -> dict:
         "identify_cli_tools": bool(row.identify_cli_tools) if row is not None else True,
         "assessment_proxy_id": row.assessment_proxy_id if row is not None else None,
         "llm_proxy_id": row.llm_proxy_id if row is not None else None,
+        "llm_egress_proxy_id": row.llm_egress_proxy_id if row is not None else None,
         "search_backend": (row.search_backend if row is not None else None) or "",
         "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS},
     }
@@ -464,7 +465,7 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
         row.identification_header_name = name or None
     if "identify_cli_tools" in data:
         row.identify_cli_tools = bool(data.get("identify_cli_tools"))
-    for key in ("assessment_proxy_id", "llm_proxy_id"):
+    for key in ("assessment_proxy_id", "llm_proxy_id", "llm_egress_proxy_id"):
         if key in data:
             value = data.get(key)
             if value in (None, "", 0):
@@ -529,6 +530,41 @@ def search_config(organization_id: Any) -> dict:
     except Exception:
         logger.debug("search config unavailable", exc_info=True)
         return {"backend": "", "keys": {}, "proxy": ""}
+
+
+def llm_egress_proxy(organization_id: Any) -> str:
+    """Proxy URL (with credentials) for LLM provider clients, or "" for direct.
+
+    The org's ``llm_egress_proxy_id`` (an enabled pool proxy) wins; otherwise
+    the operator default ``LLM_EGRESS_PROXY_URL``. Blocking (cached 5 s).
+    """
+    from app.core.config import settings
+
+    default = str(getattr(settings, "LLM_EGRESS_PROXY_URL", "") or "").strip()
+
+    def loader():
+        from app.models.agent_traffic_shaping import AgentUpstreamProxy
+
+        db = _session()
+        try:
+            row = _settings_row(db, int(organization_id))
+            if row is None or not row.llm_egress_proxy_id:
+                return ""
+            proxy_row = db.get(AgentUpstreamProxy, row.llm_egress_proxy_id)
+            if (proxy_row is None or not proxy_row.enabled
+                    or proxy_row.organization_id != int(organization_id)):
+                return ""
+            return proxy_url(proxy_row)
+        finally:
+            db.close()
+
+    if organization_id in (None, ""):
+        return default
+    try:
+        return _cached(("llm_proxy", int(organization_id)), loader) or default
+    except Exception:
+        logger.debug("LLM egress proxy unavailable", exc_info=True)
+        return default
 
 
 # ---------------------------------------------------------------------------

@@ -16,6 +16,10 @@ by the profile's API key:
 Supports text, system prompts, tool binding (OpenAI-format tool dicts are
 converted to ``toolSpec``), tool calls and tool results, and usage including
 prompt-cache read/write counts.
+
+An optional ``proxy`` (the org's LLM egress proxy, P49) is set on the httpx
+transport. botocore is only used to sign requests, never to send them, so
+it needs no proxy setting of its own.
 """
 
 from __future__ import annotations
@@ -215,6 +219,8 @@ class BedrockGatewayChatModel(BaseChatModel):
     max_tokens: Optional[int] = None
     timeout: Optional[float] = 120
     max_retries: int = 2
+    # Egress proxy URL (P49); None = direct. Never logged (may hold credentials).
+    proxy: Optional[SecretStr] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -246,6 +252,10 @@ class BedrockGatewayChatModel(BaseChatModel):
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         return headers
+
+    def _proxy_kwargs(self) -> dict:
+        proxy = self.proxy.get_secret_value() if self.proxy is not None else ""
+        return {"proxy": proxy} if proxy else {}
 
     def _payload(self, messages: List[BaseMessage], stop: Optional[List[str]], **kwargs: Any) -> dict:
         system, converse = to_converse_messages(messages)
@@ -282,7 +292,7 @@ class BedrockGatewayChatModel(BaseChatModel):
         import httpx
 
         body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
-        transport = httpx.HTTPTransport(retries=max(0, int(self.max_retries)))
+        transport = httpx.HTTPTransport(retries=max(0, int(self.max_retries)), **self._proxy_kwargs())
         with httpx.Client(timeout=self.timeout, follow_redirects=False, transport=transport) as client:
             resp = client.post(self._url(), headers=self._headers(body), content=body)
         return self._parse(resp)
@@ -293,7 +303,7 @@ class BedrockGatewayChatModel(BaseChatModel):
         import httpx
 
         body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
-        transport = httpx.AsyncHTTPTransport(retries=max(0, int(self.max_retries)))
+        transport = httpx.AsyncHTTPTransport(retries=max(0, int(self.max_retries)), **self._proxy_kwargs())
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False,
                                      transport=transport) as client:
             resp = await client.post(self._url(), headers=self._headers(body), content=body)

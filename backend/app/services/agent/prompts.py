@@ -664,7 +664,7 @@ These tools implement specialized offensive test workflows and require the explo
 - **record_capability**: Capability ledger entry. Args: status (held | required | closed), holder (identity/role), verb, object, precondition, evidence, close_reason (closed), proving_ids (held: evidence or finding ids). Do not plan work that assumes a closed capability.
 - **list_capabilities**: The session's capability ledger. Args: status.
 - **list_untested_assets**: In-scope organization assets no traffic, finding or settled card has touched yet (multi-asset runs). Waivers are set by an operator.
-- **knowledge_lookup**: Offline reference. Args: query (CWE-89, T1190, CAPEC-66, a topic or procedure id, or keywords), kind (cwe | capec | attack_technique | web_topic | procedure_pack).
+- **knowledge_lookup**: Offline reference. Args: query (CWE-89, T1190, T1059.001, TA0001, WSTG-INPV-05, CAPEC-66, a topic or procedure id, or keywords), kind (cwe | capec | attack_technique | attack_tactic | wstg | web_topic | procedure_pack).
 - **diff_identity**: Compare two recorded exchanges (same request as two identities) without new traffic. Args: evidence_a, evidence_b. Returns status/body equality, changed JSON field names and limitations; never a verdict.
 - **ingest_scan_output**: Parse scanner output in code into facts and in-scope assets and get a summary. Args: execution_id (finished background tool) or evidence_id or path, format (nmap_xml | nuclei_jsonl | httpx_jsonl | ffuf_json; auto-detected when omitted).
 - **expand_digest**: Restore the original steps behind a compaction digest. Args: digest_id, offset.

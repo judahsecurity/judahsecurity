@@ -94,8 +94,8 @@ from app.models.scopesentry_integration import ScopeSentryIntegration  # noqa: F
 from app.models.backend_log import BackendLogRecord  # noqa: F401 — optional persisted backend logs (P13b)
 from app.models.sandbox_control import AgentEmergencyStop, McpContainerProfile  # noqa: F401 — emergency stop, MCP container profiles
 from app.models.agent_run_objects import (  # noqa: F401 — goals, categories, templates, relations, triggers, archives
-    AgentRunArchive, AgentRunCategory, AgentRunGoal, AgentRunRelation, AgentRunTemplate,
-    AgentRunTrigger, AgentRunTriggerFire,
+    AgentRunArchive, AgentRunArchiveSchedule, AgentRunCategory, AgentRunGoal, AgentRunRelation,
+    AgentRunTemplate, AgentRunTrigger, AgentRunTriggerFire,
 )
 from app.models.agent_traffic_shaping import (  # noqa: F401 — P11 traffic shaping tables
     AgentRewriteRule, AgentScopeRequest, AgentSigningHook, AgentSigningHookVersion,
@@ -401,6 +401,7 @@ _stalled_run_task = None
 _notification_task = None
 _chat_bridge_task = None
 _run_trigger_task = None
+_archive_schedule_task = None
 _dreamer_task = None
 
 
@@ -466,6 +467,7 @@ async def startup_event():
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
     global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task, _run_trigger_task
+    global _archive_schedule_task
     global _dreamer_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
     if getattr(settings, "AGENT_DREAMER", False):
@@ -494,6 +496,11 @@ async def startup_event():
         from app.services.agent.run_triggers import trigger_loop
 
         _run_trigger_task = asyncio.create_task(trigger_loop())
+    if settings.AGENT_RUN_ARCHIVE_SCHEDULER:
+        from app.services.agent.run_archive_schedule import schedule_loop
+
+        _archive_schedule_task = asyncio.create_task(
+            schedule_loop(settings.AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS))
 
 
 @app.on_event("shutdown")
@@ -505,7 +512,8 @@ async def shutdown_event():
     await close_checkpointer()
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
-    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task, _dreamer_task):
+    for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task, _dreamer_task,
+                 _archive_schedule_task):
         if task is not None:
             task.cancel()
     try:
@@ -903,6 +911,7 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",
+        "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS llm_egress_proxy_id INTEGER",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",

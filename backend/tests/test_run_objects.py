@@ -205,6 +205,8 @@ def _rewrite_member(path: Path, name: str, data: bytes) -> None:
 
 
 def test_tampered_archive_is_detected(env, monkeypatch):
+    # Digest checks only; signed manifests are covered in test_run_archive_signing.py.
+    monkeypatch.setattr(settings, "AGENT_RUN_ARCHIVE_SIGNING", False)
     client = _client(env, monkeypatch)
     archive = client.post("/agent/sessions/sess-a/archive", json={}).json()
     path = Path(archive["location"])

@@ -13,6 +13,17 @@ tool output, or agent state. Logging in this module deliberately records the
 provider and model only.
 
 Adding a provider is a registry change, not new call-site code.
+
+Egress proxy (P49)
+------------------
+``proxy`` (an ``http(s)://[user:pass@]host:port`` URL, normally from
+``traffic_shaping_store.llm_egress_proxy``) routes the provider SDK's HTTP
+client through that proxy: explicit httpx clients for the OpenAI and
+Anthropic SDKs, the httpx transport of the Bedrock model. With a proxy the
+environment's proxy variables are not used for that client. The platform
+Ollama and ``ollama`` profiles never use it (local daemons). The profile
+base-URL SSRF guard runs before construction exactly as without a proxy.
+Gemini (gRPC) ignores it.
 """
 
 from __future__ import annotations
@@ -83,6 +94,43 @@ def _key_fingerprint(api_key: Optional[str]) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()[:8]
 
 
+def _proxy_fingerprint(proxy: Optional[str]) -> str:
+    return hashlib.sha256(proxy.encode()).hexdigest()[:12] if proxy else ""
+
+
+def httpx_proxy_kwargs(proxy: str) -> dict:
+    """``{"proxy": url}`` or ``{"proxies": url}`` for this httpx version."""
+    import inspect
+
+    import httpx
+
+    name = "proxy" if "proxy" in inspect.signature(httpx.Client).parameters else "proxies"
+    return {name: proxy}
+
+
+def _proxied_sdk_clients(sdk: str, proxy: str) -> tuple:
+    """(sync, async) httpx clients for the ``openai`` or ``anthropic`` SDK."""
+    if sdk == "anthropic":
+        import anthropic as module
+    else:
+        import openai as module
+
+    def make(cls):
+        # The SDKs may bundle their own httpx flavour; newer ones take
+        # ``proxy=``, older ones ``proxies=``.
+        try:
+            return cls(proxy=proxy)
+        except TypeError:
+            return cls(proxies=proxy)
+
+    return make(module.DefaultHttpxClient), make(module.DefaultAsyncHttpxClient)
+
+
+def _apply_proxy(kwargs: dict, sdk: str, proxy: Optional[str]) -> None:
+    if proxy:
+        kwargs["http_client"], kwargs["http_async_client"] = _proxied_sdk_clients(sdk, proxy)
+
+
 def _ollama_base_url() -> str:
     from app.core.config import settings
     return (getattr(settings, "OLLAMA_BASE_URL", None) or "http://127.0.0.1:11434/v1").rstrip("/")
@@ -109,6 +157,7 @@ def build_chat_model(
     timeout: Optional[float] = 120,
     max_retries: int = 2,
     use_cache: bool = True,
+    proxy: Optional[str] = None,
 ) -> BaseChatModel:
     """Construct (or return a cached) LangChain chat model for ``provider``.
 
@@ -117,22 +166,25 @@ def build_chat_model(
     loggable form.
     """
     provider = (provider or "").strip().lower()
+    if provider == ExternalService.OLLAMA:
+        proxy = None  # local daemon
 
     cache_key = (
         provider, model, _key_fingerprint(api_key),
         temperature, max_tokens, timeout, max_retries,
         _base_url_for_provider(provider) if provider == ExternalService.OLLAMA else None,
+        _proxy_fingerprint(proxy),
     )
     if use_cache and cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
 
-    logger.info("Building chat model provider=%s model=%s (key=%s)",
-                provider, model, "set" if api_key else "MISSING")
+    logger.info("Building chat model provider=%s model=%s (key=%s, proxy=%s)",
+                provider, model, "set" if api_key else "MISSING", "yes" if proxy else "no")
 
     llm = _construct(
         provider, model, api_key,
         temperature=temperature, max_tokens=max_tokens,
-        timeout=timeout, max_retries=max_retries,
+        timeout=timeout, max_retries=max_retries, proxy=proxy,
     )
 
     if use_cache:
@@ -149,6 +201,7 @@ def _construct(
     max_tokens: Optional[int],
     timeout: Optional[float],
     max_retries: int,
+    proxy: Optional[str] = None,
 ) -> BaseChatModel:
     # Common kwargs; drop None so provider defaults apply (e.g. reasoning models
     # that reject an explicit temperature).
@@ -163,6 +216,7 @@ def _construct(
         kwargs = dict(common)
         if api_key:
             kwargs["api_key"] = api_key
+        _apply_proxy(kwargs, "anthropic", proxy)
         return ChatAnthropic(model=model, **kwargs)
 
     if provider == ExternalService.OPENAI:
@@ -170,6 +224,7 @@ def _construct(
         kwargs = dict(common)
         if api_key:
             kwargs["api_key"] = api_key
+        _apply_proxy(kwargs, "openai", proxy)
         return ChatOpenAI(model=model, **kwargs)
 
     base_url = _base_url_for_provider(provider)
@@ -183,6 +238,8 @@ def _construct(
         elif provider == ExternalService.OLLAMA:
             kwargs["api_key"] = "ollama"
         kwargs["base_url"] = base_url
+        if provider != ExternalService.OLLAMA:
+            _apply_proxy(kwargs, "openai", proxy)
         return ChatOpenAI(model=model, **kwargs)
 
     if provider == ExternalService.GEMINI:
@@ -213,6 +270,7 @@ def build_profile_model(
     max_retries: int = 2,
     use_cache: bool = True,
     cache_tag: str = "",
+    proxy: Optional[str] = None,
 ) -> BaseChatModel:
     """Chat model for an org LLM profile (``llm_profiles`` row).
 
@@ -220,10 +278,12 @@ def build_profile_model(
     key-handling invariant as :func:`build_chat_model`.
     """
     headers = dict(headers or {})
+    if provider_format == "ollama":
+        proxy = None  # local daemon
     cache_key = (
         "profile", cache_tag, provider_format, model, base_url, _key_fingerprint(api_key),
         hashlib.sha256(repr(sorted(headers.items())).encode()).hexdigest()[:8],
-        temperature, max_tokens, timeout, max_retries,
+        temperature, max_tokens, timeout, max_retries, _proxy_fingerprint(proxy),
     )
     if use_cache and cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
@@ -245,6 +305,7 @@ def build_profile_model(
             kwargs["base_url"] = base_url
         if headers:
             kwargs["default_headers"] = headers
+        _apply_proxy(kwargs, "anthropic", proxy)
         llm: BaseChatModel = ChatAnthropic(model=model, **kwargs)
     elif provider_format in ("openai", "openai_compatible", "ollama"):
         from langchain_openai import ChatOpenAI
@@ -254,13 +315,14 @@ def build_profile_model(
             kwargs["base_url"] = base_url
         if headers:
             kwargs["default_headers"] = headers
+        _apply_proxy(kwargs, "openai", proxy)
         llm = ChatOpenAI(model=model, **kwargs)
     elif provider_format == "bedrock_gateway":
         from app.services.agent.bedrock_gateway import BedrockGatewayChatModel
         llm = BedrockGatewayChatModel(
             model=model, base_url=base_url or "", api_key=api_key or None, headers=headers,
             temperature=temperature, max_tokens=max_tokens, timeout=timeout,
-            max_retries=max_retries,
+            max_retries=max_retries, proxy=proxy or None,
         )
     else:
         raise UnsupportedProviderError(f"Unsupported profile format: {provider_format!r}")

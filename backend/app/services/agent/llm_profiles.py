@@ -270,6 +270,19 @@ def provider_name(provider_format: str) -> str:
                                                                           provider_format)
 
 
+def egress_proxy_for(profile: Any) -> str:
+    """The org's LLM egress proxy for this profile ("" = direct; never for Ollama)."""
+    if getattr(profile, "provider_format", "") == "ollama":
+        return ""
+    try:
+        from app.services.agent.traffic_shaping_store import llm_egress_proxy
+
+        return llm_egress_proxy(getattr(profile, "organization_id", None))
+    except Exception:
+        logger.debug("LLM egress proxy lookup failed", exc_info=True)
+        return ""
+
+
 def build_profile_chat_model(
     profile: Any,
     *,
@@ -302,6 +315,7 @@ def build_profile_chat_model(
         max_retries=max_retries,
         use_cache=use_cache,
         cache_tag=f"profile:{profile.id}:{getattr(profile, 'updated_at', '')}",
+        proxy=egress_proxy_for(profile) or None,
     )
 
 
@@ -389,10 +403,13 @@ def parse_profile_spec(spec: str) -> Optional[int]:
 
 # ── Model list + connection test ──────────────────────────────────────────
 
-def _http_get_json(url: str, headers: dict, timeout: float = 15.0) -> Any:
+def _http_get_json(url: str, headers: dict, timeout: float = 15.0, proxy: str = "") -> Any:
     import httpx
 
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    from app.services.agent.llm_factory import httpx_proxy_kwargs
+
+    extra = httpx_proxy_kwargs(proxy) if proxy else {}
+    with httpx.Client(timeout=timeout, follow_redirects=False, **extra) as client:
         resp = client.get(url, headers=headers)
     if resp.status_code >= 400:
         err = RuntimeError(f"HTTP {resp.status_code} from model list endpoint")
@@ -403,7 +420,13 @@ def _http_get_json(url: str, headers: dict, timeout: float = 15.0) -> Any:
 
 def list_models(profile: Any, *, http_get=None) -> list[str]:
     """Model ids the endpoint advertises (provider-specific list call)."""
-    http_get = http_get or _http_get_json
+    if http_get is None:
+        proxy = egress_proxy_for(profile)
+
+        def http_get(url: str, headers: dict) -> Any:
+            if proxy:
+                return _http_get_json(url, headers, proxy=proxy)
+            return _http_get_json(url, headers)
     fmt = profile.provider_format
     base = effective_base_url(fmt, profile.base_url) or ""
     if needs_guard(fmt, profile.base_url):

@@ -16,7 +16,8 @@ archiving need an admin. Every change is audited (``platform_audit``).
 * triggers: ``GET/POST /run-triggers``, ``PATCH/DELETE /run-triggers/{id}``,
   ``GET /run-triggers/{id}/fires``
 * archives: ``POST /sessions/{id}/archive``, ``GET /archives``,
-  ``POST /archives/{id}/verify|restore``, ``POST /archives/batch``
+  ``POST /archives/{id}/verify|restore``, ``POST /archives/batch``,
+  ``GET /archives/signing-key`` (admin), ``GET/PUT /archives/schedule``
 """
 
 from __future__ import annotations
@@ -568,6 +569,14 @@ class BatchArchiveRequest(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
 
 
+class ArchiveScheduleRequest(BaseModel):
+    enabled: Optional[bool] = None
+    older_than_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    trim: Optional[bool] = None
+    interval_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    max_per_pass: Optional[int] = Field(default=None, ge=1, le=200)
+
+
 def _archive_http(exc: Exception) -> HTTPException:
     from app.services.agent.run_archive import ArchiveConflict
     from app.services.agent.run_archive_package import ArchiveError
@@ -596,6 +605,36 @@ async def archive_session(session_id: str, body: ArchiveRequest, request: Reques
         raise _archive_http(exc) from exc
     _audit("agent.run.archive", current_user, org_id, session_id, request,
            {"archive_id": result["id"], "sha256": result["sha256"], "trimmed": result["trimmed"]})
+    return result
+
+
+@router.get("/archives/signing-key")
+async def archive_signing_key(current_user: User = Depends(require_admin)):
+    """Public verification material for offline checks (no secret is returned)."""
+    from app.services.agent import run_archive
+
+    return await asyncio.to_thread(run_archive.public_key_info)
+
+
+@router.get("/archives/schedule")
+async def get_archive_schedule(current_user: User = Depends(require_viewer), db: Session = Depends(get_db)):
+    from app.services.agent import run_archive_schedule
+
+    return run_archive_schedule.get(db, _org(db, current_user))
+
+
+@router.put("/archives/schedule")
+async def put_archive_schedule(body: ArchiveScheduleRequest, request: Request,
+                               current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.agent import run_archive_schedule
+
+    org_id = _org(db, current_user)
+    data = body.model_dump(exclude_unset=True)
+    try:
+        result = run_archive_schedule.save(db, org_id, data, by=f"user:{current_user.id}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _audit("agent.run.archive_schedule", current_user, org_id, "archive schedule", request, data)
     return result
 
 

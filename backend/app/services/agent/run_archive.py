@@ -17,21 +17,31 @@ Storage is a local directory (``AGENT_RUN_ARCHIVE_DIR``, default
 
 Only after the stored copy has been read back and verified may the live
 conversation's bulky JSON (messages, engagement replay) be trimmed.
+
+Signing (``AGENT_RUN_ARCHIVE_SIGNING``, on): ``manifest.sig.json`` holds an
+HMAC-SHA256 of the manifest (key derived from ``SECRET_KEY`` with HKDF) and,
+when ``cryptography`` is installed, an Ed25519 signature whose key is derived
+the same way. The public key is served by ``GET /agent/archives/signing-key``
+(admin) so ``scripts/verify_run_archive.py --public-key`` can check a package
+offline. Scheduled archiving lives in ``run_archive_schedule``.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import tempfile
+import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.agent.run_archive_package import (
-    ArchiveError, build_package, sha256_bytes, verify_package, read_package,
+    ArchiveError, build_package, derive_ed25519_seed, derive_hmac_key, hmac_manifest, key_id,
+    read_package, sha256_bytes, verify_package,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,6 +52,80 @@ BATCH_LIMIT = 50
 
 class ArchiveConflict(Exception):
     """The run cannot be archived now (running, missing)."""
+
+
+# ---------------------------------------------------------------------------
+# Signing keys (derived from SECRET_KEY; nothing is stored)
+# ---------------------------------------------------------------------------
+
+_keys_lock = threading.Lock()
+_keys_cache: Dict[str, Any] = {}
+
+
+def signing_enabled() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_RUN_ARCHIVE_SIGNING", True))
+
+
+def signing_keys() -> Dict[str, Any]:
+    """{"hmac_key", "hmac_key_id", "ed25519_private" (or None), "ed25519_public", "ed25519_key_id"}."""
+    from app.core.config import settings
+
+    secret = str(getattr(settings, "SECRET_KEY", "") or "")
+    fingerprint = sha256_bytes(b"archive-keys:" + secret.encode())
+    with _keys_lock:
+        if _keys_cache.get("fingerprint") == fingerprint:
+            return _keys_cache["keys"]
+        hmac_key = derive_hmac_key(secret)
+        keys: Dict[str, Any] = {"hmac_key": hmac_key, "hmac_key_id": key_id(hmac_key),
+                                "ed25519_private": None, "ed25519_public": None,
+                                "ed25519_key_id": None}
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+            private = Ed25519PrivateKey.from_private_bytes(derive_ed25519_seed(secret))
+            public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+            keys.update(ed25519_private=private, ed25519_public=public, ed25519_key_id=key_id(public))
+        except ImportError:  # pragma: no cover - cryptography is a platform dependency
+            logger.info("cryptography not installed: archives get an HMAC signature only")
+        _keys_cache.update(fingerprint=fingerprint, keys=keys)
+        return keys
+
+
+def signer(manifest_bytes: bytes) -> Dict[str, Any]:
+    keys = signing_keys()
+    out: Dict[str, Any] = {"hmac": {"alg": "HMAC-SHA256", "kdf": "HKDF-SHA256",
+                                    "key_id": keys["hmac_key_id"],
+                                    "value": hmac_manifest(manifest_bytes, keys["hmac_key"])}}
+    if keys["ed25519_private"] is not None:
+        out["ed25519"] = {
+            "key_id": keys["ed25519_key_id"],
+            "public_key": base64.b64encode(keys["ed25519_public"]).decode(),
+            "signature": base64.b64encode(keys["ed25519_private"].sign(manifest_bytes)).decode(),
+        }
+    return out
+
+
+def public_key_info() -> Dict[str, Any]:
+    """What an offline verifier needs (no secret material)."""
+    keys = signing_keys()
+    info: Dict[str, Any] = {"signing_enabled": signing_enabled(), "hmac_key_id": keys["hmac_key_id"],
+                            "ed25519": None,
+                            "verify_command": ("python -I backend/scripts/verify_run_archive.py PACKAGE "
+                                               "--public-key prowl-archive.pub")}
+    if keys["ed25519_public"] is not None:
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PublicFormat, load_der_public_key,
+        )
+
+        der = bytes.fromhex("302a300506032b6570032100") + keys["ed25519_public"]
+        pem = load_der_public_key(der).public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+        info["ed25519"] = {"key_id": keys["ed25519_key_id"],
+                           "public_key_b64": base64.b64encode(keys["ed25519_public"]).decode(),
+                           "public_key_pem": pem}
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +415,8 @@ def view(row: Any) -> Dict[str, Any]:
         "location": row.location, "sha256": row.sha256, "size_bytes": row.size_bytes,
         "manifest_sha256": manifest.get("_manifest_sha256"),
         "counts": manifest.get("counts") or {}, "files": len(manifest.get("files") or []),
+        "signed": bool(manifest.get("signature")),
+        "signature_key_ids": manifest.get("signature") or None,
         "status": row.status, "trimmed": bool(row.trimmed), "error": row.error,
         "created_by": row.created_by,
         "created_at": _iso(row.created_at), "verified_at": _iso(row.verified_at),
@@ -338,10 +424,19 @@ def view(row: Any) -> Dict[str, Any]:
     }
 
 
+def _verify_kwargs() -> Dict[str, Any]:
+    """Keys the server checks with. A signature made with an older SECRET_KEY
+    reads as ``unknown_key`` (not a failure): the recorded package and manifest
+    digests still bind the stored bytes to this row."""
+    keys = signing_keys()
+    return {"hmac_key": keys["hmac_key"], "public_key": keys["ed25519_public"]}
+
+
 def _verify_stored(store: Any, location: str, sha: str, manifest_sha: Optional[str]) -> Dict[str, Any]:
     path, temporary = store.fetch(location)
     try:
-        return verify_package(path, expect_sha256=sha, expect_manifest_sha256=manifest_sha)
+        return verify_package(path, expect_sha256=sha, expect_manifest_sha256=manifest_sha,
+                              **_verify_kwargs())
     finally:
         if temporary:
             try:
@@ -371,9 +466,11 @@ def archive_session(organization_id: int, session_id: str, *, created_by: str,
             raise ArchiveConflict("Stop the run before archiving it")
         files, counts = collect(db, organization_id, session_id)
         created_at = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+        sign = signing_enabled()
         package, manifest = build_package(files, {
             "session_id": session_id, "organization_id": int(organization_id),
-            "created_at": created_at, "created_by": created_by, "counts": counts})
+            "created_at": created_at, "created_by": created_by, "counts": counts},
+            signer=signer if sign else None)
         manifest_bytes_sha = None
         sha = sha256_bytes(package)
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id)[:64]
@@ -395,6 +492,10 @@ def archive_session(organization_id: int, session_id: str, *, created_by: str,
             raise ArchiveError(f"archive was not verified: {exc}") from exc
         row.manifest = {"_manifest_sha256": manifest_bytes_sha, "counts": counts,
                         "files": manifest["files"], "created_at": created_at}
+        if sign:
+            keys = signing_keys()
+            row.manifest["signature"] = {"hmac_key_id": keys["hmac_key_id"],
+                                         "ed25519_key_id": keys["ed25519_key_id"]}
         row.status = "verified"
         row.verified_at = datetime.utcnow()
         db.add(row)
@@ -459,7 +560,8 @@ def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> D
         path, temporary = store.fetch(row.location)
         try:
             verify_package(path, expect_sha256=row.sha256,
-                           expect_manifest_sha256=(row.manifest or {}).get("_manifest_sha256"))
+                           expect_manifest_sha256=(row.manifest or {}).get("_manifest_sha256"),
+                           **_verify_kwargs())
             manifest, members = read_package(path)
         finally:
             if temporary:

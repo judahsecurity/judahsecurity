@@ -349,7 +349,7 @@ class EngineMemoryTools:
 
     async def knowledge_lookup(self, query: str = "", kind: str = "", limit: int = 6,
                                id: str = "", keyword: str = "", **_: Any) -> str:
-        """Offline lookup: CWE, CAPEC (via CWE), ATT&CK subset, web testing topics, procedure packs."""
+        """Offline lookup: CWE, CAPEC (via CWE), ATT&CK Enterprise, OWASP WSTG, web testing topics, procedure packs."""
         from app.services.agent.knowledge_lookup import lookup
 
         result = await asyncio.to_thread(lookup, query or id or keyword, kind=kind, limit=limit)

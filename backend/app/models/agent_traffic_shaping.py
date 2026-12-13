@@ -116,7 +116,10 @@ class AgentTrafficSettings(Base):
     # Applied to CLI tools (nuclei, ffuf, sqlmap ...) through their UA flags.
     identify_cli_tools = Column(Boolean, nullable=False, default=True)
     assessment_proxy_id = Column(Integer, nullable=True)
+    # Web-search egress (the column name predates the LLM setting below).
     llm_proxy_id = Column(Integer, nullable=True)
+    # Egress proxy for LLM provider clients (P49); NULL = direct.
+    llm_egress_proxy_id = Column(Integer, nullable=True)
     search_backend = Column(String(32), nullable=True)
     # {"tavily": key, "brave": key} encrypted with secret_box.
     search_keys_encrypted = Column(Text, nullable=True)

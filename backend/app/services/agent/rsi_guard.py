@@ -38,9 +38,12 @@ PROTECTED_MARKERS = (
     "claude.md",
 )
 # Tools that can write to a filesystem or relay arbitrary calls to one.
+# ``custom_tool_call`` relays arguments to an admin-registered custom tool
+# (HTTP or command), so it is checked like the MCP relays. ``workspace_write_file``
+# is not listed: it can only write under the session workspace's artifacts/.
 WRITE_CAPABLE_TOOLS = frozenset({
     "mcp_call", "mcp_registry_call", "run_custom_probe", "run_poc_python", "sandbox_shell",
-    "execute_mcp_tool",
+    "execute_mcp_tool", "custom_tool_call",
 })
 
 

@@ -413,6 +413,8 @@ def delete_proxy(proxy_id: int, current_user: User = Depends(require_admin),
             settings_row.assessment_proxy_id = None
         if settings_row.llm_proxy_id == row.id:
             settings_row.llm_proxy_id = None
+        if settings_row.llm_egress_proxy_id == row.id:
+            settings_row.llm_egress_proxy_id = None
     db.delete(row)
     db.commit()
     store.invalidate(org)

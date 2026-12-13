@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     # private, loopback or link-local (Ollama / vLLM on the LAN). Comma list,
     # e.g. "ollama,10.20.0.0/16,gpu-box.internal". Empty = public hosts only.
     LLM_PRIVATE_BASE_URL_ALLOWLIST: str = ""
+    # Operator default egress proxy for LLM provider clients (http(s)://[user:pass@]host:port).
+    # An org's "LLM provider egress" proxy (agent traffic settings) takes precedence.
+    # Empty = direct. Never applied to the platform Ollama or ollama-format profiles.
+    LLM_EGRESS_PROXY_URL: str = ""
     # SDK retries per model call when the org has not set llm_retry.max_retries.
     LLM_MAX_RETRIES: int = 2
     # Consecutive transient failures (rate limit / overload / timeout) that open
@@ -597,6 +601,13 @@ class Settings(BaseSettings):
     AGENT_RUN_ARCHIVE_S3_REGION: str = ""
     AGENT_RUN_ARCHIVE_S3_ENDPOINT: str = ""
     AGENT_RUN_ARCHIVE_S3_SSE: str = "AES256"
+    # Sign each archive manifest (HMAC-SHA256 from SECRET_KEY via HKDF, plus
+    # Ed25519 when `cryptography` is installed). Additive: one extra member.
+    AGENT_RUN_ARCHIVE_SIGNING: bool = True
+    # Scheduled archiving worker. Off by default; each org also opts in
+    # (agent_run_archive_schedules.enabled, default false).
+    AGENT_RUN_ARCHIVE_SCHEDULER: bool = False
+    AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS: int = 300
     # Event triggers worker. Each trigger is created disabled.
     AGENT_RUN_TRIGGERS_ENABLED: bool = True
     # P13a engine memory. Additive persistence and read-only tools default on;

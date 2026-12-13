@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Archive, ArrowLeft, FileStack, Pencil, Plus, Tags, Trash2, Zap } from 'lucide-react';
+import { Archive, ArrowLeft, FileStack, KeyRound, Pencil, Plus, Tags, Trash2, Zap } from 'lucide-react';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/table';
 import {
   api, getApiErrorMessage,
-  type RunArchive, type RunCategory, type RunTemplate, type RunTrigger, type RunTriggerFire,
+  type RunArchive, type RunArchiveSchedule, type RunCategory, type RunTemplate, type RunTrigger, type RunTriggerFire,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
@@ -82,15 +82,18 @@ export default function AgentAutomationPage() {
   const [batchDays, setBatchDays] = useState('90');
   const [batchTrim, setBatchTrim] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [schedule, setSchedule] = useState<RunArchiveSchedule | null>(null);
 
   const load = useCallback(async () => {
-    const [t, tr, c, a] = await Promise.allSettled([
+    const [t, tr, c, a, s] = await Promise.allSettled([
       api.getRunTemplates(), api.getRunTriggers(), api.getRunCategories(), api.getRunArchives(),
+      api.getRunArchiveSchedule(),
     ]);
     if (t.status === 'fulfilled') setTemplates(t.value);
     if (tr.status === 'fulfilled') setTriggers(tr.value.triggers);
     if (c.status === 'fulfilled') setCategories(c.value);
     if (a.status === 'fulfilled') setArchives(a.value);
+    if (s.status === 'fulfilled') setSchedule(s.value);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -203,6 +206,32 @@ export default function AgentAutomationPage() {
       fail('Batch archive', err);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const saveSchedule = async (patch: Partial<RunArchiveSchedule>) => {
+    try {
+      setSchedule(await api.updateRunArchiveSchedule(patch));
+    } catch (err) {
+      fail('Archive schedule', err);
+    }
+  };
+
+  const downloadPublicKey = async () => {
+    try {
+      const info = await api.getRunArchiveSigningKey();
+      if (!info.ed25519) {
+        toast({ title: 'No public key', description: `Archives carry an HMAC signature only (key ${info.hmac_key_id}).` });
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([info.ed25519.public_key_pem], { type: 'application/x-pem-file' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'prowl-archive.pub';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      fail('Signing key (admin)', err);
     }
   };
 
@@ -331,11 +360,48 @@ export default function AgentAutomationPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><Archive className="h-5 w-5" /> Archives</CardTitle>
               <CardDescription>
-                Finished runs packaged with a SHA-256 manifest. Verify offline with
-                <code className="mx-1 text-xs">backend/scripts/verify_run_archive.py</code>.
+                Finished runs packaged with a signed SHA-256 manifest. Verify offline with
+                <code className="mx-1 text-xs">backend/scripts/verify_run_archive.py --public-key prowl-archive.pub</code>.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" onClick={downloadPublicKey}>
+                  <KeyRound className="h-4 w-4 mr-1" /> Download public key
+                </Button>
+              </div>
+              {schedule && (
+                <div className="rounded-md border p-3 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Switch id="sched-on" checked={schedule.enabled} onCheckedChange={(v) => saveSchedule({ enabled: v })} />
+                    <Label htmlFor="sched-on" className="text-sm">Scheduled archiving (admin)</Label>
+                    {!schedule.worker_enabled && <Badge variant="outline">worker off (AGENT_RUN_ARCHIVE_SCHEDULER)</Badge>}
+                    {schedule.running && <Badge variant="secondary">running</Badge>}
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Idle for (days)</Label>
+                      <Input className="h-8 w-20" type="number" min={1} defaultValue={schedule.older_than_days}
+                        onBlur={(e) => Number(e.target.value) !== schedule.older_than_days && saveSchedule({ older_than_days: Number(e.target.value) })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Every (hours)</Label>
+                      <Input className="h-8 w-20" type="number" min={1} defaultValue={schedule.interval_hours}
+                        onBlur={(e) => Number(e.target.value) !== schedule.interval_hours && saveSchedule({ interval_hours: Number(e.target.value) })} />
+                    </div>
+                    <div className="flex items-center gap-2 pb-1">
+                      <Switch id="sched-trim" checked={schedule.trim} onCheckedChange={(v) => saveSchedule({ trim: v })} />
+                      <Label htmlFor="sched-trim" className="text-xs font-normal">Trim after verify</Label>
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {schedule.last_run_at
+                      ? `Last pass ${new Date(schedule.last_run_at).toLocaleString()}: ${schedule.last_result?.archived ?? 0} archived, ${schedule.last_result?.failed ?? 0} failed.`
+                      : 'No scheduled pass yet.'}
+                    {schedule.enabled && schedule.next_run_at ? ` Next: ${new Date(schedule.next_run_at).toLocaleString()}.` : ''}
+                  </p>
+                </div>
+              )}
               <div className="flex flex-wrap items-end gap-2">
                 <div className="space-y-1">
                   <Label htmlFor="batch-days" className="text-xs">Archive runs idle for (days)</Label>
@@ -352,6 +418,7 @@ export default function AgentAutomationPage() {
                 {archives.map((a) => (
                   <div key={a.id} className="flex items-center gap-2 text-xs">
                     <Badge variant={a.status === 'verified' ? 'secondary' : 'destructive'}>{a.status}</Badge>
+                    {a.signed && <Badge variant="outline">signed</Badge>}
                     <span className="truncate flex-1">{a.session_id.slice(0, 8)} · {a.files} files · {(a.size_bytes / 1024).toFixed(0)} KB{a.trimmed ? ' · trimmed' : ''}</span>
                     <span className="font-mono text-muted-foreground">{a.sha256.slice(0, 12)}</span>
                   </div>
