@@ -111,6 +111,12 @@ READONLY_TOOLS = {
     "cancel_tool_execution",
     "list_tool_executions",
     "mcp_registry_list",  # reads the org's MCP registry; no traffic
+    # Org custom tool registry, skills and the session workspace: no target traffic.
+    "custom_tool_list",
+    "load_skill",
+    "workspace_list_files",
+    "workspace_read_file",
+    "workspace_write_file",
 }
 
 # Passive / light recon: always auto-allow unless explicitly denied.
@@ -392,6 +398,19 @@ def _resolve_decision(policy_map: dict, tool_name: str) -> str:
     return best[1]
 
 
+def _explicit_decision(policy_map: dict, name: str) -> Optional[str]:
+    """The policy decision only when a key names this tool (exactly or by pattern)."""
+    if not policy_map:
+        return None
+    if name in policy_map:
+        return policy_map[name]
+    best: tuple[int, Optional[str]] = (-1, None)
+    for pattern, decision in policy_map.items():
+        if fnmatch(name, pattern) and len(pattern) > best[0]:
+            best = (len(pattern), decision)
+    return best[1] if best[1] in ("auto", "confirm", "deny") else None
+
+
 def _is_bounded_nuclei_recon(tool_name: str, tool_args: Optional[dict]) -> bool:
     """Informational Nuclei recon (tech/exposure/panel) is light recon, not CVE spray."""
     if tool_name != "execute_nuclei":
@@ -476,8 +495,15 @@ async def gate(
         }
     rule_confirm = matched_rule is not None and matched_rule.action == "confirm"
 
+    # Admin-registered custom tools (custom_tools.py) are governed per tool
+    # under "custom:<name>" and default to confirm, whatever the global switch.
+    from app.services.agent.custom_tools import split_policy_name
+
+    policy_name, custom_call = split_policy_name(tool_name, tool_args)
+
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
-            and not login_crawl and not delete_request and not rule_confirm):
+            and not login_crawl and not delete_request and not rule_confirm
+            and not custom_call):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -489,7 +515,10 @@ async def gate(
         return {"decision": "auto"}
 
     policy_map = policy_cfg.get("tool_confirmation_policy") or {}
-    decision = _resolve_decision(policy_map, tool_name)
+    if custom_call:
+        decision = _explicit_decision(policy_map, policy_name) or "confirm"
+    else:
+        decision = _resolve_decision(policy_map, tool_name)
 
     nuclei_recon = _is_bounded_nuclei_recon(tool_name, tool_args)
 

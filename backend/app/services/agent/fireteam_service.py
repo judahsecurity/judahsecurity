@@ -1791,10 +1791,14 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
     refused = await _capability_refusal(profile, *args, **kwargs)
     if refused is not None:
         return refused
+    from app.services.agent import custom_tools as _custom_tools
+
     token = _mcp_registry.current_specialist.set(profile.name)
+    custom_token = _custom_tools.current_specialist.set(profile.name)
     try:
         report = await _run_specialist_impl(profile, *args, **kwargs)
     finally:
+        _custom_tools.current_specialist.reset(custom_token)
         _mcp_registry.current_specialist.reset(token)
     await _record_specialist_memory(profile, report, kwargs.get("directive") or
                                     (args[4] if len(args) > 4 else None),
@@ -2003,8 +2007,24 @@ async def _run_specialist_body(
     )
     from app.services.agent.specialist_skills import skill_pack_for
 
-    skill_pack = skill_pack_for(profile.name)
-    suffix_parts = [profile.system_prompt_suffix.strip()] if profile.system_prompt_suffix else []
+    _skill_org = _tenant_org()
+    if _skill_org:
+        from app.services.agent.tools import current_session_id as _skill_session
+
+        # Org skills come from the database: resolve off the event loop.
+        skill_pack = await asyncio.to_thread(
+            skill_pack_for, profile.name, _skill_org, str(_skill_session.get() or ""))
+    else:
+        skill_pack = skill_pack_for(profile.name)
+    role_prompt = profile.system_prompt_suffix.strip() if profile.system_prompt_suffix else ""
+    if _skill_org:
+        # Org override of this specialist's role prompt (prompt_overrides.py).
+        from app.services.agent.prompt_overrides import specialist_role_prompt
+
+        role_prompt = await asyncio.to_thread(
+            specialist_role_prompt, profile, _skill_org,
+            {"target": next(iter(target_list), ""), "organization_id": _skill_org})
+    suffix_parts = [role_prompt] if role_prompt else []
     if skill_pack:
         suffix_parts.append(skill_pack)
     from app.services.agent.proof_policy import PROOF_GUIDANCE
@@ -2121,6 +2141,17 @@ async def _run_specialist_body(
     if await asyncio.to_thread(_mcp_registry.specialist_has_servers, _tenant_org(), profile.name):
         allowed_tools.extend(t for t in ("mcp_registry_list", "mcp_registry_call")
                              if t not in allowed_tools)
+    # Org custom tools bound to this specialist, and org skills it may load.
+    from app.services.agent import custom_tools as _custom_tools
+    from app.services.agent import org_skills as _org_skills
+
+    if await asyncio.to_thread(_custom_tools.specialist_has_tools, _tenant_org(), profile.name):
+        allowed_tools.extend(t for t in ("custom_tool_list", "custom_tool_call")
+                             if t not in allowed_tools)
+    if _tenant_org() and any(_org_skills.visible_to(skill, profile.name) for skill in
+                             await asyncio.to_thread(_org_skills.org_skills, _tenant_org())):
+        if "load_skill" not in allowed_tools:
+            allowed_tools.append("load_skill")
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.

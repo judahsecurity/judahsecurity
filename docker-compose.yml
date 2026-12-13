@@ -120,6 +120,8 @@ services:
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
+      # Session workspace (uploads, scripts, sandbox files) on the agent_workspaces volume.
+      - AGENT_WORKSPACE_DIR=${AGENT_WORKSPACE_DIR:-/app/data/agent_workspaces}
       - AGENT_STEERING_FREE_TURNS=${AGENT_STEERING_FREE_TURNS:-2}
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
@@ -221,6 +223,7 @@ services:
       - panorama_data:/app/data/panorama
       - delphi_cache:/app/data/delphi_cache
       - evidence_data:/app/data/evidence
+      - agent_workspaces:/app/data/agent_workspaces
       - caido_assessment_ca_public:/app/certs/caido:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -589,6 +592,8 @@ services:
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}
+      # Session workspace (uploads, scripts, sandbox files) on the agent_workspaces volume.
+      - AGENT_WORKSPACE_DIR=${AGENT_WORKSPACE_DIR:-/app/data/agent_workspaces}
       - AGENT_STEERING_FREE_TURNS=${AGENT_STEERING_FREE_TURNS:-2}
       - AGENT_HUNT_DISCIPLINE_PROMPT=${AGENT_HUNT_DISCIPLINE_PROMPT:-true}
       - AGENT_SELF_CHALLENGE=${AGENT_SELF_CHALLENGE:-true}
@@ -639,6 +644,7 @@ services:
       - scan_outputs:/app/outputs
       - screenshots_data:/app/data/screenshots
       - evidence_data:/app/data/evidence
+      - agent_workspaces:/app/data/agent_workspaces
     networks:
       - asm_network
 
@@ -972,6 +978,8 @@ volumes:
   phoenix_data:
     driver: local
   evidence_data:
+    driver: local
+  agent_workspaces:
     driver: local
   interactsh_state:
     driver: local

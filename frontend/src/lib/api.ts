@@ -118,6 +118,155 @@ export interface McpServerInput {
   allowed_specialists: string[];
 }
 
+/** Organization SKILL.md skill (backend: services/agent/org_skills.py). */
+export interface OrgSkill {
+  id: number;
+  name: string;
+  description: string;
+  enabled: boolean;
+  override_bundled: boolean;
+  visibility: string[];
+  file_count: number;
+  shadows_bundled: boolean;
+  created_by: string;
+  updated_by: string;
+  updated_at: string | null;
+  body?: string;
+  files?: Record<string, string>;
+}
+
+export interface OrgSkillInput {
+  name: string;
+  description: string;
+  body: string;
+  files: Record<string, string>;
+  enabled: boolean;
+  override_bundled: boolean;
+  visibility: string[];
+}
+
+export interface SkillLibrary {
+  org_skills: OrgSkill[];
+  bundled: { name: string; description: string; reference_count: number }[];
+  enabled: boolean;
+  limits: { max_zip_bytes: number; max_files: number; max_file_bytes: number; max_body_chars: number };
+}
+
+export interface SkillUsageRow {
+  skill_name: string;
+  category: string;
+  source?: string;
+  loads?: number;
+  misses?: number;
+  sessions: number;
+  last_at: string | null;
+  agents: string[];
+}
+
+export interface AgentRoleInfo {
+  name: string;
+  label: string;
+  kind: 'commander' | 'specialist';
+}
+
+/** Admin-registered custom agent tool (backend: services/agent/custom_tools.py). */
+export interface CustomToolInput {
+  name: string;
+  description: string;
+  kind: 'http' | 'sandbox_script';
+  parameters_schema: Record<string, unknown>;
+  config: Record<string, unknown>;
+  secrets: Record<string, string>;
+  enabled: boolean;
+  allowed_specialists: string[];
+}
+
+export interface CustomTool extends CustomToolInput {
+  id: number;
+  policy_key: string;
+  policy: 'auto' | 'confirm' | 'deny';
+  last_test_at: string | null;
+  last_test_status: string;
+  created_by: string;
+}
+
+export interface ToolCatalogEntry {
+  name: string;
+  description: string;
+  phases: string[];
+  classification: 'read_only' | 'safe_recon' | 'auto' | 'confirm' | 'deny';
+  effective: 'auto' | 'confirm' | 'deny';
+  policy: string | null;
+  source: 'builtin' | 'custom';
+  enabled?: boolean;
+  kind?: string;
+}
+
+export interface ToolCatalog {
+  tools: ToolCatalogEntry[];
+  patterns: Record<string, string>;
+  confirmation_enabled: boolean;
+  readonly_auto_allow: boolean;
+}
+
+export interface PromptOverride {
+  mode: 'replace' | 'append';
+  text: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface PromptRole {
+  role: string;
+  label: string;
+  kind: 'commander' | 'specialist';
+  override: PromptOverride | null;
+}
+
+export interface PromptDetail extends PromptRole {
+  default: string;
+  effective: string;
+}
+
+/** Session workspace file (backend: services/agent/session_workspace.py). */
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  section: 'uploads' | 'sandbox' | 'scripts' | 'artifacts';
+  size: number;
+  modified_at: string;
+  preview: 'text' | 'markdown' | 'json' | 'image' | 'binary';
+}
+
+export interface WorkspaceListing {
+  files: WorkspaceEntry[];
+  total_bytes: number;
+  truncated: boolean;
+  max_session_bytes: number;
+}
+
+export interface WorkspacePreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  preview: WorkspaceEntry['preview'];
+  binary: boolean;
+  text: string | null;
+}
+
+/** POST /agent/sessions/{id}/files: an upload; ``path`` goes in a message's attachments. */
+export interface WorkspaceUpload extends WorkspaceFile {
+  path: string;
+  preview: WorkspaceEntry['preview'];
+}
+
+export interface MentionResult {
+  type: 'finding' | 'asset' | 'session';
+  id: number | string;
+  label: string;
+  detail: string;
+}
+
 /** Per-session egress card (backend: services/agent/egress_ledger.py). */
 export interface SessionEgressDenial {
   seq: number;
@@ -2498,7 +2647,7 @@ class ApiClient {
     return (await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/files`)).data;
   }
 
-  async uploadAgentWorkspaceFile(sessionId: string, file: File): Promise<WorkspaceFile> {
+  async uploadAgentWorkspaceFile(sessionId: string, file: File): Promise<WorkspaceUpload> {
     const form = new FormData();
     form.append('file', file);
     return (await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/files`, form, {
@@ -2652,6 +2801,156 @@ class ApiClient {
   async refreshMcpServer(id: number): Promise<McpServerRegistration> {
     const response = await this.client.post(`/mcp/servers/${id}/refresh`);
     return response.data;
+  }
+
+  // Org skill library, usage and gaps (parity P25/P26)
+  async getSkillLibrary(): Promise<SkillLibrary> {
+    const response = await this.client.get('/agent/skill-library');
+    return response.data;
+  }
+
+  async getSkillAgents(): Promise<AgentRoleInfo[]> {
+    const response = await this.client.get('/agent/skill-library/agents');
+    return response.data;
+  }
+
+  async getOrgSkill(id: number): Promise<OrgSkill> {
+    const response = await this.client.get(`/agent/skill-library/${id}`);
+    return response.data;
+  }
+
+  async getBundledSkill(name: string): Promise<{ name: string; description: string; body: string; files: Record<string, string> }> {
+    const response = await this.client.get(`/agent/skill-library/bundled/${encodeURIComponent(name)}`);
+    return response.data;
+  }
+
+  async createOrgSkill(body: OrgSkillInput): Promise<OrgSkill> {
+    const response = await this.client.post('/agent/skill-library', body);
+    return response.data;
+  }
+
+  async updateOrgSkill(id: number, body: OrgSkillInput): Promise<OrgSkill> {
+    const response = await this.client.put(`/agent/skill-library/${id}`, body);
+    return response.data;
+  }
+
+  async deleteOrgSkill(id: number): Promise<void> {
+    await this.client.delete(`/agent/skill-library/${id}`);
+  }
+
+  async importOrgSkill(file: File, replace = false): Promise<OrgSkill> {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await this.client.post('/agent/skill-library/import', form, {
+      params: replace ? { replace: true } : undefined,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
+  async exportSkill(target: { id?: number; bundled?: string }): Promise<Blob> {
+    const url = target.id != null
+      ? `/agent/skill-library/${target.id}/export`
+      : `/agent/skill-library/bundled/${encodeURIComponent(target.bundled || '')}/export`;
+    const response = await this.client.get(url, { responseType: 'blob' });
+    return response.data as Blob;
+  }
+
+  async getSkillUsage(days = 30): Promise<{ days: number; skills: SkillUsageRow[] }> {
+    const response = await this.client.get('/agent/skill-library/usage', { params: { days } });
+    return response.data;
+  }
+
+  async getSkillGaps(days = 30): Promise<{ days: number; gaps: SkillUsageRow[] }> {
+    const response = await this.client.get('/agent/skill-library/gaps', { params: { days } });
+    return response.data;
+  }
+
+  // Custom tools and tool catalog (parity P23/P24)
+  async listCustomTools(): Promise<CustomTool[]> {
+    const response = await this.client.get('/agent/custom-tools');
+    return response.data;
+  }
+
+  async createCustomTool(body: CustomToolInput): Promise<CustomTool> {
+    const response = await this.client.post('/agent/custom-tools', body);
+    return response.data;
+  }
+
+  async updateCustomTool(id: number, body: CustomToolInput): Promise<CustomTool> {
+    const response = await this.client.put(`/agent/custom-tools/${id}`, body);
+    return response.data;
+  }
+
+  async deleteCustomTool(id: number): Promise<void> {
+    await this.client.delete(`/agent/custom-tools/${id}`);
+  }
+
+  async testCustomTool(id: number, target: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await this.client.post(`/agent/custom-tools/${id}/test`, { target, params }, { timeout: 120000 });
+    return response.data;
+  }
+
+  async getToolCatalog(): Promise<ToolCatalog> {
+    const response = await this.client.get('/agent/tool-catalog');
+    return response.data;
+  }
+
+  async setToolPolicy(tool: string, decision: 'auto' | 'confirm' | 'deny' | null): Promise<{ tool: string; decision: string | null }> {
+    const response = await this.client.put('/agent/tool-catalog/policy', { tool, decision });
+    return response.data;
+  }
+
+  // Prompt editor (parity P33)
+  async listPrompts(): Promise<{ enabled: boolean; variables: Record<string, string>; roles: PromptRole[] }> {
+    const response = await this.client.get('/agent/prompts');
+    return response.data;
+  }
+
+  async getPrompt(role: string): Promise<PromptDetail> {
+    const response = await this.client.get(`/agent/prompts/${encodeURIComponent(role)}`);
+    return response.data;
+  }
+
+  async savePrompt(role: string, mode: 'replace' | 'append', text: string): Promise<{ role: string; override: PromptOverride }> {
+    const response = await this.client.put(`/agent/prompts/${encodeURIComponent(role)}`, { mode, text });
+    return response.data;
+  }
+
+  async resetPrompt(role: string): Promise<void> {
+    await this.client.delete(`/agent/prompts/${encodeURIComponent(role)}`);
+  }
+
+  async previewPrompt(role: string, mode: 'replace' | 'append', text: string, variables: Record<string, string> = {}): Promise<{ effective: string; chars: number }> {
+    const response = await this.client.post('/agent/prompts/preview', { role, mode, text, variables });
+    return response.data;
+  }
+
+  // Session workspace, uploads, mentions (parity P28/P29/P30)
+  async getWorkspace(sessionId: string): Promise<WorkspaceListing> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace`);
+    return response.data;
+  }
+
+  async previewWorkspaceFile(sessionId: string, path: string): Promise<WorkspacePreview> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, { params: { path } });
+    return response.data;
+  }
+
+  async downloadWorkspaceFile(sessionId: string, path: string): Promise<Blob> {
+    const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/download`, {
+      params: { path }, responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
+  async deleteWorkspaceFile(sessionId: string, path: string): Promise<void> {
+    await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, { params: { path } });
+  }
+
+  async searchMentions(q: string): Promise<MentionResult[]> {
+    const response = await this.client.get('/agent/mentions', { params: { q } });
+    return response.data.results;
   }
 
   // Assets
@@ -4381,6 +4680,8 @@ class ApiClient {
       llmRotate?: boolean;
       targetless?: boolean;
       templateId?: number;
+      attachments?: string[];
+      mentions?: { type: string; id: number | string }[];
       assessmentPolicy?: {
         body_replay_paths: string[];
         stored_xss_cleanup_paths: string[];
@@ -4404,6 +4705,8 @@ class ApiClient {
       llm_rotate: options?.llmProfileIds?.length ? Boolean(options?.llmRotate) : undefined,
       targetless: options?.targetless || undefined,
       template_id: options?.templateId ?? undefined,
+      attachments: options?.attachments?.length ? options.attachments : undefined,
+      mentions: options?.mentions?.length ? options.mentions : undefined,
     }, { timeout: 180000 });
     return response.data;
   }

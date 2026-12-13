@@ -1,6 +1,9 @@
 """Per-session file workspace (operator uploads the agent may analyze).
 
-Layout: ``AGENT_WORKSPACE_DIR/<org_id>/<session_id>/<file>``. Tools receive a
+Layout: ``AGENT_WORKSPACE_DIR/<org_id>/<session_id>/<file>``. Operator
+uploads sit at the top of the session directory; the P8 workspace browser
+(``session_workspace.py``) adds the agent-written sections ``sandbox/``,
+``scripts/`` and ``artifacts/`` under the same directory. Tools receive a
 path relative to the session directory; :func:`resolve` refuses absolute
 paths, ``..`` components, symlinks and anything whose real path leaves the
 session directory, so a model-supplied path cannot reach another session's or
@@ -18,6 +21,8 @@ from typing import Dict, List
 _SAFE_SESSION = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_FILES = 200
+# Subdirectories owned by session_workspace.py; an upload may not take their names.
+RESERVED_NAMES = frozenset({"sandbox", "scripts", "artifacts", "uploads"})
 
 
 class WorkspaceError(ValueError):
@@ -85,7 +90,12 @@ def save(organization_id: int, session_id: str, filename: str, content: bytes) -
     if len(list(base.iterdir())) >= MAX_FILES:
         raise WorkspaceError("the session workspace is full")
     name = safe_filename(filename)
+    if name.lower() in RESERVED_NAMES:
+        raise WorkspaceError("this file name is reserved; rename the file")
     target = base / name
+    if target.exists() and not target.is_file():
+        raise WorkspaceError("this file name is reserved; rename the file")
+    _check_session_quota(base, len(content), target)
     if target.is_symlink():
         raise WorkspaceError("symlinks are not allowed")
     tmp = base / f".{name}.part"
@@ -95,6 +105,24 @@ def save(organization_id: int, session_id: str, filename: str, content: bytes) -
         fh.write(content)
     os.replace(tmp, target)
     return describe(target)
+
+
+def _check_session_quota(base: Path, incoming: int, target: Path) -> None:
+    from app.core.config import settings
+
+    limit = int(getattr(settings, "AGENT_WORKSPACE_MAX_SESSION_BYTES", 0) or 0)
+    if limit <= 0:
+        return
+    used = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        for fname in filenames:
+            try:
+                used += os.lstat(os.path.join(dirpath, fname)).st_size
+            except OSError:
+                continue
+    existing = target.stat().st_size if target.is_file() and not target.is_symlink() else 0
+    if used - existing + incoming > limit:
+        raise WorkspaceError("the session workspace is full")
 
 
 def describe(path: Path) -> Dict:

@@ -25,7 +25,7 @@ import {
   RefreshCw, BookOpen, Globe, BarChart2, Code2, ShieldCheck, Mail,
   ArrowRightLeft, Key, Package, MoveRight, Search, ChevronDown, ChevronUp,
   Terminal, Brain, Zap, ShieldQuestion, Square, DollarSign, Minimize2, FolderInput,
-  PanelLeft, PanelRight, Workflow, Pin, PinOff, Pencil, Settings2,
+  PanelLeft, PanelRight, Workflow, Pin, PinOff, Pencil, Settings2, Paperclip,
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRouter } from 'next/navigation';
@@ -39,6 +39,10 @@ import { FindingValidationPanel } from '@/components/agent/FindingValidationPane
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
 import { TrafficPanel } from '@/components/agent/TrafficPanel';
 import { RunControlPanel } from '@/components/agent/RunControlPanel';
+import { WorkspacePanel } from '@/components/agent/WorkspacePanel';
+import {
+  ComposerChips, MentionSuggestions, insertMention, mentionQueryOf,
+} from '@/components/agent/ChatComposerExtras';
 import { BrowserPanel } from '@/components/agent/BrowserPanel';
 import { EgressCard } from '@/components/agent/EgressCard';
 import { RunObjectsPanel } from '@/components/agent/RunObjectsPanel';
@@ -48,7 +52,7 @@ import {
   CapabilityMapPanel,
   CapabilityMapState,
 } from '@/components/agent/CapabilityMapPanel';
-import { api, getApiErrorMessage, type ApprovalRisk } from '@/lib/api';
+import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type WorkspaceUpload } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
@@ -724,6 +728,11 @@ function AgentPageContent() {
 
   // ── Agent state ─────────────────────────────────────────────────
   const [question, setQuestion] = useState('');
+  // Chat uploads and @mentions for the next message (parity P29/P30).
+  const [attachments, setAttachments] = useState<WorkspaceUpload[]>([]);
+  const [mentionRefs, setMentionRefs] = useState<MentionResult[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -779,7 +788,7 @@ function AgentPageContent() {
   const [scenarioCollapsed, setScenarioCollapsed] = useState(false);
   // Right-hand run panel: application graph with findings, review queue, details.
   const [showRunPanel, setShowRunPanel] = useState(true);
-  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'control' | 'browser' | 'details'>('graph');
+  const [runPanelTab, setRunPanelTab] = useState<'graph' | 'review' | 'traffic' | 'control' | 'workspace' | 'browser' | 'details'>('graph');
   const [browserTakeOverNonce, setBrowserTakeOverNonce] = useState(0);
   const [runAsset, setRunAsset] = useState<{ asset_id: number; host: string; value: string } | null>(null);
   const [runAssetState, setRunAssetState] = useState<'idle' | 'loading' | 'missing'>('idle');
@@ -1415,6 +1424,32 @@ function AgentPageContent() {
     if (sessionId && message.planId) persistWorkflowPlan(sessionId, message.planId, message.planGoal || '', next);
   };
 
+  const handleUpload = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const sid = sessionId || crypto.randomUUID();
+    if (!sessionId) setSessionId(sid);
+    setUploading(true);
+    try {
+      for (const file of Array.from(files).slice(0, 10 - attachments.length)) {
+        const saved = await api.uploadAgentWorkspaceFile(sid, file);
+        setAttachments((prev) => [...prev.filter((a) => a.path !== saved.path), saved]);
+      }
+    } catch (err: unknown) {
+      toast({ variant: 'destructive', title: 'Upload refused', description: getApiErrorMessage(err as Error, 'Upload failed') });
+    } finally {
+      setUploading(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
+    }
+  };
+
+  const pickMention = (item: MentionResult) => {
+    setQuestion((prev) => insertMention(prev, item.label));
+    setMentionRefs((prev) => (prev.some((m) => m.type === item.type && m.id === item.id) || prev.length >= 10
+      ? prev : [...prev, item]));
+  };
+
+  const mentionQuery = !loading && mode !== 'pilot' ? mentionQueryOf(question) : null;
+
   const handleSend = async () => {
     const q = question.trim();
     const planGoal = q.match(/^\/workflow\b\s*([\s\S]*)$/i);
@@ -1506,6 +1541,12 @@ function AgentPageContent() {
         }
       } else {
         const wsMsg: Record<string, unknown> = { type: 'query', question: mode === 'pilot' ? displayContent : (usePreset ? displayContent : q), mode };
+        const contextFiles = mode !== 'pilot' ? attachments.map((a) => a.path) : [];
+        const contextMentions = mode !== 'pilot' ? mentionRefs.map((m) => ({ type: m.type, id: m.id })) : [];
+        if (contextFiles.length) wsMsg.attachments = contextFiles;
+        if (contextMentions.length) wsMsg.mentions = contextMentions;
+        setAttachments([]);
+        setMentionRefs([]);
         if (mode === 'pilot') wsMsg.pilot = { target: target.trim() };
         if (mode === 'agent' && assessmentMode === 'deep') wsMsg.assessment_mode = 'deep';
         if (mode !== 'pilot' && assessmentPolicy) wsMsg.assessment_policy = assessmentPolicy;
@@ -1541,6 +1582,8 @@ function AgentPageContent() {
             ...(chainForRun ? { llmProfileIds: chainForRun.ids, llmRotate: chainForRun.rotate } : {}),
             ...(templateForRun ? { templateId: templateForRun } : {}),
             ...(targetlessForRun ? { targetless: true } : {}),
+            ...(contextFiles.length ? { attachments: contextFiles } : {}),
+            ...(contextMentions.length ? { mentions: contextMentions } : {}),
           });
           setPendingLoadSessionId(null);
           if (data.session_id) setSessionId(data.session_id);
@@ -2661,7 +2704,14 @@ function AgentPageContent() {
       {loading && (
         <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
       )}
+                    {mentionQuery !== null && <MentionSuggestions query={mentionQuery} onPick={pickMention} />}
                     <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
+                      <ComposerChips
+                        attachments={attachments}
+                        mentions={mentionRefs}
+                        onRemoveAttachment={(path) => setAttachments((prev) => prev.filter((a) => a.path !== path))}
+                        onRemoveMention={(item) => setMentionRefs((prev) => prev.filter((m) => !(m.type === item.type && m.id === item.id)))}
+                      />
                       <div className="flex gap-2">
       <Textarea
         placeholder={
@@ -2680,6 +2730,23 @@ function AgentPageContent() {
         className="min-h-[44px] resize-none border-0 bg-transparent text-sm shadow-none focus-visible:ring-0"
         disabled={agentAvailable === false}
       />
+      {mode !== 'pilot' && !loading && (
+        <>
+          <input ref={uploadInputRef} type="file" multiple className="hidden"
+            onChange={(e) => handleUpload(e.target.files)} />
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="shrink-0 h-auto py-3"
+            title="Attach files to this session (the agent reads text files; binaries can go to Ghidra). Type @ to mention a finding, asset or session."
+            onClick={() => uploadInputRef.current?.click()}
+            disabled={uploading || agentAvailable === false}
+          >
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
+          </Button>
+        </>
+      )}
       {loading && (
         <Button
           onClick={handleStop}
@@ -3054,13 +3121,14 @@ function AgentPageContent() {
             {/* ── Right panel: what this run found ── */}
             {panelOpen && (
               <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label="Run results">
-                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'browser' | 'details')} className="flex min-h-0 flex-1 flex-col">
+                <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'workspace' | 'browser' | 'details')} className="flex min-h-0 flex-1 flex-col">
                   <div className="flex h-11 shrink-0 items-center border-b px-3">
                     <TabsList className="h-8">
                       <TabsTrigger value="graph" className="text-xs">Graph &amp; findings</TabsTrigger>
                       <TabsTrigger value="review" className="text-xs">Review</TabsTrigger>
                       <TabsTrigger value="traffic" className="text-xs">Traffic</TabsTrigger>
                       <TabsTrigger value="control" className="text-xs">Control</TabsTrigger>
+                      <TabsTrigger value="workspace" className="text-xs">Files</TabsTrigger>
                       <TabsTrigger value="browser" className="text-xs">Browser</TabsTrigger>
                       <TabsTrigger value="details" className="text-xs">Details</TabsTrigger>
                     </TabsList>
@@ -3109,6 +3177,13 @@ function AgentPageContent() {
                       </>
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
+                    )}
+                  </TabsContent>
+                  <TabsContent value="workspace" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
+                    {sessionId && runPanelTab === 'workspace' ? (
+                      <WorkspacePanel sessionId={sessionId} refreshKey={`${runLedger?.status || ''}:${runLedger?.coverage?.actions ?? 0}:${attachments.length}`} />
+                    ) : (
+                      <p className="p-4 text-sm text-muted-foreground">Session files appear once a session starts.</p>
                     )}
                   </TabsContent>
                   <TabsContent value="browser" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">

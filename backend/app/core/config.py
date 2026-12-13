@@ -702,6 +702,19 @@ class Settings(BaseSettings):
     # Registered MCP servers (mcp_server_registry): the agent may call their
     # tools with mcp_registry_call. Additive: an admin must register a server.
     AGENT_MCP_REGISTRY_ENABLED: bool = True
+    # Parity P8 (docs/parity/p8-workspace.md). Each is additive: nothing changes
+    # until an admin adds an org skill, custom tool or prompt override, or an
+    # operator uploads a file.
+    AGENT_ORG_SKILLS_ENABLED: bool = True
+    AGENT_SKILL_USAGE_ENABLED: bool = True
+    AGENT_CUSTOM_TOOLS_ENABLED: bool = True
+    AGENT_CUSTOM_PROMPTS_ENABLED: bool = True
+    # Workspace browser on top of the P13b session workspace
+    # (AGENT_WORKSPACE_DIR, services/agent/workspace.py): chat attachments,
+    # scripts the agent ran, mirrored sandbox task files, saved artifacts
+    # (session_workspace.py). Per-file cap: AGENT_WORKSPACE_MAX_FILE_BYTES.
+    AGENT_WORKSPACE_ENABLED: bool = True
+    AGENT_WORKSPACE_MAX_SESSION_BYTES: int = 1024 * 1024 * 1024
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

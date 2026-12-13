@@ -56,6 +56,8 @@ def main() -> None:
         sys.exit(1)
 
     evidence_directory = Path(os.environ.get("AEGIS_EVIDENCE_DIR") or "/app/data/evidence")
+    # Agent session workspaces (uploads, scripts, sandbox files): a named volume.
+    workspace_directory = Path(os.environ.get("AGENT_WORKSPACE_DIR") or "/app/data/agent_workspaces")
     writable_directories = {
         Path(os.environ.get("DELPHI_CACHE_DIR") or "/app/data/delphi_cache"),
         evidence_directory,
@@ -63,6 +65,7 @@ def main() -> None:
             os.environ.get("AEGIS_INTERACTSH_STATE_DIR")
             or "/app/data/interactsh"
         ),
+        workspace_directory,
     }
     for directory in writable_directories:
         try:
@@ -75,7 +78,7 @@ def main() -> None:
             user = pwd.getpwnam("appuser")
             for directory in writable_directories:
                 _chown_tree(directory, user.pw_uid, user.pw_gid,
-                            recursive=directory != evidence_directory)
+                            recursive=directory not in (evidence_directory, workspace_directory))
             os.initgroups("appuser", user.pw_gid)
             os.setgid(user.pw_gid)
             os.setuid(user.pw_uid)

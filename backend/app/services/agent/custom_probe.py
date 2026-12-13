@@ -674,6 +674,12 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
             if isinstance(result.get("requests_sent"), int) else None,
         "workspace_bytes": result.get("workspace_bytes")
             if isinstance(result.get("workspace_bytes"), int) else None,
+        # Bounded text snapshot of the task workspace (runner.snapshot_workspace),
+        # mirrored into the backend session workspace by the caller.
+        "workspace_files": [item for item in ((result.get("workspace_snapshot") or {})
+                                              .get("files") or [])[:64]
+                            if isinstance(item, dict)]
+            if isinstance(result.get("workspace_snapshot"), dict) else [],
         "allowed_hosts": hosts,
         "runner_identity": result.get("runner_identity")
             if isinstance(result.get("runner_identity"), dict) else {},
