@@ -145,6 +145,12 @@ greenlet==3.5.6
     # via
     #   playwright
     #   sqlalchemy
+grpcio==1.76.0
+    # via
+    #   -r requirements.in
+    #   grpcio-reflection
+grpcio-reflection==1.76.0
+    # via -r requirements.in
 h11==0.16.0
     # via
     #   httpcore
@@ -354,6 +360,10 @@ propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
+protobuf==6.33.6
+    # via
+    #   -r requirements.in
+    #   grpcio-reflection
 psycopg==3.3.9
     # via
     #   -r requirements.in
@@ -571,6 +581,7 @@ typing-extensions==4.16.0
     #   beautifulsoup4
     #   click-repl
     #   fastapi
+    #   grpcio
     #   httpx2
     #   langchain-core
     #   langchain-protocol

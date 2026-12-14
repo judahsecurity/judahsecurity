@@ -209,6 +209,74 @@ an evidence ID for valid/invalid results. The agent's
 valid credential result remains a candidate requiring impact assessment and
 independent confirmation. No bundled live provider calls are enabled here.
 
+## Protocol testing: GraphQL, WebSocket and gRPC
+
+`backend/app/services/agent/graphql_assessment.py`, `websocket_assessment.py` and
+`grpc_assessment.py` add protocol-aware agent tools (catalog, phases, planner docs
+and specialist grants in `protocol_common.py`; mixed into `ASMToolsManager` through
+`protocol_assessment.py`). Every request follows the same controls as the HTTP
+probes:
+
+- **Scope**: `assert_url_in_scope` on the HTTP(S) equivalent (`ws://` -> `http://`,
+  `wss://` -> `https://`, gRPC targets as `http(s)://host:port`). State-changing sends
+  follow the operator write rules (`assert_method_allowed`): GraphQL mutations and
+  array batches need POST, WebSocket message sends count as POST on the socket path
+  (a handshake with passive receive is a GET), and every gRPC call, reflection
+  included, is a POST. GraphQL queries fall back to GET (`?query=`, with
+  `Apollo-Require-Preflight`) when POST is not allowed.
+- **Metering and proxy**: GraphQL and gRPC-Web go through `_http_exchange` (budget
+  hooks, `assessment_httpx_options()`, egress governor). WebSocket handshakes and
+  messages and native gRPC calls take one request-budget unit and one governor slot
+  each (`protocol_common.metered`); they use `AEGIS_ASSESSMENT_PROXY_URL` and the
+  assessment CA bundle (`websockets` `proxy=`/`ssl=`, gRPC `grpc.http_proxy` and
+  root certificates) and never the process proxy environment.
+- **Evidence**: each exchange is an `http_exchange` record with a `protocol` field
+  (WebSocket: handshake status, headers, sent and received frames; native gRPC:
+  `POST /pkg.Service/Method`, JSON request/response, `status` = HTTP equivalent of the
+  gRPC code with `grpc_status` kept). Comparison tools add a `scoped_protocol_proof`
+  record whose `proof_confirmed` the verifier gate (`EvidenceStore.validate`) accepts
+  like the other scoped proofs. Tool outputs are fenced by the content shield.
+
+| Tool | What it does |
+| --- | --- |
+| `graphql_introspect` | Introspection; when disabled, bounded field-suggestion probing ("Did you mean", selection-set and required-argument errors, 12 requests max) recovers root fields, object types and arguments. |
+| `graphql_operations` | Schema-aware query/mutation documents with typed variable templates; ID-bearing operations first. No traffic. |
+| `graphql_request` | One operation as an identity. |
+| `graphql_authz_compare` | Same query or mutation as the owner, other identities and anonymous. Reads: proof when a non-owner receives the owner's distinctive values (supplied variables, envelope fields and values anonymous also sees are excluded). Mutations: proof only through `readback={query, marker}`: the marker is absent from the owner's readback before, present after another identity's mutation. |
+| `graphql_idor_probe` | Swaps an ID variable (or JSON pointer) through up to 10 values; with `owner_identity` each value is read as the owner first and compared. |
+| `graphql_injection_probe` | Baseline plus 8 payloads in one string variable: SQL error families and boolean differentials are leads; a computed product of fresh random factors (`{{a*b}}`, `${a*b}`) is proof. |
+| `graphql_abuse_probe` | One request each: array batching (<=25), alias amplification (<=100), depth along a schema cycle (<=10). Hardening observations, never `proof_confirmed`. |
+| `websocket_session` | Connects with an identity's cookies/headers and same-origin `Origin`, captures the handshake, sends messages, collects replies; returns a `capture_id`. |
+| `websocket_replay` | Replays a capture, optionally as another identity, with `message`/`replace`/`set` (JSON pointer) mutations, and diffs the replies. |
+| `websocket_authz_compare` | Same messages per identity on separate connections; greeting banners are excluded from the comparison. |
+| `websocket_origin_check` | CSWSH: own origin, foreign origin and anonymous. `proof_confirmed` needs a cookie-authenticated verified identity, an accepted foreign-origin handshake that returns that identity's data, and a `SameSite=None` session cookie. |
+| `grpc_list_services` | Server reflection (`grpc.reflection.v1`, then `v1alpha`), dependency resolution, services/methods with JSON request templates. `transport=auto` tries native gRPC, then gRPC-Web. |
+| `grpc_invoke` | Unary call with a JSON-mapped message (`protobuf` `json_format`); streaming methods are refused. |
+| `grpc_authz_compare` | Same unary call per identity, compared like the GraphQL reads. |
+
+Grants: `graphql_api` gets all of them; `api_authz`, `auth_logic` and
+`business_logic` the request and comparison tools (`auth_logic` also the CSWSH
+check); `injection`, `sqli` and `server_injection` the request and injection tools;
+`app_mapper` the discovery tools; `independent_verifier` the request, comparison and
+injection tools so proofs can be re-derived. A `proof_confirmed` result is still a
+candidate: the independent verifier decides. Authorization proofs require identities
+verified with `check_test_identity`, and the hunter must still show that the object
+is private to its owner.
+
+Dependencies: `websockets>=15` (proxy support), `grpcio`, `grpcio-reflection` and
+`protobuf` (`backend/requirements.in`, `requirements.txt`,
+`requirements-assessment-tests.txt`). All are imported lazily: without `grpcio`,
+gRPC uses the gRPC-Web transport (`application/grpc-web-text`, needs only
+`protobuf` and the `grpcio-reflection` message definitions); without `websockets`,
+only the WebSocket tools fail. A `grpcurl` fallback was not added because its
+traffic could not be metered or proxied like the native path.
+
+Limits: GraphQL subscriptions are not driven over `graphql-transport-ws` (use
+`websocket_session` with the protocol's messages); gRPC client/server streaming,
+binary `application/grpc-web+proto`, and services without reflection (no `.proto`
+import yet) are not covered; WebSocket frames are JSON or text (binary is recorded
+base64) with no Socket.IO/STOMP framing helpers beyond `socketio_idor.py`.
+
 ## Validation and remaining slices
 
 Regression tests cover the pure engines and the real product tool manager through
@@ -220,13 +288,14 @@ cookies, GraphQL discovery and cross-origin blocking:
 ```sh
 export PYTHONPATH=backend:harness:backend/packages/aegis_praetorium:backend/packages/asm_scanner_core
 pytest backend/tests/test_assessment_*.py
+pytest backend/tests/test_protocol_assessment.py
 RUN_ASSESSMENT_BROWSER_TESTS=1 pytest backend/tests/test_assessment_browser_capture.py
 pytest harness/tests
 ```
 
 Remaining work is explicit: AST-based and computed webpack-chunk discovery;
-GraphQL schema-aware parameter mutation; gRPC descriptors
-and frame decoding; WebSocket message semantics; SOAP mutation proofs;
+GraphQL subscriptions, gRPC streaming and reflection-less `.proto` import, and
+WebSocket sub-protocol framing (see Protocol testing above); SOAP mutation proofs;
 business-workflow strategies; preconfigured provider validation adapters; durable
 workflow-plan restoration and a frontend matrix view. REST JSON now supports captured
 read, string, numeric, boolean and deletion proofs. Persistent snapshots retain the
