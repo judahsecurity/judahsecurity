@@ -3573,6 +3573,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                       detail="constant_response_gate")
             return refusal
         try:
+            from app.services.agent.mutation_leases import baseline_refusal
+
+            baseline = baseline_refusal(self, tool_name, tool_args)
+        except Exception:
+            logger.debug("mutation baseline check failed", exc_info=True)
+            baseline = None
+        if baseline is not None:
+            await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                      tool_name, target=current_seed_target.get() or "",
+                                      detail="mutation_baseline_missing")
+            return baseline
+        try:
             async with mutation_lease(tool_name, tool_args):
                 return await self._execute_shared(tool_name, tool_args)
         except LeaseBusy as busy:
@@ -14782,6 +14794,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         pending_coverage_count: int = 0,
         completed_coverage_count: int = 0,
         goal_id: str = "",
+        reopen_reason: str = "",
     ) -> str:
         """Scatter-gather: spawn N parallel specialist sub-agents on the same mission.
 
@@ -14803,7 +14816,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             pending_coverage_count: Number of unattempted non-SQLi/XSS checks when queued.
             completed_coverage_count: Number of completed coverage checks when queued.
             goal_id: Run goal this wave serves (``G1``...), when run goals are on.
+            reopen_reason: What changed, when this wave re-opens work on a
+                constant-response route (required there in strict gate mode).
         """
+        from app.services.agent.constant_gate import reopen_reason_var
+
+        reopen_reason_var.set(str(reopen_reason or "").strip()[:500])
         goal_error = await self._bind_dispatch_goal(goal_id)
         if goal_error:
             return goal_error

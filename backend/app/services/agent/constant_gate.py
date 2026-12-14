@@ -43,6 +43,7 @@ import logging
 import re
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
@@ -196,13 +197,24 @@ def length_bucket(length: int) -> int:
     return bucket
 
 
+def is_transient_status(status: Any) -> bool:
+    """429, any 5xx, and status 0 / no status (connection error or timeout)."""
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return True
+    return code <= 0 or code == 429 or code >= 500
+
+
 def response_signature(status: Any, body: Optional[str], length: Any,
                        reflected: Iterable[str]) -> Optional[tuple]:
     try:
         status = int(status)
     except (TypeError, ValueError):
         return None
-    if status <= 0:
+    if is_transient_status(status):
+        # Rate limits, server errors and dead connections say nothing about
+        # how the route treats input: they neither count nor reset (d2).
         return None
     if body is None:
         try:
@@ -578,3 +590,66 @@ def format_gates_for_prompt(brain_dict: Any, limit: int = 8) -> str:
         lines.append(f"- {g.get('method')} {g.get('host')}{g.get('path')}: HTTP "
                      f"{g.get('http_status')} for {g.get('sample_count')} inputs")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# d2: sweep abort and strict intents (docs/parity/d2-engine-depth.md)
+# ---------------------------------------------------------------------------
+
+SWEEP_ABORT_HINT = "constant_gate_sweep"
+STRICT_HINT = "constant_gate_strict"
+# Why the commander re-opens work on a gated route (fireteam_dispatch
+# reopen_reason); read by the strict check before each specialist starts.
+reopen_reason_var: ContextVar[str] = ContextVar("constant_gate_reopen_reason", default="")
+
+
+def sweep_abort_threshold() -> int:
+    """Gate refusals a specialist may collect before it is stopped (0 = never)."""
+    from app.core.config import settings
+
+    if not gate_enabled():
+        return 0
+    try:
+        return max(0, int(getattr(settings, "AGENT_CONSTANT_GATE_SWEEP_ABORT", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def strict_enabled() -> bool:
+    from app.core.config import settings
+
+    return gate_enabled() and bool(getattr(settings, "AGENT_CONSTANT_GATE_STRICT", False))
+
+
+def gate_for_target(brain_dict: Any, target: str) -> Optional[dict]:
+    """The active gate whose host and path match a directive target (any method)."""
+    host, path = _target_parts(target)
+    if not path:
+        return None
+    for gate in active_gates(brain_dict):
+        if gate.get("path") == path and _same_host(host, str(gate.get("host") or "")):
+            return gate
+    return None
+
+
+def strict_refusal(manager: Any, directive: Any) -> Optional[str]:
+    """Why a new intent on a gated route is refused in strict mode, or None.
+
+    A directive may target a gated route only when it cites hypothesis ids
+    (``hypothesis_ids``) or the dispatch gave a ``reopen_reason``.
+    """
+    if not strict_enabled() or directive is None:
+        return None
+    if list(getattr(directive, "hypothesis_ids", None) or []):
+        return None
+    if str(getattr(directive, "reopen_reason", "") or reopen_reason_var.get() or "").strip():
+        return None
+    flush_pending(manager)
+    gate = gate_for_target(getattr(manager, "_engagement_brain", None),
+                           str(getattr(directive, "target", "") or ""))
+    if gate is None:
+        return None
+    return (f"{gate.get('method')} {gate.get('host')}{gate.get('path')} is a constant-response "
+            f"route (HTTP {gate.get('http_status')} for {gate.get('sample_count')} inputs). "
+            "Strict mode: a new intent there must cite hypothesis_ids or give a "
+            "reopen_reason that says what changed")

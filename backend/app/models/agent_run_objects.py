@@ -31,6 +31,11 @@ class AgentRunGoal(Base):
     evidence_ids = Column(JSON, nullable=False, default=list)
     finding_ids = Column(JSON, nullable=False, default=list)
     note = Column(Text, nullable=False, default="")
+    # Assets the objective names that this goal covers (d2):
+    # {"hosts": [...], "urls": [...], "asset_ids": [...]}
+    scope = Column(JSON, nullable=True)
+    # Why decomposition fell back to a single goal (d2), else NULL.
+    warning = Column(Text, nullable=True)
     proven_at = Column(DateTime, nullable=True)
     waived_by = Column(Integer, nullable=True)
     waiver_reason = Column(Text, nullable=True)

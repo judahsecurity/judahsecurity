@@ -1807,14 +1807,22 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
     from app.services import mcp_registry as _mcp_registry
 
     refused = await _capability_refusal(profile, *args, **kwargs)
+    if refused is None:
+        refused = _constant_gate_refusal(profile, *args, **kwargs)
     if refused is not None:
         return refused
     from app.services.agent import custom_tools as _custom_tools
 
+    from app.services.agent.mutation_leases import directive_hosts, intent_lease
+
     token = _mcp_registry.current_specialist.set(profile.name)
     custom_token = _custom_tools.current_specialist.set(profile.name)
+    directive = kwargs.get("directive") or (args[4] if len(args) > 4 else None)
     try:
-        report = await _run_specialist_impl(profile, *args, **kwargs)
+        # One directive is one intent: with AGENT_INTENT_LEASES, a host lease
+        # taken during it is held until it ends (mutation_leases.py, E29).
+        async with intent_lease(profile.name, hosts=directive_hosts(directive)):
+            report = await _run_specialist_impl(profile, *args, **kwargs)
     finally:
         _custom_tools.current_specialist.reset(custom_token)
         _mcp_registry.current_specialist.reset(token)
@@ -1832,6 +1840,33 @@ def _memory_ids() -> tuple:
         return org_id, str(current_session_id.get() or "")
     except Exception:
         return None, ""
+
+
+def _constant_gate_refusal(profile: SpecialistProfile, *args: Any, **kwargs: Any):
+    """Strict constant-gate mode: no new intent on a gated route without a
+    hypothesis id or reopen_reason (constant_gate.strict_refusal)."""
+    directive = kwargs.get("directive") or (args[4] if len(args) > 4 else None)
+    manager = kwargs.get("tools_manager") or (args[3] if len(args) > 3 else None)
+    try:
+        from app.services.agent.constant_gate import STRICT_HINT, strict_refusal
+
+        reason = strict_refusal(manager, directive)
+    except Exception:
+        logger.debug("constant gate strict check skipped", exc_info=True)
+        return None
+    if not reason:
+        return None
+    mission = args[0] if args else kwargs.get("mission", "")
+    return SpecialistReport(
+        specialist=profile.name,
+        role=f"{profile.epithet}: {profile.role}",
+        mission=str(mission or ""),
+        summary=f"Not started: {reason}.",
+        verdict="blocked", stop_reason="blocked", rewrite_hint=STRICT_HINT,
+        lease_id=str(getattr(directive, "lease_id", "") or ""),
+        coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
+        coverage_lease_id=str(getattr(directive, "coverage_lease_id", "") or ""),
+    )
 
 
 async def _capability_refusal(profile: SpecialistProfile, *args: Any, **kwargs: Any):
@@ -2368,6 +2403,10 @@ async def _run_specialist_body(
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
     looped_turns = 0
+    from app.services.agent.constant_gate import sweep_abort_threshold
+
+    sweep_abort_at = sweep_abort_threshold()
+    gate_refusals = 0
     while iteration < max_iter:
         if spend_cap and report.reported_spend_usd >= spend_cap:
             report.verdict = "inconclusive"
@@ -2394,6 +2433,10 @@ async def _run_specialist_body(
             exhausted_by = "time"
             break
         iteration += 1
+        if leases_on:
+            from app.services.agent.mutation_leases import heartbeat as _lease_heartbeat
+
+            _lease_heartbeat()
         try:
             latest_constraints = await constraints_block_async(org_id, constraint_session)
         except Exception:
@@ -2408,17 +2451,35 @@ async def _run_specialist_body(
         if operator_notes:
             messages.append(HumanMessage(
                 content=specialist_control.steer_message(profile.name, operator_notes)))
+        # Live run budget (E19): re-read what the whole run has left before
+        # every model call, so a parallel wave stops once teammates spent it,
+        # and a run in wrap-up stops its running specialists.
+        budget_ticket = None
+        if run_budget is not None:
+            budget_ticket, live_why = run_budget.begin_specialist_call()
+            if live_why:
+                from app.services.agent.run_budget import LIVE_BUDGET_HINT
+
+                report.verdict = "inconclusive"
+                report.rewrite_hint = LIVE_BUDGET_HINT
+                report.summary = f"Stopped: {live_why}."
+                exhausted_by = "spend"
+                break
         try:
             from app.services.agent.orchestrator import _ledger_llm_call
 
-            response = await _ledger_llm_call(
-                llm, conversation_breakpoints(llm, messages), kind="agent_specialist_model",
-                target=target_list[0] if target_list else "",
-                phase=profile.name,
-            )
-            cost = _record_specialist_usage(
-                report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
-            )
+            try:
+                response = await _ledger_llm_call(
+                    llm, conversation_breakpoints(llm, messages), kind="agent_specialist_model",
+                    target=target_list[0] if target_list else "",
+                    phase=profile.name,
+                )
+                cost = _record_specialist_usage(
+                    report, response, llm=llm, task=profile.llm_task, tools_manager=tools_manager,
+                )
+            finally:
+                if run_budget is not None:
+                    run_budget.end_specialist_call(budget_ticket)
             if spend_cap:
                 report.reported_spend_usd += cost
                 if report.reported_spend_usd >= spend_cap:
@@ -2590,6 +2651,9 @@ async def _run_specialist_body(
 
         for tc, tr in zip(tool_calls, tool_results):
             report.tool_calls.append(tr)
+        if sweep_abort_at:
+            gate_refusals += sum(1 for tr in tool_results
+                                 if (tr.error or "") == "constant_response_gate")
         if control is not None:
             control.tool_inflight = False
             control.tool_count = len(report.tool_calls)
@@ -2624,6 +2688,18 @@ async def _run_specialist_body(
             if lease_brief:
                 feedback["mutation_leases"] = lease_brief
         messages.append(HumanMessage(content=json.dumps(feedback)))
+        if sweep_abort_at and gate_refusals >= sweep_abort_at:
+            # Still sweeping a constant-response route after repeated refusals:
+            # stop this specialist instead of spending its budget on refusals.
+            from app.services.agent.constant_gate import SWEEP_ABORT_HINT
+
+            report.verdict = "blocked"
+            report.stop_reason = "blocked"
+            report.rewrite_hint = SWEEP_ABORT_HINT
+            report.summary = report.summary or (
+                f"Stopped after {gate_refusals} constant-response gate refusals: the route "
+                "answers every input alike; needs a different approach or identity.")
+            break
     else:
         # The loop condition ended the run: the turn budget ran out.
         exhausted_by = "iterations"
@@ -2705,6 +2781,16 @@ def _action_kind(tool_name: str, args: dict) -> str:
         blob = json.dumps(args or {}).lower()
         if any(token in blob for token in ('"post"', '"put"', '"patch"', '"delete"', "-x post", "-x put", "-x delete", '"click"', '"fill"', '"submit"')):
             return "state_change"
+    if tool_name == "execute_curl":
+        try:
+            # Implicit writes (-d/--data*/-F/-T, -sSXPOST, --request=PUT) are
+            # state changes too (mutation_leases.shell_methods).
+            from app.services.agent.mutation_leases import is_mutation
+
+            if is_mutation("execute_curl", args or {}):
+                return "state_change"
+        except Exception:
+            pass
     return "probe"
 
 

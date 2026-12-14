@@ -54,11 +54,17 @@ def enabled() -> bool:
     return bool(getattr(settings, "AGENT_DIGEST_COMPACTION", False))
 
 
+# Hard bound for the in-process mirror only. ``append_entry`` already bounds
+# the archive to MAX_ARCHIVE except for entries still reachable from the trace;
+# the mirror must keep those too, or expand_digest cannot find them (d2).
+_MIRROR_LIMIT = MAX_ARCHIVE * 8
+
+
 def remember(organization_id: Any, session_id: str, archive: Optional[List[Dict[str, Any]]]) -> None:
     if not session_id:
         return
     with _lock:
-        _archives[(organization_id, str(session_id))] = list(archive or [])[-MAX_ARCHIVE:]
+        _archives[(organization_id, str(session_id))] = list(archive or [])[-_MIRROR_LIMIT:]
         if len(_archives) > 500:
             _archives.pop(next(iter(_archives)))
 
@@ -73,6 +79,95 @@ def _hot(step: Dict[str, Any], open_ids: set) -> bool:
         return False
     blob = json.dumps(step.get("tool_args") or {}, default=str)
     return any(hid and hid in blob for hid in open_ids)
+
+
+# ---------------------------------------------------------------------------
+# Graph activity (d2): hot/cold by exploration-graph node activity
+# ---------------------------------------------------------------------------
+# With AGENT_EXPLORATION_GRAPH on, a node of the session's graph counts the
+# planner rounds since it last changed (its updated_at moved, or a recent
+# trace step mentioned it). A step that mentions a node with fewer than
+# COLD_ROUNDS cold rounds stays hot; touching a node revives it (count 0).
+
+COLD_ROUNDS = 6
+_ACTIVITY_KINDS = ("hyp", "candidate", "dispatch")
+_activity: Dict[Tuple[Any, str], Dict[str, Dict[str, Any]]] = {}
+
+
+def graph_activity_enabled() -> bool:
+    try:
+        from app.services.agent import exploration_graph
+
+        return enabled() and exploration_graph.enabled()
+    except Exception:
+        return False
+
+
+def _node_key(ref: str) -> str:
+    kind, _, local = str(ref or "").partition(":")
+    return local if kind in _ACTIVITY_KINDS and len(local) >= 4 else ""
+
+
+def _graph_nodes(organization_id: int, session_id: str) -> List[Tuple[str, str, str]]:
+    from app.models.agent_engine_memory import AgentGraphNode
+    from app.services.agent import engine_store
+
+    with engine_store.session() as db:
+        rows = (db.query(AgentGraphNode.ref, AgentGraphNode.status, AgentGraphNode.updated_at)
+                .filter(AgentGraphNode.organization_id == int(organization_id),
+                        AgentGraphNode.session_id == str(session_id))
+                .order_by(AgentGraphNode.id.desc()).limit(3000).all())
+    return [(str(ref), str(status or ""), str(updated or "")) for ref, status, updated in rows]
+
+
+def observe_graph_round(organization_id: Any, session_id: str,
+                        recent_steps: Optional[List[Dict[str, Any]]] = None, *,
+                        nodes: Optional[List[Tuple[str, str, str]]] = None) -> set:
+    """Advance one planner round; return the node keys that are still hot.
+
+    Blocking (DB read): call it through ``asyncio.to_thread``. ``nodes``
+    (``(ref, status, updated_at)``) is for tests.
+    """
+    if not session_id or (organization_id is None and nodes is None):
+        return set()
+    if nodes is None:
+        try:
+            nodes = _graph_nodes(int(organization_id), session_id)
+        except Exception:
+            logger.debug("graph activity read failed", exc_info=True)
+            return set()
+    touched_blob = " ".join(json.dumps(s.get("tool_args") or {}, default=str)
+                            + " " + str(s.get("thought") or "")
+                            for s in (recent_steps or []) if isinstance(s, dict))
+    key = (organization_id, str(session_id))
+    hot: set = set()
+    with _lock:
+        seen = _activity.setdefault(key, {})
+        live = set()
+        for ref, status, updated in nodes:
+            node = _node_key(ref)
+            if not node:
+                continue
+            live.add(node)
+            prev = seen.get(node)
+            touched = (prev is None or prev.get("stamp") != updated
+                       or status in ("open", "in_progress", "running")
+                       or node in touched_blob)
+            cold = 0 if touched else int(prev.get("cold", 0)) + 1
+            seen[node] = {"stamp": updated, "cold": cold}
+            if cold < COLD_ROUNDS:
+                hot.add(node)
+        for gone in [k for k in seen if k not in live]:
+            seen.pop(gone, None)
+        if len(_activity) > 500:
+            _activity.pop(next(iter(_activity)))
+    return hot
+
+
+def cold_rounds(organization_id: Any, session_id: str) -> Dict[str, int]:
+    with _lock:
+        return {k: int(v.get("cold", 0))
+                for k, v in (_activity.get((organization_id, str(session_id))) or {}).items()}
 
 
 def split_cold(trace: List[Dict[str, Any]], *, keep_recent: int,
@@ -194,6 +289,94 @@ async def digest_compact(trace: List[Dict[str, Any]], *, organization_id: Option
     return [step, *kept], note[:2000], entry
 
 
+# ---------------------------------------------------------------------------
+# Background digests (d2): build the digest off the planner's critical path
+# ---------------------------------------------------------------------------
+# ``digest_compact`` is pure (no state writes), so it can run in a task while
+# the planner keeps thinking. The result is applied on a later turn only if
+# every cold step it digested is still in the trace (identified by a step
+# fingerprint); steps appended meanwhile are kept after it. Otherwise the
+# result is dropped and the turn compacts synchronously.
+
+_background: Dict[Tuple[Any, str], Dict[str, Any]] = {}
+
+
+def background_enabled() -> bool:
+    from app.core.config import settings
+
+    return enabled() and bool(getattr(settings, "AGENT_DIGEST_BACKGROUND", False))
+
+
+def step_fingerprint(step: Dict[str, Any]) -> str:
+    blob = json.dumps([step.get("iteration"), step.get("tool_name"), step.get("tool_args"),
+                       str(step.get("tool_output") or "")[:400], step.get("digest_id")],
+                      default=str, sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()
+
+
+def start_background(organization_id: Any, session_id: str, trace: List[Dict[str, Any]], *,
+                     open_hypothesis_ids: set, llm: Any = None) -> bool:
+    """Start one background digest for the session; False when one is in flight."""
+    key = (organization_id, str(session_id))
+    with _lock:
+        current = _background.get(key)
+        if current is not None and not current["task"].done():
+            return False
+        snapshot = [dict(s) for s in trace or [] if isinstance(s, dict)]
+        cold, _kept = split_cold(snapshot, keep_recent=8, open_hypothesis_ids=open_hypothesis_ids)
+        task = asyncio.get_running_loop().create_task(digest_compact(
+            snapshot, organization_id=organization_id, open_hypothesis_ids=open_hypothesis_ids,
+            llm=llm))
+        _background[key] = {"task": task, "cold": [step_fingerprint(c) for c in cold]}
+    return True
+
+
+def background_pending(organization_id: Any, session_id: str) -> bool:
+    with _lock:
+        current = _background.get((organization_id, str(session_id)))
+        return bool(current is not None and not current["task"].done())
+
+
+def take_background(organization_id: Any, session_id: str,
+                    trace: List[Dict[str, Any]]) -> Tuple[str, Optional[tuple]]:
+    """Collect a finished background digest.
+
+    Returns ``(status, result)``: ``absent`` (none started), ``pending``,
+    ``none`` (nothing to digest or it failed), ``stale`` (the trace changed
+    under it) or ``ready`` with ``(new_trace, note, entry)`` rebased on the
+    current ``trace``.
+    """
+    key = (organization_id, str(session_id))
+    with _lock:
+        current = _background.get(key)
+        if current is None:
+            return "absent", None
+        if not current["task"].done():
+            return "pending", None
+        _background.pop(key, None)
+    task = current["task"]
+    if task.cancelled() or task.exception() is not None:
+        return "none", None
+    digested, note, entry = task.result()
+    if entry is None or not current["cold"]:
+        return "none", None
+    cold = set(current["cold"])
+    steps = [s for s in trace or [] if isinstance(s, dict)]
+    present = {step_fingerprint(s) for s in steps}
+    if not cold <= present:
+        return "stale", None
+    digest_step = digested[0]
+    rebased = [digest_step, *[s for s in steps if step_fingerprint(s) not in cold]]
+    return "ready", (rebased, note, entry)
+
+
+def cancel_background(organization_id: Any, session_id: str) -> None:
+    with _lock:
+        current = _background.pop((organization_id, str(session_id)), None)
+    if current is not None and not current["task"].done():
+        current["task"].cancel()
+
+
 def _refers_to(step: Dict[str, Any], digest_id: str) -> bool:
     """``step`` is the trace step of digest ``digest_id``."""
     if not isinstance(step, dict) or not digest_id:
@@ -278,4 +461,6 @@ def expand(organization_id: Any, session_id: str, digest_id: str, *, offset: int
                                              "success", "tool_output")} for s in page]}
 
 
-__all__ = ["append_entry", "archive_for", "digest_compact", "enabled", "expand", "remember", "split_cold"]
+__all__ = ["append_entry", "archive_for", "background_enabled", "cold_rounds", "digest_compact",
+           "enabled", "expand", "graph_activity_enabled", "observe_graph_round", "remember",
+           "split_cold", "start_background", "take_background"]

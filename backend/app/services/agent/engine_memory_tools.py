@@ -177,8 +177,17 @@ class EngineMemoryTools:
             return _NO_SESSION
         rows = await asyncio.to_thread(list_facts, int(org_id), session_id, outcome=outcome, q=q,
                                        limit=max(1, min(int(limit or 30), 100)))
-        compact = [{k: r[k] for k in ("id", "summary", "outcome", "source", "origin",
-                                      "confidence", "scope", "evidence_ids")} for r in rows]
+        from app.services.agent.content_shield import frame_untrusted
+
+        compact = []
+        for r in rows:
+            item = {k: r[k] for k in ("id", "summary", "outcome", "source", "origin",
+                                      "confidence", "scope", "evidence_ids")}
+            if r.get("origin") == "ingest" and r.get("detail"):
+                # Scanner rows keep target-controlled text (titles, banners,
+                # matched URLs) only as quoted detail, framed as untrusted.
+                item["target_text"] = frame_untrusted(str(r["detail"])[:1500])
+            compact.append(item)
         return _dump({"ok": True, "count": len(compact), "facts": compact})
 
     # ------------------------------------------------------------------ graph

@@ -295,6 +295,12 @@ export function RunObjectsPanel({
                     </Button>
                   )}
                 </div>
+                {g.scope && ((g.scope.hosts?.length ?? 0) > 0 || (g.scope.asset_ids?.length ?? 0) > 0) && (
+                  <p className="mt-1 text-muted-foreground">
+                    Scope: {[...(g.scope.hosts ?? []), ...(g.scope.asset_ids ?? []).map((a) => `asset ${a}`)].join(", ")}
+                  </p>
+                )}
+                {g.warning && <p className="mt-1 text-amber-600">{g.warning}</p>}
                 {g.status === "proven" && (
                   <p className="mt-1 text-muted-foreground">
                     Proof: {[...g.evidence_ids.map((e) => e.slice(0, 10)), ...g.finding_ids.map((f) => `#${f}`)].join(", ")}

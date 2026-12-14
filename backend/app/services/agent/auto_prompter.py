@@ -49,7 +49,8 @@ def classify_failure(summary: ExecutorSummary, report: Any) -> Optional[str]:
     """Return a failure class to rewrite, or None if the run should stand."""
     if summary.verdict in ("proven", "killed"):
         return None
-    if getattr(report, "rewrite_hint", "") == "run_budget_admission_denied":
+    if getattr(report, "rewrite_hint", "") in ("run_budget_admission_denied",
+                                                "run_budget_live_exhausted"):
         # Not started for lack of run budget: a rewrite wave cannot afford it either.
         return None
     if getattr(report, "error", None):

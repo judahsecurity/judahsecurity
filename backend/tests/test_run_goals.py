@@ -99,7 +99,10 @@ def test_decompose_retries_once_then_falls_back():
 
     llm = FakeLLM(["nope", "still nope", "never asked"])
     goals, source = asyncio.run(run_goals.decompose("Find SSRF on api.example.com", llm))
-    assert source == "fallback" and goals == run_goals.fallback_goals("Find SSRF on api.example.com")
+    objective = "Find SSRF on api.example.com"
+    assert source == "fallback" and goals == run_goals.attach_scope(
+        run_goals.fallback_goals(objective), objective)
+    assert goals[0]["scope"]["hosts"] == ["api.example.com"]
     assert len(llm.calls) == 2
 
 
