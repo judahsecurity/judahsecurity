@@ -703,6 +703,9 @@ class Settings(BaseSettings):
     AGENT_SCAN_INGEST_DIR: str = ""
     # Folder white-box pentests read repositories from: repo_path must resolve
     # under <PENTEST_REPO_DIR>/<organization id>/ (empty: repo_path refused).
+    # Analysts may run ordinary active scanners (policy "confirm") through
+    # /mcp/call and /mcp/execute; never-auto tools and org confirm rules stay admin-only.
+    MCP_DIRECT_ANALYST_ACTIVE_SCANS: bool = True
     PENTEST_REPO_DIR: str = ""
     # Workspace bytes a run archive carries (sec3); files past the cap are
     # left out and counted as workspace_skipped in the archive manifest.

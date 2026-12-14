@@ -348,6 +348,31 @@ def policy_decision(tool_name: str, arguments: dict, organization_id: int) -> st
     return decision if decision in ("auto", "confirm") else "confirm"
 
 
+def _analyst_may_confirm(user: Any) -> bool:
+    from app.core.config import settings
+    from app.models.user import UserRole
+
+    if not getattr(settings, "MCP_DIRECT_ANALYST_ACTIVE_SCANS", True):
+        return False
+    return getattr(user, "role", None) in (UserRole.ANALYST, UserRole.ADMIN)
+
+
+def _needs_person_here(tool_name: str, arguments: dict, organization_id: int) -> bool:
+    """True when the confirm comes from a never-auto tool, an org confirm rule or a login crawl."""
+    from app.services.agent import confirmation_service as cs
+    from app.services.agent.interception_rules import evaluate, needs_person
+    from app.services.agent.interception_store import rules_for
+
+    if needs_person(tool_name) or cs._is_login_crawl(tool_name, arguments):
+        return True
+    if cs._roe_requires_confirmation(organization_id):
+        return True  # the engagement's RoE asks for an approver on active tools
+    policy_cfg = cs._load_policy(organization_id)
+    rules = rules_for(policy_cfg, {"turbo": False, "rules": []}, None)
+    matched = evaluate(rules, tool_name, arguments) if rules else None
+    return matched is not None and matched.action == "confirm"
+
+
 def is_admin(user: Any) -> bool:
     from app.models.user import UserRole
 
@@ -375,6 +400,12 @@ def authorize(db: Any, user: Any, tool: Any, arguments: dict) -> DirectCallDecis
         raise DirectCallRefused(f"Tool '{name}' is denied by the organization's agent policy.",
                                 kind="policy")
     admin = is_admin(user)
+    if (decision == "confirm" and not admin and _analyst_may_confirm(user)
+            and not _needs_person_here(name, arguments, int(org))):
+        # The analyst's own direct call is the person's decision for an
+        # ordinary active scan (nmap, nuclei, ffuf...). Never-auto tools,
+        # explicit org "confirm" rules and login crawls still need an admin.
+        return DirectCallDecision(targets=hosts, policy=decision, approved_by_admin=False)
     if decision == "confirm" and not admin:
         raise DirectCallRefused(
             f"Tool '{name}' needs a person's approval under the organization's policy. Outside "

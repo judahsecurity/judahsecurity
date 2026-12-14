@@ -128,9 +128,9 @@ def test_out_of_scope_or_uncheckable_targets_are_403(env, args):
 
 
 def test_execute_endpoint_uses_the_same_gate(env):
-    # The default policy sends port scans for approval: an analyst is refused, an admin runs it.
+    # The default policy sends port scans for approval: an analyst's direct call is that approval.
     assert _client(env, _user()).post(
-        "/mcp/execute/execute_naabu", params={"args": "-host 10.20.3.4 -p 443"}).status_code == 403
+        "/mcp/execute/execute_naabu", params={"args": "-host 10.20.3.4 -p 443"}).status_code == 200
     client = _client(env, _user(UserRole.ADMIN))
     assert client.post("/mcp/execute/execute_naabu", params={"args": "-host a.example"}).status_code == 403
     r = client.post("/mcp/execute/execute_naabu", params={"args": "-host 10.20.3.4 -p 443"})
@@ -164,8 +164,10 @@ def test_policy_deny_and_confirm(env):
     sqlmap = "-u https://b.example/?id=1"
     # deny: nobody
     assert _call(_client(env, admin), "execute_nikto", "-h https://b.example").status_code == 403
-    # confirm: an analyst has no approval step outside a run; an admin's call is the approval
-    assert _call(_client(env, analyst), "execute_sqlmap", sqlmap).status_code == 403
+    # confirm from the tool policy: the analyst's own direct call is the person's decision
+    r = _call(_client(env, analyst), "execute_sqlmap", sqlmap)
+    assert r.status_code == 200, r.text
+    assert _audit_rows(env)[-1][4]["approved_by_admin"] is False
     r = _call(_client(env, admin), "execute_sqlmap", sqlmap)
     assert r.status_code == 200, r.text
     assert _audit_rows(env)[-1][4]["approved_by_admin"] is True
@@ -208,3 +210,27 @@ def test_extract_targets_shapes():
         extract_targets("execute_nmap", {"args": "-iL hosts.txt"})
     with pytest.raises(DirectCallRefused):
         extract_targets("execute_curl", {"args": "--resolve b.example:443:1.2.3.4 https://b.example"})
+
+
+def test_analyst_active_scans_but_never_auto_and_confirm_rules_stay_admin(env, monkeypatch):
+    from app.core.config import settings
+
+    analyst = _client(env, _user())
+    # A never-auto tool always needs an admin.
+    assert _call(analyst, "execute_masscan", "-p 443 10.20.3.4").status_code == 403
+    # An explicit org confirm rule needs an admin.
+    _set(env, MODULE_AGENT, {"tool_confirmation_enabled": True,
+                             "tool_confirmation_policy": {"execute_nmap": "confirm"},
+                             "interception_rules": [{"id": "r1", "action": "confirm", "match_type": "tool",
+                                                     "tool": "execute_nmap", "priority": 10}]})
+    assert _call(analyst, "execute_nmap", "-sV 10.20.3.4").status_code == 403
+    assert _call(_client(env, _user(UserRole.ADMIN, uid=22)), "execute_nmap",
+                 "-sV 10.20.3.4").status_code == 200
+    # Without the rule the analyst may run it; the setting switches that path off.
+    _set(env, MODULE_AGENT, {"tool_confirmation_enabled": True,
+                             "tool_confirmation_policy": {"execute_nmap": "confirm"},
+                             "interception_rules": []})
+    r = _call(analyst, "execute_nmap", "-sV 10.20.3.4")
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(settings, "MCP_DIRECT_ANALYST_ACTIVE_SCANS", False)
+    assert _call(analyst, "execute_nmap", "-sV 10.20.3.4").status_code == 403
