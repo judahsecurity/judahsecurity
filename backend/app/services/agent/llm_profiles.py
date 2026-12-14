@@ -291,8 +291,14 @@ def build_profile_chat_model(
     timeout: Optional[float] = 120,
     max_retries: int = 2,
     use_cache: bool = True,
+    prefer_profile_cap: bool = False,
 ):
-    """LangChain chat model for ``profile`` (an ``LLMProfile`` row or lookalike)."""
+    """LangChain chat model for ``profile`` (an ``LLMProfile`` row or lookalike).
+
+    The profile's ``max_output_tokens`` caps ``max_tokens``. With
+    ``prefer_profile_cap`` a larger profile cap replaces ``max_tokens``
+    instead (the caller's value is then a floor, not a ceiling).
+    """
     from app.services.agent.llm_factory import build_profile_model
 
     fmt = profile.provider_format
@@ -302,7 +308,11 @@ def build_profile_chat_model(
     if needs_guard(fmt, profile.base_url):
         base_url = check_base_url_cached(base_url)
     if profile.max_output_tokens:
-        max_tokens = min(max_tokens, profile.max_output_tokens) if max_tokens else profile.max_output_tokens
+        if prefer_profile_cap:
+            max_tokens = max(max_tokens or 0, profile.max_output_tokens)
+        else:
+            max_tokens = (min(max_tokens, profile.max_output_tokens) if max_tokens
+                          else profile.max_output_tokens)
     return build_profile_model(
         fmt,
         profile.model,

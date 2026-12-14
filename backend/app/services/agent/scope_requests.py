@@ -17,6 +17,19 @@ Safety rules, enforced here and not in the UI:
   ``AGENT_SCOPE_REQUEST_ALLOW_PRIVATE`` (labs). The addresses are stored as
   the host's DNS pin; the transport refuses a request once the host resolves
   outside them (``traffic_shaping.check_pin_*``).
+* An IPv6 address that carries an IPv4 address (IPv4-mapped ``::ffff:a.b.c.d``
+  or NAT64 ``64:ff9b::/96``) is also judged, and matched against the RoE, by
+  that IPv4 address.
+* A single-label name (``intranet``) is refused: what it resolves to depends
+  on the resolver's search domains, so no RoE rule can name it reliably.
+* A name that does not exist (each address family asked on its own says so)
+  cannot ever be approved: approving it closes the request as denied by the
+  system with the lookup error as the reason, and pins nothing. Any other
+  lookup failure (timeout, SERVFAIL) refuses the approval and leaves the
+  request open. A later call for the name files a new request.
+* The first decision wins and keeps its reason: the decision is written only
+  while the row is still pending (one conditional UPDATE), so a concurrent
+  second decision fails with "already decided" instead of overwriting it.
 * The same checks run again when the agent picks up the approval.
 
 Every request and decision is audited (``agent.scope.*``) and a new request
@@ -29,6 +42,7 @@ import ipaddress
 import logging
 import re
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -37,13 +51,37 @@ logger = logging.getLogger(__name__)
 _HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 MAX_PENDING_PER_SESSION = 20
 
-# Replaceable in tests: host -> list of addresses.
-resolver: Callable[[str], list] = lambda host: sorted({
-    info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)})
+SYSTEM_DECIDER = "system"
+
+
+def _getaddrinfo(host: str, family: int = socket.AF_UNSPEC) -> list:
+    return sorted({info[4][0] for info in socket.getaddrinfo(
+        host, None, family=family, type=socket.SOCK_STREAM)})
+
+
+# Replaceable in tests: host -> list of addresses (both families), and
+# (host, family) -> list of addresses of one family.
+resolver: Callable[[str], list] = lambda host: _getaddrinfo(host)
+family_resolver: Callable[[str, int], list] = lambda host, family: _getaddrinfo(host, family)
+
+_NOT_FOUND_CODES = {code for code in (getattr(socket, "EAI_NONAME", None),
+                                      getattr(socket, "EAI_NODATA", None)) if code is not None}
 
 
 class ScopeRequestRefused(ValueError):
     pass
+
+
+class NameDoesNotExist(ScopeRequestRefused):
+    """The resolver answered that the name does not exist (no A and no AAAA)."""
+
+
+class AlreadyDecided(ScopeRequestRefused):
+    """Another decision closed the request first; its reason stands."""
+
+
+class ClosedUnresolvable(ScopeRequestRefused):
+    """Approval closed the request as denied: the name does not exist."""
 
 
 def normalize_host(value: str) -> str:
@@ -60,6 +98,10 @@ def normalize_host(value: str) -> str:
         raise ScopeRequestRefused("give the host without a port")
     if not _HOST.match(text):
         raise ScopeRequestRefused("not a valid host name")
+    if "." not in text:
+        raise ScopeRequestRefused(
+            "give a fully qualified host name: a single-label name resolves through the "
+            "resolver's search domains, so the Rules of Engagement cannot tell what it names")
     return text
 
 
@@ -88,13 +130,75 @@ def roe_exclusion(db, organization_id: Optional[int], host: str,
     return None
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def embedded_ipv4(address: str) -> Optional[str]:
+    """The IPv4 address an IPv4-mapped or NAT64 IPv6 address reaches."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return None
+    if ip.version != 6:
+        return None
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    if ip in _NAT64:
+        return str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return None
+
+
+def _not_found(exc: BaseException) -> bool:
+    return isinstance(exc, socket.gaierror) and exc.errno in _NOT_FOUND_CODES
+
+
+def lookup(host: str) -> list:
+    """Addresses of ``host`` from both families.
+
+    A merged lookup can say "not found" when one family failed (SERVFAIL) and
+    the other was empty. So "not found" is confirmed by asking for A and AAAA
+    on their own, in parallel; only when both say so is ``NameDoesNotExist``
+    raised. Any other failure is raised as it is (``OSError``).
+    """
+    try:
+        found = list(resolver(host))
+    except OSError as exc:
+        if not _not_found(exc):
+            raise
+        merged = exc
+    else:
+        return found
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(family_resolver, host, family)
+                   for family in (socket.AF_INET, socket.AF_INET6)]
+        results = []
+        for future in futures:
+            try:
+                results.append((list(future.result()), None))
+            except OSError as exc:
+                results.append(([], exc))
+    addresses = sorted({a for found, _ in results for a in found})
+    if addresses:
+        return addresses
+    for _, exc in results:
+        if exc is not None and not _not_found(exc):
+            raise exc
+    raise NameDoesNotExist(f"{host} does not exist ({merged.strerror or merged})")
+
+
 def resolve_and_check(host: str) -> list:
-    """Addresses of ``host``; refuses unresolvable and non-public ones."""
+    """Addresses of ``host``; refuses unresolvable and non-public ones.
+
+    Raises ``NameDoesNotExist`` when the name does not exist and
+    ``ScopeRequestRefused`` for any other refusal.
+    """
     try:
         addresses = [str(ipaddress.ip_address(host))]
     except ValueError:
         try:
-            addresses = list(resolver(host))
+            addresses = lookup(host)
+        except NameDoesNotExist:
+            raise
         except OSError as exc:
             raise ScopeRequestRefused(f"{host} does not resolve: {exc}") from exc
     if not addresses:
@@ -102,10 +206,22 @@ def resolve_and_check(host: str) -> list:
     if not _allow_private():
         for address in addresses:
             ip = ipaddress.ip_address(address.split("%", 1)[0])
-            if not ip.is_global:
+            inner = embedded_ipv4(address)
+            if not ip.is_global or (inner and not ipaddress.ip_address(inner).is_global):
                 raise ScopeRequestRefused(
-                    f"{host} resolves to a non-public address ({address})")
+                    f"{host} resolves to a non-public address ({address}"
+                    + (f", which reaches {inner}" if inner else "") + ")")
     return sorted(addresses)
+
+
+def roe_candidates(addresses: list) -> list:
+    """Addresses plus the IPv4 address each IPv4-mapped / NAT64 one reaches."""
+    out = list(addresses or [])
+    for address in addresses or []:
+        inner = embedded_ipv4(address)
+        if inner and inner not in out:
+            out.append(inner)
+    return out
 
 
 def to_dict(row) -> dict:
@@ -140,7 +256,10 @@ def file_request(organization_id: Optional[int], session_id: str, host: str,
                             AgentScopeRequest.host == host,
                             AgentScopeRequest.status.in_(("pending", "approved", "denied")))
                     .order_by(AgentScopeRequest.id.desc()).first())
-        if existing is not None:
+        # A request the system closed because the name did not exist is not an
+        # operator's answer: a later call asks again.
+        if existing is not None and not (existing.status == "denied"
+                                         and existing.decided_by == SYSTEM_DECIDER):
             return to_dict(existing)
         pending = db.query(AgentScopeRequest).filter(
             AgentScopeRequest.session_id == session_id,
@@ -183,29 +302,66 @@ def get_request(request_id: int) -> Optional[dict]:
         db.close()
 
 
+def _already(row) -> AlreadyDecided:
+    return AlreadyDecided(
+        f"request is already {row.status}"
+        + (f" by {row.decided_by}" if row.decided_by else "")
+        + (f": {row.decision_note}" if row.decision_note else ""))
+
+
+def _settle(db, row, *, status: str, by: str, note: str, pinned: Optional[list] = None) -> bool:
+    """Write a decision only while the row is still pending. False when
+    another decision got there first (the row is refreshed to show it)."""
+    from sqlalchemy import update
+
+    from app.models.agent_traffic_shaping import AgentScopeRequest
+
+    values = {"status": status, "decided_by": by, "decision_note": str(note or "")[:1000],
+              "decided_at": datetime.utcnow()}
+    if pinned is not None:
+        values["pinned_addresses"] = pinned
+    result = db.execute(update(AgentScopeRequest)
+                        .where(AgentScopeRequest.id == row.id,
+                               AgentScopeRequest.status == "pending")
+                        .values(**values)
+                        .execution_options(synchronize_session=False))
+    db.commit()
+    db.refresh(row)
+    return bool(result.rowcount)
+
+
 def decide(db, row, *, approve: bool, by: str, note: str = "") -> dict:
-    """Approve (after the RoE and address checks) or deny a pending request."""
+    """Approve (after the RoE and address checks) or deny a pending request.
+
+    Raises ``AlreadyDecided`` when the row is no longer pending (also when a
+    concurrent decision lands while this one resolves the name: the first one
+    keeps its reason), ``ClosedUnresolvable`` when approving found that the
+    name does not exist (the row is then closed as denied by the system), and
+    ``ScopeRequestRefused`` when the approval is refused and the row stays open.
+    """
     from app.services.agent import traffic_shaping_store
 
     if row.status != "pending":
-        raise ScopeRequestRefused(f"request is already {row.status}")
+        raise _already(row)
+    pinned = None
     if approve:
         excluded = roe_exclusion(db, row.organization_id, row.host)
         if excluded:
             raise ScopeRequestRefused(excluded)
-        addresses = resolve_and_check(row.host)
-        excluded = roe_exclusion(db, row.organization_id, row.host, addresses)
+        try:
+            addresses = resolve_and_check(row.host)
+        except NameDoesNotExist as exc:
+            reason = f"{row.host} did not resolve on approval ({exc}), so nothing was pinned"
+            if not _settle(db, row, status="denied", by=SYSTEM_DECIDER, note=reason):
+                raise _already(row) from exc
+            raise ClosedUnresolvable(reason) from exc
+        excluded = roe_exclusion(db, row.organization_id, row.host, roe_candidates(addresses))
         if excluded:
             raise ScopeRequestRefused(excluded)
-        row.pinned_addresses = addresses
-        row.status = "approved"
-    else:
-        row.status = "denied"
-    row.decided_by = by
-    row.decision_note = str(note or "")[:1000]
-    row.decided_at = datetime.utcnow()
-    db.commit()
-    db.refresh(row)
+        pinned = addresses
+    if not _settle(db, row, status="approved" if approve else "denied", by=by,
+                   note=note, pinned=pinned):
+        raise _already(row)
     traffic_shaping_store.invalidate(row.organization_id)
     return to_dict(row)
 

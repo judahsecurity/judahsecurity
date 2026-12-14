@@ -53,6 +53,11 @@ _CONTEXT_MARKERS = (
 _RATE_MARKERS = ("rate limit", "rate_limit", "too many requests", "throttl")
 _OVERLOAD_MARKERS = ("overloaded", "capacity", "service unavailable", "temporarily unavailable")
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
+# A provider error sent inside an accepted stream arrives with the stream's
+# HTTP 200 status, so only its error type says it is a server failure.
+_SERVER_MARKERS = ("api_error", "internal server error", "internal_server_error",
+                   "bad gateway", "upstream connect error", "incomplete chunked read",
+                   "peer closed connection")
 _NETWORK_MARKERS = ("connection error", "connection refused", "connecterror",
                     "name or service not known", "connection reset", "remotedisconnected")
 
@@ -103,7 +108,8 @@ def classify_llm_error(exc: BaseException) -> str:
         return TIMEOUT
     if "connection" in name or any(m in text for m in _NETWORK_MARKERS):
         return NETWORK
-    if status is not None and status >= 500:
+    if (status is not None and status >= 500) or (
+            (status is None or status < 400) and any(m in text for m in _SERVER_MARKERS)):
         return SERVER
     if status in (400, 404, 422) or "badrequest" in name:
         return BAD_REQUEST

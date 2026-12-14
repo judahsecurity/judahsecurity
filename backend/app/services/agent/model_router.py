@@ -861,6 +861,15 @@ def is_content_refusal_error(exc: BaseException) -> bool:
     return any(marker in haystack for marker in _REFUSAL_ERROR_MARKERS)
 
 
+def _transient_failover(exc: BaseException) -> bool:
+    """``LLM_TRANSIENT_FAILOVER`` is on and ``exc`` is a transient failure."""
+    if not bool(getattr(settings, "LLM_TRANSIENT_FAILOVER", False)):
+        return False
+    from app.services.agent.llm_errors import classify_llm_error, is_transient_error
+
+    return is_transient_error(classify_llm_error(exc))
+
+
 def _refusal_failover_enabled() -> bool:
     return bool(getattr(settings, "AGENT_REFUSAL_FAILOVER", True))
 
@@ -1107,6 +1116,16 @@ class ResilientFallbackChatModel(BaseChatModel):
                         )
                         continue
                     if not self._on_failure(i, exc):
+                        if pos < len(order) - 1 and _transient_failover(exc):
+                            # Nothing of this member's reply reached the caller
+                            # (the chain returns only a whole result), so the
+                            # call can go to the next model (P16).
+                            logger.warning(
+                                "LLM provider %s failed transiently (%s); failing over to %s "
+                                "for this call", labels[i], type(exc).__name__,
+                                labels[order[pos + 1]],
+                            )
+                            continue
                         raise
                     # Last pre-built option failed — try lazy Ollama once.
                     if pos >= len(order) - 1:
@@ -1175,6 +1194,16 @@ class ResilientFallbackChatModel(BaseChatModel):
                         )
                         continue
                     if not self._on_failure(i, exc):
+                        if pos < len(order) - 1 and _transient_failover(exc):
+                            # Nothing of this member's reply reached the caller
+                            # (the chain returns only a whole result), so the
+                            # call can go to the next model (P16).
+                            logger.warning(
+                                "LLM provider %s failed transiently (%s); failing over to %s "
+                                "for this call", labels[i], type(exc).__name__,
+                                labels[order[pos + 1]],
+                            )
+                            continue
                         raise
                     if pos >= len(order) - 1:
                         if not attempted_lazy:
@@ -1457,7 +1486,8 @@ def _order_chain(profiles, rotate: bool, organization_id, session_id, task, rota
 
 
 def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id, rotation_scope,
-                         temperature, max_tokens, timeout, retry, usage_tags):
+                         temperature, max_tokens, timeout, retry, usage_tags,
+                         use_profile_output_cap=False):
     from app.services.agent.llm_profiles import affinity_for, build_profile_chat_model
     from app.services.agent.observability import register_model_pricing
 
@@ -1466,7 +1496,7 @@ def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id,
         try:
             llm = build_profile_chat_model(
                 profile, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
-                max_retries=retry["max_retries"],
+                max_retries=retry["max_retries"], prefer_profile_cap=use_profile_output_cap,
             )
         except Exception as exc:
             logger.warning("LLM profile %s (%s) could not be built: %s",
@@ -1541,8 +1571,14 @@ def get_llm_for_task(
     rotation_scope: Optional[str] = None,
     session_id: Optional[str] = None,
     agent: Optional[str] = None,
+    use_profile_output_cap: bool = False,
 ) -> BaseChatModel:
     """Resolve the model + key for ``task``/``organization_id`` and build it.
+
+    ``max_tokens`` is a ceiling a profile's own output cap lowers further.
+    With ``use_profile_output_cap`` it is a floor instead: a profile whose
+    output cap is larger uses that cap (summaries on thinking models, which
+    spend output tokens before they write).
 
     Pass ``agent_config`` if already loaded to avoid a second DB read; otherwise
     it is fetched from ``MODULE_AGENT`` project settings.
@@ -1588,6 +1624,7 @@ def get_llm_for_task(
             profiles, rotate=chain_rotate, organization_id=organization_id, task=task,
             session_id=session_id, rotation_scope=rotation_scope, temperature=temperature,
             max_tokens=max_tokens, timeout=timeout, retry=retry, usage_tags=tags,
+            use_profile_output_cap=use_profile_output_cap,
         )
         if built is not None:
             return built

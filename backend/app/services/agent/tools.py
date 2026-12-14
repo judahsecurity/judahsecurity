@@ -1847,6 +1847,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                + (f" ({request['decision_note']})" if request.get("decision_note") else "")
                                + ". It is now in scope, pinned to "
                                + ", ".join(request.get("pinned_addresses") or []) + ".")}
+        if request["status"] == "denied" and request.get("decided_by") == scope_requests.SYSTEM_DECIDER:
+            return {"success": False, "status": "resolve_failed", "host": clean,
+                    "error": "resolve_failed", "request_id": request["id"],
+                    "output": (f"Network access to {clean} was closed without a grant: "
+                               f"{request.get('decision_note') or 'the name did not resolve'}. "
+                               "Nothing was pinned. Ask again only if the name should now exist.")}
         if request["status"] == "denied":
             return {"success": False, "status": "denied", "host": clean, "error": "denied",
                     "request_id": request["id"],
@@ -14806,6 +14812,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             parse_executor_summary,
             persist_graph,
             ready_wave,
+            release_unstarted_lease,
             sync_graph_from_brain,
             wave_changes,
         )
@@ -14981,10 +14988,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             chosen = list(chosen or []) + ["risk_assessor"]
 
         from app.services.agent.run_permissions import permitted_specialists
-        chosen = permitted_specialists(
+        from app.services.agent import dispatch_dedup
+        # Directives and leases are keyed by specialist name: a repeated name
+        # would run twice under one lease.
+        chosen = dispatch_dedup.unique_names(permitted_specialists(
             chosen or [],
             allow_credential_testing=bool(self._credential_testing_allowed),
-        )
+        ))
 
         if not mission or not str(mission).strip():
             if brain.hypotheses:
@@ -15106,6 +15116,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.engagement_brain import denominator_surfaces
         from app.services.agent.tester_loop import OBSERVED_INPUT_SOURCES
 
+        # P16: specialists of this session that are still running (an earlier
+        # wave's member that outlived its wave). Cells are snapshotted so a
+        # member refused as a duplicate gives back the cell it claims below.
+        running_specialists = (
+            dispatch_dedup.in_flight(str(current_session_id.get() or ""))
+            if dispatch_dedup.enabled() else []
+        )
+        cells_before_claim = {
+            str(cell.get("id")): dict(cell)
+            for cell in (brain.coverage_cells or [])
+            if isinstance(cell, dict) and cell.get("id")
+        } if running_specialists else {}
+
         # Model-proposed follow-ups claim first; each specialist holds at most
         # one coverage lease, so the ordinary lane fills only the rest.
         followup_leases = {}
@@ -15156,6 +15179,51 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     # A follow-up runs only as the identities it was approved for.
                     allowed = set(directive.allowed_identities or needed)
                     directive.allowed_identities = [i for i in needed if i in allowed]
+
+        refused_duplicates: list[dict] = []
+        for name in list(chosen) if running_specialists else []:
+            directive = directives.get(name)
+            member_target = str(getattr(directive, "target", "") or default_target or "")
+            twin = dispatch_dedup.find_in_flight_duplicate(
+                name, target=member_target,
+                hypothesis_ids=list(getattr(directive, "hypothesis_ids", None) or []),
+                coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
+                running=running_specialists,
+            )
+            if twin is None:
+                continue
+            chosen.remove(name)
+            profiles.pop(name, None)
+            directives.pop(name, None)
+            lease = task_leases.pop(name, None)
+            if lease is not None:
+                release_unstarted_lease(graph, lease.id)
+            for leases in (coverage_leases, followup_leases):
+                cell_lease = leases.pop(name, None)
+                snapshot = cells_before_claim.get(
+                    str(getattr(cell_lease, "coverage_cell_id", "") or ""))
+                if cell_lease is None or snapshot is None:
+                    continue
+                for cell in brain.coverage_cells:
+                    if cell.get("id") == snapshot["id"] and cell.get("lease_id") == cell_lease.id:
+                        cell.clear()
+                        cell.update(snapshot)
+            refused_duplicates.append({
+                "specialist": name, "target": member_target, "in_flight": twin,
+                "message": dispatch_dedup.refusal_message(name, member_target, twin),
+            })
+        if refused_duplicates and not chosen:
+            persist_graph(brain, graph)
+            self._engagement_brain = brain.to_dict()
+            _checkpoint_task_graph()
+            return json.dumps({
+                "specialists_requested": [r["specialist"] for r in refused_duplicates],
+                "specialists_run": [],
+                "selection_mode": "auto" if auto else "explicit",
+                "selection_source": "duplicate_in_flight",
+                "refused_duplicates": refused_duplicates,
+                "message": " ".join(r["message"] for r in refused_duplicates),
+            }, indent=2)
 
         persist_graph(brain, graph)
         self._engagement_brain = brain.to_dict()
@@ -15722,6 +15790,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             },
             "selection_mode": "auto" if auto else "explicit",
             "selection_source": selection_source,
+            **({"refused_duplicates": refused_duplicates} if refused_duplicates else {}),
             "capability_map_ready": bool(cmap and cmap.ready_for_attack),
             "task_graph": graph.snapshot(),
             "task_graph_prompt": format_graph_for_scheduler(graph),
