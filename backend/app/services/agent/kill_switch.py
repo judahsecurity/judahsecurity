@@ -182,6 +182,14 @@ async def stop_session(session_id: str, *, end_session: bool = True,
         sandbox = await sandbox_jobs.cancel(session_id=session_id, end_session=end_session)
     except Exception:
         logger.debug("sandbox cancel on stop failed", exc_info=True)
+    try:
+        # n5: open PTY shells were in-flight jobs above (killed and reaped by
+        # the runner); drop their registry entries so no tool reuses an id.
+        from app.services.agent import sandbox_pty
+
+        sandbox_pty.forget_session(session_id)
+    except Exception:
+        logger.debug("PTY shell forget on stop failed", exc_info=True)
     out = {"session_id": session_id, "task_cancelled": cancelled, "recon_workers": recon,
            "tool_executions": executions, "sandbox_jobs": int(sandbox.get("jobs") or 0)}
     for item in remote:

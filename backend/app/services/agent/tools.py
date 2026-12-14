@@ -612,6 +612,7 @@ from app.services.agent.assessment_capabilities import AssessmentCapabilities, C
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 from app.services.agent.engine_memory_tools import ENGINE_MEMORY_TOOLS, EngineMemoryTools
 from app.services.agent.android_tools import ANDROID_TOOLS, AndroidSurfaceTools
+from app.services.agent.sandbox_pty import PTY_TOOLS, SandboxPtyTools
 
 
 
@@ -630,7 +631,7 @@ def _in_worker_thread(func):
     return wrapper
 
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
-                      AndroidSurfaceTools):
+                      AndroidSurfaceTools, SandboxPtyTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -1006,6 +1007,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent import android_tools
         if android_tools.enabled():
             tools.update({name: getattr(self, name) for name in ANDROID_TOOLS})
+        # n5 (E64) interactive PTY shells in probe-runner (AGENT_SANDBOX_PTY).
+        from app.services.agent import sandbox_pty
+        if sandbox_pty.enabled():
+            tools.update({name: getattr(self, name) for name in PTY_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
@@ -4090,7 +4095,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             from app.services.agent.confirmation_service import gate as _gate_tool
             _, org_id = get_tenant_context()
             _sess = current_session_id.get()
-            gate_result = await _gate_tool(tool_name, tool_args or {}, org_id, _sess)
+            # n5 (E64): a PTY line is gated as the sandbox_shell command it
+            # types; reading, listing and closing a shell send nothing.
+            _gate_name, _gate_args = tool_name, tool_args or {}
+            if tool_name in PTY_TOOLS:
+                from app.services.agent.sandbox_pty import gate_view
+                _view = gate_view(tool_name, tool_args)
+                _gate_name, _gate_args = _view if _view is not None else (None, {})
+            gate_result = (await _gate_tool(_gate_name, _gate_args, org_id, _sess)
+                           if _gate_name else {"decision": "auto"})
             if gate_result.get("decision") == "deny":
                 return {
                     "success": False,

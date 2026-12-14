@@ -883,6 +883,166 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         _remove(jobdir)  # the workspace (if any) stays; the per-job files do not
 
 
+# --- interactive PTY shells (n5, E64) ----------------------------------------
+# A shell is a long-lived job on its own pseudo-terminal: same per-job uid
+# (shared runner) or env tag (workers), limits, proxy variables, CA and
+# proxychains config as a one-shot sandbox_shell job. It is registered as a
+# job, so /cancel by job id or session key (kill switch, emergency stop,
+# session delete) kills and reaps it like any other job. pty_shell.py keeps
+# the output ring, caps and idle timeout.
+_pty_manager = None
+_pty_lock = threading.Lock()
+
+
+def _spawn_pty_shell(req: dict):
+    """Start an interactive shell on a new pty as the job's uid."""
+    import fcntl
+    import struct
+    import termios
+
+    mod = _sibling("pty_shell")
+    proxy_url = str(req.get("proxy_url") or "")
+    ca_pem = str(req.get("ca_pem") or "")
+    socks_url = str(req.get("socks_url") or "")
+    job_id = str(req.get("job_id") or "")
+    session_key = str(req.get("session_key") or "")
+    if not proxy_url or (ca_pem and not ca_pem.startswith("-----BEGIN CERTIFICATE-----")):
+        raise ValueError("invalid shell job")
+    workdir = tempfile.mkdtemp(prefix="pty-")
+    claimed = _claim_uid(socks_url) if per_job_uids() else None
+    if per_job_uids() and claimed is None:
+        _remove(workdir)
+        raise OSError("runner busy (no free job uid)")
+    run_uid = run_gid = claimed if claimed is not None else PROBE_UID
+    if claimed is None:
+        run_gid = PROBE_GID
+    job_tag = os.urandom(8).hex()
+    master = slave = -1
+    try:
+        ca_path = os.path.join(workdir, ".proxy-ca.pem")
+        if ca_pem:
+            with open(ca_path, "w", encoding="ascii") as handle:
+                handle.write(ca_pem)
+        chains_path = os.path.join(workdir, ".proxychains.conf")
+        chains = _proxychains_conf(socks_url) if socks_url else ""
+        with open(chains_path, "w", encoding="ascii") as handle:
+            handle.write(chains)
+        _give([*([ca_path] if ca_pem else []), chains_path, workdir], run_uid, run_gid)
+        trust = {
+            "SSL_CERT_FILE": ca_path, "REQUESTS_CA_BUNDLE": ca_path,
+            "CURL_CA_BUNDLE": ca_path, "NODE_EXTRA_CA_CERTS": ca_path,
+            "GIT_SSL_CAINFO": ca_path,
+        } if ca_pem else {}
+        env = {**trust,
+               "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": workdir,
+               "PYTHONDONTWRITEBYTECODE": "1",
+               "HTTP_PROXY": proxy_url, "HTTPS_PROXY": proxy_url, "ALL_PROXY": proxy_url,
+               "http_proxy": proxy_url, "https_proxy": proxy_url, "all_proxy": proxy_url,
+               "NO_PROXY": "", "no_proxy": "", "PROBE_PROXY": proxy_url,
+               **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
+               "TERM": "dumb", "PS1": "$ ", "HISTFILE": "/dev/null",
+               "PROBE_JOB_TAG": job_tag}
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        if os.getuid() == 0:
+            os.fchown(slave, run_uid, -1)  # /dev/tty must be usable by the job uid
+
+        def preexec() -> None:
+            _drop_privileges(run_uid, run_gid, cwd=workdir)
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        argv = [SHELL, "--noprofile", "--norc", "-i"] if SHELL.endswith("bash") else [SHELL, "-i"]
+        process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
+            argv, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+            preexec_fn=preexec)
+    except BaseException:
+        for fd in (master, slave):
+            if fd >= 0:
+                os.close(fd)
+        if claimed is not None:
+            _release_uid(claimed)
+        _remove(workdir)
+        raise
+    os.close(slave)
+    own_uid = run_uid if (os.getuid() == 0 and run_uid != os.getuid()) else None
+    reap_by = (own_uid, job_tag)
+    if not _register_proc(job_id, session_key, process, reap_by):
+        _kill(process, reap_by)
+    state = {"done": False, "killed": 0}
+    done_lock = threading.Lock()
+
+    def terminate() -> dict:
+        with done_lock:
+            if state["done"]:
+                return {"killed": state["killed"]}
+            state["done"] = True
+        _kill(process, reap_by)
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        killed = 0
+        if own_uid is not None:
+            killed = reap(uid=own_uid)["killed"]
+        elif WORKER_MODE:
+            killed = reap(uid=os.getuid(), env_tag=job_tag)["killed"]
+        state["killed"] = killed
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        _forget_proc(job_id)
+        if claimed is not None:
+            _release_uid(claimed)
+        _remove(workdir)
+        return {"killed": killed}
+
+    return mod.Spawned(master, process.pid, terminate, process.poll)
+
+
+def pty_shells():
+    """The runner's shell manager (created on first use)."""
+    global _pty_manager
+    with _pty_lock:
+        if _pty_manager is None:
+            mod = _sibling("pty_shell")
+            _pty_manager = mod.ShellManager(_spawn_pty_shell)
+            _pty_manager.start_reaper()
+        return _pty_manager
+
+
+SHELL_OPS = ("open", "send", "read", "close", "list")
+
+
+def shell_op(op: str, req: dict) -> tuple:
+    """(status, payload) for one /shell/<op> request on this runner."""
+    mod = _sibling("pty_shell")
+    manager = pty_shells()
+    shell_id = str(req.get("shell_id") or req.get("job_id") or "")
+    key = str(req.get("session_key") or "")
+    if not mod.SESSION_KEY.match(key):
+        return 400, {"error": "invalid session key"}
+    try:
+        if op == "open":
+            return 200, manager.open(shell_id, key, req, name=str(req.get("name") or ""))
+        if op == "send":
+            return 200, manager.send(shell_id, key, str(req.get("text") or ""),
+                                     enter=bool(req.get("enter", True)))
+        if op == "read":
+            return 200, manager.read(shell_id, key, wait_ms=int(req.get("wait_ms") or 0),
+                                     max_bytes=int(req.get("max_bytes") or 16384),
+                                     strip=bool(req.get("strip_ansi", True)))
+        if op == "close":
+            return 200, manager.close(shell_id, key)
+        if op == "list":
+            return 200, {"ok": True, "shells": manager.list(key)}
+    except mod.ShellError as exc:
+        return exc.status, {"ok": False, "error": exc.message}
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "invalid shell request"}
+    return 404, {"error": "not found"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "probe-runner"
 
@@ -941,6 +1101,12 @@ class Handler(BaseHTTPRequestHandler):
         job_ids = [str(j) for j in req.get("job_ids") or []][:500]
         keys = [str(k) for k in req.get("session_keys") or []][:100]
         killed = cancel_jobs(job_ids, keys)
+        if _pty_manager is not None:
+            # A shell is a job: its process group was killed above; this ends
+            # its record, closes the pty and reaps whatever it left behind.
+            _pty_manager.close_ids(job_ids, reason="cancelled")
+            for key in keys:
+                _pty_manager.close_session(key, reason="session stopped")
         ended = []
         manager = containers()
         if manager is not None:
@@ -993,6 +1159,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200, reply)
 
+    def _shell(self) -> None:
+        op = self.path[len("/shell/"):].strip("/")
+        if op not in SHELL_OPS:
+            self._json(404, {"error": "not found"})
+            return
+        req = self._body(32_000)
+        if not isinstance(req, dict):
+            if req is not None:
+                self._json(400, {"error": "invalid shell request"})
+            return
+        manager = containers()
+        if manager is not None:
+            # Per-session worker: the shell lives in the session's container.
+            key = str(req.get("session_key") or "")
+            if not _WORKSPACE_ID.match(key):
+                self._json(400, {"error": "invalid session key"})
+                return
+            try:
+                self._json(200, manager.forward(key, f"/shell/{op}", req, 45))
+            except Exception as exc:
+                self._json(502, {"ok": False, "error": f"sandbox worker unavailable: {exc}"[:300]})
+            return
+        self._json(*shell_op(op, req))
+
     def do_POST(self) -> None:
         if self.path == "/cancel":
             if self._authorized():
@@ -1001,6 +1191,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/mcp/"):
             if self._authorized():
                 self._mcp()
+            return
+        if self.path.startswith("/shell/"):
+            if self._authorized():
+                self._shell()
             return
         if self.path != "/run":
             self._json(404, {"error": "not found"})

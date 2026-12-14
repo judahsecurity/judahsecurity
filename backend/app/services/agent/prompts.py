@@ -694,6 +694,10 @@ These tools implement specialized offensive test workflows and require the explo
     from app.services.agent import android_tools
     tools += android_tools.tool_docs()
 
+    # n5 interactive sandbox shells (AGENT_SANDBOX_PTY).
+    from app.services.agent import sandbox_pty
+    tools += sandbox_pty.tool_docs()
+
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
     from app.core.config import settings
@@ -1056,6 +1060,13 @@ TOOL_PHASE_MAP = {
     # N2 Android static surface: workspace APK analysis, no target traffic
     "android_surface": ["informational", "exploitation", "post_exploitation"],
     "ingest_android_surface": ["informational", "exploitation", "post_exploitation"],
+    # n5 interactive sandbox shells (AGENT_SANDBOX_PTY); every line is gated
+    # like a sandbox_shell command
+    "shell_open": ["informational", "exploitation", "post_exploitation"],
+    "shell_send": ["informational", "exploitation", "post_exploitation"],
+    "shell_read": ["informational", "exploitation", "post_exploitation"],
+    "shell_close": ["informational", "exploitation", "post_exploitation"],
+    "shell_list": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
     "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],

@@ -24,6 +24,7 @@ import {
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { RewriteRulesCard, SigningHooksCard } from '@/components/settings/TrafficRulesCards';
+import { TargetGateCard } from '@/components/settings/TargetGateCard';
 
 const SELECT = 'h-9 rounded-md border bg-background px-2 text-sm';
 const HOUR = 3600;
@@ -513,6 +514,7 @@ export default function TrafficSettingsPage() {
           <>
             <IdentificationCard key={`id-${settings.identification_user_agent}-${settings.retention_seconds}`} settings={settings} onSave={save} />
             <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}`} settings={settings} onSave={save} />
+            <TargetGateCard />
             <RewriteRulesCard />
             <SigningHooksCard />
             <ProxyPoolCard settings={settings} onSave={save} />

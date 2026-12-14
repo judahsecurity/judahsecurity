@@ -364,6 +364,103 @@ export interface EmergencyStopState {
   effect?: Record<string, unknown>;
 }
 
+// n5 (T61): target-gate exemptions and posture
+export interface TargetGateExemption {
+  id: number;
+  organization_id: number;
+  host: string;
+  allow_private: boolean;
+  reason: string;
+  resolved: string[];
+  active: boolean;
+  created_by: string;
+  created_at: string | null;
+  removed_by: string | null;
+  removed_at: string | null;
+  removed_reason: string | null;
+  notes?: string[];
+}
+
+export interface TargetGateExemptionChange {
+  id: number;
+  exemption_id: number | null;
+  action: 'add' | 'remove';
+  host: string;
+  actor: string;
+  reason: string;
+  detail: Record<string, unknown>;
+  created_at: string | null;
+}
+
+export interface TargetGatePosture {
+  organization_id: number;
+  unfinished_runs: number;
+  stale_running_rows: number;
+  ungated_unfinished_runs: number;
+  ungated_reasons: { approvals_off: number; autonomous_auto_approve: number };
+  roe_opt_out_unfinished_runs: number;
+  roe: { enabled: boolean; requires_agent_confirmation: boolean };
+  turbo_unfinished_runs: number;
+  active_exemptions: number;
+  exemptions_enabled: boolean;
+  sample_sessions: { ungated: string[]; roe_opt_out: string[]; turbo: string[] };
+  observed_at: string;
+}
+
+// n5 (T62): WAF-event corroboration of a run
+export type WafLabel = 'corroborated' | 'candidate' | 'outside_window' | 'unmatched' | 'unresolved';
+
+export interface WafCorroborationRow {
+  id: string;
+  time: string;
+  method: string;
+  host: string;
+  path: string;
+  status: number | null;
+  source: string;
+  label: WafLabel;
+  reason: string;
+  event_id: string;
+  action: string;
+  rule_id: string;
+  rule: string;
+  client_ip: string;
+  delta_s: number | null;
+}
+
+export interface WafCorroborationSummary {
+  requests: number;
+  labels: Record<WafLabel, number>;
+  judged_requests: number;
+  detection_coverage: number | null;
+  detection_coverage_incl_candidates: number | null;
+  by_action: Record<string, { corroborated: number; candidate: number }>;
+  by_rule: { rule_id: string; rule: string; action: string; corroborated: number; candidate: number; hosts: string[] }[];
+  events: { total: number; matched: number; unmatched: number; unmatched_from_egress_ips: number; skipped_invalid: number };
+  window_seconds: number;
+  egress_ips: string[];
+  coverage: { from: string; to: string; hosts: string[] };
+  source: string;
+}
+
+export interface WafCorroborationRequest {
+  source: 'upload' | 'cloudflare' | 'akamai';
+  events?: unknown;
+  integration_id?: number;
+  config_ids?: string[];
+  window_seconds?: number;
+  egress_ips?: string[];
+  include_query?: boolean;
+  requests?: unknown;
+}
+
+export interface WafCorroborationSources {
+  sources: { source: 'cloudflare' | 'akamai'; integration_id: number; name: string }[];
+  default_egress_ips: string[];
+  schema: string;
+  default_window_seconds: number;
+}
+
 export interface SandboxSelftestResult {
   status: 'not_run' | 'passed' | 'failed' | 'unavailable' | 'skipped';
   failures?: string[];
@@ -3165,6 +3262,55 @@ class ApiClient {
   async clearEmergencyStop(): Promise<EmergencyStopState> {
     const response = await this.client.post('/agent/emergency-stop/clear');
     return response.data;
+  }
+
+  // Target-gate exemptions and posture (docs/parity/n5-shells-gate-waf.md)
+  async getTargetGateExemptions(includeRemoved = false): Promise<{ enabled: boolean; exemptions: TargetGateExemption[] }> {
+    const response = await this.client.get('/agent/target-gate/exemptions', { params: { include_removed: includeRemoved } });
+    return response.data;
+  }
+
+  async addTargetGateExemption(body: { host: string; reason: string; allow_private?: boolean }): Promise<TargetGateExemption> {
+    const response = await this.client.post('/agent/target-gate/exemptions', body);
+    return response.data;
+  }
+
+  async validateTargetGateExemption(body: { host: string; allow_private?: boolean }): Promise<{ ok: boolean; error?: string; host?: string; resolved?: string[]; notes?: string[] }> {
+    const response = await this.client.post('/agent/target-gate/exemptions/validate', { reason: '', ...body });
+    return response.data;
+  }
+
+  async removeTargetGateExemption(id: number, reason: string): Promise<TargetGateExemption> {
+    const response = await this.client.delete(`/agent/target-gate/exemptions/${id}`, { params: { reason } });
+    return response.data;
+  }
+
+  async getTargetGateHistory(limit = 200): Promise<{ changes: TargetGateExemptionChange[] }> {
+    const response = await this.client.get('/agent/target-gate/exemptions/history', { params: { limit } });
+    return response.data;
+  }
+
+  async getTargetGatePosture(): Promise<TargetGatePosture> {
+    const response = await this.client.get('/agent/target-gate/posture');
+    return response.data;
+  }
+
+  // WAF-event corroboration of a run (docs/parity/n5-shells-gate-waf.md)
+  async getWafCorroborationSources(): Promise<WafCorroborationSources> {
+    const response = await this.client.get('/agent/waf-corroboration/sources');
+    return response.data;
+  }
+
+  async corroborateSessionWaf(sessionId: string, body: WafCorroborationRequest): Promise<{ summary: WafCorroborationSummary; rows: WafCorroborationRow[] }> {
+    const response = await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/waf-corroboration`, body);
+    return response.data;
+  }
+
+  async corroborateSessionWafCsv(sessionId: string, body: WafCorroborationRequest): Promise<Blob> {
+    const response = await this.client.post(`/agent/sessions/${encodeURIComponent(sessionId)}/waf-corroboration`, body, {
+      params: { format: 'csv' }, responseType: 'blob',
+    });
+    return response.data as Blob;
   }
 
   async getSandboxHealth(): Promise<SandboxHealth> {

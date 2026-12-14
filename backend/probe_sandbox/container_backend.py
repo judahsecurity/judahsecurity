@@ -346,6 +346,16 @@ class SessionContainers:
             result.setdefault("sandbox_backend", self.backend_name)
         return result
 
+    def forward(self, session_key: str, path: str, payload: Dict[str, Any],
+                timeout: float) -> Dict[str, Any]:
+        """POST a control request (n5: /shell/<op>) to the session's worker."""
+        worker = self.ensure(session_key)
+        try:
+            return self._http_post(f"{worker.address}{path}", payload, worker.token, timeout)
+        finally:
+            with self._lock:
+                worker.last_used = self._clock()
+
     def cancel(self, job_ids: List[str], session_keys: List[str]) -> int:
         """Forward a cancel to the workers of these sessions (or all)."""
         with self._lock:

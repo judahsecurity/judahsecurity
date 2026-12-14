@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   api, RetargetIdentityMapping, RetargetIdentityOption, RunArchive, RunGoal, RunOutcome, RunRelation,
 } from "@/lib/api";
+import { WafCorroborationCard } from "@/components/agent/WafCorroborationCard";
 
 const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
 const SEV_CLASS: Record<string, string> = {
@@ -272,6 +273,8 @@ export function RunObjectsPanel({
           )}
         </CardContent>
       </Card>
+
+      <WafCorroborationCard sessionId={sessionId} />
 
       {goals && goals.goals.length > 0 && (
         <Card>

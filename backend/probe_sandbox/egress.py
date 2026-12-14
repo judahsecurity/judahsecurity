@@ -1585,6 +1585,25 @@ class RelayHandler(BaseHTTPRequestHandler):
             return
         self._json(code, payload)
 
+    def _shell(self) -> None:
+        op = self.path[len("/shell/"):].strip("/")
+        if op not in SHELL_OPS:
+            self._json(404, {"error": "not found"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 64_000:
+            self._json(413, {"error": "bad request size"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length))
+        except ValueError:
+            self._json(400, {"error": "invalid JSON"})
+            return
+        if not isinstance(req, dict):
+            self._json(400, {"error": "invalid shell request"})
+            return
+        self._json(*shell_request(op, req))
+
     def do_POST(self) -> None:
         if self.path == "/cancel":
             if self._authorized():
@@ -1593,6 +1612,10 @@ class RelayHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/mcp/"):
             if self._authorized():
                 self._mcp()
+            return
+        if self.path.startswith("/shell/"):
+            if self._authorized():
+                self._shell()
             return
         if self.path != "/run":
             self._json(404, {"error": "not found"})
@@ -1675,6 +1698,126 @@ class RelayHandler(BaseHTTPRequestHandler):
         self._json(200, result)
 
 
+# --------------------------------------------------------------------------
+# interactive PTY shells (n5, E64)
+# --------------------------------------------------------------------------
+# A shell holds one proxy credential for its lifetime, registered here like a
+# job's (same scope check, method policy, shaping, pacing and recording). Its
+# recorded traffic is handed back in slices: every send/read/close drains
+# what was recorded since the previous call. The backend raises the request
+# cap per sent line (reserved from the run's ceiling); revoke_jobs by job id
+# or session key (kill switch) drops the credential like any job's.
+_shells: dict[str, str] = {}  # shell job id -> proxy token
+PTY_MAX_REQUESTS = int(os.environ.get("PROBE_PTY_MAX_REQUESTS", "5000"))
+SHELL_OPS = ("open", "send", "read", "close", "list")
+
+
+def _drain_job(job: dict) -> dict:
+    """What a shell's credential recorded since the last drain."""
+    with _jobs_lock:
+        log, job["log"] = job["log"], []
+        exchanges, job["exchanges"] = job["exchanges"], []
+        dropped, job["dropped"] = job["dropped"], 0
+        checkpoints, job["checkpoints"] = job["checkpoints"], []
+        job["recorded_bytes"] = 0
+    out = {"egress": log, "exchanges": exchanges, "exchanges_dropped": dropped,
+           "requests_sent": int(job.get("sent") or 0), "tcp": _tcp_summary(job)}
+    if checkpoints:
+        out["bot_checkpoints"] = checkpoints
+    if job.get("udp_count") or job.get("udp"):
+        out["udp"] = _udp_summary(job)
+    return out
+
+
+def _shell_job(job_id: str, session_key: str) -> tuple:
+    with _jobs_lock:
+        token = _shells.get(job_id)
+        job = _jobs.get(token) if token else None
+    if job is None or job.get("session_key") != session_key:
+        return None, None
+    return token, job
+
+
+def shell_request(op: str, req: dict) -> tuple:
+    """(status, payload) for /shell/<op>: credential bookkeeping here, the
+    process on probe-runner."""
+    job_id = str(req.get("job_id") or "")
+    session_key = str(req.get("session_key") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", session_key) or (
+            op != "list" and not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", job_id)):
+        return 400, {"error": "invalid shell request"}
+    if op == "list":
+        return _runner_call("POST", "/shell/list", {"session_key": session_key}, 20, raw=True)
+    if op == "open":
+        try:
+            allowed = [str(h) for h in req.get("allowed_hosts") or []][:500]
+            oob = [str(h) for h in req.get("oob_suffixes") or []][:50]
+            policy = parse_method_policy(req.get("method_policy"))
+            shaping = parse_shaping(req.get("shaping"))
+            pace = parse_pace(req.get("pace"))
+            max_requests = req.get("max_requests")
+            max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
+                            else max(0, min(int(max_requests), PTY_MAX_REQUESTS)))
+        except (ValueError, TypeError):
+            return 400, {"error": "invalid shell request"}
+        if not allowed:
+            return 400, {"error": "scope is required"}
+        with _jobs_lock:
+            if job_id in _shells:
+                return 409, {"error": "shell id in use"}
+        token = secrets.token_urlsafe(24)
+        job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
+               "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
+               "policy": policy, "max_requests": max_requests, "sent": 0,
+               "job_id": job_id, "session_key": session_key, "streams": [],
+               "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
+               "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True}
+        with _jobs_lock:
+            _jobs[token] = job
+            _shells[job_id] = token
+        status, payload = _runner_call("POST", "/shell/open", {
+            "job_id": job_id, "session_key": session_key, "name": str(req.get("name") or "")[:40],
+            "proxy_url": f"http://job:{token}@{PROXY_HOST}:{PROXY_PORT}",
+            "socks_url": f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
+            "ca_pem": certificate_authority().cert_pem}, 30, raw=True)
+        if status != 200 or not (isinstance(payload, dict) and payload.get("ok")):
+            with _jobs_lock:
+                _jobs.pop(token, None)
+                _shells.pop(job_id, None)
+        return status, payload
+    token, job = _shell_job(job_id, session_key)
+    if job is None:
+        if op == "close":
+            # Credential already revoked (kill switch): still end the process.
+            return _runner_call("POST", "/shell/close", {"job_id": job_id,
+                                                         "session_key": session_key}, 20, raw=True)
+        return 404, {"ok": False, "error": "no such shell (closed, expired or revoked)"}
+    if op == "send":
+        # Scope may have grown since the shell opened (approved hosts); the
+        # backend sends its current list and the new request cap with each line.
+        try:
+            if req.get("allowed_hosts"):
+                hosts = [str(h) for h in req["allowed_hosts"]][:500]
+                with _jobs_lock:
+                    job["allowed"] = hosts
+            if req.get("max_requests") is not None:
+                with _jobs_lock:
+                    job["max_requests"] = max(0, min(int(req["max_requests"]), PTY_MAX_REQUESTS))
+        except (TypeError, ValueError):
+            return 400, {"error": "invalid shell request"}
+    forward = {k: req[k] for k in ("job_id", "session_key", "text", "enter", "wait_ms",
+                                   "max_bytes", "strip_ansi") if k in req}
+    timeout = 20 + min(max(float(req.get("wait_ms") or 0), 0.0), 30_000.0) / 1000.0
+    status, payload = _runner_call("POST", f"/shell/{op}", forward, timeout, raw=True)
+    if op == "close" or (status == 404 and op != "close"):
+        with _jobs_lock:
+            _jobs.pop(token, None)
+            _shells.pop(job_id, None)
+    if isinstance(payload, dict):
+        payload = {**payload, **_drain_job(job)}
+    return status, payload
+
+
 def revoke_jobs(job_ids: list, session_keys: list) -> int:
     """Drop the proxy credentials of these jobs (or of these sessions' jobs)."""
     wanted, keys = set(job_ids or []), {k for k in session_keys or [] if k}
@@ -1686,6 +1829,9 @@ def revoke_jobs(job_ids: list, session_keys: list) -> int:
                 _jobs.pop(token, None)
                 job["revoked"] = True
                 revoked += 1
+        for job_id, token in list(_shells.items()):
+            if token not in _jobs:
+                _shells.pop(job_id, None)
     return revoked
 
 

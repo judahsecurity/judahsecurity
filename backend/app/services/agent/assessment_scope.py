@@ -63,6 +63,16 @@ def allowed_hosts(manager) -> set[str]:
         host = _host(identity.get("target", ""))
         if host:
             hosts.add(host)
+    if hosts:
+        # n5 (T61): the organization's admin-managed target-gate exemptions
+        # join a run that has a scope (never create one on their own).
+        try:
+            from app.services.agent.target_gate import exempt_hosts
+            from app.services.agent.tools import current_organization_id
+
+            hosts.update(exempt_hosts(current_organization_id.get()))
+        except Exception:
+            pass
     return hosts
 
 

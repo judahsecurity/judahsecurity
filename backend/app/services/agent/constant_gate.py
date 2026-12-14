@@ -68,7 +68,7 @@ _CURL_METHOD = re.compile(r"(?:-X|--request)\s*['\"]?([A-Za-z]+)")
 PROBING_TOOLS = frozenset({
     "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
     "mutate_captured_request", "compare_requests", "probe_observed_input_batch",
-    "sandbox_shell", "sandbox_browser", "execute_browser", "run_intruder_batch",
+    "sandbox_shell", "shell_send", "sandbox_browser", "execute_browser", "run_intruder_batch",
     "scoped_input_probe_assigned", "scoped_input_sweep_assigned",
     "test_authorization_boundary", "test_credential_spray",
 })

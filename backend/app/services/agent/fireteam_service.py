@@ -2236,6 +2236,12 @@ async def _run_specialist_body(
     if sandbox_shell_on and "sandbox_shell" not in allowed_tools and (
             set(allowed_tools) & SENDS_HTTP_TOOLS):
         allowed_tools.append("sandbox_shell")
+    # n5 (E64): whoever has the sandbox shell also gets interactive PTY shells
+    # when AGENT_SANDBOX_PTY is on (every line is gated like sandbox_shell).
+    from app.services.agent import sandbox_pty as _sandbox_pty
+
+    if "sandbox_shell" in allowed_tools and _sandbox_pty.enabled():
+        allowed_tools.extend(t for t in _sandbox_pty.PTY_TOOLS if t not in allowed_tools)
     # Browser checks go to the sandbox Chromium (probe runner), not the one
     # inside the backend process: every specialist that has execute_browser
     # also gets sandbox_browser and is told to prefer it.
