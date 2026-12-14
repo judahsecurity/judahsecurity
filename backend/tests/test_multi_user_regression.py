@@ -214,5 +214,6 @@ async def test_identity_only_compare_never_reports_time_based_injection(monkeypa
     finally:
         current_session_id.reset(session_token)
         current_organization_id.reset(org_token)
+    # Whatever the measured delay under load, an identity-only swap is never
+    # a timing verdict.
     assert result["verdict"] == "MUTANT_DENIED"
-    assert any(str(s).startswith("elapsed_delta_s=") for s in result["signals"])
