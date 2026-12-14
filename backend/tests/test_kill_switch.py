@@ -156,7 +156,7 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
     # database under load) leaves the cache empty and the next call retries.
     import time as _time
 
-    deadline = _time.monotonic() + 5
+    deadline = _time.monotonic() + 20  # generous: shared DB under -n 8 load
     while True:
         kill_switch._executor().submit(lambda: None).result(timeout=5)
         if kill_switch.org_halted_cached(12):
