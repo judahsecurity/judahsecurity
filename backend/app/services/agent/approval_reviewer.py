@@ -117,6 +117,9 @@ async def review_and_decide(token: str, *, llm_factory, tool_name: str, tool_arg
     pc = store.get(token)
     if pc is not None:
         pc.ai_review = verdict
+        update = getattr(store, "update_shared", None)
+        if update is not None:
+            update(pc)
     if verdict["decision"] == "approve":
         decided = store.decide(token, approved=True, decided_by=AI_REVIEWER, reason=verdict["reason"],
                                kind="model")

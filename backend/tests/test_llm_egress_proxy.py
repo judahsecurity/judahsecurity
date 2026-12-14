@@ -108,7 +108,10 @@ def test_bedrock_transport_gets_the_proxy(monkeypatch):
     llm = llm_factory.build_profile_model("bedrock_gateway", "anthropic.claude", "tok",
                                           base_url="https://gw.example.com", proxy=PROXY, use_cache=False)
     assert llm.invoke([HumanMessage(content="hi")]).content == "ok"
-    assert captured["kwargs"] == {"proxy": PROXY}
+    # An httpx.Proxy (httpx 0.25 transports do not take a URL string).
+    proxy = captured["kwargs"]["proxy"]
+    assert list(captured["kwargs"]) == ["proxy"] and isinstance(proxy, httpx.Proxy)
+    assert (proxy.url.host, proxy.url.port) == ("proxy.example.net", 3128) and proxy.raw_auth
     assert PROXY not in repr(llm)  # the proxy credentials are a secret field
 
     captured.clear()

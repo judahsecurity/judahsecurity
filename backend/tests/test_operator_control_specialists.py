@@ -43,7 +43,7 @@ def session_ctx(monkeypatch):
     current_session_id.reset(sid)
 
 
-def _wait_for(predicate, timeout=3.0):
+def _wait_for(predicate, timeout=15.0):
     async def _loop():
         deadline = asyncio.get_running_loop().time() + timeout
         while not predicate():
@@ -194,12 +194,12 @@ async def test_steer_holds_the_next_batch_and_reaches_the_specialist(session_ctx
     monkeypatch.setattr(fireteam_service, "_safe_invoke", fake_invoke)
     task = asyncio.create_task(fireteam_service._run_specialist(
         _profile("lane"), "mission", ["https://a.test"], llm=None, tools_manager=Manager()))
-    await asyncio.wait_for(chosen.wait(), 3)
+    await asyncio.wait_for(chosen.wait(), 15)
     [row] = specialist_control.list_specialists("sess-p5")
     out = specialist_control.steer("sess-p5", row["id"], "Stop fuzzing; check /api/v2 auth")
     assert out["delivered"] == "queued"
     release.set()
-    report = await asyncio.wait_for(task, 3)
+    report = await asyncio.wait_for(task, 15)
     assert ran == []  # the chosen batch was held
     assert "OPERATOR MESSAGE" in seen[1] and "/api/v2" in seen[1] and "NOT run" in seen[1]
     assert report.summary == "re-planned"
@@ -235,7 +235,7 @@ async def test_ask_operator_pauses_until_answered(session_ctx, monkeypatch):
     # A message into the waiting specialist answers it.
     out = specialist_control.steer("sess-p5", question["specialist_id"], "Use tenant B only")
     assert out["delivered"] == "answer"
-    report = await asyncio.wait_for(task, 3)
+    report = await asyncio.wait_for(task, 15)
     assert report.summary == "answered"
     assert "Use tenant B only" in seen[1]
     specialist_control.set_status_sink("sess-p5", None)

@@ -48,10 +48,19 @@ def _model():
     return AgentSessionCredential
 
 
-def _key() -> bytes:
-    from app.core.config import settings
+_LABEL = b"judah-session-credentials-v1\0"
 
-    return hashlib.sha256(b"judah-session-credentials-v1\0" + settings.SECRET_KEY.encode()).digest()
+
+def _key() -> bytes:
+    from app.core.key_ring import sha256_current
+
+    return sha256_current(_LABEL)
+
+
+def _keys() -> list:
+    from app.core.key_ring import sha256_keys
+
+    return sha256_keys(_LABEL)
 
 
 def _aad(organization_id: int, session_id: str, row_id: str) -> bytes:
@@ -73,8 +82,10 @@ def unseal(organization_id: int, session_id: str, row_id: str, blob: bytes) -> D
     blob = bytes(blob)
     nonce = blob[len(_MAGIC):len(_MAGIC) + 12]
     try:
-        plain = AESGCM(_key()).decrypt(nonce, blob[len(_MAGIC) + 12:],
-                                       _aad(organization_id, session_id, row_id))
+        from app.core.key_ring import aesgcm_open
+
+        plain = aesgcm_open(_keys(), nonce, blob[len(_MAGIC) + 12:],
+                            _aad(organization_id, session_id, row_id))
     except InvalidTag as exc:
         raise ValueError("credential cannot be decrypted") from exc
     return json.loads(plain)

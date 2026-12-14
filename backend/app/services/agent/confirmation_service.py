@@ -17,8 +17,13 @@ Workflow
    proceeds or halts accordingly.
 
 The in-memory store is keyed by ``organization_id + session_id + token``
-so a single worker sees a consistent view; for multi-worker deployments the
-store can be swapped for Redis without touching callers.
+so a single worker sees a consistent view. With a shared coordination backend
+(G1, ``COORDINATION_BACKEND=redis``) the process-wide store also mirrors every
+request (arguments redacted as in the approval queue) and its decision in
+Redis: any process lists pending requests and can decide them; the first
+decision wins (set-if-absent), and the waiter in the process running the tool
+wakes on the published decision, or within ``SHARED_POLL_SECONDS`` by polling
+the decision key if the message was lost.
 """
 
 from __future__ import annotations
@@ -119,6 +124,12 @@ READONLY_TOOLS = {
     "workspace_write_file",
 }
 
+# Tools that write platform data (assets) without target traffic: they ask a
+# person unless the org's policy names them explicitly (G3, import_bbot_output).
+CONFIRM_BY_DEFAULT_TOOLS = {
+    "import_bbot_output",
+}
+
 # Passive / light recon: always auto-allow unless explicitly denied.
 # Prevents assessment kickoff from stalling on approve-every-httpx.
 SAFE_RECON_TOOLS = {
@@ -186,6 +197,9 @@ class PendingConfirmation:
     decided_by_kind: Optional[str] = None
     rule_id: Optional[str] = None
     risk: Optional[dict] = None
+    # G1: False for approvals decided on the spot (rule, turbo, autonomous):
+    # nobody elsewhere needs to see them, so they never leave the process.
+    shared: bool = True
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -195,13 +209,186 @@ def preview_tool_args(tool_args: dict) -> dict:
     return redact_tool_args(tool_args or {})
 
 
+SHARED_POLL_SECONDS = 2.0
+_SHARED_KEEP_SECONDS = 3600
+_share_pool = None
+
+
+def _share_executor():
+    global _share_pool
+    if _share_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _share_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="approval-share")
+    return _share_pool
+
+
+def _share_record(pc: PendingConfirmation) -> dict:
+    try:
+        args = preview_tool_args(pc.tool_args)
+    except Exception:
+        args = {}
+    return {"token": pc.token, "tool_name": pc.tool_name, "tool_args": args,
+            "organization_id": pc.organization_id, "session_id": pc.session_id,
+            "created_at": pc.created_at, "status": pc.status, "decided_by": pc.decided_by,
+            "decided_at": pc.decided_at, "reason": pc.reason,
+            "timeout_seconds": pc.timeout_seconds, "ai_review": pc.ai_review,
+            "decided_by_kind": pc.decided_by_kind, "rule_id": pc.rule_id, "risk": pc.risk}
+
+
+def _from_record(rec: dict) -> PendingConfirmation:
+    return PendingConfirmation(
+        token=str(rec["token"]), tool_name=str(rec.get("tool_name") or ""),
+        tool_args=dict(rec.get("tool_args") or {}), organization_id=rec.get("organization_id"),
+        session_id=rec.get("session_id"), created_at=float(rec.get("created_at") or 0),
+        status=str(rec.get("status") or "pending"), decided_by=rec.get("decided_by"),
+        decided_at=rec.get("decided_at"), reason=rec.get("reason"),
+        timeout_seconds=int(rec.get("timeout_seconds") or 300), ai_review=rec.get("ai_review"),
+        decided_by_kind=rec.get("decided_by_kind"), rule_id=rec.get("rule_id"),
+        risk=rec.get("risk"))
+
+
 class ConfirmationStore:
-    def __init__(self, persist: bool = False) -> None:
+    def __init__(self, persist: bool = False, coordinator: Any = None) -> None:
         self._items: dict[str, PendingConfirmation] = {}
         self._lock = threading.Lock()
         # The process-wide store records every request and decision in
         # agent_approval_decisions; stores built directly (tests) do not.
         self._persist = persist
+        # G1: a distributed coordinator shares requests and decisions between
+        # processes; None keeps the store process-local (the default).
+        self._coord = coordinator if getattr(coordinator, "distributed", False) else None
+        if self._coord is not None:
+            self._coord.local_handler("conf.decided", self._on_remote_decision)
+
+    # ------------------------------------------------------------- shared (G1)
+
+    def _ttl(self, pc: PendingConfirmation) -> float:
+        return float(pc.timeout_seconds) + _SHARED_KEEP_SECONDS
+
+    def _share(self, pc: PendingConfirmation) -> None:
+        """Mirror the request to the shared store. Runs on one background
+        thread (in order), so the gate on the event loop never waits on Redis."""
+        coord = self._coord
+        if coord is None or not pc.shared:
+            return
+        rec = _share_record(pc)
+        try:
+            _share_executor().submit(self._write_shared, coord, rec, self._ttl(pc))
+        except RuntimeError:  # interpreter shutting down
+            pass
+
+    @staticmethod
+    def _write_shared(coord: Any, rec: dict, ttl: float) -> None:
+        token = rec["token"]
+        if rec["status"] == "pending" and coord.get_json(f"conf:decision:{token}"):
+            return  # decided elsewhere meanwhile: never re-publish as pending
+        coord.put_json(f"conf:item:{token}", rec, ttl=ttl)
+        if rec["status"] == "pending":
+            coord.hput_json("conf:pending", token, rec, ttl=86400)
+        else:
+            coord.hdel("conf:pending", token)
+
+    def flush_shared(self, timeout: float = 5.0) -> None:
+        """Wait until queued mirror writes are done (tests)."""
+        _share_executor().submit(lambda: None).result(timeout=timeout)
+
+    def update_shared(self, pc: Optional[PendingConfirmation]) -> None:
+        """Re-publish a request after a field changed (the AI review verdict)."""
+        if pc is not None:
+            self._share(pc)
+
+    def _claim_decision(self, pc: PendingConfirmation, status: str, decided_by: Optional[str],
+                        kind: Optional[str], reason: Optional[str]) -> Optional[dict]:
+        """Set-if-absent of the decision. Returns None when we won, else the
+        decision recorded first."""
+        coord = self._coord
+        record = {"status": status, "decided_by": decided_by, "decided_by_kind": kind,
+                  "reason": reason, "decided_at": time.time(), "process_id": coord.process_id}
+        if coord.put_json(f"conf:decision:{pc.token}", record, ttl=self._ttl(pc), nx=True):
+            return None
+        existing = coord.get_json(f"conf:decision:{pc.token}")
+        if isinstance(existing, dict) and existing.get("status"):
+            return existing
+        return None  # backend unavailable: decide locally
+
+    def _apply_locked(self, pc: PendingConfirmation, decision: dict) -> list:
+        """Apply a decision made elsewhere; returns the waiters to wake."""
+        if pc.status != "pending":
+            return []
+        pc.status = str(decision.get("status") or "denied")
+        pc.decided_by = decision.get("decided_by")
+        pc.decided_by_kind = decision.get("decided_by_kind")
+        pc.decided_at = decision.get("decided_at") or time.time()
+        pc.reason = decision.get("reason")
+        waiters = list(pc.waiters)
+        pc.waiters.clear()
+        return waiters
+
+    @staticmethod
+    def _wake(waiters: list, approved: bool) -> None:
+        for fut in waiters:
+            fut.get_loop().call_soon_threadsafe(
+                lambda waiter=fut: waiter.set_result(approved)
+                if not waiter.done() else None
+            )
+
+    def _on_remote_decision(self, payload: dict) -> bool:
+        token = str(payload.get("token") or "")
+        with self._lock:
+            pc = self._items.get(token)
+            if pc is None:
+                return False
+            waiters = self._apply_locked(pc, payload)
+        self._wake(waiters, payload.get("status") == "approved")
+        return True
+
+    def _sync_decision(self, token: str) -> None:
+        """Pick up a decision made in another process (lost message, or a
+        request this process only learned about)."""
+        coord = self._coord
+        if coord is None:
+            return
+        decision = coord.get_json(f"conf:decision:{token}")
+        if not isinstance(decision, dict) or not decision.get("status"):
+            return
+        with self._lock:
+            pc = self._items.get(token)
+            waiters = self._apply_locked(pc, decision) if pc is not None else []
+        self._wake(waiters, decision.get("status") == "approved")
+
+    def _hydrate(self, token: str) -> Optional[PendingConfirmation]:
+        """A request created in another process, copied in (no waiters)."""
+        coord = self._coord
+        if coord is None or not token:
+            return None
+        rec = coord.get_json(f"conf:item:{token}")
+        if not isinstance(rec, dict) or not rec.get("token"):
+            return None
+        pc = _from_record(rec)
+        with self._lock:
+            existing = self._items.get(token)
+            if existing is not None:
+                return existing
+            self._items[token] = pc
+        self._sync_decision(token)
+        return pc
+
+    def _hydrate_pending(self) -> None:
+        coord = self._coord
+        if coord is None:
+            return
+        now = time.time()
+        for token, rec in coord.hgetall_json("conf:pending").items():
+            if not isinstance(rec, dict):
+                continue
+            if now >= float(rec.get("created_at") or 0) + float(rec.get("timeout_seconds") or 0):
+                coord.hdel("conf:pending", token)
+                continue
+            with self._lock:
+                if token in self._items:
+                    continue
+                self._items[token] = _from_record(rec)
 
     def _record(self, pc: PendingConfirmation) -> None:
         if not self._persist:
@@ -228,6 +415,7 @@ class ConfirmationStore:
         session_id: Optional[str],
         timeout_seconds: int = 300,
         rule_id: Optional[str] = None,
+        shared: bool = True,
     ) -> PendingConfirmation:
         token = uuid.uuid4().hex
         try:
@@ -246,16 +434,24 @@ class ConfirmationStore:
             timeout_seconds=timeout_seconds,
             rule_id=rule_id,
             risk=risk,
+            shared=shared,
         )
         with self._lock:
             self._prune()
             self._items[token] = pc
         self._record(pc)
+        self._share(pc)
         return pc
 
     def get(self, token: str) -> Optional[PendingConfirmation]:
         with self._lock:
-            return self._items.get(token)
+            pc = self._items.get(token)
+        if self._coord is not None:
+            if pc is None:
+                return self._hydrate(token)
+            if pc.status == "pending":
+                self._sync_decision(token)
+        return pc
 
     def decide(
         self,
@@ -266,6 +462,9 @@ class ConfirmationStore:
         kind: str = "human",
     ) -> Optional[PendingConfirmation]:
         expired = None
+        if self._coord is not None and token not in self._items:
+            self._hydrate(token)
+        lost = None
         with self._lock:
             pc = self._items.get(token)
             if not pc:
@@ -276,6 +475,10 @@ class ConfirmationStore:
                 pc.status = "expired"
                 pc.decided_by_kind = "system"
                 expired = pc
+            elif self._coord is not None and pc.shared and (lost := self._claim_decision(
+                    pc, "approved" if approved else "denied", decided_by, kind, reason)) is not None:
+                # Another process decided first: take its decision, report "no longer pending".
+                waiters = self._apply_locked(pc, lost)
             else:
                 pc.status = "approved" if approved else "denied"
                 pc.decided_by = decided_by
@@ -286,20 +489,28 @@ class ConfirmationStore:
                 pc.waiters.clear()
         if expired is not None:
             self._record(expired)
+            self._share(expired)
+            return None
+        if lost is not None:
+            self._wake(waiters, lost.get("status") == "approved")
+            self._share(pc)
             return None
         self._record(pc)
         # The FastAPI decision route is synchronous and runs in a worker
         # thread. asyncio futures must be completed on their owning loop.
-        for fut in waiters:
-            fut.get_loop().call_soon_threadsafe(
-                lambda waiter=fut: waiter.set_result(approved)
-                if not waiter.done() else None
-            )
+        self._wake(waiters, approved)
+        if self._coord is not None and pc.shared:
+            self._share(pc)
+            self._coord.broadcast("conf.decided", {
+                "token": pc.token, "status": pc.status, "decided_by": pc.decided_by,
+                "decided_by_kind": pc.decided_by_kind, "reason": pc.reason,
+                "decided_at": pc.decided_at})
         return pc
 
     def list_pending(
         self, organization_id: Optional[int] = None, session_id: Optional[str] = None
     ) -> list[PendingConfirmation]:
+        self._hydrate_pending()
         with self._lock:
             out = []
             now = time.time()
@@ -310,6 +521,8 @@ class ConfirmationStore:
                     pc.status = "expired"
                     pc.decided_by_kind = "system"
                     self._record(pc)
+                    if self._coord is not None:
+                        self._coord.hdel("conf:pending", pc.token)
                     continue
                 if organization_id is not None and pc.organization_id != organization_id:
                     continue
@@ -319,6 +532,11 @@ class ConfirmationStore:
             return out
 
     async def wait_for(self, token: str, timeout: Optional[float] = None) -> Optional[bool]:
+        if self._coord is not None:
+            with self._lock:
+                local = self._items.get(token)
+            if local is None or local.shared:
+                return await self._wait_shared(token, timeout)
         with self._lock:
             pc = self._items.get(token)
             if not pc:
@@ -347,13 +565,69 @@ class ConfirmationStore:
                     pc.waiters.remove(fut)
 
 
+    async def _wait_shared(self, token: str, timeout: Optional[float]) -> Optional[bool]:
+        """wait_for with a shared backend: woken by the published decision, and
+        polling the decision key every SHARED_POLL_SECONDS as a fallback."""
+        pc = await asyncio.to_thread(self.get, token)
+        if pc is None:
+            return None
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if pc.status in ("approved", "denied", "expired"):
+                return pc.status == "approved"
+            fut: asyncio.Future = loop.create_future()
+            pc.waiters.append(fut)
+            remaining = max(0.0, pc.created_at + pc.timeout_seconds - time.time())
+            effective = min(timeout, remaining) if timeout is not None else remaining
+        deadline = loop.time() + effective
+        try:
+            while True:
+                left = deadline - loop.time()
+                if left <= 0:
+                    break
+                try:
+                    return bool(await asyncio.wait_for(asyncio.shield(fut),
+                                                       timeout=min(left, SHARED_POLL_SECONDS)))
+                except asyncio.TimeoutError:
+                    await asyncio.to_thread(self._sync_decision, token)
+                    if fut.done():
+                        return bool(fut.result())
+            # Timed out: record "expired" unless another process decided first.
+            expired = None
+            lost = await asyncio.to_thread(self._claim_decision, pc, "expired", None, "system", None) \
+                if pc.status == "pending" else None
+            with self._lock:
+                if lost is not None:
+                    self._apply_locked(pc, lost)
+                elif pc.status == "pending":
+                    pc.status = "expired"
+                    pc.decided_by_kind = "system"
+                    expired = pc
+            if expired is not None:
+                await asyncio.to_thread(self._share, expired)
+            return pc.status == "approved"
+        finally:
+            with self._lock:
+                if fut in pc.waiters:
+                    pc.waiters.remove(fut)
+            if not fut.done():
+                fut.cancel()
+
+
 _STORE: Optional[ConfirmationStore] = None
 
 
 def get_store() -> ConfirmationStore:
     global _STORE
     if _STORE is None:
-        _STORE = ConfirmationStore(persist=True)
+        coordinator = None
+        try:
+            from app.services import coordination
+
+            coordinator = coordination.get()
+        except Exception:
+            logger.debug("coordination unavailable; approvals stay process-local", exc_info=True)
+        _STORE = ConfirmationStore(persist=True, coordinator=coordinator)
     return _STORE
 
 
@@ -543,6 +817,8 @@ async def gate(
         decision = _explicit_decision(policy_map, policy_name) or "confirm"
     else:
         decision = _resolve_decision(policy_map, tool_name)
+        if tool_name in CONFIRM_BY_DEFAULT_TOOLS and _explicit_decision(policy_map, tool_name) is None:
+            decision = "confirm"
 
     nuclei_recon = _is_bounded_nuclei_recon(tool_name, tool_args)
 
@@ -604,7 +880,8 @@ async def gate(
         store = get_store()
         pc = store.create(tool_name=tool_name, tool_args=sanitized_args,
                           organization_id=organization_id, session_id=session_id,
-                          rule_id=matched_rule.id if matched_rule is not None else None)
+                          rule_id=matched_rule.id if matched_rule is not None else None,
+                          shared=False)
         store.decide(pc.token, approved=True, decided_by=by, reason=reason, kind=kind)
         if existing_token:
             tool_args.pop("_confirm_token", None)

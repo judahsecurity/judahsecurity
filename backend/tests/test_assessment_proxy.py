@@ -35,8 +35,9 @@ def test_proxy_is_disabled_without_explicit_configuration(monkeypatch):
     assert assessment_browser_proxy() is None
     assert "proxy" not in launch_options()
     handlers = assessment_urllib_handlers()
-    assert len(handlers) == 1 and isinstance(handlers[0], ProxyHandler)
-    assert handlers[0].proxies == {}
+    assert isinstance(handlers[0], ProxyHandler) and handlers[0].proxies == {}
+    # g2: direct target connections use the pinned HTTP(S) handlers.
+    assert [type(h).__name__ for h in handlers[1:]] == ["PinnedHTTPHandler", "PinnedHTTPSHandler"]
 
 
 @pytest.mark.parametrize("value", [

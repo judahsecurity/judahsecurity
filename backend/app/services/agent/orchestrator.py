@@ -2985,6 +2985,18 @@ class AgentOrchestrator:
                     phase=phase,
                 ).model_dump()
                 updates["awaiting_user_question"] = True
+                # Asked while the shared browser needs a human: remember it so
+                # a hand-back note can answer it (G3, AGENT_SHARED_BROWSER).
+                try:
+                    from app.services.agent import shared_browser
+
+                    hold = shared_browser.note_commander_question(
+                        state.get("session_id") or "", updates["pending_question"].get("question_id"),
+                        decision.user_question.question)
+                    if hold is not None:
+                        updates["pending_question"]["browser_hold"] = hold
+                except Exception:
+                    logger.debug("browser hold lookup for ask_user failed", exc_info=True)
         
         return updates
     
@@ -5293,6 +5305,12 @@ class AgentOrchestrator:
             )
             await self._arm_operator_controls(organization_id, session_id)
             
+            try:
+                from app.services.agent import shared_browser
+
+                shared_browser.clear_commander_question(session_id)
+            except Exception:
+                pass
             update_data = {
                 "user_question_answer": answer,
                 "user_id": user_id,

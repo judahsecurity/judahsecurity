@@ -7,7 +7,6 @@ the evidence namespace and ID, and never written to the redacted JSON ledger.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -17,7 +16,6 @@ from pathlib import Path
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.core.config import settings
 
 
 _MAGIC = b"PROWL_CAPTURE_1\0"
@@ -32,10 +30,19 @@ def _path(namespace: str, artifact_id: str) -> Path | None:
     return Path(directory) / namespace / f"{artifact_id}.capture"
 
 
+_LABEL = b"prowl-private-browser-capture-v1\0"
+
+
 def _key() -> bytes:
-    return hashlib.sha256(
-        b"prowl-private-browser-capture-v1\0" + settings.SECRET_KEY.encode()
-    ).digest()
+    from app.core.key_ring import sha256_current
+
+    return sha256_current(_LABEL)
+
+
+def _keys() -> list:
+    from app.core.key_ring import sha256_keys
+
+    return sha256_keys(_LABEL)
 
 
 def persist_capture(namespace: str, artifact_id: str, row: dict) -> None:
@@ -79,7 +86,9 @@ def load_capture(namespace: str, artifact_id: str) -> dict | None:
             return None
         nonce = blob[len(_MAGIC):len(_MAGIC) + 12]
         aad = f"{namespace}:{artifact_id}".encode()
-        payload = AESGCM(_key()).decrypt(nonce, blob[len(_MAGIC) + 12:], aad)
+        from app.core.key_ring import aesgcm_open
+
+        payload = aesgcm_open(_keys(), nonce, blob[len(_MAGIC) + 12:], aad)
         row = json.loads(payload)
         private = base64.b64decode(row["private"], validate=True)
         if not isinstance(row["identity"], str) or not isinstance(row.get("verifier_run_id"), (str, type(None))):

@@ -34,6 +34,27 @@ class Settings(BaseSettings):
     # No default: SECRET_KEY must be supplied via the environment. A missing or
     # placeholder value makes HS256 tokens forgeable, so we fail closed at startup.
     SECRET_KEY: str
+    # Key rotation (app/core/key_ring.py, DEPLOYMENT.md "Key rotation"):
+    # comma-separated keys SECRET_KEY replaced, newest first. They are only
+    # used to decrypt and verify; everything new is encrypted and signed with
+    # SECRET_KEY. Remove a key once scripts/rekey.py reports nothing left on it.
+    SECRET_KEY_PREVIOUS: str = ""
+    # The same for API_KEY_ENCRYPTION_KEY, when that dedicated Fernet key is set.
+    API_KEY_ENCRYPTION_KEY_PREVIOUS: str = ""
+    # Accept login tokens signed with a SECRET_KEY_PREVIOUS key until they
+    # expire (planned rotation without logging everyone out). Leave off when
+    # rotating because a key leaked.
+    SECRET_KEY_PREVIOUS_ACCEPT_TOKENS: bool = False
+    # Connect-time DNS pinning (app/services/pinned_transport.py): outbound
+    # requests to configured or agent-chosen hosts connect to the address the
+    # SSRF / scope check judged, so a DNS answer that changes after the check
+    # (rebinding) is never used. Off = the pre-check only (emergency switch).
+    EGRESS_PINNING: bool = True
+    # Assessment traffic (pinned transport): refuse a host *name* other than
+    # localhost that resolves to a loopback address. Off by default because
+    # local labs map names to 127.0.0.1; metadata addresses, RoE exclusions and
+    # scope-request pins are always enforced at connect time.
+    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = False
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -154,6 +175,18 @@ class Settings(BaseSettings):
     # Ceiling for the per-org llm_records body size and retention settings.
     LLM_RECORDS_MAX_BYTES: int = 262144
     LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
+
+    # ── G1: cross-process coordination of control-plane state ────────────
+    # memory | redis | postgres(not implemented: falls back to memory). Empty
+    # = redis when REDIS_URL is set, else memory (single process, exactly as
+    # before: nothing leaves the process).
+    COORDINATION_BACKEND: str = ""
+    REDIS_URL: str = ""
+    # Ownership of a run / shared browser expires this long after its owner's
+    # last heartbeat (heartbeats every quarter of it).
+    COORDINATION_OWNER_TTL_SECONDS: float = 20.0
+    # How long an operator call waits for the owning process to answer.
+    COORDINATION_REQUEST_TIMEOUT_SECONDS: float = 5.0
 
     # ── P13b: integrations long tail ─────────────────────────────────────
     # In-process ring buffer of backend log records for /admin/logs
@@ -625,6 +658,15 @@ class Settings(BaseSettings):
     AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS: int = 300
     # Event triggers worker. Each trigger is created disabled.
     AGENT_RUN_TRIGGERS_ENABLED: bool = True
+    # G3 (docs/parity/g3-functional.md).
+    # ScopeSentry scheduled sync worker. Off by default; each connection also
+    # needs its own sync_interval_minutes (NULL = on demand only).
+    SCOPESENTRY_SCHEDULED_SYNC: bool = False
+    SCOPESENTRY_SCHEDULED_SYNC_TICK_SECONDS: int = 60
+    # Specialists get the record_fact tool (origin=specialist:<name>, server-set).
+    AGENT_SPECIALIST_FACTS: bool = False
+    # Repeater history: analyst replays kept per session (newest N).
+    AGENT_REPLAY_HISTORY_MAX: int = 50
     # P13a engine memory. Additive persistence and read-only tools default on;
     # anything that changes what the planner or a specialist sees defaults off.
     # Exploration graph (agent_graph_nodes/edges) populated from run events.

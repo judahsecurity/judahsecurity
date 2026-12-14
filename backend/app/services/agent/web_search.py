@@ -8,7 +8,8 @@ fallback. Backends implement ``SearchBackend.search`` and register in
 
 Search traffic is research egress, not target traffic: it never goes through
 the assessment transport. If the organization selected an "LLM/search egress"
-proxy from its proxy pool, search requests use it.
+proxy from its proxy pool, search requests use it; otherwise they connect
+through ``pinned_transport`` (public addresses only).
 """
 
 from __future__ import annotations
@@ -116,6 +117,14 @@ async def available(organization_id: Any) -> bool:
 
 def _client(proxy: str) -> httpx.AsyncClient:
     options: dict = {"timeout": TIMEOUT_SECONDS}
+    if not proxy:
+        # g2: backends are public vendor APIs; connect only to public addresses
+        # (judged at connect time, so a rebinding answer is never used).
+        from app.services.pinned_transport import Pinner, enabled, pinned_client, public_only
+
+        if enabled():
+            return pinned_client(Pinner(public_only(), label="web search"), asynchronous=True,
+                                 **options)
     if proxy:
         import inspect
 

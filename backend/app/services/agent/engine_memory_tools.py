@@ -35,6 +35,7 @@ ENGINE_MEMORY_TOOLS = (
     "knowledge_lookup",
     "diff_identity",
     "ingest_scan_output",
+    "import_bbot_output",
     "expand_digest",
 )
 
@@ -435,6 +436,26 @@ class EngineMemoryTools:
                     f"file:{path[-80:]}")
         raise scan_ingest.IngestError("give execution_id, evidence_id or path")
 
+    # ------------------------------------------------------------ bbot import
+
+    async def import_bbot_output(self, workspace_file: str = "", path: str = "",
+                                 dry_run: bool = False, **_: Any) -> str:
+        """Import a bbot ``output.json`` from this session's workspace into the asset
+        inventory (P13b importer, same scope rule as the upload). Writes assets, so it
+        is confirmation-gated. Returns a summary."""
+        org_id, session_id = self._memory_context()
+        if not org_id or not session_id:
+            return _NO_SESSION
+        rel = str(workspace_file or path or "").strip()
+        if not rel:
+            return json.dumps({"ok": False, "error": "give workspace_file (a path in this session's workspace)"})
+        try:
+            summary = await asyncio.to_thread(import_bbot_from_workspace, int(org_id), session_id, rel,
+                                              dry_run=bool(dry_run))
+        except (ValueError, FileNotFoundError) as exc:
+            return json.dumps({"ok": False, "error": str(exc)[:300] or "file not found"})
+        return _dump({"ok": True, **summary})
+
     # -------------------------------------------------------- digest expand
 
     async def expand_digest(self, digest_id: str = "", offset: int = 0, limit: int = 10,
@@ -448,4 +469,46 @@ class EngineMemoryTools:
         return _dump(expand(org_id, session_id, digest_id, offset=offset, limit=limit), limit=30000)
 
 
-__all__ = ["ENGINE_MEMORY_TOOLS", "EngineMemoryTools"]
+def import_bbot_from_workspace(organization_id: int, session_id: str, rel: str, *,
+                               dry_run: bool = False) -> Dict[str, Any]:
+    """Blocking body of ``import_bbot_output``. Reads only from the session workspace
+    (``session_workspace`` path rules: no absolute paths, ``..`` or symlinks), runs the
+    P13b bbot importer and returns a compact summary for the model. Audited."""
+    from app.core.config import settings
+    from app.db.database import SessionLocal
+    from app.services import platform_audit
+    from app.services.agent import session_workspace
+    from app.services.bbot_ingest import BbotParseError, import_bbot_file
+
+    limit = int(getattr(settings, "BBOT_IMPORT_MAX_BYTES", 52428800) or 52428800)
+    try:
+        found = session_workspace.read_file(organization_id, session_id, rel, max_bytes=limit + 1)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"{rel} is not a file in this session's workspace")
+    if found["truncated"]:
+        raise ValueError(f"file is larger than the {limit // (1024 * 1024)} MiB import limit")
+    with SessionLocal() as db:
+        try:
+            result = import_bbot_file(db, organization_id, found["data"], dry_run=dry_run)
+        except BbotParseError as exc:
+            raise ValueError(str(exc)) from exc
+    counts = {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
+    platform_audit.record("asset.import_bbot", organization_id=organization_id,
+                          actor=f"agent:session:{session_id}"[:200], target=found["path"],
+                          outcome="success",
+                          detail={"source": "agent_tool", "session_id": session_id, "dry_run": dry_run,
+                                  **counts})
+    return {
+        "file": found["path"],
+        "dry_run": dry_run,
+        **counts,
+        "by_type": result.get("by_type") or {},
+        "unsupported": result.get("unsupported") or {},
+        "truncated": bool(result.get("truncated")),
+        "out_of_scope_sample": (result.get("out_of_scope") or [])[:20],
+        "note": ("Only events bbot marked in scope (scope_distance 0) whose host passes the "
+                 "organization's scope and RoE were written; the rest are listed, never imported."),
+    }
+
+
+__all__ = ["ENGINE_MEMORY_TOOLS", "EngineMemoryTools", "import_bbot_from_workspace"]

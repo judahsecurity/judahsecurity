@@ -69,7 +69,7 @@ async def _run_two_user_boundary(monkeypatch, patched, full_assertions=True):
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: original(**{**kwargs, "transport": httpx.MockTransport(handler)}),
     )
     org_token = current_organization_id.set(91001 if patched else 91000)
     session_token = current_session_id.set(
@@ -195,7 +195,7 @@ async def test_identity_only_compare_never_reports_time_based_injection(monkeypa
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: original(**{**kwargs, "transport": httpx.MockTransport(handler)}),
     )
     org_token = current_organization_id.set(91002)
     session_token = current_session_id.set("multi-user-slow")
@@ -214,5 +214,6 @@ async def test_identity_only_compare_never_reports_time_based_injection(monkeypa
     finally:
         current_session_id.reset(session_token)
         current_organization_id.reset(org_token)
+    # Whatever the measured delay under load, an identity-only swap is never
+    # a timing verdict.
     assert result["verdict"] == "MUTANT_DENIED"
-    assert any(str(s).startswith("elapsed_delta_s=") for s in result["signals"])

@@ -121,35 +121,52 @@ def _timed_connection(base: type, timer: _ConnectTimer) -> type:
     return TimedConnection
 
 
+def _base_connection(base: type, pinner, req) -> type:
+    """``base``, or its pinned variant (g2) for a direct (unproxied) request."""
+    if pinner is None:
+        return base
+    from app.services import pinned_transport
+
+    if not pinned_transport.enabled() or getattr(req, "_tunnel_host", None) or req.has_proxy():
+        return base
+    return pinned_transport.pinned_connection_class(base, pinner)
+
+
 class _TimedHTTPHandler(HTTPHandler):
-    def __init__(self, timer: _ConnectTimer) -> None:
+    def __init__(self, timer: _ConnectTimer, pinner=None) -> None:
         super().__init__()
         self._timer = timer
+        self.pinner = pinner
 
     def http_open(self, req):
-        return self.do_open(_timed_connection(http.client.HTTPConnection, self._timer), req)
+        base = _base_connection(http.client.HTTPConnection, self.pinner, req)
+        return self.do_open(_timed_connection(base, self._timer), req)
 
 
 class _TimedHTTPSHandler(HTTPSHandler):
-    def __init__(self, timer: _ConnectTimer, context=None) -> None:
+    def __init__(self, timer: _ConnectTimer, context=None, pinner=None) -> None:
         super().__init__(context=context)
         self._timer = timer
+        self.pinner = pinner
 
     def https_open(self, req):
-        return self.do_open(_timed_connection(http.client.HTTPSConnection, self._timer), req,
-                            context=self._context)
+        base = _base_connection(http.client.HTTPSConnection, self.pinner, req)
+        return self.do_open(_timed_connection(base, self._timer), req, context=self._context)
 
 
 def _timed_handlers(handlers: list, timer: _ConnectTimer) -> list:
-    """Swap in HTTP(S) handlers that time the connection, keeping any TLS context."""
-    out: list = [_TimedHTTPHandler(timer)]
+    """Swap in HTTP(S) handlers that time the connection, keeping any TLS
+    context and the connect-time pin of pinned handlers."""
+    pinner = next((getattr(h, "pinner", None) for h in handlers
+                   if getattr(h, "pinner", None) is not None), None)
+    out: list = [_TimedHTTPHandler(timer, pinner)]
     https = None
     for handler in handlers:
         if isinstance(handler, HTTPSHandler):
-            https = _TimedHTTPSHandler(timer, context=handler._context)
+            https = _TimedHTTPSHandler(timer, context=handler._context, pinner=pinner)
         elif not isinstance(handler, HTTPHandler):
             out.append(handler)
-    out.append(https or _TimedHTTPSHandler(timer))
+    out.append(https or _TimedHTTPSHandler(timer, pinner=pinner))
     return out
 
 

@@ -338,10 +338,10 @@ def pool_health(
 ):
     from app.models.project_settings import MODULE_AGENT, ProjectSettings
     from app.services.agent.llm_usage import writer_stats
-    from app.services.agent.model_router import breaker_snapshot, retry_policy
+    from app.services.agent.model_router import merged_breaker_snapshot, retry_policy
 
     org = _org(current_user, organization_id)
-    breakers = breaker_snapshot(org)
+    breakers = merged_breaker_snapshot(org)
     profiles = db.query(LLMProfile).filter(LLMProfile.organization_id == org).all()
     by_label = {}
     for row in breakers:
@@ -366,7 +366,8 @@ def pool_health(
         "retry": retry_policy(cfg),
         "soft_fail_trip_after": int(getattr(app_settings, "LLM_SOFT_FAIL_TRIP_AFTER", 0) or 0),
         "writer": writer_stats(),
-        "note": "Breaker state is per backend process.",
+        "note": ("Breakers trip per process; with a shared coordination backend this view "
+                 "merges every live process (open if open anywhere)."),
     }
 
 
@@ -381,10 +382,10 @@ def reset_health(
     organization_id: Optional[int] = None,
     current_user: User = Depends(require_admin),
 ):
-    from app.services.agent.model_router import reset_breakers
+    from app.services.agent.model_router import reset_breakers_everywhere
 
     org = _org(current_user, organization_id)
-    count = reset_breakers(body.ids, org)
+    count = reset_breakers_everywhere(body.ids, org)
     platform_audit.record("llm.health.reset", user=current_user, organization_id=org,
                           request=request, detail={"reset": count, "ids": body.ids or "all"})
     return {"reset": count}

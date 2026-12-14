@@ -6,10 +6,13 @@ caller allows private networks. Link-local and metadata addresses are always
 refused. Callers must also send with redirects disabled, so a public URL
 cannot bounce the request to an internal one.
 
-Known limit: the address is checked at send time but the HTTP client resolves
-again (DNS rebinding window of milliseconds). Deployments that need a hard
-guarantee should also route egress through a proxy that enforces the same
-policy.
+Connect-time pinning (g2): :func:`pinner_for` runs the same check and
+returns a ``pinned_transport.Pinner`` seeded with the addresses it judged.
+Clients built on it (``pinned_transport.pinned_client``) connect to exactly
+those addresses, with TLS SNI and ``Host`` kept as the URL's name, so a DNS
+answer that changes after the check (rebinding) is never used. Any other
+host the connection reaches (a redirect hop) is resolved once and judged by
+the same policy before the connection is opened.
 """
 
 from __future__ import annotations
@@ -35,24 +38,40 @@ def _default_resolver(host: str, port: int) -> List[str]:
 
 
 def _ip_is_blocked(ip: ipaddress._BaseAddress, allow_private: bool) -> Optional[str]:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    if ip.is_link_local:
-        return "link-local address (cloud metadata) is not allowed"
-    if ip.is_unspecified or ip.is_multicast:
-        return "unspecified or multicast address is not allowed"
-    if allow_private:
-        return None
-    if ip.is_loopback:
-        return "loopback address is not allowed"
-    if ip.is_private or ip.is_reserved or not ip.is_global:
-        return "private or reserved address is not allowed"
-    return None
+    """Why ``ip`` is refused, or None. IPv4-mapped, NAT64 and 6to4 addresses
+    are judged by the IPv4 address they reach (same policy as the pinned
+    transport, which re-applies it at connect time)."""
+    from app.services.pinned_transport import public_only
+
+    return public_only(allow_private=allow_private)("", ip)
 
 
 def check_url(url: str, *, allow_private: bool = False, require_https: bool = False,
               resolver: Optional[Resolver] = None) -> str:
     """Return the URL if it is safe to send to; raise ``UnsafeURL`` otherwise."""
+    return _check(url, allow_private=allow_private, require_https=require_https,
+                  resolver=resolver)[0]
+
+
+def pinner_for(url: str, *, allow_private: bool = False, require_https: bool = False,
+               resolver: Optional[Resolver] = None):
+    """Check ``url`` and return a ``Pinner`` seeded with the addresses that passed.
+
+    Raises ``UnsafeURL`` like :func:`check_url`."""
+    from app.services.pinned_transport import Pinner, public_only
+
+    _url, host, addresses = _check(url, allow_private=allow_private,
+                                   require_https=require_https, resolver=resolver)
+    # Hosts other than the checked one (redirect hops) resolve through the
+    # same resolver and are judged by the same policy at connect time.
+    pinner = Pinner(public_only(allow_private=allow_private),
+                    resolver=resolver or (lambda h, p: _default_resolver(h, p)),
+                    label="net_guard")
+    return pinner.seed(host, addresses)
+
+
+def _check(url: str, *, allow_private: bool, require_https: bool,
+           resolver: Optional[Resolver]) -> tuple:
     url = (url or "").strip()
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -88,7 +107,7 @@ def check_url(url: str, *, allow_private: bool = False, require_https: bool = Fa
         why = _ip_is_blocked(ip, allow_private)
         if why:
             raise UnsafeURL(why)
-    return url
+    return url, host, addresses
 
 
 def allow_private_targets() -> bool:

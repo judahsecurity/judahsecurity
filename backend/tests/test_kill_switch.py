@@ -162,6 +162,9 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
         if kill_switch.org_halted_cached(12):
             break
         assert _time.monotonic() < deadline, "cache never refreshed to halted"
+        # A checkpoint from another test may have cached a fresh "not halted"
+        # for this org id; drop it so the next call schedules a real refresh.
+        kill_switch.reset_cache()
         _time.sleep(0.02)
 
 

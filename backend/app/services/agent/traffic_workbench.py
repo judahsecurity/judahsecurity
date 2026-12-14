@@ -464,7 +464,7 @@ async def replay_exchange(
     import httpx
 
     from app.services.agent.assessment_proxy import (
-        AssessmentProxyAnswered, assessment_httpx_options,
+        AssessmentProxyAnswered, assessment_httpx_options, pin_assessment_options,
     )
     from app.services.agent.assessment_proxy_bootstrap import ensure_assessment_proxy_ready
     from app.services.agent.assessment_scope import assert_url_in_scope
@@ -520,7 +520,7 @@ async def replay_exchange(
         try:
             async with httpx.AsyncClient(cookies=jar, follow_redirects=False,
                                          timeout=REPLAY_TIMEOUT_SECONDS,
-                                         **assessment_httpx_options()) as client:
+                                         **pin_assessment_options(assessment_httpx_options())) as client:
                 req = client.build_request(method, url, headers=send_headers,
                                            content=body_text.encode() if body_text else None)
                 req.headers.pop("cookie", None)

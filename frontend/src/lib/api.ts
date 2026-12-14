@@ -591,6 +591,8 @@ export interface AgentSharedBrowserState {
   viewport: { width: number; height: number };
   history: Array<{ event: string; detail: string; at: number }>;
   answered_questions?: number;
+  /** The hand-back note answered the commander's paused question (G3). */
+  answered_commander?: boolean;
 }
 
 export type AgentBrowserInputEvent =
@@ -668,6 +670,24 @@ export interface AgentSessionCredential {
   created_by: string;
   approved_by: string;
   updated_at: string | null;
+}
+
+export type RetargetIdentityAction = 'drop' | 'reenter' | 'existing' | 'copy';
+
+export interface RetargetIdentityMapping {
+  action: RetargetIdentityAction;
+  credential_id?: string;
+  secret?: AgentCredentialSecret;
+  target?: string;
+  name?: string;
+  acknowledge_secret_copy?: boolean;
+}
+
+export interface RetargetIdentityOption {
+  identity: AgentSessionCredential;
+  new_target: string;
+  host_changes: boolean;
+  existing: (AgentSessionCredential & { session_id?: string })[];
 }
 
 export interface AgentCredentialSecret {
@@ -775,6 +795,9 @@ export interface ScopeSentryConnection {
   last_sync_ok: boolean | null;
   last_sync_stats: Record<string, unknown>;
   last_error: string | null;
+  sync_interval_minutes: number | null;
+  next_sync_at: string | null;
+  scheduled_sync_available: boolean;
   test_message?: string;
 }
 
@@ -789,6 +812,8 @@ export interface ScopeSentryConnectionInput {
   page_size?: number;
   max_items_per_type?: number;
   is_active?: boolean;
+  /** Minutes between scheduled syncs; 0 = on demand only. */
+  sync_interval_minutes?: number;
 }
 
 export interface ScopeSentrySyncReport {
@@ -2016,6 +2041,64 @@ export interface AgentTrafficReplayRequest {
   body?: string;
   identity?: string;
   allow_state_change?: boolean;
+  label?: string;
+}
+
+// Repeater history and exchange diff (docs/parity/g3-functional.md)
+export interface AgentTrafficReplayEntry {
+  id: number;
+  session_id: string;
+  original_evidence_id: string;
+  evidence_id: string;
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  identity: string;
+  allow_state_change: boolean;
+  response_status: number | null;
+  response_length: number | null;
+  elapsed_s: number | null;
+  label: string;
+  created_by: string;
+  created_at: string | null;
+}
+
+export interface AgentTrafficDiffSide {
+  evidence_id: string;
+  method: string;
+  url: string;
+  identity: string | null;
+  status: number | null;
+  length: number;
+  elapsed_s: number | null;
+  source: string | null;
+}
+
+export interface AgentTrafficHeaderChange {
+  name: string;
+  change: "added" | "removed" | "changed";
+  a: string | null;
+  b: string | null;
+}
+
+export interface AgentTrafficBodyDiff {
+  equal: boolean;
+  equal_normalized: boolean;
+  lines: string[];
+  lines_truncated: boolean;
+  input_truncated: boolean;
+}
+
+export interface AgentTrafficDiff {
+  a: AgentTrafficDiffSide;
+  b: AgentTrafficDiffSide;
+  request_line_equal: boolean;
+  status_equal: boolean;
+  request_headers: AgentTrafficHeaderChange[];
+  response_headers: AgentTrafficHeaderChange[];
+  request_body: AgentTrafficBodyDiff;
+  response_body: AgentTrafficBodyDiff;
 }
 
 // ── Runs as objects (docs/parity/p9-runs.md) ───────────────────────────────
@@ -2057,7 +2140,11 @@ export interface RunOutcome {
   specialists: string[];
   cost_per_confirmed_finding_usd: number | null;
   goals: { id: string; title: string; status: string }[];
-  skill_misses: number | null;
+  skill_misses: {
+    total: number;
+    distinct: number;
+    items: { name: string; category: string; count: number; agents: string[]; last_at: string | null }[];
+  } | null;
 }
 
 export interface RunRelation {
@@ -5097,7 +5184,21 @@ class ApiClient {
 
   async replayAgentTraffic(sessionId: string, evidenceId: string, body: AgentTrafficReplayRequest) {
     const response = await this.client.post(`/agent/sessions/${sessionId}/traffic/${evidenceId}/replay`, body);
-    return response.data as AgentTrafficDetail;
+    return response.data as AgentTrafficDetail & { history_entry?: AgentTrafficReplayEntry | null };
+  }
+
+  async getAgentTrafficReplays(sessionId: string, limit = 50) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic-replays`, { params: { limit } });
+    return response.data as { items: AgentTrafficReplayEntry[]; keep: number };
+  }
+
+  async deleteAgentTrafficReplay(sessionId: string, entryId: number) {
+    await this.client.delete(`/agent/sessions/${sessionId}/traffic-replays/${entryId}`);
+  }
+
+  async diffAgentTraffic(sessionId: string, a: string, b: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic-diff`, { params: { a, b } });
+    return response.data as AgentTrafficDiff;
   }
 
   // --- P11 traffic shaping and network controls ---
@@ -5321,11 +5422,22 @@ class ApiClient {
     return (await this.client.get(`/agent/sessions/${sessionId}/relations`)).data;
   }
 
-  async retargetRun(sessionId: string, body: { host_map: Record<string, string>; objective?: string; start?: boolean }) {
+  async retargetRun(sessionId: string, body: {
+    host_map: Record<string, string>; objective?: string; start?: boolean;
+    identity_map?: Record<string, RetargetIdentityMapping>;
+  }) {
     return (await this.client.post(`/agent/sessions/${sessionId}/retarget`, body)).data as {
       session_id: string; objective: string; target: string; host_map: Record<string, string>;
-      cloned: { hypotheses: number; constraints: number; goals: number; capability_map: boolean }; started?: boolean;
+      cloned: { hypotheses: number; constraints: number; goals: number; capability_map: boolean; identities?: number };
+      identities?: { source: string; action: RetargetIdentityAction; name?: string; target?: string }[];
+      started?: boolean;
     };
+  }
+
+  async getRetargetIdentityOptions(sessionId: string, hostMap: Record<string, string>): Promise<{
+    identities: RetargetIdentityOption[]; actions: RetargetIdentityAction[];
+  }> {
+    return (await this.client.post(`/agent/sessions/${sessionId}/retarget/identity-options`, { host_map: hostMap })).data;
   }
 
   async updateAgentConversation(sessionId: string, body: { title?: string; pinned?: boolean; category_id?: number; clear_category?: boolean }) {

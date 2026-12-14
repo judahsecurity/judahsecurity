@@ -483,7 +483,7 @@ async def _execute_http(row: Any, values: Dict[str, Any], secrets: Dict[str, str
                         manager: Any, target: str) -> Dict[str, Any]:
     import httpx
 
-    from app.services.agent.assessment_proxy import assessment_httpx_options
+    from app.services.agent.assessment_proxy import assessment_httpx_options, pin_assessment_options
     from app.services.agent.assessment_scope import assert_method_allowed, assert_url_in_scope
 
     request = render_http(row.config or {}, values, secrets, target)
@@ -498,7 +498,7 @@ async def _execute_http(row: Any, values: Dict[str, Any], secrets: Dict[str, str
     if guard.blocked:
         return {"success": False, "error": "tool_guard_blocked", "output": guard.to_result("custom_tool_call").get("output", "blocked")}
     timeout = float((row.config or {}).get("timeout_sec") or 20)
-    options = assessment_httpx_options()
+    options = pin_assessment_options(assessment_httpx_options())
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **options) as client:
             response = await client.request(**request)

@@ -25,6 +25,7 @@
 - [Management Commands](#-management-commands)
 - [Troubleshooting](#-troubleshooting)
 - [Security Hardening](#-security-hardening)
+  - [Key rotation (SECRET_KEY)](#key-rotation-secret_key)
 - [Cost Estimate](#-cost-estimate)
 - [Cleanup](#-cleanup)
 
@@ -1118,6 +1119,62 @@ only route out is `probe-egress`'s scope-checking proxy. Hardening options
 - `PROBE_SOCKS_UDP=true` (probe-egress) enables SOCKS5 UDP ASSOCIATE for in-scope
   destinations; `PROBE_TCP_PREVIEW_BYTES` (default 256, 0 = counts only) keeps the
   redacted first bytes of each raw TCP stream as evidence.
+
+### Key rotation (SECRET_KEY)
+
+`SECRET_KEY` signs login tokens and is the root of every key the platform
+derives: the Fernet store of connector and LLM-profile credentials, notification
+and MCP configs, custom-tool secrets and proxy passwords (unless
+`API_KEY_ENCRYPTION_KEY` is set), evidence and traffic-index encryption
+(`AEGIS_EVIDENCE_DIR`), sealed session credentials, finding replay seals,
+browser and operator captures, probe receipts and run-archive signing keys.
+Rotation keeps all of it readable while the data moves to the new key.
+
+1. **Generate the new key** (`openssl rand -hex 32`). Keys must not contain commas.
+2. **Back up** the database and `AEGIS_EVIDENCE_DIR` (and the archive store).
+3. **Export the archive key history** with the old key still current, so offline
+   verification of archives signed before the rotation keeps working:
+   `docker exec asm_backend python scripts/rekey.py --export-key-history /app/data/archive-keys-before.json`
+   (the same public keys are later served by `GET /api/v1/agent/archives/signing-key`
+   under `history` for as long as the old key stays in `SECRET_KEY_PREVIOUS`).
+4. **Switch keys** in `.env` and restart the backend and worker:
+
+   ```bash
+   SECRET_KEY=<new key>
+   SECRET_KEY_PREVIOUS=<old key>          # comma-separated, newest first
+   # SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=true   # planned rotation: keep users logged in
+   ```
+
+   From now on everything is encrypted and signed with the new key; reads and
+   signature checks also try the previous keys. Login tokens signed with the old key
+   are rejected unless `SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=true` (leave it off when
+   rotating because a key leaked). If `API_KEY_ENCRYPTION_KEY` is set, rotate it the
+   same way with `API_KEY_ENCRYPTION_KEY_PREVIOUS`.
+5. **Dry run**, then **re-key** stored data (batched, resumable: progress is kept in
+   `--state`, and rows already on the new key are skipped):
+
+   ```bash
+   docker exec asm_backend python scripts/rekey.py --dry-run
+   docker exec asm_backend python scripts/rekey.py --report /app/data/rekey-report.json
+   docker exec asm_backend python scripts/rekey.py --resign-archives   # optional
+   ```
+
+   Platform superusers can run the same pass from the API:
+   `POST /api/v1/admin/key-rotation/rekey` with `{"dry_run": true}` (audited as
+   `platform.rekey`); `GET /api/v1/admin/key-rotation` shows how many previous keys
+   are configured and the archive key ids.
+6. **Check the report.** `unreadable` counts data that no configured key opens (it
+   was written under a key that is no longer listed); `errors` lists failures. The
+   script exits 0 and prints "SECRET_KEY_PREVIOUS can be removed" when nothing is
+   left. `--resign-archives` gives archives a new `manifest.sig.json` (manifest and
+   data unchanged; the row's package digest is updated). Without it, old archives
+   keep verifying on the server while the old key is in `SECRET_KEY_PREVIOUS`, and
+   offline with `scripts/verify_run_archive.py --key-history archive-keys-before.json`.
+7. **Remove** the old key from `SECRET_KEY_PREVIOUS` and restart. Keep the exported
+   key history with your archives.
+
+Not re-keyed (derived, short-lived or recomputed): login tokens (expire), operator
+capture tokens (hours), and the action fingerprints of runs in progress.
 
 ### Security Group Best Practices
 

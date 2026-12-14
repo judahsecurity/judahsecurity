@@ -589,7 +589,7 @@ def _mock_httpx(monkeypatch, handler):
         return handler(request)
 
     monkeypatch.setattr(httpx, "AsyncClient",
-                        lambda **kw: real(transport=httpx.MockTransport(wrapped), **kw))
+                        lambda **kw: real(**{**kw, "transport": httpx.MockTransport(wrapped)}))
     return seen
 
 

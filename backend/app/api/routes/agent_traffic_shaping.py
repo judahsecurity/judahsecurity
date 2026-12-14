@@ -425,8 +425,11 @@ def delete_proxy(proxy_id: int, current_user: User = Depends(require_admin),
     return Response(status_code=204)
 
 
-async def check_proxy(url: str) -> dict:
-    """Fetch the health URL through the proxy; never raises."""
+async def check_proxy(url: str, pinner: Any = None) -> dict:
+    """Fetch the health URL through the proxy; never raises.
+
+    With ``pinner`` (:func:`proxy_pinner`) the connection to the proxy goes to
+    the address the host check judged (g2 connect-time pinning)."""
     import inspect
 
     import httpx
@@ -437,7 +440,14 @@ async def check_proxy(url: str) -> dict:
     argument = "proxy" if "proxy" in inspect.signature(httpx.AsyncClient).parameters else "proxies"
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, **{argument: url}) as client:
+        if pinner is not None:
+            from app.services.pinned_transport import pinned_client
+
+            client = pinned_client(pinner, asynchronous=True, proxy=url, pin_proxy=True,
+                                   trust_env=False, timeout=10.0)
+        else:
+            client = httpx.AsyncClient(timeout=10.0, trust_env=False, **{argument: url})
+        async with client:
             response = await client.get(target)
         ok = response.status_code < 500
         return {"ok": ok, "status": response.status_code,
@@ -458,16 +468,21 @@ def guard_proxy_host(host: str, port: int) -> Optional[str]:
     Cloud metadata and link-local are always refused; loopback and private
     addresses only when AGENT_PROXY_CHECK_ALLOW_PRIVATE is on (a proxy on
     the deployment's own network)."""
+    return proxy_pinner(host, port)[0]
+
+
+def proxy_pinner(host: str, port: int) -> tuple:
+    """(refusal reason or None, Pinner seeded with the judged proxy addresses)."""
     from app.core.config import settings
-    from app.services.net_guard import UnsafeURL, check_url
+    from app.services.net_guard import UnsafeURL, pinner_for
 
     literal = f"[{host}]" if ":" in str(host) else str(host)
     try:
-        check_url(f"http://{literal}:{int(port)}",
-                  allow_private=bool(getattr(settings, "AGENT_PROXY_CHECK_ALLOW_PRIVATE", False)))
+        pinner = pinner_for(f"http://{literal}:{int(port)}",
+                            allow_private=bool(getattr(settings, "AGENT_PROXY_CHECK_ALLOW_PRIVATE", False)))
     except UnsafeURL as exc:
-        return str(exc)
-    return None
+        return str(exc), None
+    return None, pinner
 
 
 @router.post("/proxies/{proxy_id}/check")
@@ -475,14 +490,14 @@ async def health_check_proxy(proxy_id: int, current_user: User = Depends(require
                              db: Session = Depends(get_db)):
     org = _org(current_user)
     row = await asyncio.to_thread(_proxy_row, db, org, proxy_id)
-    refused = await asyncio.to_thread(guard_proxy_host, row.host, row.port)
+    refused, pinner = await asyncio.to_thread(proxy_pinner, row.host, row.port)
     if refused:
         result = {"ok": False, "status": None, "latency_ms": 0,
                   "error": f"proxy host refused: {refused}",
                   "checked_at": datetime.utcnow().isoformat() + "Z"}
     else:
         url = await asyncio.to_thread(store.proxy_url, row)
-        result = await check_proxy(url)
+        result = await check_proxy(url, pinner=pinner)
 
     def save():
         row.last_health = result
@@ -589,6 +604,11 @@ def noise_status(session_id: str, current_user: User = Depends(require_viewer),
 
     org = _require_session_org(db, current_user, session_id)
     data = snapshot(org, session_id)
+    if not data["runs"]:
+        # G1: counters of a run held by another process (shared read model).
+        from app.services.agent.egress_governor import shared_runs
+
+        data["runs"] = shared_runs(org, session_id)
     policy = store.peek_policy(org, session_id)
     data["shaping"] = {
         "enabled": shaping_enabled(),

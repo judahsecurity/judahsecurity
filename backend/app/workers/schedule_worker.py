@@ -380,6 +380,9 @@ class ScheduleWorker:
         if schedule.scan_type == "tester_process":
             await self._run_tester_process_schedule(db, schedule, targets)
             return
+        if schedule.scan_type == "agent_run":
+            await self._run_agent_template_schedule(db, schedule, targets)
+            return
 
         try:
             scan_type = resolve_scan_type(schedule.scan_type)
@@ -511,6 +514,24 @@ class ScheduleWorker:
                 logger.info("Created scan %s for schedule %s, %s targets (sent to SQS)", scan.id, schedule.name, len(scan.targets))
             else:
                 logger.info("Created scan %s for schedule %s, %s targets (database polling)", scan.id, schedule.name, len(scan.targets))
+
+    async def _run_agent_template_schedule(self, db: Session, schedule: ScanSchedule, targets: list):
+        """Launch template runs through the interactive launch path (P9 templates)."""
+        from app.services.agent.run_templates import launch_scheduled_runs
+
+        operator = (
+            db.query(User).filter(User.username == schedule.created_by).first()
+            if schedule.created_by else None
+        )
+        result = await launch_scheduled_runs(db, schedule, targets, operator)
+        schedule.last_run_at = datetime.now(timezone.utc)
+        schedule.run_count = (schedule.run_count or 0) + 1
+        schedule.next_run_at = schedule.calculate_next_run()
+        failed = not result["started"]
+        schedule.last_error = result["summary"][:2000] if failed else None
+        schedule.consecutive_failures = (schedule.consecutive_failures or 0) + 1 if failed else 0
+        db.commit()
+        logger.info("agent_run schedule %s: %s", schedule.id, result["summary"][:300])
 
     async def _run_tester_process_schedule(self, db: Session, schedule: ScanSchedule, targets: list):
         """Observe→assess→fireteam hunt, not a Nuclei Scan row."""

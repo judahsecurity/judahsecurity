@@ -48,8 +48,17 @@ def create_refresh_token(data: dict) -> str:
 
 def decode_token(token: str) -> Optional[dict]:
     """Decode and validate JWT token."""
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        return payload
-    except JWTError:
-        return None
+    keys = [settings.SECRET_KEY]
+    if getattr(settings, "SECRET_KEY_PREVIOUS_ACCEPT_TOKENS", False):
+        # During a planned rotation, sessions signed with a previous key stay
+        # valid until they expire. Off by default: rotating after a leak must
+        # end every session at once.
+        from app.core.key_ring import previous_secrets
+
+        keys += previous_secrets()
+    for key in keys:
+        try:
+            return jwt.decode(token, key, algorithms=[settings.ALGORITHM])
+        except JWTError:
+            continue
+    return None

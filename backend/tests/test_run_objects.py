@@ -24,7 +24,7 @@ from app.db.database import Base
 from app.models.agent_autonomy_work import AgentRunSnapshot
 from app.models.agent_conversation import AgentConversation
 from app.models.agent_interception import AgentSessionControl
-from app.models.agent_operator_control import AgentOperatorConstraint
+from app.models.agent_operator_control import AgentOperatorConstraint, AgentSessionCredential
 from app.models.agent_run_ledger import AgentActionReceipt, AgentHypothesisCoverage, AgentRunLedger
 from app.models.agent_run_objects import (
     AgentRunArchive, AgentRunCategory, AgentRunGoal, AgentRunRelation, AgentRunTemplate,
@@ -52,7 +52,7 @@ def env(monkeypatch, tmp_path):
         AgentSessionControl.__table__, ProjectSettings.__table__, LLMProfile.__table__, LLMUsage.__table__,
         AgentRunGoal.__table__, AgentRunCategory.__table__, AgentRunTemplate.__table__,
         AgentRunRelation.__table__, AgentRunTrigger.__table__, AgentRunTriggerFire.__table__,
-        AgentRunArchive.__table__])
+        AgentRunArchive.__table__, AgentSessionCredential.__table__])
     factory = sessionmaker(bind=engine)
     import app.db.database as database
 

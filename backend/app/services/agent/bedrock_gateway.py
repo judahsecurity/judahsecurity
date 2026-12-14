@@ -221,6 +221,9 @@ class BedrockGatewayChatModel(BaseChatModel):
     max_retries: int = 2
     # Egress proxy URL (P49); None = direct. Never logged (may hold credentials).
     proxy: Optional[SecretStr] = None
+    # Connect-time pinning (pinned_transport.Pinner) for a guarded base URL;
+    # unused with a proxy (the proxy resolves the name).
+    pinner: Any = Field(default=None, exclude=True)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -257,6 +260,22 @@ class BedrockGatewayChatModel(BaseChatModel):
         proxy = self.proxy.get_secret_value() if self.proxy is not None else ""
         return {"proxy": proxy} if proxy else {}
 
+    def _transport(self, *, asynchronous: bool):
+        import httpx
+
+        retries = max(0, int(self.max_retries))
+        proxy = self._proxy_kwargs()
+        if self.pinner is not None and not proxy:
+            from app.services.pinned_transport import pinned_transport
+
+            return pinned_transport(self.pinner, asynchronous=asynchronous, retries=retries)
+        cls = httpx.AsyncHTTPTransport if asynchronous else httpx.HTTPTransport
+        if proxy:
+            # httpx transports take an ``httpx.Proxy`` (a plain URL string
+            # raises AttributeError on httpx < 0.26).
+            return cls(retries=retries, proxy=httpx.Proxy(proxy["proxy"]))
+        return cls(retries=retries)
+
     def _payload(self, messages: List[BaseMessage], stop: Optional[List[str]], **kwargs: Any) -> dict:
         system, converse = to_converse_messages(messages)
         body: dict = {"messages": converse}
@@ -292,7 +311,7 @@ class BedrockGatewayChatModel(BaseChatModel):
         import httpx
 
         body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
-        transport = httpx.HTTPTransport(retries=max(0, int(self.max_retries)), **self._proxy_kwargs())
+        transport = self._transport(asynchronous=False)
         with httpx.Client(timeout=self.timeout, follow_redirects=False, transport=transport) as client:
             resp = client.post(self._url(), headers=self._headers(body), content=body)
         return self._parse(resp)
@@ -303,7 +322,7 @@ class BedrockGatewayChatModel(BaseChatModel):
         import httpx
 
         body = json.dumps(self._payload(messages, stop, **kwargs)).encode()
-        transport = httpx.AsyncHTTPTransport(retries=max(0, int(self.max_retries)), **self._proxy_kwargs())
+        transport = self._transport(asynchronous=True)
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False,
                                      transport=transport) as client:
             resp = await client.post(self._url(), headers=self._headers(body), content=body)

@@ -519,6 +519,19 @@ CONTINUOUS_SCAN_TYPES = {
         },
         "recommended_frequency": "weekly",
     },
+    "agent_run": {
+        "name": "Prowl agent run from a template",
+        "description": (
+            "Launch a Prowl agent run from a saved run template on each in-scope target "
+            "(up to max_targets). The template is applied server-side exactly as for an "
+            "interactive launch; scope, RoE and approval gates are unchanged."
+        ),
+        "default_config": {
+            "run_template_id": None,
+            "max_targets": 1,
+        },
+        "recommended_frequency": "weekly",
+    },
     "geo_enrich": {
         "name": "Geolocation Enrichment",
         "description": "Enrich all assets with country, region, and lat/lon coordinates. Uses netblock country data (no API) and IP geolocation APIs. Essential for geographic risk analysis and compliance mapping.",

@@ -14,6 +14,10 @@ written to the run timeline by ``services/agent/shared_browser``.
   may also send ``{"type": "input", "event": {...}}`` on it. The first message
   must be ``{"type": "init", "token": "<access token>"}`` so the token never
   appears in a URL.
+
+When another process owns the session's browser (G1: another API replica or
+the autonomy worker), every route and the stream proxy to it through the
+coordination layer (``shared_browser.remote_*``); responses are the same.
 """
 
 from __future__ import annotations
@@ -81,6 +85,16 @@ def browser_state(session_id: str, current_user: User = Depends(require_viewer),
     s = shared_browser.get(session_id)
     if s is not None and s.organization_id != org_id:
         raise HTTPException(status_code=404, detail="session not found")
+    owner = shared_browser.remote_owner(session_id) if s is None else None
+    if owner:
+        import anyio.from_thread
+
+        try:
+            view = anyio.from_thread.run(shared_browser.remote_state, owner, session_id, org_id)
+        except SharedBrowserError as exc:
+            raise _http(exc) from None
+        view["enabled"] = shared_browser.enabled()
+        return view
     view = shared_browser.state(session_id)
     view["enabled"] = shared_browser.enabled()
     return view
@@ -92,6 +106,9 @@ async def take_over(session_id: str, current_user: User = Depends(require_analys
     _require_flag()
     org_id = _session_org(db, current_user, session_id)
     try:
+        owner = shared_browser.remote_owner(session_id)
+        if owner:
+            return await shared_browser.remote_action(owner, "takeover", session_id, org_id, current_user)
         return await shared_browser.take_over(session_id, org_id, current_user)
     except SharedBrowserError as exc:
         raise _http(exc) from None
@@ -106,6 +123,9 @@ async def hand_back(session_id: str, payload: Optional[HandBackIn] = None,
     if payload.force and not _is_admin(current_user):
         raise HTTPException(status_code=403, detail="only an admin can release another operator's lock")
     try:
+        owner = shared_browser.remote_owner(session_id)
+        if owner:
+            return await shared_browser.remote_action(owner, "handback", session_id, org_id, current_user, note=payload.note, force=payload.force)
         return await shared_browser.hand_back(session_id, org_id, current_user,
                                               note=payload.note, force=payload.force)
     except SharedBrowserError as exc:
@@ -118,6 +138,9 @@ async def navigate(session_id: str, payload: NavigateIn, current_user: User = De
     _require_flag()
     org_id = _session_org(db, current_user, session_id)
     try:
+        owner = shared_browser.remote_owner(session_id)
+        if owner:
+            return await shared_browser.remote_action(owner, "navigate", session_id, org_id, current_user, url=payload.url)
         return await shared_browser.navigate(session_id, org_id, current_user, payload.url)
     except SharedBrowserError as exc:
         raise _http(exc) from None
@@ -129,6 +152,9 @@ async def send_input(session_id: str, payload: InputIn, current_user: User = Dep
     _require_flag()
     org_id = _session_org(db, current_user, session_id)
     try:
+        owner = shared_browser.remote_owner(session_id)
+        if owner:
+            return await shared_browser.remote_action(owner, "input", session_id, org_id, current_user, event=payload.event)
         return await shared_browser.send_input(session_id, org_id, current_user, payload.event)
     except SharedBrowserError as exc:
         raise _http(exc) from None
@@ -193,14 +219,33 @@ async def browser_stream(websocket: WebSocket, session_id: str):
         await websocket.send_json({"type": "error", "message": str(exc)})
         await websocket.close(code=4003)
         return
+    owner = shared_browser.remote_owner(session_id)
+    remote: Optional[shared_browser.RemoteViewer] = None
     try:
-        viewer = await shared_browser.add_viewer(session_id, org_id, user)
+        if owner:
+            remote = shared_browser.RemoteViewer(owner, session_id)
+            initial_state = await remote.open(org_id, user)
+            viewer = remote
+        else:
+            viewer = await shared_browser.add_viewer(session_id, org_id, user)
+            initial_state = shared_browser.state(session_id)
     except SharedBrowserError as exc:
         await websocket.send_json({"type": "error", "message": str(exc)})
         await websocket.close(code=4004 if exc.status == 404 else 4029)
         return
 
-    await websocket.send_json({"type": "ready", "state": shared_browser.state(session_id)})
+    async def current_state() -> Dict[str, Any]:
+        if remote is not None:
+            return await shared_browser.remote_state(owner, session_id, org_id)
+        return shared_browser.state(session_id)
+
+    async def relay_input(event: Dict[str, Any]) -> None:
+        if remote is not None:
+            await shared_browser.remote_action(owner, "input", session_id, org_id, user, event=event)
+        else:
+            await shared_browser.send_input(session_id, org_id, user, event)
+
+    await websocket.send_json({"type": "ready", "state": initial_state})
 
     async def pump() -> None:
         while True:
@@ -225,17 +270,24 @@ async def browser_stream(websocket: WebSocket, session_id: str):
                 await websocket.send_json({"type": "pong"})
             elif kind == "input":
                 try:
-                    await shared_browser.send_input(session_id, org_id, user, message.get("event") or {})
+                    await relay_input(message.get("event") or {})
                 except SharedBrowserError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc), "status": exc.status})
             elif kind == "state":
-                await websocket.send_json({"type": "state", "state": shared_browser.state(session_id)})
+                try:
+                    await websocket.send_json({"type": "state", "state": await current_state()})
+                except SharedBrowserError as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc), "status": exc.status})
     except (WebSocketDisconnect, RuntimeError, ValueError):
         pass
     finally:
         sender.cancel()
         with contextlib.suppress(BaseException):
             await sender
-        await shared_browser.remove_viewer(session_id, viewer.id)
+        if remote is not None:
+            with contextlib.suppress(Exception):
+                await remote.close()
+        else:
+            await shared_browser.remove_viewer(session_id, viewer.id)
         with contextlib.suppress(Exception):
             await websocket.close()

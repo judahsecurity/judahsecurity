@@ -20,13 +20,11 @@ that ability without giving the model the secrets. Independent implementation.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 from collections import OrderedDict
 from typing import Any, Dict, Mapping, Optional
 
-from app.core.config import settings
 
 CREDENTIAL_HEADERS = frozenset({
     "authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token",
@@ -38,7 +36,15 @@ _LABEL = b"prowl-finding-replay-v1\0"
 
 
 def _key() -> bytes:
-    return hashlib.sha256(_LABEL + settings.SECRET_KEY.encode()).digest()
+    from app.core.key_ring import sha256_current
+
+    return sha256_current(_LABEL)
+
+
+def _keys() -> list:
+    from app.core.key_ring import sha256_keys
+
+    return sha256_keys(_LABEL)
 
 
 def raw_request(method: str, url: str, headers: Optional[Mapping[str, Any]], body: Any) -> Dict[str, Any]:
@@ -87,10 +93,10 @@ def unseal(blob: Any, snapshot_sha256: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         from cryptography.exceptions import InvalidTag
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from app.core.key_ring import aesgcm_open
 
-        plain = AESGCM(_key()).decrypt(
-            base64.b64decode(blob["n"]), base64.b64decode(blob["c"]),
+        plain = aesgcm_open(
+            _keys(), base64.b64decode(blob["n"]), base64.b64decode(blob["c"]),
             str(snapshot_sha256).encode("ascii"),
         )
         value = json.loads(plain)
@@ -99,4 +105,30 @@ def unseal(blob: Any, snapshot_sha256: str) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
-__all__ = ["raw_request", "raw_requests", "remember", "seal", "unseal"]
+def reseal(blob: Any, snapshot_sha256: str) -> tuple:
+    """("current" | "rekeyed" | "unreadable" | "skipped", new blob or None).
+
+    A blob sealed with a SECRET_KEY_PREVIOUS key is sealed again with the
+    current key (``scripts/rekey.py``)."""
+    if not isinstance(blob, Mapping) or blob.get("v") != 1:
+        return "skipped", None
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        nonce, data = base64.b64decode(blob["n"]), base64.b64decode(blob["c"])
+        aad = str(snapshot_sha256).encode("ascii")
+    except (KeyError, ValueError, TypeError):
+        return "unreadable", None
+    for index, key in enumerate(_keys()):
+        try:
+            plain = AESGCM(key).decrypt(nonce, data, aad)
+        except InvalidTag:
+            continue
+        if index == 0:
+            return "current", None
+        return "rekeyed", seal(json.loads(plain), snapshot_sha256)
+    return "unreadable", None
+
+
+__all__ = ["raw_request", "raw_requests", "remember", "reseal", "seal", "unseal"]

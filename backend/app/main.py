@@ -53,6 +53,7 @@ from app.api.routes import agent_workspace as agent_workspace_router
 from app.api.routes import asset_imports as asset_imports_router
 from app.api.routes import scopesentry as scopesentry_router
 from app.api.routes import admin_logs as admin_logs_router
+from app.api.routes import admin_key_rotation as admin_key_rotation_router
 from app.api.routes import system_updates as system_updates_router
 from app.api.routes import agent_tool_stats as agent_tool_stats_router
 from app.api.routes import sandbox_control as sandbox_control_router
@@ -88,6 +89,7 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.agent_replay_history import AgentReplayHistory  # noqa: F401 — Repeater history (G3)
 from app.models.agent_ghidra_job import AgentGhidraJob  # noqa: F401 — Ghidra job ownership per org
 from app.models.agent_skill_library import AgentOrgSkill, AgentSkillEvent  # noqa: F401 — org skills, skill usage/gaps
 from app.models.agent_custom_tool import AgentCustomTool  # noqa: F401 — admin-registered agent tools
@@ -283,6 +285,7 @@ app.include_router(agent_workspace_router.router, prefix=settings.API_PREFIX)
 app.include_router(asset_imports_router.router, prefix=settings.API_PREFIX)
 app.include_router(scopesentry_router.router, prefix=settings.API_PREFIX)
 app.include_router(admin_logs_router.router, prefix=settings.API_PREFIX)
+app.include_router(admin_key_rotation_router.router, prefix=settings.API_PREFIX)
 app.include_router(system_updates_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
 app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)
@@ -404,6 +407,7 @@ _chat_bridge_task = None
 _run_trigger_task = None
 _archive_schedule_task = None
 _dreamer_task = None
+_scopesentry_sync_task = None
 
 
 async def _stalled_run_loop():
@@ -463,13 +467,17 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
+    # G1: cross-process coordination (Redis when configured; a no-op in memory mode).
+    from app.services import coordination
+
+    coordination.start(asyncio.get_running_loop())
     # Agent checkpoint tables (AGENT_CHECKPOINTER=postgres). A no-op with the
     # default "memory"; a Postgres failure is logged and falls back to memory.
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
     global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task, _run_trigger_task
     global _archive_schedule_task
-    global _dreamer_task
+    global _dreamer_task, _scopesentry_sync_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
     if getattr(settings, "AGENT_DREAMER", False):
         from app.services.agent.dreamer import dreamer_loop
@@ -497,6 +505,11 @@ async def startup_event():
         from app.services.agent.run_triggers import trigger_loop
 
         _run_trigger_task = asyncio.create_task(trigger_loop())
+    if getattr(settings, "SCOPESENTRY_SCHEDULED_SYNC", False):
+        from app.services.scopesentry_scheduler import sync_loop
+
+        _scopesentry_sync_task = asyncio.create_task(
+            sync_loop(settings.SCOPESENTRY_SCHEDULED_SYNC_TICK_SECONDS))
     if settings.AGENT_RUN_ARCHIVE_SCHEDULER:
         from app.services.agent.run_archive_schedule import schedule_loop
 
@@ -514,7 +527,7 @@ async def shutdown_event():
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
     for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task, _dreamer_task,
-                 _archive_schedule_task):
+                 _archive_schedule_task, _scopesentry_sync_task):
         if task is not None:
             task.cancel()
     try:
@@ -522,6 +535,12 @@ async def shutdown_event():
         await close_shared_browsers()
     except Exception:
         logger.debug("shared browser shutdown failed", exc_info=True)
+    try:
+        from app.services import coordination
+
+        coordination.shutdown()
+    except Exception:
+        logger.debug("coordination shutdown failed", exc_info=True)
     logger.info("Shutting down application")
 
 
@@ -912,6 +931,10 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",
+        "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_interval_minutes INTEGER",
+        "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS next_sync_at TIMESTAMP",
+        "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",
+        "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMP",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS llm_egress_proxy_id INTEGER",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",

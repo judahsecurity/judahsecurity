@@ -65,7 +65,7 @@ SCAN_TYPE_ALIASES = {
     "full_discovery": ScanType.DISCOVERY,
 }
 
-SCHEDULE_ONLY_SCAN_TYPES = {"tester_process"}
+SCHEDULE_ONLY_SCAN_TYPES = {"tester_process", "agent_run"}
 
 
 def resolve_scan_type(scan_type_id: str) -> ScanType:

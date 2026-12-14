@@ -32,7 +32,6 @@ from urllib.parse import urlsplit
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.core.config import settings
 
 TOKEN_TTL_SECONDS = 4 * 3600
 MAX_ENTRIES_PER_BATCH = 50
@@ -60,8 +59,14 @@ class CaptureError(ValueError):
 # capture tokens
 # --------------------------------------------------------------------------
 
+_TOKEN_LABEL = b"judah-operator-capture-token-v1\0"
+_BOX_LABEL = b"judah-operator-capture-inbox-v1\0"
+
+
 def _token_key() -> bytes:
-    return hashlib.sha256(b"judah-operator-capture-token-v1\0" + settings.SECRET_KEY.encode()).digest()
+    from app.core.key_ring import sha256_current
+
+    return sha256_current(_TOKEN_LABEL)
 
 
 def _b64(data: bytes) -> str:
@@ -100,8 +105,11 @@ def verify_token(token: str) -> Dict[str, Any]:
         prefix, body, sig = str(token or "").split(".")
     except ValueError:
         raise CaptureError(401, "invalid capture token") from None
-    expected = _b64(hmac.new(_token_key(), body.encode(), hashlib.sha256).digest())
-    if prefix != "jcap" or not hmac.compare_digest(sig, expected):
+    from app.core.key_ring import sha256_keys
+
+    valid = any(hmac.compare_digest(sig, _b64(hmac.new(key, body.encode(), hashlib.sha256).digest()))
+                for key in sha256_keys(_TOKEN_LABEL))
+    if prefix != "jcap" or not valid:
         raise CaptureError(401, "invalid capture token")
     try:
         claims = json.loads(_unb64(body))
@@ -230,7 +238,9 @@ def _inbox_dir(organization_id: int, session_id: str) -> Optional[Path]:
 
 
 def _box_key() -> bytes:
-    return hashlib.sha256(b"judah-operator-capture-inbox-v1\0" + settings.SECRET_KEY.encode()).digest()
+    from app.core.key_ring import sha256_current
+
+    return sha256_current(_BOX_LABEL)
 
 
 def enqueue(organization_id: int, session_id: str, *, identity: str, role: str, tenant: str,
@@ -278,7 +288,10 @@ def drain(organization_id: int, session_id: str, limit: int = 20) -> List[Dict[s
         try:
             blob = path.read_bytes()
             nonce = blob[len(_MAGIC):len(_MAGIC) + 12]
-            payload = AESGCM(_box_key()).decrypt(nonce, blob[len(_MAGIC) + 12:], path.stem.encode())
+            from app.core.key_ring import aesgcm_open, sha256_keys
+
+            payload = aesgcm_open(sha256_keys(_BOX_LABEL), nonce, blob[len(_MAGIC) + 12:],
+                                  path.stem.encode())
             batches.append(json.loads(payload))
         except (OSError, InvalidTag, ValueError):
             pass
