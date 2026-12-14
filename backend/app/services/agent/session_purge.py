@@ -249,6 +249,7 @@ _SESSION_ROW_MODELS = (
     ("app.models.agent_autonomy_work", "AgentAutonomyWork"),
     ("app.models.agent_autonomy_work", "AgentCandidateInbox"),
     ("app.models.agent_interception", "AgentSessionControl"),
+    ("app.models.agent_interception", "AgentUntrustedArtifact"),
     ("app.models.agent_operator_control", "AgentOperatorConstraint"),
     ("app.models.agent_operator_control", "AgentDeepenRequest"),
     ("app.models.agent_operator_control", "AgentSideQuestion"),

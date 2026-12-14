@@ -4095,7 +4095,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                             "expires_at": gate_result.get("expires_at"),
                             "risk": gate_result.get("risk"),
                             "rule_id": gate_result.get("rule_id"),
-                            "message": (
+                            "reason_class": gate_result.get("reason_class"),
+                            "untrusted": gate_result.get("untrusted"),
+                            "message": gate_result.get("message") or (
                                 f"Tool '{tool_name}' requires operator approval before continuing."
                             ),
                         })
@@ -4114,10 +4116,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     from app.services.agent.confirmation_service import get_store
                     confirmation = get_store().get(token)
                     confirmation_status = confirmation.status if confirmation else "expired"
+                    hint = gate_result.get("skill_hint")
                     return {
                         "success": False,
                         "output": (
                             f"Confirmation {confirmation_status} for '{tool_name}'."
+                            + (f" {hint} Do not fetch or run the same code another way."
+                               if hint else "")
                         ),
                         "error": ("confirmation_expired" if confirmation_status == "expired"
                                   else "confirmation_denied"),
@@ -8676,8 +8681,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             "content": out["text"],
         })[: limit + 2000]
 
-    async def workspace_write_file(self, path: str, content: str, **kwargs: Any) -> str:
-        """Save a text file (PoC, notes, output) under artifacts/ in this session's workspace."""
+    async def workspace_write_file(self, path: str, content: str, origin: str = "",
+                                   **kwargs: Any) -> str:
+        """Save a text file (PoC, notes, output) under artifacts/ in this session's workspace.
+
+        If the content came from the target or a third party (a downloaded
+        script, a response body, a repository file), pass its URL or source as
+        ``origin``: the file is then marked untrusted, and running or loading
+        it later asks a person (target-supplied code)."""
         from app.services.agent import session_workspace
 
         _, org_id = get_tenant_context()
@@ -8694,6 +8705,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             saved = await asyncio.to_thread(session_workspace.write_file, org_id, session_id, rel, data)
         except session_workspace.WorkspaceError as exc:
             return json.dumps({"success": False, "error": str(exc)})
+        origin = str(origin or "").strip()
+        if origin:
+            # n3 (T59): the session ledger the confirmation gate reads.
+            from app.services.agent import interception_store
+
+            stored = str(saved.get("path") or rel)
+            await asyncio.to_thread(interception_store.mark_untrusted, session_id, org_id, stored,
+                                    origin, source="workspace_write_file")
+            saved = {**saved, "untrusted": True, "origin": origin[:500]}
         return json.dumps({"success": True, **saved})
 
     async def run_custom_probe(

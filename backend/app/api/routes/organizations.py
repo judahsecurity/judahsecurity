@@ -628,6 +628,7 @@ DEDICATED_AGENT_KEYS = {
     "custom_system_prompts": "PUT /agent/prompts/{role}",
     "tool_confirmation_policy": "PUT /agent/tool-catalog/policy",
     "interception_rules": "PUT /agent/interception/rules",
+    "untrusted_code_allowlist": "PUT /agent/interception/trusted-sources",
     "llm_retry": "PUT /llm/policy",
     "llm_records": "PUT /llm/policy",
 }

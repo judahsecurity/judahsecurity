@@ -52,7 +52,7 @@ import {
   CapabilityMapPanel,
   CapabilityMapState,
 } from '@/components/agent/CapabilityMapPanel';
-import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type WorkspaceUpload } from '@/lib/api';
+import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type UntrustedCodeSummary, type WorkspaceUpload } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/store/auth';
@@ -64,9 +64,11 @@ type PendingToolConfirmation = {
   tool_args?: Record<string, unknown>;
   expires_at?: number;
   message?: string;
-  ai_review?: { decision: string; reason: string } | null;
+  ai_review?: { decision: string; reason: string; advisory?: boolean } | null;
   risk?: ApprovalRisk | null;
   rule_id?: string | null;
+  reason_class?: string | null;
+  untrusted?: UntrustedCodeSummary | null;
 };
 
 const RISK_BADGE: Record<string, string> = {
@@ -960,6 +962,8 @@ function AgentPageContent() {
               ai_review: next.ai_review,
               risk: next.risk,
               rule_id: next.rule_id,
+              reason_class: next.reason_class,
+              untrusted: next.untrusted,
             };
           });
         })
@@ -1137,6 +1141,8 @@ function AgentPageContent() {
         message: data.message as string | undefined,
         risk: (data.risk as ApprovalRisk | null | undefined) ?? null,
         rule_id: (data.rule_id as string | null | undefined) ?? null,
+        reason_class: (data.reason_class as string | null | undefined) ?? null,
+        untrusted: (data.untrusted as UntrustedCodeSummary | null | undefined) ?? null,
       });
     } else if (msgType === 'cost') {
       if (typeof data.cost_usd === 'number') setLiveCost(data.cost_usd);
@@ -2516,9 +2522,31 @@ function AgentPageContent() {
                     {pendingConfirmation.risk.factors.join(' · ')}
                   </p>
                 )}
+                {pendingConfirmation.untrusted && (
+                  <div className="mt-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-red-300">
+                      Reason: {pendingConfirmation.untrusted.label}
+                    </p>
+                    <ul className="mt-1 space-y-0.5">
+                      {pendingConfirmation.untrusted.origins.map((item, index) => (
+                        <li key={`${item.kind}-${index}`} className="text-xs text-foreground/90">
+                          <span className="text-muted-foreground">{item.label}:</span>{' '}
+                          <span className="font-mono break-all">{item.origin}</span>
+                          {item.detail && <span className="text-muted-foreground"> ({item.detail})</span>}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Only a person can approve this. Turbo, allow rules and autonomous mode do not apply.
+                    </p>
+                  </div>
+                )}
                 {pendingConfirmation.ai_review && (
                   <p className="mt-1 text-xs text-orange-200/90">
-                    AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
+                    {pendingConfirmation.ai_review.advisory
+                      ? `AI reviewer recommends ${pendingConfirmation.ai_review.decision === 'approve' ? 'approving' : 'a closer look'}: `
+                      : 'AI reviewer passed this to you: '}
+                    {pendingConfirmation.ai_review.reason}
                   </p>
                 )}
                 {pendingConfirmation.tool_args && (
@@ -2580,8 +2608,10 @@ function AgentPageContent() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={confirmBusy}
-                  title="Approve, and stop asking in this run for calls like this one (same program and subcommand, or same tool)"
+                  disabled={confirmBusy || Boolean(pendingConfirmation.untrusted)}
+                  title={pendingConfirmation.untrusted
+                    ? 'Target-supplied code is approved one call at a time'
+                    : 'Approve, and stop asking in this run for calls like this one (same program and subcommand, or same tool)'}
                   onClick={async () => {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);

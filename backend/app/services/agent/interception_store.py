@@ -235,6 +235,19 @@ def list_org_rules(db, organization_id: int) -> list[dict]:
     return [r.to_dict() for r in parse_rules(cfg.get(ORG_RULES_KEY))]
 
 
+def gate_rules(db, organization_id: int, session_id: Optional[str] = None) -> list[InterceptionRule]:
+    """The rules the gate would evaluate, read now: org rules, then the
+    session's, invalid deny/confirm rules held fail-closed (for dry runs)."""
+    from app.models.project_settings import MODULE_AGENT, ProjectSettings
+
+    cfg = ProjectSettings.get_config(db, organization_id, MODULE_AGENT) or {}
+    controls: dict = {"rules": []}
+    if session_id:
+        row = get_control(db, session_id, organization_id)
+        controls = {"rules": list(row.rules or []) if row is not None else []}
+    return rules_for(cfg, controls, session_id)
+
+
 def save_org_rules(db, organization_id: int, rules: list[dict]) -> list[dict]:
     from app.models.project_settings import MODULE_AGENT, ProjectSettings
 
@@ -342,10 +355,128 @@ def decision_row_dict(row) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Untrusted artifacts (n3, T59): the session ledger of downloaded content
+# ---------------------------------------------------------------------------
+
+MAX_ARTIFACTS_PER_SESSION = 500
+_artifacts: dict[str, list[dict]] = {}
+_artifacts_loaded: set[str] = set()
+_artifacts_lock = threading.Lock()
+
+
+def _load_artifacts_sync(session_id: str) -> list[dict]:
+    from app.models.agent_interception import AgentUntrustedArtifact
+
+    db = _session()
+    try:
+        rows = (db.query(AgentUntrustedArtifact)
+                .filter(AgentUntrustedArtifact.session_id == session_id)
+                .order_by(AgentUntrustedArtifact.id.desc())
+                .limit(MAX_ARTIFACTS_PER_SESSION).all())
+        return [{"path": r.path, "origin": r.origin or "", "source": r.source or "",
+                 "is_dir": bool(r.is_dir), "organization_id": r.organization_id}
+                for r in reversed(rows)]
+    finally:
+        db.close()
+
+
+def _merge(loaded: list[dict], extra: list[dict]) -> list[dict]:
+    seen = {(i["path"], i["is_dir"]) for i in loaded}
+    return loaded + [i for i in extra if (i["path"], i["is_dir"]) not in seen]
+
+
+def untrusted_artifacts_sync(session_id: Optional[str],
+                             organization_id: Optional[int] = None) -> list[dict]:
+    """Paths this session stored from a target or a third party. Blocking on
+    first use per process; then served from memory (writes go through it).
+    While the database cannot be read, what this process recorded is used
+    and the database is tried again on the next call."""
+    if not session_id:
+        return []
+    with _artifacts_lock:
+        known = _artifacts.get(session_id)
+        loaded_already = session_id in _artifacts_loaded
+    if not loaded_already:
+        try:
+            loaded = _load_artifacts_sync(session_id)
+        except Exception as exc:
+            logger.warning("Untrusted-artifact ledger of %s unavailable (%s)", session_id,
+                           type(exc).__name__)
+            loaded = None
+        with _artifacts_lock:
+            if loaded is not None:
+                known = _artifacts[session_id] = _merge(loaded, _artifacts.get(session_id) or [])
+                _artifacts_loaded.add(session_id)
+            else:
+                known = _artifacts.get(session_id)
+    items = list(known or [])
+    if organization_id is not None:
+        # Entries written for another organization never steer this run.
+        items = [i for i in items if i.get("organization_id") in (None, organization_id)]
+    return items
+
+
+async def untrusted_artifacts(session_id: Optional[str],
+                              organization_id: Optional[int] = None) -> list[dict]:
+    if not session_id:
+        return []
+    return await asyncio.to_thread(untrusted_artifacts_sync, session_id, organization_id)
+
+
+def _write_artifact(record: dict) -> None:
+    from app.models.agent_interception import AgentUntrustedArtifact
+
+    db = _session()
+    try:
+        db.add(AgentUntrustedArtifact(**record))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("Could not record untrusted artifact for %s", record.get("session_id"))
+    finally:
+        db.close()
+
+
+def mark_untrusted(session_id: Optional[str], organization_id: Optional[int], path: str,
+                   origin: str, *, source: str = "", is_dir: bool = False) -> bool:
+    """Record that ``path`` holds content from ``origin``. Never blocks on the
+    database (the write is queued). False if nothing was recorded."""
+    from app.services.agent.untrusted_code import normalize_path
+
+    norm = normalize_path(path)
+    if not session_id or not norm:
+        return False
+    entry = {"path": norm[:512], "origin": str(origin or "")[:2000],
+             "source": str(source or "")[:64], "is_dir": bool(is_dir),
+             "organization_id": organization_id}
+    with _artifacts_lock:
+        # Not loaded yet: keep what we know now; the first read merges.
+        items = _artifacts.setdefault(session_id, [])
+        if any(i["path"] == entry["path"] and i["is_dir"] == entry["is_dir"] for i in items):
+            return False
+        items.append(entry)
+        del items[:-MAX_ARTIFACTS_PER_SESSION]
+    try:
+        _executor().submit(_write_artifact, {**entry, "session_id": session_id,
+                                             "created_at": datetime.utcnow()})
+    except RuntimeError:
+        pass
+    return True
+
+
+def forget_untrusted(session_id: str) -> None:
+    with _artifacts_lock:
+        _artifacts.pop(session_id, None)
+        _artifacts_loaded.discard(session_id)
+
+
 def _purge_hook(ctx) -> None:
     """sec3: a deleted session's cached turbo/rules must not outlive it (the
-    controls row itself goes with the session rows)."""
+    controls row itself goes with the session rows); nor its untrusted-artifact
+    ledger (rows: session_purge)."""
     _drop_cached_controls(ctx.session_id)
+    forget_untrusted(ctx.session_id)
 
 
 from app.services.agent.session_purge import register as _register_purge  # noqa: E402

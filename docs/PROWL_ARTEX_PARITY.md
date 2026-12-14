@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 42 | 0 | 9 | 1 |
-| Traffic, evidence, control | 65 | 15 | 43 | 0 | 7 | 0 |
+| Traffic, evidence, control | 65 | 15 | 44 | 0 | 6 | 0 |
 | Platform, integrations | 66 | 11 | 47 | 0 | 8 | 0 |
-| **Total** | **201** | **44** | **132** | **0** | **24** | **1** |
+| **Total** | **201** | **44** | **133** | **0** | **23** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -246,7 +246,7 @@ accepts target approvals).
 | T56 | App scope kind + mobile app asset type | MISSING | In progress (N2) |
 | T57 | Controlled ADB device access (broker, protocol filter) | MISSING | Large; only for mobile pentest deployments |
 | T58 | KVM passthrough for workers (emulators) | MISSING | Small; depends on T57 |
-| T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | MISSING | Next after D1 lands; P16 had deferred #1150 |
+| T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | DONE | n3: built-in person-only class in the gate (clone/fetch, installs, npx, curl\|sh, running downloads, loaders, images, archive extraction), session ledger of downloads, org trusted list, `third_party_code_review` pack. See `docs/parity/n3-untrusted-code-gate.md` |
 | T60 | Approved-target pins: list and revoke | MISSING | In progress (N1) |
 | T61 | Target-gate exemptions + posture | MISSING | RoE (T35) covers the exemptions half |
 | T62 | WAF-event corroboration of a run | MISSING | Akamai/Cloudflare connectors exist, no correlation |

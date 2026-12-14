@@ -8,6 +8,9 @@ anything it is unsure about) and it never sees:
 * tools in ``NEVER_AI_TOOLS`` (state-changing, custom code, broad scans),
 * approvals required by Rules of Engagement, login crawls, or a bounded pilot.
 
+On target-supplied code (n3, T59) it only recommends: its verdict is shown to
+the person (``ai_review.advisory``) and nothing is decided.
+
 A human can decide while the review runs; the first decision wins. Each AI
 decision is written to the platform audit log with its reason.
 """
@@ -115,11 +118,21 @@ async def review_and_decide(token: str, *, llm_factory, tool_name: str, tool_arg
         verdict = {"decision": "escalate", "reason": f"Reviewer unavailable ({type(exc).__name__})."}
     store = get_store()
     pc = store.get(token)
+    # n3 (T59): on target-supplied code the reviewer only recommends; a
+    # person decides (the store refuses a model approval of it anyway).
+    advisory = pc is not None and getattr(pc, "reason_class", None) == "target_supplied_code"
+    if advisory:
+        verdict = {**verdict, "advisory": True}
     if pc is not None:
         pc.ai_review = verdict
         update = getattr(store, "update_shared", None)
         if update is not None:
             update(pc)
+    if advisory:
+        audit("agent.confirmation_ai_recommend", actor=AI_REVIEWER, organization_id=organization_id,
+              target=tool_name, detail={"recommendation": verdict["decision"],
+                                        "reason": verdict["reason"], "token": token[:8]})
+        return verdict
     if verdict["decision"] == "approve":
         decided = store.decide(token, approved=True, decided_by=AI_REVIEWER, reason=verdict["reason"],
                                kind="model")

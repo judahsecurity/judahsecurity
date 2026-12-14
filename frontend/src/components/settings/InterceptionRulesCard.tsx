@@ -6,7 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { api, getApiErrorMessage, type AgentInterceptionRule, type ApprovalRisk } from '@/lib/api';
+import { Textarea } from '@/components/ui/textarea';
+import { api, getApiErrorMessage, type AgentInterceptionRule, type ApprovalRisk, type UntrustedCodeSummary } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
 type Draft = AgentInterceptionRule & { patternText: string };
@@ -44,7 +45,16 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
   const [saving, setSaving] = useState(false);
   const [testTool, setTestTool] = useState('sandbox_shell');
   const [testArgs, setTestArgs] = useState('{"command": "git push --force"}');
-  const [testResult, setTestResult] = useState<{ action: string | null; rule: AgentInterceptionRule | null; risk: ApprovalRisk } | null>(null);
+  const [testResult, setTestResult] = useState<{
+    action: string | null;
+    rule: AgentInterceptionRule | null;
+    risk: ApprovalRisk;
+    untrusted?: UntrustedCodeSummary | null;
+  } | null>(null);
+  const [trusted, setTrusted] = useState<{ remotes: string; registries: string; images: string }>(
+    { remotes: '', registries: '', images: '' });
+  const [trustedNote, setTrustedNote] = useState('');
+  const [savingTrusted, setSavingTrusted] = useState(false);
 
   useEffect(() => {
     if (!orgId) return;
@@ -53,7 +63,35 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       .then((data) => setRules((data.rules || []).map(toDraft)))
       .catch(() => setRules([]))
       .finally(() => setLoaded(true));
+    api.getAgentTrustedSources()
+      .then((data) => {
+        setTrusted({ remotes: data.remotes.join('\n'), registries: data.registries.join('\n'),
+                     images: data.images.join('\n') });
+        setTrustedNote(data.invalid_stored_list
+          ? 'The stored list is invalid, so nothing is trusted until it is saved again.'
+          : '');
+      })
+      .catch(() => setTrusted({ remotes: '', registries: '', images: '' }));
   }, [orgId]);
+
+  const lines = (text: string) => text.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean);
+
+  const saveTrusted = async () => {
+    setSavingTrusted(true);
+    try {
+      const data = await api.setAgentTrustedSources({
+        remotes: lines(trusted.remotes), registries: lines(trusted.registries), images: lines(trusted.images),
+      });
+      setTrusted({ remotes: data.remotes.join('\n'), registries: data.registries.join('\n'),
+                   images: data.images.join('\n') });
+      setTrustedNote('');
+      toast({ title: 'Saved', description: 'Trusted sources updated' });
+    } catch (error) {
+      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save trusted sources'), variant: 'destructive' });
+    } finally {
+      setSavingTrusted(false);
+    }
+  };
 
   const update = (index: number, patch: Partial<Draft>) =>
     setRules((current) => current.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)));
@@ -174,8 +212,42 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
                     : 'No rule matches; the tool policy decides.'}
                   {' '}Risk: {testResult.risk.level} ({testResult.risk.score})
                   {testResult.risk.factors.length > 0 && ` — ${testResult.risk.factors.join(', ')}`}
+                  {testResult.untrusted && (
+                    <span className="block mt-1 text-red-400">
+                      Always asks a person: {testResult.untrusted.label} —{' '}
+                      {testResult.untrusted.origins.map((o) => `${o.label}: ${o.origin}`).join('; ')}
+                    </span>
+                  )}
                 </p>
               )}
+            </div>
+            <div className="rounded-md border border-border p-3 space-y-2">
+              <p className="text-sm font-semibold">Target-supplied code: trusted sources</p>
+              <p className="text-xs text-muted-foreground">
+                Cloning a repository, installing or running packages, piping a download into a shell,
+                running a downloaded file, deserializing target data, pulling a container image or
+                extracting an archive into a system path always waits for a person. Turbo, allow rules,
+                autonomous mode and the AI reviewer cannot approve it. Git remotes, package registries and
+                images listed here are exempt; nothing else is. One entry per line, e.g.
+                {' '}<code>github.com/my-org/*</code>, <code>pypi.org</code>, <code>docker.io/library/alpine</code>.
+                Admin only; every change is audited.
+              </p>
+              {trustedNote && <p className="text-xs text-amber-400">{trustedNote}</p>}
+              <div className="grid gap-2 md:grid-cols-3">
+                {(['remotes', 'registries', 'images'] as const).map((kind) => (
+                  <label key={kind} className="space-y-1 text-xs text-muted-foreground">
+                    <span className="capitalize">{kind}</span>
+                    <Textarea
+                      className="h-24 font-mono text-xs"
+                      value={trusted[kind]}
+                      onChange={(e) => setTrusted((current) => ({ ...current, [kind]: e.target.value }))}
+                    />
+                  </label>
+                ))}
+              </div>
+              <Button size="sm" variant="outline" onClick={saveTrusted} disabled={savingTrusted}>
+                {savingTrusted && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Save trusted sources
+              </Button>
             </div>
           </>
         )}
