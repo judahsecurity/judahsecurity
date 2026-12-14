@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { type DavidGraphNode, type DavidGraphResponse, nodeTitle } from './davidGraph';
+import { DavidLiveBrowser } from './DavidLiveBrowser';
 
 const LIVE = new Set(['open', 'running', 'paused']);
 const TERMINAL = new Set(['done', 'blocked', 'exhausted', 'stopped']);
@@ -39,6 +40,7 @@ export function DavidControls({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [text, setText] = useState('');
   const [runText, setRunText] = useState('');
+  const [showBrowser, setShowBrowser] = useState(false);
 
   const status = graph.run?.status || '';
   const questions = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'paused'
@@ -79,6 +81,8 @@ export function DavidControls({
     <div className="space-y-2 rounded-md border p-2 text-xs">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-medium">Run controls</span>
+        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+          onClick={() => setShowBrowser((v) => !v)}>{showBrowser ? 'Hide browser' : 'Live browser'}</Button>
         {status === 'running' ? (
           <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
             onClick={() => act(() => api.controlDavidRun(sessionId, 'pause'))}>Pause</Button>
@@ -158,11 +162,27 @@ export function DavidControls({
         );
       })}
 
+      {showBrowser ? <DavidLiveBrowser sessionId={sessionId} onClose={() => setShowBrowser(false)} /> : null}
+
       {questions.map((q) => {
         const p = (q.payload || {}) as Record<string, unknown>;
         return (
           <div key={q.id} className="space-y-1 rounded border border-amber-500/40 bg-amber-500/10 p-2">
             <div className="text-amber-200">Worker question: {String(p.question || '')}</div>
+            {p.browser_handoff ? (
+              <div className="flex items-center gap-2 text-sky-200">
+                <span>
+                  {String(p.browser_handoff) === 'requested'
+                    ? 'The worker needs you in its browser.'
+                    : `The page shows a ${String(p.browser_handoff).replace(/_/g, ' ')}.`}
+                  {' '}Take over the live browser, solve it, hand it back, then answer.
+                </span>
+                {!showBrowser ? (
+                  <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+                    onClick={() => setShowBrowser(true)}>Open live browser</Button>
+                ) : null}
+              </div>
+            ) : null}
             <Textarea rows={2} className="text-xs" value={answers[q.id] || ''} placeholder="Your answer"
               onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))} />
             <Button size="sm" className="h-6 px-2 text-[11px]" disabled={busy || !(answers[q.id] || '').trim()}

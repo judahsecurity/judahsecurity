@@ -236,6 +236,11 @@ class Settings(BaseSettings):
     # Scope growth: "subdomains" lets the planner add subdomains it discovered
     # under an in-scope domain (capped, audited, public DNS only); "off".
     AGENT_DAVID_SCOPE_GROWTH: str = "subdomains"
+    # The run's persistent browser (workers drive it step by step; the
+    # operator can watch and take over for a CAPTCHA or one-time code).
+    AGENT_DAVID_BROWSER: bool = True
+    # Operator control of the run browser lapses after this many idle seconds.
+    AGENT_DAVID_BROWSER_OPERATOR_TIMEOUT: int = 900
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

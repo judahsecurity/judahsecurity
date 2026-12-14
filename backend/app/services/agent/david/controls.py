@@ -653,3 +653,8 @@ def scope_view(db: Session, run_id: str) -> Dict[str, Any]:
         "growth_parents": scope.growth_parents(scope.scope_hosts(db, run_id)),
         "growth_max": scope.SCOPE_GROWTH_MAX,
     }
+
+
+def browser_audit(db: Session, run_id: str, action: str) -> None:
+    """Record that the operator took over or handed back the run browser (never what they typed)."""
+    _audit(db, run_id, f"browser_{action}", run_id)

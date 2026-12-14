@@ -1770,6 +1770,89 @@ async def remove_david_scope(
     return result.to_dict(run.status)
 
 
+class DavidBrowserInput(BaseModel):
+    events: List[Dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
+def _david_browser(run_id: str):
+    from app.services.agent.david import browser as run_browser
+
+    b = run_browser.get(run_id)
+    if b is None:
+        raise HTTPException(status_code=404, detail="This run has no open browser.")
+    return b
+
+
+@router.get("/david/{session_id}/browser")
+async def david_browser_status(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The run browser's state: open, who drives it, operator control, current URL."""
+    from app.services.agent.david import browser as run_browser
+
+    run = _david_run_for_user(session_id, current_user, db)
+    b = run_browser.get(run.id)
+    return {"enabled": run_browser.enabled(), **(b.status() if b is not None else {"running": False})}
+
+
+@router.get("/david/{session_id}/browser/screenshot")
+async def david_browser_screenshot(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A fresh JPEG of the current tab, for the live view."""
+    from fastapi import Response
+
+    from app.services.agent.david import browser as run_browser
+
+    run = _david_run_for_user(session_id, current_user, db)
+    b = _david_browser(run.id)
+    try:
+        image = await run_browser.on_browser_loop(b, b.screenshot)
+    except Exception:
+        raise HTTPException(status_code=409, detail="The browser is busy; try again.")
+    if not image:
+        raise HTTPException(status_code=404, detail="No page is open.")
+    return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/david/{session_id}/browser/{action}")
+async def david_browser_control(
+    session_id: str,
+    action: str,
+    body: Optional[DavidBrowserInput] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Take over the run browser, send it input while in control, or hand it back."""
+    from app.services.agent.david import browser as run_browser
+    from app.services.agent.david import controls
+
+    if action not in ("takeover", "handback", "input"):
+        raise HTTPException(status_code=404, detail="Unknown action")
+    run = _david_run_for_user(session_id, current_user, db)
+    b = _david_browser(run.id)
+    if action == "takeover":
+        b.take_over()
+        controls.browser_audit(db, run.id, "takeover")
+        return {"ok": True, "message": "You have the browser. Agents wait until you hand it back.", **b.status()}
+    if action == "handback":
+        b.hand_back()
+        controls.browser_audit(db, run.id, "handback")
+        return {"ok": True, "message": "Handed back to David.", **b.status()}
+    events = list((body.events if body else []) or [])
+    try:
+        msg = await run_browser.on_browser_loop(b, lambda: b.operator_input(events))
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Browser input failed: {type(exc).__name__}")
+    if msg != "ok":
+        raise HTTPException(status_code=409, detail=msg)
+    return {"ok": True, "message": "ok", **b.status()}
+
+
 @router.post("/david/{session_id}/hints")
 async def add_david_hint(
     session_id: str,

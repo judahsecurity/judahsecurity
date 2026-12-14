@@ -95,6 +95,10 @@ def call_method(tool: str, args: Dict[str, Any]) -> str:
 def is_mutating(tool: str, args: Dict[str, Any]) -> bool:
     if tool in ALWAYS_MUTATING_TOOLS:
         return True
+    if tool == "browser":
+        from app.services.agent.david.browser import is_mutating_action
+
+        return is_mutating_action(str(args.get("action") or ""))
     method = call_method(tool, args)
     return bool(method) and method not in READ_ONLY_METHODS
 
@@ -237,6 +241,36 @@ def record_exchange(
         body_len=len(body),
         body_sha=sha(body) if isinstance(status, int) and status > 0 else "",
         mutating=0 if method in READ_ONLY_METHODS else 1,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def record_browser(
+    db: Session, run_id: str, intent_id: str, args: Dict[str, Any], *,
+    ok: bool, text: str, url: str, status: Optional[int], mutating: bool,
+) -> DavidActivity:
+    """Store one run-browser action: its page URL and document status make it citable."""
+    parts = urlsplit(url if "://" in url else "http://" + url) if url else None
+    action = str(args.get("action") or "").lower()
+    row = DavidActivity(
+        id="act_" + uuid.uuid4().hex[:20],
+        run_id=run_id,
+        intent_id=intent_id or "",
+        tool="browser",
+        args=_safe_args(args),
+        ok=1 if ok else 0,
+        output=text[:OUTPUT_CAP],
+        output_sha=sha(text),
+        evidence_id="",
+        method=("BROWSER" if mutating else "GET")[:12] if action else "",
+        host=((parts.hostname or "").lower() if parts else "")[:255],
+        path=((parts.path or "/") if parts else "")[:500],
+        status=status if ok and isinstance(status, int) and status > 0 else None,
+        body_len=len(text),
+        body_sha=sha(text),
+        mutating=1 if mutating else 0,
     )
     db.add(row)
     db.commit()

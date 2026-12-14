@@ -3073,6 +3073,35 @@ class ApiClient {
     return response.data;
   }
 
+  async getDavidBrowser(sessionId: string) {
+    const response = await this.client.get(`/agent/david/${sessionId}/browser`);
+    return response.data as {
+      enabled?: boolean;
+      running: boolean;
+      operator_control?: boolean;
+      holder?: string;
+      holder_label?: string;
+      held_for_operator?: boolean;
+      url?: string;
+      tabs?: number;
+      human_check?: string;
+      blocked_recent?: string[];
+      viewport?: { width: number; height: number };
+    };
+  }
+
+  async getDavidBrowserScreenshot(sessionId: string) {
+    const response = await this.client.get(`/agent/david/${sessionId}/browser/screenshot`,
+      { responseType: 'blob' });
+    return response.data as Blob;
+  }
+
+  async controlDavidBrowser(sessionId: string, action: 'takeover' | 'handback' | 'input',
+    events: Record<string, unknown>[] = []) {
+    const response = await this.client.post(`/agent/david/${sessionId}/browser/${action}`, { events });
+    return response.data;
+  }
+
   async getDavidScope(sessionId: string) {
     const response = await this.client.get(`/agent/david/${sessionId}/scope`);
     return response.data as {

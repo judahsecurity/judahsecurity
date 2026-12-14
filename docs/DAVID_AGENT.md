@@ -627,6 +627,77 @@ scope. The planner cannot add a removed host back. Routes:
 request-time guards (the loopback/SSRF guard included) apply to every
 connection regardless.
 
+## The run browser and live takeover
+
+ARTEX gives its agents one shared browser that the operator can watch and
+take over. David does the same in `browser.py`.
+
+**One persistent browser per run.** Workers get a `browser` tool. It takes
+one action per call: navigate, snapshot, click, type, select, press,
+evaluate, wait_for, upload, back, reload, network, console, tabs,
+switch_tab, screenshot. Cookies, storage and tabs persist across actions,
+turns and intents of the run, and never cross runs. So a worker can follow
+a multi-step flow: sign in, move through a wizard, or trigger a DOM sink
+and read the alert it fired. After each page-changing action the worker
+gets a snapshot: title, text, forms and inputs with selectors, links, and
+buttons. Page text is framed as untrusted.
+
+**Scope.** A route check applies to every request the page makes,
+WebSockets included:
+
+- only the run's scope hosts are allowed (an exact host, or a `*.`
+  wildcard entry; IP addresses only as an exact entry);
+- the operator's method policy applies when one is set;
+- everything else is aborted, listed, and shown in `network`.
+
+Clicks, typing and evaluate count as state-changing, so David's per-host
+mutation lease and read-only-baseline rule apply. An in-scope navigation
+marks the baseline.
+
+**Proof.** A browser activity records the page URL and the document status,
+so a finding can cite it. In-scope document and XHR/fetch responses an
+action causes are recorded as citable `probe_exchange` activities, up to 10
+per action.
+
+**One driver at a time.** One intent drives the browser. Its lease lapses
+after 90 seconds without a call.
+
+**Human checks.** After each action the page is checked for reCAPTCHA,
+hCaptcha, Turnstile, Arkose, a "verify you are human" page, or a one-time
+code field. If one is found, the worker is told it cannot solve it and must
+use `ask_operator`. The browser stays held for that intent while it waits,
+and the question shows "Open live browser" in the UI.
+
+**Takeover.** The live view (`DavidLiveBrowser`) polls a screenshot.
+
+- "Take over" gives the operator control: click on the image, type, send
+  keys, scroll, go back, reload, or navigate to an in-scope URL.
+- While the operator has control, agent calls are refused. Requests to the
+  known human-check providers are allowed then, and only then, so the
+  widget can load.
+- "Hand back" returns control. The worker continues on the same page with
+  the same cookies once the question is answered.
+- Operator control lapses after `AGENT_DAVID_BROWSER_OPERATOR_TIMEOUT`
+  seconds idle (default 900).
+- Text the operator types goes to the page only. It is never recorded in
+  the run's activities; the audit notes only who took over and handed back.
+- No anti-bot stealth is applied.
+
+**Lifecycle.** The browser closes when the engine stops, unless a worker is
+waiting on the operator. In that case it stays open until the hold lapses,
+so a resumed run continues on the same page. The browser lives in the
+server process: after a restart, the next action starts a fresh one.
+
+Routes:
+
+- `GET /david/{s}/browser` (status)
+- `GET /david/{s}/browser/screenshot` (JPEG)
+- `POST /david/{s}/browser/{takeover|handback|input}`
+
+Settings: `AGENT_DAVID_BROWSER=true`. The tool is offered only when
+Playwright is installed. Chromium is located as by the platform's other
+browser tools.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -914,6 +985,7 @@ backend/app/services/agent/david/
   approvals.py    approval-gated tool calls: UI request, audit log, blocked facts
   dedup.py        advisory duplicate check across the organization's runs
   scope.py        scope growth to discovered subdomains; worker CLI scope check
+  browser.py      the run's persistent browser, human-check handoff, operator takeover
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop

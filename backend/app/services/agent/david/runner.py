@@ -541,16 +541,25 @@ class DavidRunner:
             finally:
                 fdb.close()
 
-        result = await run_engine(
-            SessionLocal,
-            run_id,
-            planner_llm=planner_llm,
-            worker_deps=worker_deps,
-            run_budget=run_budget,
-            control=control,
-            constraints_block=constraints_block,
-            targets=scope_targets,
-        )
+        from app.services.agent.david import browser as run_browser
+
+        try:
+            result = await run_engine(
+                SessionLocal,
+                run_id,
+                planner_llm=planner_llm,
+                worker_deps=worker_deps,
+                run_budget=run_budget,
+                control=control,
+                constraints_block=constraints_block,
+                targets=scope_targets,
+            )
+        finally:
+            # Closed now, or kept while a worker waits on the operator.
+            try:
+                await run_browser.release_run(run_id)
+            except Exception:
+                logger.warning("david: closing the run browser failed", exc_info=True)
         self._extract_lessons(run_id)
         self._save_outcome(run_id, result, meter)
         return self._answer(run_id, result)

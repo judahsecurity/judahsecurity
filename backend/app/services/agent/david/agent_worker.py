@@ -29,6 +29,7 @@ injected at the start of a turn.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -97,6 +98,8 @@ WORKER_TOOLS = (
     "bypass_403",
     "search_cve",
     "check_cve_applicability",
+    # The run's persistent browser (David-native; see browser.py).
+    "browser",
     # Passive subdomain discovery under the in-scope domain (feeds scope growth).
     "execute_subfinder",
     "execute_dnsx",
@@ -241,6 +244,11 @@ def _tool_docs(names: List[str]) -> str:
         docs = {}
     lines: List[str] = []
     for n in names:
+        if n == "browser":
+            from app.services.agent.david.browser import TOOL_DOC
+
+            lines.append(TOOL_DOC)
+            continue
         doc = str(docs.get(n) or "").strip()
         lines.append(doc[:900] if doc else f"- **{n}**")
     return "\n".join(lines)
@@ -309,6 +317,10 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
         except Exception:
             r.db.rollback()
         return f"Refused: {tool!r} is not in your tool kit."
+    from app.services.agent.david import browser as br
+
+    if tool == br.BROWSER_TOOL:
+        return await _call_browser(r, args)
     from app.services.agent.david import scope
 
     refusal = scope.kit_refusal(tool, args, _live_scope(r))
@@ -362,6 +374,84 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
     shown = row.output[:RESULT_CHARS]
     return (f"[{row.id}] {tool} ok={bool(row.ok)}\n" + frame_untrusted(shown)
             + (f"\n{kept}" if kept else ""))
+
+
+def _browser_method_check(r: _Run) -> Optional[Callable[[str, str], str]]:
+    if not getattr(r.tools_manager, "_scoped_policy_applied", False):
+        return None
+    from app.services.agent.assessment_scope import assert_method_allowed
+
+    def check(url: str, method: str) -> str:
+        try:
+            assert_method_allowed(r.tools_manager, url, method)
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    return check
+
+
+async def _call_browser(r: _Run, args: Dict[str, Any]) -> str:
+    """One action on the run's persistent browser (a David-native tool)."""
+    from app.services.agent.content_shield import frame_untrusted
+    from app.services.agent.david import browser as br
+
+    action = str(args.get("action") or "").lower()
+    b = br.for_run(r.run_id)
+    label = str((r.intent.payload or {}).get("summary") or "")
+    why = b.gate(r.intent.id, label)
+    mutating = br.is_mutating_action(action)
+    page_url = str(args.get("url") or "") if action == "navigate" else str(b.status().get("url") or "")
+    if not why and mutating:
+        guard = getattr(r.tools_manager, "_david_mutation_guard", None)
+        if guard is not None and page_url.startswith(("http://", "https://")):
+            token = hostlock.current_intent.set((r.intent.id, r.intent.unclaim_token or ""))
+            try:
+                why = guard.refusal(br.BROWSER_TOOL, {**args, "url": page_url})
+            finally:
+                hostlock.current_intent.reset(token)
+    if why:
+        row = act.record_browser(r.db, r.run_id, r.intent.id, args, ok=False, text=why, url=page_url,
+                                 status=None, mutating=mutating)
+        r.report.tool_calls.append({"tool": br.BROWSER_TOOL, "activity_id": row.id, "ok": False})
+        return f"[{row.id}] browser ok=False\n{why}"
+    b.scope = {h.lower() for h in _live_scope(r) if h}
+    b.method_check = _browser_method_check(r)
+    try:
+        res = await asyncio.wait_for(b.act(args), timeout=90)
+    except Exception as exc:
+        res = br.ActionResult(False, f"browser {action} failed: {type(exc).__name__}: {str(exc)[:300]}",
+                              url=page_url)
+    row = act.record_browser(r.db, r.run_id, r.intent.id, args, ok=res.ok, text=res.text,
+                             url=res.url, status=res.status, mutating=mutating)
+    r.report.tool_calls.append({"tool": br.BROWSER_TOOL, "activity_id": row.id, "ok": bool(row.ok)})
+    if res.ok and not mutating and isinstance(res.status, int) and res.status < 400 and row.host:
+        try:
+            hostlock.mark_baseline(r.db, r.run_id, row.host)
+        except Exception:
+            r.db.rollback()
+    lines: List[str] = []
+    for ex in res.exchanges:
+        ex_row = act.record_exchange(
+            r.db, r.run_id, r.intent.id, via=br.BROWSER_TOOL, parent_id=row.id, evidence_id="",
+            method=str(ex.get("method") or "GET"), url=str(ex.get("url") or ""),
+            status=ex.get("status") if isinstance(ex.get("status"), int) else None,
+            headers=dict(ex.get("headers") or {}), body=str(ex.get("body") or ""),
+            request_body=str(ex.get("request_body") or ""),
+        )
+        lines.append(f"  [{ex_row.id}] {ex_row.method} {str(ex.get('url'))[:200]} -> {ex_row.status}")
+    sig = act.ResponseSig(row.method, row.host, row.path, row.status, row.body_len, row.body_sha)
+    _handle_events(r, r.detectors.observe_call(
+        br.BROWSER_TOOL, args, sig, ok=bool(row.ok), error_text="" if row.ok else row.output,
+        mutating=mutating))
+    out = f"[{row.id}] browser ok={bool(row.ok)}\n" + frame_untrusted(row.output[:RESULT_CHARS])
+    if lines:
+        out += "\nRecorded exchanges (each is its own activity; cite these ids as traffic):\n" + "\n".join(lines)
+    if res.human_check:
+        out += (f"\nHUMAN CHECK: this page shows a {res.human_check.replace('_', ' ')}. You cannot solve it. "
+                "Use ask_operator to say what is needed; the operator solves it in the live browser and you "
+                "continue on the same page with the same session.")
+    return out
 
 
 def _live_scope(r: _Run) -> List[str]:
@@ -799,7 +889,14 @@ async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: 
                 r.report.question = q
                 r.report.stop_reason = S.StopReason.OPERATOR.value
                 r.report.summary = f"waiting for the operator: {q}"
-                gs.patch_payload(db, run_id, intent.id, {"question": q})
+                extra: Dict[str, Any] = {}
+                from app.services.agent.david import browser as br
+
+                live_browser = br.get(run_id)
+                if live_browser is not None and live_browser.note_ask(intent.id):
+                    extra = {"browser_handoff": live_browser.human_check or "requested",
+                             "browser_url": live_browser.status().get("url", "")}
+                gs.patch_payload(db, run_id, intent.id, {"question": q, **extra})
         elif isinstance(a.get("finish"), dict):
             fin = a["finish"]
             refusal = _retest_control_refusal(r, fin)
@@ -893,6 +990,11 @@ async def run_generic_intent(
     except Exception:
         db.rollback()
     allowed = available_tools(tools_manager, cfg.tools)
+    from app.services.agent.david import browser as br
+
+    allowed = [t for t in allowed if t != br.BROWSER_TOOL]
+    if br.BROWSER_TOOL in cfg.tools and br.enabled():
+        allowed.append(br.BROWSER_TOOL)
     payload: Dict[str, Any] = dict(intent.payload or {})
     r.transcript = [dict(m) for m in payload.get("transcript") or []]
     if payload.get("operator_answer"):
@@ -955,5 +1057,10 @@ async def run_generic_intent(
         if r.report.verdict != S.Verdict.PROVEN.value:
             r.report.verdict = S.Verdict.INCONCLUSIVE.value
         r.report.summary = ("[wrap-up after the turn cap or budget] " + r.report.summary)[:2000]
+    from app.services.agent.david import browser as br
+
+    live_browser = br.get(run_id)
+    if live_browser is not None:
+        live_browser.agent_done(intent.id)
     _save(r)
     return r.report

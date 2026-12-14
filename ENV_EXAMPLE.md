@@ -333,6 +333,10 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # in this run's tool output, under an in-scope domain, resolving to public
 # addresses only) or off.
 # AGENT_DAVID_SCOPE_GROWTH=subdomains
+# The run's persistent browser: workers drive it across turns; the operator
+# can watch it live and take over to solve a CAPTCHA or enter a one-time code.
+# AGENT_DAVID_BROWSER=true
+# AGENT_DAVID_BROWSER_OPERATOR_TIMEOUT=900
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30
