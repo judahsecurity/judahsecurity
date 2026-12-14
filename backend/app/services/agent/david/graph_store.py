@@ -343,14 +343,17 @@ def patch_payload(db: Session, run_id: str, node_id: str, updates: Dict[str, Any
     return True
 
 
-def pop_steer(db: Session, run_id: str, node_id: str) -> List[str]:
-    """Take the operator's queued course corrections for a running intent."""
+def pop_steer(db: Session, run_id: str, node_id: str, key: str = "steer") -> List[str]:
+    """Take queued course corrections for a running intent.
+
+    ``steer`` holds the operator's (trusted); ``planner_steer`` the planner's.
+    """
     node = get_node(db, run_id, node_id)
     if not node:
         return []
-    msgs = [str(m) for m in (node.payload or {}).get("steer") or []]
+    msgs = [str(m) for m in (node.payload or {}).get(key) or []]
     if msgs:
-        node.payload = {**(node.payload or {}), "steer": []}
+        node.payload = {**(node.payload or {}), key: []}
         db.commit()
     return msgs
 

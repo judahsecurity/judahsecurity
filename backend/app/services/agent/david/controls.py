@@ -216,6 +216,56 @@ def rerun_intent(db: Session, run_id: str, intent_id: str) -> ControlResult:
     return ControlResult(True, f"queued a rerun as {new.id}", resume, new.id)
 
 
+def pause_intent(db: Session, run_id: str, intent_id: str, reason: str = "") -> ControlResult:
+    """Hold one intent: an open one is not claimed, a running one stops after
+    its current turn (its transcript is kept, so resume continues it)."""
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    if node.state not in (S.INTENT_OPEN, S.INTENT_RUNNING):
+        return ControlResult(False, f"intent is {node.state}; only open or running work can be paused")
+    payload = dict(node.payload or {})
+    payload["paused_by"] = "operator"
+    payload["question"] = ""
+    _set_intent(db, node, payload=payload, state=S.INTENT_PAUSED, unclaim_token="", heartbeat=None)
+    _audit(db, run_id, "paused", intent_id, _clean(reason))
+    return ControlResult(True, "intent paused; resume it to continue", False, intent_id)
+
+
+def resume_intent(db: Session, run_id: str, intent_id: str) -> ControlResult:
+    node = _node(db, run_id, intent_id, S.KIND_INTENT)
+    if node is None:
+        return ControlResult(False, f"no intent {intent_id!r} in this run")
+    payload = dict(node.payload or {})
+    if node.state != S.INTENT_PAUSED or payload.get("paused_by") != "operator":
+        return ControlResult(False, "intent is not paused by the operator (answer a question instead)")
+    payload["paused_by"] = ""
+    _set_intent(db, node, payload=payload, state=S.INTENT_OPEN, owner="", unclaim_token="", heartbeat=None)
+    _audit(db, run_id, "resumed", intent_id)
+    resume = _wake(db, run_id, "operator resumed an intent")
+    return ControlResult(True, "intent resumed", resume, intent_id)
+
+
+RERUN_BLOCKED_MAX = 10
+
+
+def rerun_blocked(db: Session, run_id: str) -> ControlResult:
+    """Queue a fresh copy of every blocked intent not already rerun (ARTEX rerunBlocked)."""
+    rerun_of = {str((n.payload or {}).get("rerun_of") or "") for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT)}
+    blocked = [n for n in gs.nodes_by_kind(db, run_id, S.KIND_INTENT, [S.INTENT_BLOCKED]) if n.id not in rerun_of]
+    if not blocked:
+        return ControlResult(False, "no blocked intents to rerun")
+    made: List[str] = []
+    for n in blocked[:RERUN_BLOCKED_MAX]:
+        res = rerun_intent(db, run_id, n.id)
+        if res.ok and res.node_id:
+            made.append(res.node_id)
+    resume = _wake(db, run_id, "operator reran blocked intents")
+    more = len(blocked) - len(made)
+    return ControlResult(True, f"queued {len(made)} rerun(s)" + (f"; {more} more left" if more > 0 else ""),
+                         resume, ",".join(made))
+
+
 # --- findings -----------------------------------------------------------------
 
 

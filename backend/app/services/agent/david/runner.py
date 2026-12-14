@@ -245,10 +245,16 @@ class DavidRunner:
     ) -> InvokeResponse:
         from app.services.agent.david.usage import UsageMeter, reset_current, set_current
 
+        from app.services.agent.david import approvals
+        from app.services.agent.orchestrator import _status_callback_var  # type: ignore[attr-defined]
+
         meter = UsageMeter(price_limit_usd=price_limit_usd)
         # Per invoke, never on self: the runner is shared by every session.
         progress = Progress(status_callback)
         token = set_current(meter)
+        # Approval-gated tool calls announce themselves on this callback: it
+        # reaches the agent page's approve/deny dialog and the run's audit log.
+        cb_token = _status_callback_var.set(approvals.make_callback(status_callback, SessionLocal))
         try:
             response = await self._run_metered(
                 question=question, user_id=user_id, organization_id=organization_id,
@@ -256,6 +262,7 @@ class DavidRunner:
                 progress=progress,
             )
         finally:
+            _status_callback_var.reset(cb_token)
             reset_current(token)
         meter.drain(self.tool_manager)
         response.token_usage = meter.token_usage

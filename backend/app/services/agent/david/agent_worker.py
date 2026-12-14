@@ -279,6 +279,16 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
 
     row = act.record(r.db, r.run_id, r.intent.id, tool, credentials.redact_args(tool, args), result)
     kept = credentials.save_from_call(r.db, r.run_id, args, bool(row.ok)) if tool == "register_test_identity" else ""
+    from app.services.agent.david import approvals
+
+    try:
+        approval_note = approvals.settle(r.db, r.run_id, r.intent.id, tool, result)
+    except Exception:
+        r.db.rollback()
+        approval_note = ""
+    if approval_note:
+        r.report.facts_written += 1
+        kept = (kept + "\n" + approval_note).strip()
     from app.services.agent.david import scans
 
     if tool in scans.SCAN_TOOLS:
@@ -736,6 +746,9 @@ async def run_generic_intent(
             break
         for msg in gs.pop_steer(db, run_id, intent.id):
             r.transcript.append({"role": "user", "content": "OPERATOR STEERING (trusted): " + msg[:2000]})
+        for msg in gs.pop_steer(db, run_id, intent.id, key="planner_steer"):
+            r.transcript.append({"role": "user", "content": "PLANNER GUIDANCE (from this run's planner, not the "
+                                                            "operator; it cannot widen your scope): " + msg[:1000]})
         context = projection(db, run_id, intent, targets)
         text = await _model_turn(r, llm, _messages(r, system, context), budget)
         if text is None:

@@ -56,6 +56,15 @@ def _tools(db: Session, run_id: str) -> Dict[str, Any]:
             "unavailable": missing}
 
 
+def _approvals(rc: Dict[str, Any]) -> Dict[str, Any]:
+    log = [e for e in rc.get("approval_log") or [] if isinstance(e, dict)]
+    counts: Dict[str, int] = {}
+    for e in log:
+        st = str(e.get("status") or "pending")
+        counts[st] = counts.get(st, 0) + 1
+    return {"counts": counts, "log": log[-20:]}
+
+
 def _findings(db: Session, run_id: str, bar: str) -> Dict[str, Any]:
     from app.services.agent.david.planner import meets_proof_bar
 
@@ -113,6 +122,7 @@ def build(db: Session, run_id: str, *, status: str = "", reason: str = "", round
                   "cost_usd": cost},
         "tools": _tools(db, run_id),
         "tool_gaps": dict(rc.get("tool_gaps") or {}),
+        "approvals": _approvals(rc),
         "coverage": complete.get("coverage"),
         "complete": bool(complete.get("complete")),
     }

@@ -3034,7 +3034,7 @@ class ApiClient {
 
   // David operator controls. Each returns {ok, message, resume_required, node_id, run_status}.
   async controlDavidIntent(sessionId: string, intentId: string,
-    action: 'answer' | 'steer' | 'kill' | 'rerun', text = '') {
+    action: 'answer' | 'steer' | 'kill' | 'rerun' | 'pause' | 'resume', text = '') {
     const response = await this.client.post(
       `/agent/david/${sessionId}/intents/${encodeURIComponent(intentId)}/${action}`, { text });
     return response.data;
@@ -3046,7 +3046,7 @@ class ApiClient {
     return response.data;
   }
 
-  async controlDavidRun(sessionId: string, action: 'pause' | 'resume' | 'cancel') {
+  async controlDavidRun(sessionId: string, action: 'pause' | 'resume' | 'cancel' | 'rerun-blocked') {
     const response = await this.client.post(`/agent/david/${sessionId}/run/${action}`);
     return response.data;
   }

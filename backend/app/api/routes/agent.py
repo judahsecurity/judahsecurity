@@ -1429,9 +1429,9 @@ def _david_run_for_user(session_id: str, current_user: User, db: Session):
     return run
 
 
-_DAVID_INTENT_ACTIONS = ("answer", "steer", "kill", "rerun")
+_DAVID_INTENT_ACTIONS = ("answer", "steer", "kill", "rerun", "pause", "resume")
 _DAVID_FINDING_ACTIONS = ("deepen", "retest")
-_DAVID_RUN_ACTIONS = ("pause", "resume", "cancel")
+_DAVID_RUN_ACTIONS = ("pause", "resume", "cancel", "rerun-blocked")
 
 
 @router.post("/david/{session_id}/intents/{intent_id}/{action}")
@@ -1452,7 +1452,9 @@ async def control_david_intent(
     fn = {"answer": lambda: controls.answer_intent(db, run.id, intent_id, body.text),
           "steer": lambda: controls.steer_intent(db, run.id, intent_id, body.text),
           "kill": lambda: controls.kill_intent(db, run.id, intent_id, body.text),
-          "rerun": lambda: controls.rerun_intent(db, run.id, intent_id)}[action]
+          "rerun": lambda: controls.rerun_intent(db, run.id, intent_id),
+          "pause": lambda: controls.pause_intent(db, run.id, intent_id, body.text),
+          "resume": lambda: controls.resume_intent(db, run.id, intent_id)}[action]
     result = fn()
     db.refresh(run)
     if not result.ok:
@@ -1499,7 +1501,7 @@ async def control_david_run(
         raise HTTPException(status_code=404, detail="Unknown action")
     run = _david_run_for_user(session_id, current_user, db)
     result = {"pause": controls.pause_run, "resume": controls.resume_run,
-              "cancel": controls.cancel_run}[action](db, run.id)
+              "cancel": controls.cancel_run, "rerun-blocked": controls.rerun_blocked}[action](db, run.id)
     db.refresh(run)
     if not result.ok:
         raise HTTPException(status_code=409, detail=result.message)

@@ -40,7 +40,11 @@ export function DavidControls({
   const [text, setText] = useState('');
 
   const status = graph.run?.status || '';
-  const questions = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'paused');
+  const questions = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'paused'
+    && (n.payload as Record<string, unknown> | undefined)?.paused_by !== 'operator');
+  const blockedCount = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'blocked').length;
+  const awaiting = graph.nodes.filter((n) => n.kind === 'intent'
+    && Boolean((n.payload as Record<string, unknown> | undefined)?.awaiting_approval));
 
   const act = async (fn: () => Promise<ControlReply>) => {
     setBusy(true);
@@ -82,7 +86,22 @@ export function DavidControls({
               return { ok: true, message: 'Time limit extended by 30 minutes.', resume_required: r.resume_required };
             })}>+30 min</Button>
         ) : null}
+        {blockedCount > 0 && status !== 'error' ? (
+          <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+            onClick={() => act(() => api.controlDavidRun(sessionId, 'rerun-blocked'))}>
+            Rerun blocked ({blockedCount})
+          </Button>
+        ) : null}
       </div>
+
+      {awaiting.map((n) => {
+        const a = ((n.payload || {}) as Record<string, unknown>).awaiting_approval as { tool?: string } | undefined;
+        return (
+          <div key={`appr-${n.id}`} className="rounded border border-sky-500/40 bg-sky-500/10 p-2 text-sky-200">
+            Waiting for your approval to run {String(a?.tool || 'a tool')} ({nodeTitle(n)}). Use the approval dialog.
+          </div>
+        );
+      })}
 
       {questions.map((q) => {
         const p = (q.payload || {}) as Record<string, unknown>;
@@ -111,6 +130,13 @@ export function DavidControls({
                   onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'steer', text))}>Steer</Button>
                 <Button size="sm" variant="destructive" className="h-6 px-2 text-[11px]" disabled={busy}
                   onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'kill', text))}>Kill</Button>
+                {selected.state === 'paused' && payload.paused_by === 'operator' ? (
+                  <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+                    onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'resume'))}>Resume</Button>
+                ) : selected.state !== 'paused' ? (
+                  <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+                    onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'pause', text))}>Pause</Button>
+                ) : null}
               </div>
             </>
           ) : null}

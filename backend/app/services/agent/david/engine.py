@@ -253,6 +253,41 @@ def _charge(run_budget: RunBudget, control: EngineControl, o: IntentOutcome) -> 
         tokens=0 if control.meter is not None else o.spent_tokens,
         turns=o.spent_turns,
     )
+    run_budget.observe_worker(o.spent_tokens, o.spent_turns)
+
+
+FOCUS_FRACTION = 0.25
+
+
+def _save_clock(db_factory: DbFactory, run_id: str, run_budget: RunBudget, control: EngineControl) -> None:
+    """What is left of the run (time, tokens, turns, money), for the planner."""
+    db = db_factory()
+    try:
+        b = run_budget.run
+        clock: Dict[str, Any] = {
+            "tokens_left": b.tokens_left, "tokens": b.tokens,
+            "turns_left": b.turns_left, "turns": b.turns,
+        }
+        fractions = [b.tokens_left / b.tokens if b.tokens else 1.0, b.turns_left / b.turns if b.turns else 1.0]
+        deadline = gs.run_context(db, run_id).get("deadline")
+        if deadline and control.time_limit_seconds > 0:
+            left = max(0.0, float(deadline) - control.clock())
+            clock.update(seconds_left=int(left), seconds=int(control.time_limit_seconds))
+            fractions.append(left / control.time_limit_seconds)
+        meter = control.meter
+        raw_limit = getattr(meter, "price_limit_usd", None) if meter is not None else None
+        if raw_limit:
+            limit = float(raw_limit)
+            spent = float(getattr(meter, "cost_usd", 0.0) or 0.0)
+            clock.update(cost_usd=round(spent, 4), limit_usd=limit)
+            fractions.append(max(0.0, limit - spent) / limit if limit else 1.0)
+        clock["fraction_left"] = round(max(0.0, min(fractions)), 3)
+        clock["focus"] = clock["fraction_left"] < FOCUS_FRACTION
+        gs.save_run_context(db, run_id, clock=clock)
+    except Exception:
+        logger.debug("david: clock save failed", exc_info=True)
+    finally:
+        db.close()
 
 
 async def _run_wave(
@@ -449,6 +484,7 @@ async def _plan_step(
     seeded = _seed_intent(db_factory, run_id, control, round_no)
     mapped = await _map_surface(db_factory, run_id, control, round_no)
 
+    _save_clock(db_factory, run_id, run_budget, control)
     sig = _goal_signature(db_factory, run_id)
     quiet = sig == loop.prev_sig and wif and not mapped
     plan = planner_mod.PlanResult(graph_changed=seeded, intents_created=int(seeded))

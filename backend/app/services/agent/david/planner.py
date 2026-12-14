@@ -63,13 +63,17 @@ class PlanApply:
     hypotheses_changed: int = 0
     # Digests asked for in full for the first time (a reason for one more round).
     expanded: int = 0
+    # Live work the planner stopped or redirected this round.
+    killed: int = 0
+    steered: int = 0
     waiting: bool = False
     wait_reason: str = ""
     feedback: List[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.created or self.goals_proven or self.hypotheses_changed or self.expanded)
+        return bool(self.created or self.goals_proven or self.hypotheses_changed or self.expanded
+                    or self.killed)
 
 
 def goal_signature(db: Session, run_id: str) -> str:
@@ -178,7 +182,9 @@ Reply with ONLY JSON (every key optional):
  "todo": [{"text": "<a step of your multi-round plan>", "done": false}],
  "continuations": {"page": 2},
  "expand": ["<digest id to see in full next round>"],
- "lookup": ["<procedure id or vuln class, e.g. web_ssti or idor>"]}
+ "lookup": ["<procedure id or vuln class, e.g. web_ssti or idor>"],
+ "kill": [{"intent_id": "<open/running intent>", "reason": "..."}],
+ "steer": [{"intent_id": "<running intent>", "message": "<course correction>"}]}
 
 Rules:
 - Each intent tests one hypothesis. A refuted or closed hypothesis, or a
@@ -198,6 +204,10 @@ Rules:
   its members' details; you will see them next round.
 - "lookup" loads built-in testing procedures (up to 3) into next round's
   context, once. Use it before planning a class you have no method for.
+- "kill" stops work that is off track, duplicated or made pointless by a
+  newer result; "steer" sends a running worker a course correction it reads
+  on its next turn. Up to 3 of each per round, each with a reason. Work the
+  operator asked for (retests, deepen, reruns) cannot be killed by you.
 - Related earlier runs are context only: their findings cannot prove a goal
   here. Re-observe anything you rely on.
 Keep the batch small and sharp. Prefer the cheapest probe that would move a
@@ -244,7 +254,8 @@ def _planner_context(db: Session, run_id: str) -> str:
             for g in goals
         ],
         "work_in_flight": [
-            {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state}
+            {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state,
+             "by": "operator" if str(i.origin or "").startswith("operator") else "planner"}
             for i in open_intents
         ] + [
             {"id": i.id, "summary": (i.payload or {}).get("summary", ""), "state": i.state,
@@ -255,6 +266,11 @@ def _planner_context(db: Session, run_id: str) -> str:
     }
     rc = gs.run_context(db, run_id)
     feedback = [str(x) for x in rc.get("planner_feedback") or []]
+    clock = rc.get("clock") if isinstance(rc.get("clock"), dict) else None
+    if clock:
+        ctx["run_clock"] = {k: clock[k] for k in ("seconds_left", "seconds", "tokens_left", "tokens",
+                                                  "turns_left", "turns", "cost_usd", "limit_usd")
+                            if k in clock}
     if rc.get("proof_bar") != S.PROOF_PLATFORM:
         ctx["discovery_checks"] = ledger.discovery_status(db, run_id)
     # Worker summaries and facts are paraphrases of target content, so a page
@@ -280,6 +296,10 @@ def _planner_context(db: Session, run_id: str) -> str:
     out = json.dumps(ctx, indent=2)
     notes = [str((h.payload or {}).get("text") or "") for h in gs.nodes_by_kind(db, run_id, S.KIND_HINT)
              if h.origin == "operator"][-8:]
+    if clock and clock.get("focus"):
+        out += ("\n\nFOCUS MODE: under a quarter of the run's time or budget is left. Spend it on the "
+                "open goal closest to proof: finish and confirm what is nearly proven, kill work that "
+                "cannot finish in time, and start no broad exploration.")
     if notes:
         out += "\n\nOperator actions (trusted):\n" + "\n".join(f"- {n[:300]}" for n in notes)
     if feedback:
@@ -525,6 +545,7 @@ def apply_plan(
     _apply_hypothesis_ops(db, run_id, plan.get("hypotheses"), out)
     _apply_prove_goal(db, run_id, plan.get("prove_goal"), out)
     _apply_memory(db, run_id, plan, out)
+    _apply_work_control(db, run_id, plan, out)
     items = plan.get("intents")
     for item in (items if isinstance(items, list) else [])[:max_intents]:  # type: ignore[union-attr]
         if isinstance(item, dict):
@@ -557,6 +578,49 @@ def _apply_memory(db: Session, run_id: str, plan: Dict[str, Any], out: PlanApply
     if fresh:
         gs.save_run_context(db, run_id, expanded_ever=(seen + fresh)[-200:])
     out.expanded = len(fresh)
+
+
+WORK_CONTROL_MAX = 3
+CANCEL_PLANNER_KILL = "planner_kill"
+
+
+def _apply_work_control(db: Session, run_id: str, plan: Dict[str, Any], out: PlanApply) -> None:
+    """The planner stops or redirects live work (as ARTEX's kill_work / steer_work)."""
+    kills = plan.get("kill")
+    for item in (kills if isinstance(kills, list) else [])[:WORK_CONTROL_MAX]:  # type: ignore[union-attr]
+        if not isinstance(item, dict):
+            continue
+        iid, reason = str(item.get("intent_id") or ""), " ".join(str(item.get("reason") or "").split())[:300]
+        node = gs.get_node(db, run_id, iid)
+        if node is None or node.kind != S.KIND_INTENT:
+            out.feedback.append(f"kill refused: no intent {iid!r}")
+        elif node.state not in (S.INTENT_OPEN, S.INTENT_RUNNING, S.INTENT_PAUSED):
+            out.feedback.append(f"kill refused: {iid} is already {node.state}")
+        elif str(node.origin or "").startswith("operator"):
+            out.feedback.append(f"kill refused: {iid} was requested by the operator")
+        elif not reason:
+            out.feedback.append(f"kill refused: give a reason for {iid}")
+        else:
+            node.payload = {**(node.payload or {}), "cancel_cause": CANCEL_PLANNER_KILL, "killed_by": "planner"}
+            node.state, node.unclaim_token, node.heartbeat = S.INTENT_STOPPED, "", None
+            node.blocked_reason = f"planner: {reason}"[:300]
+            node.updated_at = gs.utcnow()
+            db.commit()
+            out.killed += 1
+    steers = plan.get("steer")
+    for item in (steers if isinstance(steers, list) else [])[:WORK_CONTROL_MAX]:  # type: ignore[union-attr]
+        if not isinstance(item, dict):
+            continue
+        iid, msg = str(item.get("intent_id") or ""), " ".join(str(item.get("message") or "").split())[:1000]
+        node = gs.get_node(db, run_id, iid)
+        if node is None or node.kind != S.KIND_INTENT or node.state not in (S.INTENT_OPEN, S.INTENT_RUNNING):
+            out.feedback.append(f"steer refused: {iid!r} is not open or running")
+        elif not msg:
+            out.feedback.append(f"steer refused: empty message for {iid}")
+        else:
+            queued = [str(m) for m in (node.payload or {}).get("planner_steer") or []]
+            gs.patch_payload(db, run_id, iid, {"planner_steer": (queued + [msg])[-5:]})
+            out.steered += 1
 
 
 def _goal_ids(db: Session, run_id: str) -> List[str]:

@@ -15,7 +15,7 @@ underneath, through the shared ``ASMToolsManager`` / ``model_router`` path.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, List, Tuple
 
 RESERVE_FRACTION = 0.05
 RESERVE_TOKEN_FLOOR = 20_000
@@ -76,6 +76,9 @@ def affordable(budget: Budget, *, est_tokens: int, est_turns: int) -> bool:
     return budget.tokens_left >= int(est_tokens) and budget.turns_left >= int(est_turns)
 
 
+WORKER_ESTIMATE_WINDOW = 5
+
+
 @dataclass
 class RunBudget:
     """The whole run's allowance, plus the current round's sub-budget."""
@@ -89,6 +92,22 @@ class RunBudget:
     round_turns: int = 6
     wrapup_turns: int = 4
     _wrapup_done: bool = field(default=False)
+    # What finished workers actually spent (most recent last). A worker is
+    # started only if the run can pay for a typical one, as in ARTEX's rolling
+    # estimate; before any worker finishes, a full worker allowance is assumed.
+    _worker_spend: List[Tuple[int, int]] = field(default_factory=list)
+
+    def observe_worker(self, tokens: int, turns: int) -> None:
+        if tokens > 0 or turns > 0:
+            self._worker_spend = (self._worker_spend + [(int(tokens), int(turns))])[-WORKER_ESTIMATE_WINDOW:]
+
+    def worker_estimate(self) -> Tuple[int, int]:
+        if not self._worker_spend:
+            return self.worker_tokens, self.worker_turns
+        n = len(self._worker_spend)
+        tokens = sum(t for t, _ in self._worker_spend) // n
+        turns = -(-sum(u for _, u in self._worker_spend) // n)
+        return max(1, min(tokens, self.worker_tokens)), max(1, min(turns, self.worker_turns))
 
     def round_budget(self) -> Budget:
         return child_budget(
@@ -109,8 +128,8 @@ class RunBudget:
         )
 
     def can_start_worker(self) -> bool:
-        b = self.worker_budget()
-        return affordable(b, est_tokens=1, est_turns=1)
+        tokens, turns = self.worker_estimate()
+        return affordable(self.worker_budget(), est_tokens=tokens, est_turns=turns)
 
     def can_plan(self) -> bool:
         b = self.round_budget()

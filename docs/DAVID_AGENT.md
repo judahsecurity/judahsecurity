@@ -502,6 +502,47 @@ The platform run ledger now records how the David run really ended:
 completed, needs_attention, cancelled or error. It used to say "completed"
 for every run that did not raise an exception.
 
+## Approvals, planner work control, run clock, per-intent controls
+
+**Approval-gated tools** (`approvals.py`). When the organization's policy
+marks a tool "confirm", the platform gate holds the call until an analyst
+decides. For its runs, David installs the orchestrator's status callback, so
+the request reaches the agent page's approve/deny dialog.
+- The intent making the call shows `awaiting_approval` (tool, argument
+  preview, expiry), and the control panel says it is waiting.
+- Every request and its outcome go into the run's `approval_log`, and their
+  counts into the outcome record.
+- A denial or a timeout is told to the worker in plain words. It is also
+  written as a blocked fact whose revisit condition is the approval, so the
+  planner sees it among continuations.
+
+**Planner kill and steer.** The planner can send `"kill": [{intent_id,
+reason}]` to stop open, running or paused work. A running worker stops at
+its next turn. It can send `"steer": [{intent_id, message}]` to give
+running work a course correction, which the worker reads next turn labelled
+"PLANNER GUIDANCE (not the operator)". Each allows up to 3 per round, with a
+reason. Work the operator asked for (`operator_*` origins) cannot be killed,
+and the planner context marks who asked for each piece of work.
+
+**Run clock and focus mode.** Each round the planner sees `run_clock`: the
+seconds, tokens, turns and money left against the totals. Once any of these
+falls under a quarter, the context adds FOCUS MODE: finish what is closest
+to proof, kill work that cannot finish, and start no broad exploration.
+
+**Worker cost estimate.** A worker starts only if the run can pay for a
+typical one: the average spend of the last 5 finished workers, or a full
+worker allowance before any has finished.
+
+**Per-intent pause/resume and rerun-blocked.** These are new operator
+controls:
+- `POST .../intents/{id}/pause` holds open or running work. A running worker
+  stops after its turn and keeps its transcript.
+- `.../resume` reopens it.
+- `POST .../run/rerun-blocked` queues a fresh copy of each blocked intent
+  not already rerun, up to 10.
+
+The control panel has buttons for each.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -786,6 +827,7 @@ backend/app/services/agent/david/
   knowledge.py    planner lookup of built-in procedure packs
   outcome.py      the run outcome record and tool gaps
   ask.py          side questions answered from a snapshot
+  approvals.py    approval-gated tool calls: UI request, audit log, blocked facts
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
@@ -812,6 +854,7 @@ backend/tests/test_david_coverage.py       coverage ledger and completeness
 backend/tests/test_david_continuations.py  continuations, retest control, fingerprint
 backend/tests/test_david_identities.py     isolation, identities, retarget, dedup
 backend/tests/test_david_step8b.py         scans, related runs, lookup, outcome, ask
+backend/tests/test_david_batch1.py         approvals, planner kill/steer, clock, pause
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)
