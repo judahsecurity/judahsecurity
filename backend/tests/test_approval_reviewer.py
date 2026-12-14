@@ -117,6 +117,10 @@ async def test_gate_marks_only_eligible_requests(monkeypatch):
     policy = {**AI, "tool_confirmation_policy": {"execute_*": "confirm"}}
     monkeypatch.setattr(confirmation_service, "_load_policy", lambda _org: policy)
     monkeypatch.setattr(confirmation_service, "_roe_requires_confirmation", lambda _org: False)
+    # d1: unreadable session controls (no test DB) now ask a person; this
+    # test is not about them, so stub "no session controls".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     nuclei = await confirmation_service.gate("execute_nuclei", {"args": "-u https://app.test -tags cve"}, 7, "s")
     sqlmap = await confirmation_service.gate("execute_sqlmap", {"args": "-u https://app.test"}, 7, "s")
     assert nuclei["decision"] == "confirm" and nuclei["ai_review"] is True
@@ -137,6 +141,10 @@ async def test_tool_manager_runs_review_while_waiting(monkeypatch):
     monkeypatch.setattr(confirmation_service, "_load_policy",
                         lambda _org: {**AI, "tool_confirmation_policy": {"execute_*": "confirm"}})
     monkeypatch.setattr(confirmation_service, "_roe_requires_confirmation", lambda _org: False)
+    # d1: unreadable session controls (no test DB) now ask a person; this
+    # test is not about them, so stub "no session controls".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     monkeypatch.setattr(action_ledger, "append_action", lambda *_a, **_k: None)
     from app.core import permissions
 

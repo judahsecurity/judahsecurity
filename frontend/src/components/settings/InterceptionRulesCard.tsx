@@ -32,7 +32,8 @@ function fromDraft(draft: Draft): AgentInterceptionRule {
   let pattern: string | string[] | null = null;
   if (rule.match_type === 'argv') pattern = text.split(/\s+/).filter(Boolean);
   else if (rule.match_type !== 'tool') pattern = text;
-  return { ...rule, pattern };
+  const timeout = rule.action === 'confirm' && rule.timeout_s ? rule.timeout_s : null;
+  return { ...rule, pattern, timeout_s: timeout, timeout_action: timeout ? 'deny' : undefined };
 }
 
 /** Organization-wide, argument-aware approval rules for the agent. */
@@ -87,8 +88,12 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
           Decide agent tool calls by what they do, not only by tool name. <b>Deny</b> refuses the call,
           <b> confirm</b> pauses it for an operator, <b>allow</b> lets a call the policy would pause run.
           Any matching deny wins; otherwise the highest priority wins and confirm beats allow on a tie.
-          Command-prefix rules match one simple command only (no pipes, lists, redirects, wrappers or
-          substitutions). Allow never lifts Rules-of-Engagement, pilot, login-crawl or DELETE approvals,
+          Deny and confirm command-prefix rules check every command a shell line may run (lists,
+          pipes, substitutions, <code>sudo</code>/<code>env</code>/<code>xargs</code> wrappers,
+          <code>bash -c</code>, <code>eval</code>, <code>find -exec</code>); a line that cannot be read
+          with confidence is held for an operator. An allow prefix rule applies only when every command
+          in the line is allowed. A confirm rule may set a timeout: an unanswered request is then denied.
+          Allow never lifts Rules-of-Engagement, pilot, login-crawl or DELETE approvals,
           or a deny in the tool policy. Rules added with &ldquo;Always allow&rdquo; in a run apply to that
           run only.
         </CardDescription>
@@ -126,6 +131,11 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
                   </select>
                   <Input className="h-8 w-20" type="number" title="Priority" value={rule.priority ?? 0}
                          onChange={(e) => update(index, { priority: parseInt(e.target.value || '0', 10) })} />
+                  {rule.action === 'confirm' && (
+                    <Input className="h-8 w-28" type="number" min={10} title="Timeout in seconds (then denied)"
+                           placeholder="timeout (s)" value={rule.timeout_s ?? ''}
+                           onChange={(e) => update(index, { timeout_s: e.target.value ? parseInt(e.target.value, 10) : null })} />
+                  )}
                   <Button variant="ghost" size="sm" onClick={() => setRules((r) => r.filter((_, i) => i !== index))}>
                     <Trash2 className="h-4 w-4" />
                   </Button>

@@ -416,14 +416,16 @@ class ConfirmationStore:
         timeout_seconds: int = 300,
         rule_id: Optional[str] = None,
         shared: bool = True,
+        risk: Optional[dict] = None,
     ) -> PendingConfirmation:
         token = uuid.uuid4().hex
-        try:
-            from app.services.agent.interception_rules import risk_score
+        if risk is None:
+            try:
+                from app.services.agent.interception_rules import risk_score
 
-            risk = risk_score(tool_name, tool_args)
-        except Exception:
-            risk = None
+                risk = risk_score(tool_name, tool_args)
+            except Exception:
+                risk = None
         pc = PendingConfirmation(
             token=token,
             tool_name=tool_name,
@@ -720,6 +722,40 @@ def _is_login_crawl(tool_name: str, tool_args: dict) -> bool:
 RULE_EVAL_BUDGET_S = 2.0
 
 
+def _risk_of(tool_name: str, tool_args: Any) -> Optional[dict]:
+    try:
+        from app.services.agent.interception_rules import risk_score
+
+        return risk_score(tool_name, tool_args)
+    except Exception:
+        return None
+
+
+def _autonomous_never_auto_human() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "AGENT_AUTONOMOUS_NEVER_AUTO_HUMAN", True))
+
+
+def _custom_preview(organization_id: Optional[int], tool_args: dict) -> Optional[dict]:
+    """The rendered request or script of a custom tool call (secrets masked). Blocking."""
+    from app.services.agent import custom_tools
+
+    target = ""
+    try:
+        from app.services.agent.tools import current_seed_target
+
+        target = current_seed_target.get() or ""
+    except Exception:
+        pass
+    try:
+        return custom_tools.preview_for_call(organization_id, tool_args, target,
+                                             custom_tools.current_specialist.get())
+    except Exception:
+        logger.debug("custom tool preview unavailable", exc_info=True)
+        return None
+
+
 async def gate(
     tool_name: str,
     tool_args: dict,
@@ -743,7 +779,25 @@ async def gate(
     """
     existing_token = tool_args.get("_confirm_token") if isinstance(tool_args, dict) else None
 
-    policy_cfg = _load_policy(organization_id)
+    # d1 (T26): fail closed, not open. If the organization's policy (and so
+    # its rules) cannot be read, read-only tools still run and every other
+    # tool waits for a person; no rule, turbo or autonomous mode answers.
+    policy_unavailable = False
+    try:
+        policy_cfg = _load_policy(organization_id)
+    except Exception as exc:
+        logger.warning("Agent policy of org %s unavailable (%s); asking a person for %s",
+                       organization_id, type(exc).__name__, tool_name)
+        policy_cfg = {}
+        policy_unavailable = True
+
+    def _roe_requires(org: Optional[int]) -> bool:
+        try:
+            return _roe_requires_confirmation(org)
+        except Exception as exc:
+            logger.warning("Rules of Engagement of org %s unavailable (%s); treating as required",
+                           org, type(exc).__name__)
+            return True
     from app.services.agent.pilot_policy import PILOT_NETWORK_TOOLS, current_pilot
     pilot = current_pilot()
     pilot_network_action = pilot is not None and tool_name in PILOT_NETWORK_TOOLS
@@ -761,10 +815,29 @@ async def gate(
     from app.services.agent.interception_store import controls_apply, rules_for, session_controls
 
     controls = await session_controls(session_id)
+    controls_unknown = bool(controls.get("unknown"))
     if not controls_apply(controls, organization_id):
         logger.warning("Session controls of %s belong to another organization; ignoring them",
                        session_id)
         controls = {"turbo": False, "rules": []}
+
+    # Admin-registered custom tools (custom_tools.py) are governed per tool
+    # under "custom:<name>" and default to confirm, whatever the global switch.
+    from app.services.agent.custom_tools import split_policy_name
+
+    policy_name, custom_call = split_policy_name(tool_name, tool_args)
+    # d1 (P23): rules and the risk score read what a custom tool call would
+    # actually send or run (URL, headers, body or script; secrets masked),
+    # and a rule may name it as custom:<name>.
+    eval_args = tool_args
+    aliases: tuple = ()
+    rendered = None
+    if custom_call:
+        aliases = (policy_name,)
+        rendered = await asyncio.to_thread(_custom_preview, organization_id, tool_args)
+        if rendered is not None:
+            eval_args = {**(tool_args or {}), "rendered_request": rendered}
+
     # Operator regexes run off the event loop with a time budget (each search
     # is also bounded by safe_regex). If the budget runs out, the call waits
     # for a person rather than running on an unevaluated rule set.
@@ -774,7 +847,8 @@ async def gate(
     if rule_set:
         try:
             matched_rule = await asyncio.wait_for(
-                asyncio.to_thread(_evaluate_rules, rule_set, tool_name, tool_args),
+                asyncio.to_thread(_evaluate_rules, rule_set, tool_name, eval_args,
+                                  aliases=aliases),
                 timeout=RULE_EVAL_BUDGET_S)
         except asyncio.TimeoutError:
             logger.warning("Interception rules for %s did not finish in %.1fs; asking a person",
@@ -787,13 +861,14 @@ async def gate(
                        f"'{matched_rule.name or matched_rule.id}'."),
             "rule_id": matched_rule.id,
         }
-    rule_confirm = rules_timed_out or (matched_rule is not None and matched_rule.action == "confirm")
+    # Unknown session rules (controls unreadable, nothing cached) or an
+    # unreadable org policy: a deny rule may exist, so ask a person.
+    fail_closed = policy_unavailable or (controls_unknown and tool_name not in READONLY_TOOLS)
+    if policy_unavailable and tool_name in READONLY_TOOLS:
+        fail_closed = False
+    rule_confirm = (rules_timed_out or fail_closed
+                    or (matched_rule is not None and matched_rule.action == "confirm"))
 
-    # Admin-registered custom tools (custom_tools.py) are governed per tool
-    # under "custom:<name>" and default to confirm, whatever the global switch.
-    from app.services.agent.custom_tools import split_policy_name
-
-    policy_name, custom_call = split_policy_name(tool_name, tool_args)
     # Never-auto and custom tools need a person (or an explicit admin policy
     # entry for custom:<name>): no allow rule and no turbo answers for them,
     # even a rule stored before validate_rule refused such patterns.
@@ -832,7 +907,7 @@ async def gate(
     # login-crawl, pilot and DELETE confirmations below still apply.
     rule_allowed = False
     if (matched_rule is not None and matched_rule.action == "allow" and decision == "confirm"
-            and not person_only):
+            and not person_only and not fail_closed):
         decision = "auto"
         rule_allowed = True
     if rule_confirm and decision != "deny":
@@ -844,7 +919,7 @@ async def gate(
     if (
         decision == "auto"
         and not delete_request
-        and _roe_requires_confirmation(organization_id)
+        and _roe_requires(organization_id)
         and tool_name not in READONLY_TOOLS
         and tool_name not in SAFE_RECON_TOOLS
         and not nuclei_recon
@@ -900,10 +975,11 @@ async def gate(
         and not existing_token
         and not roe_escalated
         and not person_only
+        and not fail_closed
         and controls.get("turbo")
         # An RoE that requires agent confirmation is a compliance control:
         # turbo never answers for it, whichever rule raised the request.
-        and not _roe_requires_confirmation(organization_id)
+        and not _roe_requires(organization_id)
     ):
         logger.info("Turbo mode: auto-approving %s for session %s", tool_name, session_id)
         return _auto_decided("turbo", "turbo", "Accepted automatically: turbo mode is on.")
@@ -913,10 +989,16 @@ async def gate(
     # answer. Guardrails preserved: explicit "deny" (above) still wins, an
     # RoE-mandated confirmation is a compliance control and is NOT bypassed, and
     # operators can turn this off via the agent config flag.
+    # d1 (T53): never-auto tools and custom tool calls are never approved this
+    # way (AGENT_AUTONOMOUS_NEVER_AUTO_HUMAN, default on): the run pauses for a
+    # person (or the AI reviewer where the org enabled it). Nor is a request
+    # raised because the policy or the session rules could not be read.
     if (
         decision == "confirm"
         and _autonomous_mode.get()
         and not roe_escalated
+        and not fail_closed
+        and not (person_only and _autonomous_never_auto_human())
         and tool_name not in {"run_intruder_batch"}
         and policy_cfg.get("agent_autonomous_auto_approve", False)
     ):
@@ -951,7 +1033,14 @@ async def gate(
         # Unknown token → create a fresh request below.
 
     sanitized = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
+    if rendered is not None:
+        sanitized["rendered_request"] = rendered  # what the approver is agreeing to send
     timeout_seconds = int(policy_cfg.get("tool_confirmation_timeout_seconds", 300))
+    # A confirm rule may set its own deadline; when it passes, the request
+    # expires and the call is denied (timeout_action "deny", the only one).
+    if (rule_confirm and matched_rule is not None and matched_rule.action == "confirm"
+            and getattr(matched_rule, "timeout_s", None)):
+        timeout_seconds = int(matched_rule.timeout_s)
     if pilot_network_action:
         # Slow model turns can outlast the normal five-minute review window.
         # A Pilot still requires explicit approval, and its own deadline is
@@ -965,6 +1054,7 @@ async def gate(
         session_id=session_id,
         timeout_seconds=timeout_seconds,
         rule_id=matched_rule.id if rule_confirm and matched_rule is not None else None,
+        risk=_risk_of(tool_name, eval_args),
     )
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
@@ -989,9 +1079,10 @@ async def gate(
         "expires_at": pc.created_at + pc.timeout_seconds,
         "risk": pc.risk,
         "rule_id": pc.rule_id,
-        # RoE-mandated, login-crawl and pilot approvals always go to a human.
+        # RoE-mandated, login-crawl and pilot approvals always go to a human,
+        # and so does a request raised because policy or rules were unreadable.
         "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
-                      and ai_eligible(tool_name, policy_cfg)),
+                      and not fail_closed and ai_eligible(tool_name, policy_cfg)),
     }
 
 

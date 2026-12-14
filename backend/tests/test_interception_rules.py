@@ -50,7 +50,8 @@ def test_argv_rule_is_an_exact_prefix_and_flags_are_not_skipped():
     assert rule_matches(r, "sandbox_shell", {"command": "/usr/bin/git push"})
     assert not rule_matches(r, "sandbox_shell", {"command": "git -C /repo push"})
     assert not rule_matches(r, "sandbox_shell", {"command": "git status"})
-    assert not rule_matches(r, "sandbox_shell", {"command": "git push | cat"})
+    # d1 (T27): a deny/confirm argv rule now sees every command of a pipeline.
+    assert rule_matches(r, "sandbox_shell", {"command": "git push | cat"})
 
 
 def test_argv_rule_reads_execute_tool_args_as_binary_plus_args():
@@ -102,11 +103,13 @@ def test_deny_wins_then_priority_then_confirm_over_allow():
 
 
 def test_always_allow_derives_a_narrow_argv_rule():
-    derived = derive_always_allow("sandbox_shell", {"command": "git status --short"})
-    assert derived["match_type"] == "argv" and derived["pattern"] == ["git", "status"]
+    # d1 (T28): git is on the always-allow denylist now (hooks, aliases), so
+    # this uses another program with subcommands.
+    derived = derive_always_allow("sandbox_shell", {"command": "openssl s_client -connect a.test:443"})
+    assert derived["match_type"] == "argv" and derived["pattern"] == ["openssl", "s_client"]
     r = validate_rule(derived)
-    assert rule_matches(r, "sandbox_shell", {"command": "git status"})
-    assert not rule_matches(r, "sandbox_shell", {"command": "git push"})
+    assert rule_matches(r, "sandbox_shell", {"command": "openssl s_client"})
+    assert not rule_matches(r, "sandbox_shell", {"command": "openssl genrsa"})
 
 
 def test_always_allow_refuses_compound_commands_and_protected_tools():

@@ -42,6 +42,7 @@ _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _SECRET_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.]{0,80})\s*\}\}")
 POLICY_PREFIX = "custom:"
+CUSTOM_DISPATCH = "custom_tool_call"
 MAX_SCRIPT_CHARS = 12_000
 MAX_TEMPLATE_CHARS = 20_000
 MAX_OUTPUT_CHARS = 8_000
@@ -552,6 +553,54 @@ async def _execute_script(row: Any, values: Dict[str, Any], secrets: Dict[str, s
         "exchanges": exchanges,
         "allowed_hosts": hosts,
     }
+
+
+# ---------------------------------------------------------------------------
+# Rendered preview for interception rules and the risk score (d1, P23)
+# ---------------------------------------------------------------------------
+
+MASKED_SECRET = "[secret]"
+TARGET_PLACEHOLDER = "https://{{target}}"
+
+
+def render_preview(row: Any, params: Any, target: str = "") -> Dict[str, Any]:
+    """What a call would send or run, with every secret masked.
+
+    Interception rules and the risk score read this rather than the bare
+    params, so a rule on a URL, header, body or script text also meets a call
+    whose params only fill a template. Secrets are masked so a rule can never
+    be used to probe a stored secret's value. Without a target, ``{{target}}``
+    stays visible as ``https://{{target}}``. Raises ``CustomToolError`` for
+    params the tool would refuse anyway."""
+    values = validate_params(row.parameters_schema or {}, params)
+    masked = {name: MASKED_SECRET for name in secrets_of(row)}
+    if row.kind == "http":
+        config = row.config or {}
+        request = render_http(config, values, masked, target or TARGET_PLACEHOLDER)
+        out: Dict[str, Any] = {"kind": "http", "method": request["method"], "url": request["url"],
+                               "headers": request["headers"]}
+        for key in ("json", "data", "content"):
+            if key in request:
+                out["body"] = request[key]
+        return out
+    if row.kind == "sandbox_script":
+        script = (row.config or {}).get("script") or ""
+        return {"kind": "sandbox_script", "script": _script_with_inputs(script, values, masked)}
+    raise CustomToolError("unknown tool kind")
+
+
+def preview_for_call(organization_id: Optional[int], tool_args: Any, target: str = "",
+                     specialist: str = "") -> Optional[Dict[str, Any]]:
+    """The rendered preview of a ``custom_tool_call``, or None when the call
+    names no available tool or has params the tool refuses. Blocking."""
+    if not organization_id or not isinstance(tool_args, dict):
+        return None
+    params = tool_args.get("params", tool_args.get("arguments"))
+    try:
+        row = get_tool(int(organization_id), str(tool_args.get("tool") or ""), specialist)
+        return render_preview(row, params, target)
+    except CustomToolError:
+        return None
 
 
 def split_policy_name(tool_name: str, tool_args: Any) -> Tuple[str, bool]:

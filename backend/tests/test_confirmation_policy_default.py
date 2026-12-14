@@ -50,6 +50,10 @@ async def test_autonomous_mode_waits_for_confirm_by_default(monkeypatch):
     policy = default_agent_config()
     monkeypatch.setattr(confirmation, "_load_policy", lambda _org_id: policy)
     monkeypatch.setattr(confirmation, "_roe_requires_confirmation", lambda _org_id: False)
+    # d1: unreadable session controls (no test DB) now ask a person; this
+    # test is not about them, so stub "no session controls".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     store = confirmation.ConfirmationStore()
     monkeypatch.setattr(confirmation, "get_store", lambda: store)
     token = confirmation.set_autonomous_mode(True)
@@ -130,6 +134,10 @@ async def test_authenticated_crawl_requires_analyst_approval(monkeypatch):
     policy["agent_autonomous_auto_approve"] = True
     monkeypatch.setattr(confirmation, "_load_policy", lambda _org_id: policy)
     monkeypatch.setattr(confirmation, "_roe_requires_confirmation", lambda _org_id: False)
+    # d1: unreadable session controls (no test DB) now ask a person; this
+    # test is not about them, so stub "no session controls".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     monkeypatch.setattr(confirmation, "get_store", lambda: confirmation.ConfirmationStore())
     mode_token = confirmation.set_autonomous_mode(True)
     try:

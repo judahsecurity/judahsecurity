@@ -368,6 +368,9 @@ export interface AgentInterceptionRule {
   origin?: string;
   created_by?: string;
   session_id?: string | null;
+  /** Confirm rules only: seconds a request may wait; then it is denied (d1). */
+  timeout_s?: number | null;
+  timeout_action?: 'deny';
 }
 
 /** Engine memory (backend: api/routes/agent_engine_memory.py). */

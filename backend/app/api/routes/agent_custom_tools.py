@@ -201,6 +201,25 @@ class _TestScope:
         self._oob_callbacks_allowed = False
 
 
+def _intercept_test(db: Session, org: int, row: AgentCustomTool, params: Dict[str, Any],
+                    target: str) -> Dict[str, Any]:
+    """Which org interception rule decides this test call, and its risk."""
+    from app.models.project_settings import ProjectSettings
+    from app.services.agent.interception_rules import evaluate, risk_score
+    from app.services.agent.interception_store import ORG_RULES_KEY, parse_rules
+
+    rendered = custom_tools.render_preview(row, params, target)
+    args = {"tool": row.name, "params": params, "rendered_request": rendered}
+    config = ProjectSettings.get_config(db, org, "agent") or {}
+    rules = parse_rules(config.get(ORG_RULES_KEY), fail_closed=True)
+    matched = evaluate(rules, custom_tools.CUSTOM_DISPATCH, args,
+                       aliases=(custom_tools.policy_key(row.name),)) if rules else None
+    return {"action": matched.action if matched else None,
+            "rule": matched.to_dict() if matched else None,
+            "risk": risk_score(custom_tools.CUSTOM_DISPATCH, args),
+            "rendered_request": rendered}
+
+
 @router.post("/custom-tools/{tool_id}/test")
 async def test_tool(tool_id: int, body: TestPayload, organization_id: Optional[int] = None,
                     db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
@@ -208,11 +227,25 @@ async def test_tool(tool_id: int, body: TestPayload, organization_id: Optional[i
     row = _get(db, org, tool_id)
     host = _in_scope_target(db, org, body.target)
     target = body.target if "://" in body.target else f"https://{host}"
+    # d1 (P23): the org's interception rules and the risk score see the
+    # rendered request or script (secrets masked), as in an agent call. The
+    # admin running the test is the person a confirm rule asks for; a deny
+    # rule refuses the test.
+    try:
+        interception = _intercept_test(db, org, row, body.params, target)
+    except custom_tools.CustomToolError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if interception["action"] == "deny":
+        _audit("agent.custom_tool.test", current_user, org, row.name,
+               {"target": host, "rule_id": interception["rule"]["id"]}, outcome="denied")
+        raise HTTPException(status_code=403, detail={
+            "message": "This call is denied by an interception rule.", **interception})
     try:
         result = await custom_tools.execute(row, body.params, _TestScope(host, target),
                                             target=target, test=True)
     except custom_tools.CustomToolError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    result["interception"] = interception
     status = (f"HTTP {result.get('status')}" if result.get("status") is not None
               else ("ok" if result.get("success") else str(result.get("error") or "failed")))
     row.last_test_at = datetime.utcnow()
