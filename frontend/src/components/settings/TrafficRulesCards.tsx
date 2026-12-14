@@ -30,15 +30,29 @@ function matchSummary(match: TrafficRuleMatch): string {
     match.path_regex ? `path /${match.path_regex}/` : '',
     match.methods?.length ? match.methods.join('|') : '',
     match.status?.length ? `status ${match.status.join(',')}` : '',
+    ...(match.headers || []).map((h) => `${h.name}${h.regex ? ` ~ /${h.regex}/` : ' present'}`),
+    match.body_regex ? `body /${match.body_regex}/` : '',
   ].filter(Boolean);
   return parts.join(' · ') || 'every in-scope request';
 }
 
-interface MatchDraft { host: string; path_regex: string; methods: string; status: string }
+interface MatchDraft {
+  host: string; path_regex: string; methods: string; status: string; headers: string; body_regex: string;
+}
 
 const matchDraft = (m: TrafficRuleMatch = {}): MatchDraft => ({
   host: m.host || '', path_regex: m.path_regex || '', methods: (m.methods || []).join(', '),
   status: (m.status || []).join(', '),
+  headers: (m.headers || []).map((h) => (h.regex ? `${h.name}: ${h.regex}` : h.name)).join('\n'),
+  body_regex: m.body_regex || '',
+});
+
+/** "Name: regex" per line; a bare name means "header present". */
+const headerMatchers = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+  const at = line.indexOf(':');
+  if (at < 0) return { name: line };
+  const regex = line.slice(at + 1).trim();
+  return regex ? { name: line.slice(0, at).trim(), regex } : { name: line.slice(0, at).trim() };
 });
 
 const matchFrom = (d: MatchDraft, withStatus: boolean): TrafficRuleMatch => {
@@ -47,6 +61,8 @@ const matchFrom = (d: MatchDraft, withStatus: boolean): TrafficRuleMatch => {
   if (d.path_regex.trim()) out.path_regex = d.path_regex.trim();
   if (splitList(d.methods).length) out.methods = splitList(d.methods).map((m) => m.toUpperCase());
   if (withStatus && splitList(d.status).length) out.status = splitList(d.status);
+  if (d.headers.trim()) out.headers = headerMatchers(d.headers);
+  if (d.body_regex.trim()) out.body_regex = d.body_regex.trim();
   return out;
 };
 
@@ -62,6 +78,10 @@ function MatchFields({ draft, onChange, withStatus }: {
       {withStatus && (
         <div className="space-y-1"><Label>Status</Label><Input value={draft.status} onChange={set('status')} placeholder="200, 4xx" /></div>
       )}
+      <div className="space-y-1"><Label>Header matchers (one per line)</Label>
+        <Textarea rows={2} className="font-mono text-xs" value={draft.headers} placeholder="Content-Type: json&#10;X-Debug"
+          onChange={(e) => onChange({ ...draft, headers: e.target.value })} /></div>
+      <div className="space-y-1"><Label>Body regex</Label><Input value={draft.body_regex} onChange={set('body_regex')} placeholder='"role":\s*"user"' /></div>
     </div>
   );
 }
@@ -76,6 +96,17 @@ interface RuleDraft {
 }
 
 const RULE_EXAMPLE = '[\n  {"type": "remove_header", "name": "Content-Security-Policy"}\n]';
+
+function actionSummary(a: TrafficRule['actions'][number]): string {
+  const target = a.name || a.method || (a.status !== undefined ? String(a.status) : '') || a.pattern || '';
+  const secret = a.sensitive ? ` [sensitive ${a.value_fingerprint || ''}]` : '';
+  return `${a.type}${target ? ` ${target}` : ''}${secret}`;
+}
+
+function shortHash(value: string | null): string {
+  if (!value) return 'none';
+  return value.startsWith('hmac:') ? value : value.slice(0, 12);
+}
 
 export function RewriteRulesCard() {
   const { toast } = useToast();
@@ -140,6 +171,9 @@ export function RewriteRulesCard() {
       setTestResult(result.matched
         ? `${result.applied ? 'Applied' : 'Matched, nothing changed'} → ${result.after.method} ${result.after.url}\n`
           + result.after.headers.map(([k, v]) => `${k}: ${v}`).join('\n')
+          + (result.trace?.length
+            ? '\n\nTrace:\n' + result.trace.map((t) => `${t.phase} ${t.part}: ${shortHash(t.before_sha256)} -> ${shortHash(t.after_sha256)}`).join('\n')
+            : '')
         : 'Does not match the sample.');
     } catch (error) {
       setTestResult(getApiErrorMessage(error, 'Invalid rule'));
@@ -168,7 +202,9 @@ export function RewriteRulesCard() {
           <CardTitle className="flex items-center gap-2"><Wand2 className="h-5 w-5" /> Rewrite rules</CardTitle>
           <CardDescription>
             Change in-scope agent traffic: set or remove headers, replace text in bodies, set query parameters, or
-            strip a response header such as CSP for analysis. Rules never change the scheme, host, port or path.
+            strip a response header such as CSP for analysis. Rules never change the scheme, host or port; a path
+            rewrite only applies to read-only requests and must stay in scope. Each exchange records a trace (rule,
+            part, before/after hash).
             Every changed exchange records the rule ids and can be filtered as &quot;rewritten&quot; in Traffic.
             New rules start disabled.
           </CardDescription>
@@ -185,7 +221,7 @@ export function RewriteRulesCard() {
             <TableHeader>
               <TableRow>
                 <TableHead>#</TableHead><TableHead>Name</TableHead><TableHead>Phase</TableHead>
-                <TableHead>Match</TableHead><TableHead>Actions</TableHead><TableHead>Enabled</TableHead>
+                <TableHead>Match</TableHead><TableHead>Actions</TableHead><TableHead>Hits</TableHead><TableHead>Enabled</TableHead>
                 <TableHead className="text-right" />
               </TableRow>
             </TableHeader>
@@ -198,7 +234,15 @@ export function RewriteRulesCard() {
                   </TableCell>
                   <TableCell><Badge variant="secondary">{rule.phase}</Badge></TableCell>
                   <TableCell className="text-xs">{matchSummary(rule.match)}</TableCell>
-                  <TableCell className="text-xs">{rule.actions.map((a) => `${a.type}${a.name ? ` ${a.name}` : ''}`).join(', ')}</TableCell>
+                  <TableCell className="text-xs">{rule.actions.map(actionSummary).join(', ')}</TableCell>
+                  <TableCell className="text-xs">
+                    <div>{rule.hit_count ?? 0}{rule.last_hit_at && <span className="text-muted-foreground"> · last {new Date(rule.last_hit_at).toLocaleString()}</span>}</div>
+                    {rule.last_error && (
+                      <div className="text-destructive" title={rule.last_error_at ? new Date(rule.last_error_at).toLocaleString() : ''}>
+                        {rule.last_error}
+                      </div>
+                    )}
+                  </TableCell>
                   <TableCell><Switch checked={rule.enabled} onCheckedChange={(v) => toggle(rule, v)} /></TableCell>
                   <TableCell className="text-right whitespace-nowrap">
                     <Button size="sm" variant="ghost" title="Edit" onClick={() => {
@@ -222,8 +266,11 @@ export function RewriteRulesCard() {
               <DialogTitle>{editing.id ? 'Edit rewrite rule' : 'New rewrite rule'}</DialogTitle>
               <DialogDescription>
                 Request actions: set_header, remove_header, replace_body (pattern, value), set_query_param,
-                remove_query_param. Response actions: set_header, remove_header, replace_body. Rules run by ascending
-                priority; the highest has the last word.
+                remove_query_param, set_method (GET, HEAD or OPTIONS only), rewrite_path (pattern, value; GET/HEAD/OPTIONS,
+                result must stay in scope). Response actions: set_header, remove_header, replace_body, set_status. Add
+                &quot;sensitive&quot;: true to a value-carrying action to store the value encrypted; it is shown masked with a
+                fingerprint, and saving the mask keeps the stored value. Rules run by ascending priority; the highest has the
+                last word.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">

@@ -1,0 +1,162 @@
+"""T40 depth: the shared runner's reaper kills setsid / nohup / double-forked children."""
+
+import importlib.util
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+_DIR = Path(__file__).resolve().parents[1] / "probe_sandbox"
+
+
+def _load_runner(monkeypatch, alias="probe_runner_reaper_t", **env):
+    monkeypatch.setenv("PROBE_RUNNER_TOKEN", "x" * 24)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    spec = importlib.util.spec_from_file_location(alias, _DIR / "runner.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[alias] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fake_proc(root: Path, pid: int, uid: int, state="S (sleeping)", env: bytes = b"PATH=/bin"):
+    d = root / str(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "status").write_text(f"Name:\tx\nState:\t{state}\nPid:\t{pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    (d / "environ").write_bytes(env)
+
+
+def test_reaper_kills_every_process_of_the_uid_with_respawns(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch)
+    _fake_proc(tmp_path, 100, 63001)
+    _fake_proc(tmp_path, 101, 63001)            # setsid'd child: other session, same uid
+    _fake_proc(tmp_path, 102, 63002)            # another job
+    _fake_proc(tmp_path, 103, 63001, state="Z (zombie)")  # already dead
+    (tmp_path / "self").mkdir()
+    killed = []
+    respawned = {"done": False}
+
+    def kill(pid, _sig):
+        killed.append(pid)
+        import shutil
+        shutil.rmtree(tmp_path / str(pid))
+        if pid == 100 and not respawned["done"]:
+            respawned["done"] = True             # forked a child before dying
+            _fake_proc(tmp_path, 104, 63001)
+
+    result = runner.reap(uid=63001, proc_root=str(tmp_path), kill=kill, pause=0)
+    assert sorted(killed) == [100, 101, 104]
+    assert result == {"killed": 3, "remaining": 0, "rounds": 3}
+    assert (tmp_path / "102").exists() and (tmp_path / "103").exists()
+
+
+def test_reaper_is_bounded_and_reports_survivors(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch)
+    _fake_proc(tmp_path, 200, 63005)
+
+    def kill(_pid, _sig):
+        raise PermissionError
+
+    result = runner.reap(uid=63005, proc_root=str(tmp_path), kill=kill, rounds=4, pause=0)
+    assert result["remaining"] == 1 and result["rounds"] == 4 and result["killed"] == 0
+
+
+def test_reaper_by_env_tag_spares_other_jobs_and_itself(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch)
+    _fake_proc(tmp_path, 300, 65534, env=b"A=1\0PROBE_JOB_TAG=aaaa\0")
+    _fake_proc(tmp_path, 301, 65534, env=b"PROBE_JOB_TAG=bbbb\0")
+    _fake_proc(tmp_path, 302, 65534, env=b"PROBE_JOB_TAG=aaaab\0")   # prefix is not a match
+    _fake_proc(tmp_path, os.getpid(), 65534, env=b"PROBE_JOB_TAG=aaaa\0")  # never itself
+    killed = []
+
+    def kill(pid, _sig):
+        killed.append(pid)
+        import shutil
+        shutil.rmtree(tmp_path / str(pid))
+
+    result = runner.reap(uid=65534, env_tag="aaaa", proc_root=str(tmp_path), kill=kill, pause=0)
+    assert killed == [300] and result["remaining"] == 0
+
+
+def test_uid_claims_skip_uids_with_live_processes(monkeypatch):
+    runner = _load_runner(monkeypatch)
+    monkeypatch.setattr(runner, "per_job_uids", lambda: True)
+    busy = set(range(runner.JOB_UID_BASE, runner.JOB_UID_BASE + runner.JOB_UID_RANGE - 1))
+    monkeypatch.setattr(runner, "_uids_in_use", lambda proc_root="/proc": busy)
+    assert runner._claim_uid("") == runner.JOB_UID_BASE + runner.JOB_UID_RANGE - 1
+    assert runner._claim_uid("") is None  # everything busy or claimed
+    # Workspace uids are passed through untouched when transparent capture is off.
+    assert runner._claim_uid("", 61005) == 61005
+
+
+_live = pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() != 0 or not os.path.exists("/bin/sh"),
+    reason="needs root on Linux to run jobs as their own uid")
+
+
+def _sleepers(tag: str) -> list:
+    out = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            cmd = open(f"/proc/{name}/cmdline", "rb").read().replace(b"\0", b" ")
+            state = open(f"/proc/{name}/status").read()
+        except OSError:
+            continue
+        if tag.encode() in cmd and "\nState:\tZ" not in state:
+            out.append(int(name))
+    return out
+
+
+@_live
+def test_live_finished_job_leaves_no_setsid_or_nohup_children(monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_live1")
+    assert runner.per_job_uids()
+    started = time.monotonic()
+    result = runner.run_script(
+        "", 20, "http://127.0.0.1:9",
+        command="setsid sleep 3171 & nohup sleep 3172 >/dev/null 2>&1 & "
+                "( ( sleep 3173 & ) & ) ; echo started",
+        job_id="job-reap-live-01")
+    assert result["ok"] is True and "started" in result["stdout"]
+    # The setsid child holds stdout: before the reaper this waited the full timeout.
+    assert time.monotonic() - started < 10
+    assert result.get("reaped_processes", 0) >= 1
+    time.sleep(0.2)
+    assert _sleepers("sleep 317") == []
+
+
+@_live
+def test_live_cancel_kills_a_setsid_grandchild(monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_live2")
+    result = {}
+
+    def job():
+        result.update(runner.run_script(
+            "", 60, "http://127.0.0.1:9",
+            command="sh -c 'setsid sleep 3181 >/dev/null 2>&1 </dev/null &' ; sleep 3182",
+            job_id="job-reap-live-02", session_key="s-reap-live"))
+
+    thread = threading.Thread(target=job)
+    thread.start()
+    for _ in range(100):
+        if len(_sleepers("sleep 318")) >= 2:
+            break
+        time.sleep(0.05)
+    assert len(_sleepers("sleep 318")) >= 2
+    assert runner.cancel_jobs([], ["s-reap-live"]) == 1
+    thread.join(10)
+    assert result["cancelled"] is True
+    time.sleep(0.2)
+    assert _sleepers("sleep 318") == []
+
+
+def test_kill_all_as_refuses_root_and_own_uid(monkeypatch):
+    runner = _load_runner(monkeypatch)
+    assert runner._kill_all_as(0) is False
+    assert runner._kill_all_as(os.getuid()) is False

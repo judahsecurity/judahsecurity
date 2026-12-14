@@ -351,12 +351,32 @@ class Settings(BaseSettings):
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
     AGENT_EGRESS_PROFILE: str = "passthrough"
+    # d4: what one governor's per-host pacing covers. "org" (default): every
+    # run of an organization shares the per-host token bucket, concurrency cap
+    # and cooldown, so parallel runs cannot multiply the load on one host.
+    # "run": the old per-run buckets. Only matters with a profile other than
+    # passthrough (env or the org's traffic settings).
+    AGENT_EGRESS_PACE_SCOPE: str = "org"
+    # d4: also enforce each org's per-host rate across processes through the
+    # coordination store (only with COORDINATION_BACKEND=redis). Off by default.
+    AGENT_EGRESS_DISTRIBUTED_PACING: bool = False
+    # d4: detect JS bot checkpoints (Cloudflare, Akamai, PerimeterX, DataDome,
+    # Imperva interstitials) and cool the host down instead of hammering it.
+    AGENT_EGRESS_CHECKPOINT_BACKOFF: bool = True
+    # Cooldown after a checkpoint (seconds); the host's rate is halved for
+    # ten times as long.
+    AGENT_EGRESS_CHECKPOINT_COOLDOWN_SECONDS: float = 30.0
     # Traffic shaping (docs/parity/p11-traffic-shaping.md).
     # Apply operator rewrite rules, signing hooks and the engagement
     # identification User-Agent/header to in-scope assessment traffic. Rules
     # and hooks are empty until an operator writes one, so this changes
     # nothing by itself; off removes the hooks from the transport entirely.
     AGENT_TRAFFIC_SHAPING: bool = True
+    # d4: store a response body in full (beside its evidence record, sealed
+    # with the org's evidence key) when it is larger than the 1 MiB kept in
+    # the record, up to this many bytes; 0 = off. Needs AEGIS_EVIDENCE_DIR.
+    # Per-org override in the traffic settings (full_body_max_bytes).
+    AGENT_TRAFFIC_FULL_BODY_MAX_BYTES: int = 16 * 1024 * 1024
     # Encrypt persisted evidence records (AES-GCM, per-org key derived from
     # SECRET_KEY) and keep only minimal metadata in the on-disk traffic index.
     # Legacy plaintext records and indexes are still read (and migrated).
@@ -638,6 +658,10 @@ class Settings(BaseSettings):
     AGENT_SHARED_BROWSER_MAX_FPS: int = 4
     AGENT_SHARED_BROWSER_MAX_VIEWERS: int = 5
     AGENT_SHARED_BROWSER_IDLE_CLOSE_SECONDS: int = 3600
+    # d4 (T42): the agent that last drove the shared browser keeps it for this
+    # many idle seconds; other specialists' navigating calls are refused until
+    # then (read-only actions still run). 0 = no lease. Only with the flag above.
+    AGENT_SHARED_BROWSER_AGENT_LEASE_SECONDS: int = 90
     # Side questions about a running session, answered by the recon-task
     # model from a read-only snapshot (never written into the run).
     AGENT_SIDE_QUESTIONS: bool = True

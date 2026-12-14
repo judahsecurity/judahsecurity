@@ -12070,6 +12070,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         if resp.status_code == 401:
             session["authenticated"] = False
+        # d4: a body past the inline size is stored in full beside the record
+        # (blob endpoint) and the record keeps a prefix, instead of the whole
+        # record collapsing into a preview past 2 MB.
+        recorded_body, full_body = body_text, None
+        from app.services.agent.evidence_store import BODY_INLINE_CHARS as _inline_chars
+        if len(body_text) > _inline_chars and evidence_store(self)._root() is not None:
+            from app.services.agent.traffic_shaping_store import (
+                effective_full_body_max as _env_body_cap, org_full_body_max as _org_body_cap)
+            _store_org = evidence_store(self).organization_id
+            _cap = (await asyncio.to_thread(_org_body_cap, _store_org) if _store_org is not None
+                    else _env_body_cap())
+            if _cap and len(resp.content) <= _cap:
+                full_body = resp.content
+                recorded_body = body_text[:_inline_chars]
         exchange = {
             "request": {"method": method, "url": url, "identity": label,
                         "identity_verified": bool(session.get("authenticated")),
@@ -12079,8 +12093,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                          # Every Set-Cookie (dict() keeps one): names and flags only, no
                          # values. The key avoids "cookie", which redaction blanks.
                          "jar_flags": _cookie_flags(resp.headers.get_list("set-cookie")),
-                         "body": body_text, "body_preview": body_text[:4000], "length": len(resp.content),
-                         "elapsed_s": round(max(0.0, _time.monotonic() - start - governor_wait), 3)},
+                         "body": recorded_body, "body_preview": body_text[:4000], "length": len(resp.content),
+                         "elapsed_s": round(max(0.0, _time.monotonic() - start - governor_wait), 3),
+                         **({"truncated": True, "full_body_stored": True} if full_body is not None else {})},
         }
         # Rewrite rules / signing hooks that changed this exchange (P11).
         from app.services.agent.traffic_shaping import provenance_of as _shaping_provenance
@@ -12110,6 +12125,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                                   test_type=trace.get("test_type", ""),
                                                   proof_escalation_id=trace.get("proof_escalation_id", ""),
                                                   success=resp.status_code < 400)
+        if full_body is not None:
+            from app.services.agent.evidence_store import redact_artifact as _redact_body
+            try:
+                _blob = _redact_body(full_body.decode("utf-8")).encode("utf-8")
+            except UnicodeDecodeError:
+                _blob = full_body  # binary: stored as received (sealed at rest)
+            try:
+                await asyncio.to_thread(evidence_store(self).store_body, artifact_id, _blob,
+                                        str(resp.headers.get("content-type") or ""))
+            except Exception:
+                logger.debug("full body store failed", exc_info=True)
         # Exact request (no credential headers) kept in memory so a finding's
         # proof can be sealed for faithful replay (replay_vault.py).
         from app.services.agent.replay_vault import raw_request as _raw_request, remember as _remember_raw
@@ -12151,8 +12177,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         public = redact_artifact(exchange)
         public["response"].pop("body", None)
         public["request"].pop("body", None)
+        from app.services.agent.egress_governor import checkpoint_signal as _checkpoint_signal
+        bot_checkpoint = _checkpoint_signal(resp.status_code, dict(resp.headers), body_text,
+                                            resp.extensions.get("bot_checkpoint"))
         return {
             **public,
+            **({"bot_checkpoint": bot_checkpoint} if bot_checkpoint else {}),
             "evidence_id": artifact_id,
             "capture": capture,
             "trace": {**trace, "coverage_cell_id": coverage_cell_id},

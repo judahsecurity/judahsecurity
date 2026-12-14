@@ -232,6 +232,128 @@ async def traffic_detail(
     return detail
 
 
+@router.get("/sessions/{session_id}/traffic/{evidence_id}/body")
+async def traffic_full_body(
+    session_id: str,
+    evidence_id: str,
+    current_user: User = Depends(require_viewer),
+    db: Session = Depends(get_db),
+):
+    """d4: the stored full response body (beyond the 2 MB preview), streamed.
+
+    Tenant-checked like every route here; 404 when no full body was stored
+    (smaller bodies are complete in the detail view)."""
+    org_id = _session_org(db, current_user, session_id)
+    if not _EVIDENCE_ID.fullmatch(evidence_id):
+        raise HTTPException(status_code=404, detail="Exchange not found or expired")
+    try:
+        info, chunks = await asyncio.to_thread(
+            lambda: tw.full_body(tw.session_store(org_id, session_id), evidence_id))
+    except tw.TrafficError as exc:
+        raise _http(exc)
+
+    async def stream():
+        iterator = iter(chunks)
+        while True:
+            try:
+                chunk = await asyncio.to_thread(next, iterator, None)
+            except (ValueError, OSError):
+                return  # cut short rather than send bytes that fail their check
+            if chunk is None:
+                return
+            yield chunk
+
+    content_type = str(info.get("content_type") or "")
+    # Served as an attachment and never sniffed or rendered inline: the body
+    # is target content.
+    return StreamingResponse(stream(), media_type="application/octet-stream", headers={
+        "Content-Length": str(int(info.get("size") or 0)),
+        "Content-Disposition": f'attachment; filename="{evidence_id}.body"',
+        "X-Content-Type-Options": "nosniff",
+        "X-Prowl-Content-Type": re.sub(r"[^\x20-\x7e]", "", content_type)[:200],
+        "X-Prowl-Body-Sha256": str(info.get("sha256") or ""),
+        "Cache-Control": "no-store",
+    })
+
+
+@router.delete("/sessions/{session_id}/traffic")
+async def delete_session_traffic(
+    session_id: str,
+    request: Request,
+    host: Optional[str] = Query(None, max_length=255, description="Only this host; omit for all"),
+    force: bool = Query(False, description="Superuser only: also delete evidence bound to findings"),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+):
+    """d4 (T2): delete a session's recorded traffic, all of it or one host's.
+
+    Evidence bound to a finding is kept (and listed) unless a superuser
+    forces it."""
+    org_id = _session_org(db, current_user, session_id)
+    if force and not getattr(current_user, "is_superuser", False):
+        raise HTTPException(status_code=403, detail="Only a superuser can delete evidence bound to findings")
+    result = await asyncio.to_thread(
+        tw.delete_session_traffic, org_id, session_id, host=host or "", force=force)
+    platform_audit.record("agent.traffic.delete", user=current_user, organization_id=org_id,
+                          target=session_id, request=request,
+                          detail={"host": host or None, "force": force, "deleted": result["deleted"],
+                                  "kept": result.get("kept_count", 0)})
+    return {"session_id": session_id, "host": host or None, **result}
+
+
+@router.delete("/traffic")
+async def purge_org_traffic_host(
+    request: Request,
+    host: str = Query(..., min_length=1, max_length=255),
+    force: bool = Query(False, description="Superuser only: also delete evidence bound to findings"),
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """d4 (T2): purge one host's recorded traffic from every session of the org."""
+    from app.api.routes.agent import _resolve_agent_organization_id
+
+    org_id = _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+    if force and not getattr(current_user, "is_superuser", False):
+        raise HTTPException(status_code=403, detail="Only a superuser can delete evidence bound to findings")
+    session_ids = [row[0] for row in db.query(AgentConversation.session_id)
+                   .filter(AgentConversation.organization_id == org_id).all()]
+    try:
+        result = await asyncio.to_thread(tw.purge_org_host, org_id, host, session_ids, force=force)
+    except tw.TrafficError as exc:
+        raise _http(exc)
+    platform_audit.record("agent.traffic.purge_host", user=current_user, organization_id=org_id,
+                          target=host, request=request, detail={"force": force, **result})
+    return {"host": host.strip().lower(), "force": force, **result}
+
+
+@router.post("/traffic/retention/run")
+async def run_traffic_retention(
+    request: Request,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """d4 (T15): apply the retention now (expired, unbound evidence on disk).
+
+    An org admin prunes the org's namespaces; a superuser without an org
+    prunes every namespace (each by its own org's retention)."""
+    from app.services.agent.evidence_store import evidence_retention_seconds, prune_expired_evidence
+
+    org_id = getattr(current_user, "organization_id", None)
+    if not org_id and not getattr(current_user, "is_superuser", False):
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+    started = time.monotonic()
+    removed = await asyncio.to_thread(prune_expired_evidence, org_id or None)
+    result = {"removed": removed, "organization_id": org_id or None,
+              "retention_seconds": evidence_retention_seconds(org_id) if org_id else None,
+              "duration_s": round(time.monotonic() - started, 3)}
+    platform_audit.record("agent.traffic.retention_run", user=current_user,
+                          organization_id=org_id or None, target=str(org_id or "all"),
+                          request=request, detail=result)
+    return result
+
+
 class ReplayRequest(BaseModel):
     method: str = Field("GET", max_length=10)
     url: str = Field(..., min_length=1, max_length=8000)

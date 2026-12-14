@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
-  ArrowLeft, BadgeCheck, Download, Fingerprint, Globe, Loader2, Network, Plus, RefreshCw, Search, Trash2,
+  ArrowLeft, BadgeCheck, Download, Eraser, Fingerprint, Gauge, Globe, Loader2, Network, Plus, RefreshCw, Search, Trash2,
 } from 'lucide-react';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
@@ -86,6 +86,119 @@ function IdentificationCard({ settings, onSave }: {
           </p>
         </div>
         <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+const MIB = 1024 * 1024;
+
+function EgressAndEvidenceCard({ settings, onSave }: {
+  settings: AgentTrafficSettings; onSave: (patch: Partial<AgentTrafficSettings>) => Promise<void>;
+}) {
+  const { toast } = useToast();
+  const [profile, setProfile] = useState(settings.egress_profile || '');
+  const [bodyMib, setBodyMib] = useState(
+    settings.full_body_max_bytes != null ? String(settings.full_body_max_bytes / MIB) : '');
+  const [purgeHost, setPurgeHost] = useState('');
+  const [busy, setBusy] = useState<'' | 'save' | 'retention' | 'purge'>('');
+  const profiles = settings.egress_profiles || [];
+  const limitMib = Math.round((settings.full_body_max_limit || 64 * MIB) / MIB);
+
+  const save = async () => {
+    setBusy('save');
+    try {
+      await onSave({
+        egress_profile: profile || null,
+        full_body_max_bytes: bodyMib.trim() ? Math.round(Number(bodyMib) * MIB) : null,
+      });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runRetention = async () => {
+    setBusy('retention');
+    try {
+      const result = await api.runTrafficRetention();
+      toast({ title: 'Retention applied', description: `${result.removed} expired exchange(s) removed` });
+    } catch (error) {
+      toast({ title: 'Retention run failed', description: getApiErrorMessage(error, 'Admin access is required'), variant: 'destructive' });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const purge = async () => {
+    const host = purgeHost.trim().toLowerCase();
+    if (!host) return;
+    if (!window.confirm(`Delete every recorded exchange with ${host} across all sessions? Evidence bound to findings is kept.`)) return;
+    setBusy('purge');
+    try {
+      const result = await api.purgeOrgTrafficHost(host);
+      toast({
+        title: `Purged ${host}`,
+        description: `${result.deleted} exchange(s) deleted in ${result.sessions} session(s)`
+          + (result.kept_count ? `; ${result.kept_count} bound to findings kept` : ''),
+      });
+      setPurgeHost('');
+    } catch (error) {
+      toast({ title: 'Purge failed', description: getApiErrorMessage(error, 'Admin access is required'), variant: 'destructive' });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Gauge className="h-5 w-5" /> Egress pacing and stored traffic</CardTitle>
+        <CardDescription>
+          The pacing profile applies per destination host across every run of the organization, including sandbox
+          probes. Changes take effect within seconds and are audited. When a target answers with a bot checkpoint
+          (Cloudflare, Akamai, PerimeterX, DataDome) the host is slowed down and the agent is told not to retry.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="space-y-1"><Label>Egress profile</Label>
+            <select className={`${SELECT} w-full`} value={profile} onChange={(e) => setProfile(e.target.value)}>
+              <option value="">Platform default ({settings.egress_profile_default || 'passthrough'})</option>
+              {profiles.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}{p.rate_per_second ? ` (${p.rate_per_second}/s per host, ${p.max_concurrent} concurrent)` : ' (no pacing)'}
+                </option>
+              ))}
+            </select></div>
+          <div className="space-y-1"><Label>Full response body stored (MiB)</Label>
+            <Input type="number" min={0} max={limitMib} value={bodyMib} onChange={(e) => setBodyMib(e.target.value)}
+              placeholder={`default ${Math.round((settings.effective_full_body_max_bytes || 0) / MIB)}`} /></div>
+          <p className="text-xs text-muted-foreground">
+            In effect: <Badge variant="secondary">{settings.effective_egress_profile || 'passthrough'}</Badge>{' '}
+            Bodies larger than the inline preview are stored in full up to this size (max {limitMib} MiB; 0 turns it off)
+            and can be downloaded from the exchange.
+          </p>
+        </div>
+        <Button onClick={save} disabled={busy !== ''}>{busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
+        <div className="border-t pt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label>Retention</Label>
+            <p className="text-xs text-muted-foreground">Remove expired exchanges now instead of waiting for the hourly sweep.</p>
+            <Button variant="outline" onClick={runRetention} disabled={busy !== ''}>
+              {busy === 'retention' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}Run retention now
+            </Button>
+          </div>
+          <div className="space-y-2">
+            <Label>Purge a host</Label>
+            <p className="text-xs text-muted-foreground">Delete one host&apos;s recorded traffic from every session. Evidence bound to findings is kept.</p>
+            <div className="flex gap-2">
+              <Input value={purgeHost} onChange={(e) => setPurgeHost(e.target.value)} placeholder="app.example.com" />
+              <Button variant="destructive" onClick={purge} disabled={busy !== '' || !purgeHost.trim()}>
+                {busy === 'purge' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Eraser className="h-4 w-4 mr-2" />}Purge
+              </Button>
+            </div>
+          </div>
+        </div>
       </CardContent>
     </Card>
   );
@@ -399,6 +512,7 @@ export default function TrafficSettingsPage() {
         {settings ? (
           <>
             <IdentificationCard key={`id-${settings.identification_user_agent}-${settings.retention_seconds}`} settings={settings} onSave={save} />
+            <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}`} settings={settings} onSave={save} />
             <RewriteRulesCard />
             <SigningHooksCard />
             <ProxyPoolCard settings={settings} onSave={save} />

@@ -646,6 +646,16 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         shaping = None
     if shaping:
         payload["shaping"] = shaping
+    # d4: per-host pacing and bot-checkpoint cool-down in probe-egress, fed by
+    # the org's egress profile. An older egress image ignores the field.
+    try:
+        from app.services.agent.egress_governor import sandbox_pace
+
+        pace = sandbox_pace(org) if org else None
+    except Exception:
+        pace = None
+    if pace:
+        payload["pace"] = pace
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(
@@ -679,6 +689,11 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         "exchanges_dropped": int(result.get("exchanges_dropped") or 0)
             + max(0, len(result.get("exchanges") or []) - MAX_JOB_EXCHANGES),
         "tcp": result.get("tcp") if isinstance(result.get("tcp"), dict) else {},
+        **({"bot_checkpoints": [c for c in result["bot_checkpoints"][:20] if isinstance(c, dict)]}
+           if isinstance(result.get("bot_checkpoints"), list) and result["bot_checkpoints"] else {}),
+        **({"paced_wait_seconds": float(result["paced_wait_seconds"])}
+           if isinstance(result.get("paced_wait_seconds"), (int, float))
+           and result["paced_wait_seconds"] else {}),
         **({"udp": result["udp"]} if isinstance(result.get("udp"), dict) else {}),
         **({"cancelled": True} if result.get("cancelled") else {}),
         "requests_sent": result.get("requests_sent")

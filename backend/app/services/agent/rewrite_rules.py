@@ -33,13 +33,32 @@ headers are never touched: Host, Content-Length, Transfer-Encoding,
 Connection, Keep-Alive, TE, Trailer, Upgrade, Proxy-*. Rules fail open: a
 rule that errors leaves the message as it was.
 
-Idea from ARTEX's capture-proxy rewrite rules (docs/traffic-rewrite-rules.md);
-independent implementation with a smaller action set.
+d4 depth:
+
+* matchers ``headers`` (list of ``{"name", "regex"}`` over header values) and
+  ``body_regex`` (searched in the decoded body; a rule with it needs the body);
+* actions ``set_method`` (request; a rule may turn a request into GET, HEAD
+  or OPTIONS but never into a different write method), ``rewrite_path``
+  (request; regex substitution on the path, only for GET/HEAD/OPTIONS, and
+  the result must stay in scope: ``url_guard``) and ``set_status`` (response);
+* ``"sensitive": true`` on a value-carrying action: the value is stored
+  encrypted and the API shows only an HMAC fingerprint;
+* a per-exchange trace: for each change, the rule id, phase, the part touched
+  and the SHA-256 (HMAC for sensitive values) of that part before and after;
+* per-rule hit counts and the last error (``rule_stats``), flushed to the
+  rule's row by ``traffic_shaping_store``.
+
+Idea from ARTEX's capture-proxy rewrite rules (docs/traffic-rewrite-rules.md,
+traffic/rewrite/trace.go); independent implementation.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any, Optional
@@ -49,8 +68,12 @@ from app.services.agent import safe_regex
 
 PHASES = ("request", "response")
 REQUEST_ACTIONS = ("set_header", "remove_header", "replace_body", "set_query_param",
-                   "remove_query_param")
-RESPONSE_ACTIONS = ("set_header", "remove_header", "replace_body")
+                   "remove_query_param", "set_method", "rewrite_path")
+RESPONSE_ACTIONS = ("set_header", "remove_header", "replace_body", "set_status")
+SENSITIVE_CAPABLE = ("set_header", "set_query_param", "replace_body")
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+MAX_HEADER_MATCHERS = 5
+SENSITIVE_MASK = "\u2022" * 8
 MAX_ACTIONS = 20
 MAX_BODY_BYTES = 1024 * 1024
 MAX_VALUE = 4096
@@ -87,7 +110,7 @@ def validate_match(match: Any, phase: str) -> dict:
         return {}
     if not isinstance(match, dict):
         raise ValueError("match must be an object")
-    unknown = set(match) - {"host", "path_regex", "methods", "status"}
+    unknown = set(match) - {"host", "path_regex", "methods", "status", "headers", "body_regex"}
     if unknown:
         raise ValueError(f"unknown matcher(s): {', '.join(sorted(unknown))}")
     out: dict = {}
@@ -114,6 +137,25 @@ def validate_match(match: Any, phase: str) -> dict:
         if not isinstance(status, list) or not all(_STATUS.match(str(s).lower()) for s in status):
             raise ValueError("status must be codes (404) or classes (4xx)")
         out["status"] = [str(s).lower() for s in status]
+    headers = match.get("headers") or []
+    if headers:
+        if not isinstance(headers, list) or len(headers) > MAX_HEADER_MATCHERS:
+            raise ValueError(f"headers must be a list of at most {MAX_HEADER_MATCHERS} matchers")
+        clean_headers = []
+        for item in headers:
+            if not isinstance(item, dict):
+                raise ValueError("each header matcher is {name, regex}")
+            name = str(item.get("name") or "").strip()
+            if not _HEADER_NAME.match(name):
+                raise ValueError("header matcher name is not valid")
+            regex = item.get("regex") or ""
+            if regex:
+                _compile(regex, "header regex")
+            clean_headers.append({"name": name, "regex": regex})
+        out["headers"] = clean_headers
+    if match.get("body_regex"):
+        _compile(match["body_regex"], "body_regex")
+        out["body_regex"] = match["body_regex"]
     return out
 
 
@@ -129,6 +171,33 @@ def validate_actions(actions: Any, phase: str) -> list[dict]:
         if kind not in allowed:
             raise ValueError(f"{phase} actions are {', '.join(allowed)}")
         action: dict = {"type": kind}
+        if raw.get("sensitive"):
+            if kind not in SENSITIVE_CAPABLE:
+                raise ValueError(f"{kind} has no value to keep sensitive")
+            action["sensitive"] = True
+        if kind == "set_method":
+            method = str(raw.get("method") or "").strip().upper()
+            if method not in METHODS:
+                raise ValueError(f"method must be among {', '.join(METHODS)}")
+            action["method"] = method
+            out.append(action)
+            continue
+        if kind == "set_status":
+            try:
+                code = int(raw.get("status"))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("status must be an HTTP status code") from exc
+            if not 100 <= code <= 599:
+                raise ValueError("status must be between 100 and 599")
+            action["status"] = code
+            out.append(action)
+            continue
+        if kind == "rewrite_path":
+            _compile(raw.get("pattern"), "path pattern")
+            action["pattern"] = raw["pattern"]
+            action["value"] = _clean_value(raw.get("value"), "path replacement")
+            out.append(action)
+            continue
         if kind in ("set_header", "remove_header"):
             name = str(raw.get("name") or "").strip()
             if not _HEADER_NAME.match(name):
@@ -216,6 +285,8 @@ class CompiledRule:
     actions: list
     name: str = ""
     _path: Any = None
+    _headers: list = field(default_factory=list)
+    _body: Any = None
 
     @classmethod
     def from_dict(cls, rule_id: Any, data: dict) -> "CompiledRule":
@@ -223,9 +294,18 @@ class CompiledRule:
         return cls(id=rule_id, phase=data.get("phase", "request"),
                    priority=int(data.get("priority") or 0), match=match,
                    actions=list(data.get("actions") or []), name=str(data.get("name") or ""),
-                   _path=_compile(match["path_regex"], "path_regex") if match.get("path_regex") else None)
+                   _path=_compile(match["path_regex"], "path_regex") if match.get("path_regex") else None,
+                   _headers=[(h["name"].lower(), _compile(h["regex"], "header regex") if h.get("regex")
+                              else None) for h in match.get("headers") or []],
+                   _body=_compile(match["body_regex"], "body_regex") if match.get("body_regex") else None)
 
-    def matches(self, message: Message) -> bool:
+    @property
+    def needs_body(self) -> bool:
+        return self._body is not None or any(a["type"] == "replace_body" for a in self.actions)
+
+    def matches(self, message: Message, *, body_pending: bool = False) -> bool:
+        """``body_pending``: the body is not read yet; a body matcher holds
+        provisionally (the caller reads the body and matches again)."""
         parts = urlsplit(message.url)
         host = (parts.hostname or "").lower()
         if self.match.get("host") and not fnmatchcase(host, self.match["host"]):
@@ -246,11 +326,107 @@ class CompiledRule:
             code = str(message.status)
             if not any(s == code or (s.endswith("xx") and s[0] == code[0]) for s in statuses):
                 return False
+        for name, regex in self._headers:
+            values = [v for k, v in message.headers if k.lower() == name]
+            if not values:
+                return False
+            if regex is not None:
+                try:
+                    if not any(safe_regex.search(regex, str(v), max_subject=8192) for v in values):
+                        return False
+                except safe_regex.RegexTimeout:
+                    return False
+        if self._body is not None:
+            if message.body is None:
+                return body_pending
+            try:
+                text = _body_text(message)
+                if not safe_regex.search(self._body, text, max_subject=MAX_BODY_BYTES):
+                    return False
+            except (RuleSkipped, safe_regex.RegexTimeout):
+                return False
         return True
 
 
 class RuleSkipped(Exception):
-    pass
+    """A rule did not apply. ``error`` marks a real failure (shown as the
+    rule's last error), as opposed to "nothing to do here" (binary body)."""
+
+    def __init__(self, message: str = "", *, error: bool = False):
+        super().__init__(message)
+        self.error = error
+
+
+# ---------------------------------------------------------------------------
+# Fingerprints, trace and per-rule stats (d4)
+# ---------------------------------------------------------------------------
+
+
+def _fingerprint_key() -> bytes:
+    try:
+        from app.core.key_ring import current_secret
+
+        secret = current_secret().encode()
+    except Exception:
+        secret = b"prowl-rewrite-fingerprint"
+    return hashlib.sha256(b"prowl-rewrite-fingerprint-v1\0" + secret).digest()
+
+
+def fingerprint(value: Any) -> str:
+    """Keyed fingerprint of a sensitive value (HMAC-SHA256, 16 hex chars):
+    equal values compare equal, nothing about the value is revealed."""
+    data = value if isinstance(value, bytes) else str(value or "").encode()
+    return hmac.new(_fingerprint_key(), data, hashlib.sha256).hexdigest()[:16]
+
+
+def _digest(value: Any, sensitive: bool) -> Optional[str]:
+    if value is None:
+        return None
+    if sensitive:
+        return "hmac:" + fingerprint(value)
+    data = value if isinstance(value, bytes) else str(value).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+_stats: dict = {}       # rule id -> {"hits", "last_hit_at", "last_error", "last_error_at"}
+_stats_lock = threading.Lock()
+
+
+def _stat(rule_id: Any) -> Optional[dict]:
+    if not isinstance(rule_id, int):
+        return None  # drafts (the test endpoint) are not counted
+    return _stats.setdefault(rule_id, {"hits": 0, "last_hit_at": None,
+                                       "last_error": None, "last_error_at": None})
+
+
+def record_hit(rule_id: Any) -> None:
+    with _stats_lock:
+        entry = _stat(rule_id)
+        if entry is not None:
+            entry["hits"] += 1
+            entry["last_hit_at"] = time.time()
+
+
+def record_error(rule_id: Any, error: str) -> None:
+    with _stats_lock:
+        entry = _stat(rule_id)
+        if entry is not None:
+            entry["last_error"] = str(error)[:300]
+            entry["last_error_at"] = time.time()
+
+
+def take_stats() -> dict:
+    """Pending stats since the last call (the store flushes them to the rows)."""
+    with _stats_lock:
+        out = {k: dict(v) for k, v in _stats.items()}
+        _stats.clear()
+    return out
+
+
+def peek_stats(rule_id: Any) -> Optional[dict]:
+    with _stats_lock:
+        entry = _stats.get(rule_id)
+        return dict(entry) if entry else None
 
 
 def _body_text(message: Message) -> str:
@@ -267,28 +443,58 @@ def _body_text(message: Message) -> str:
         raise RuleSkipped("binary body") from exc
 
 
-def _apply_one(rule: CompiledRule, message: Message) -> Message:
+def _header_values(headers: list, name: str) -> Optional[str]:
+    values = [v for k, v in headers if k.lower() == name.lower()]
+    return "\n".join(values) if values else None
+
+
+def _query_value(url: str, name: str) -> Optional[str]:
+    values = [v for k, v in parse_qsl(urlsplit(url).query, keep_blank_values=True) if k == name]
+    return "\n".join(values) if values else None
+
+
+def _apply_one(rule: CompiledRule, message: Message, trace: Optional[list] = None,
+               url_guard=None) -> Message:
     headers = list(message.headers)
     url = message.url
     body = message.body
+    method = message.method
+    status = message.status
+    steps = []
+
+    def note(part: str, before: Any, after: Any, sensitive: bool = False) -> None:
+        if before != after:
+            steps.append({"rule": rule.id, "phase": rule.phase, "part": part,
+                          "before_sha256": _digest(before, sensitive),
+                          "after_sha256": _digest(after, sensitive),
+                          **({"sensitive": True} if sensitive else {})})
+
     for action in rule.actions:
         kind = action["type"]
+        sensitive = bool(action.get("sensitive"))
         if kind == "set_header":
             lowered = action["name"].lower()
+            before = _header_values(headers, lowered)
             headers = [(k, v) for k, v in headers if k.lower() != lowered]
             headers.append((action["name"], action["value"]))
+            note(f"header:{lowered}", before, action["value"], sensitive)
         elif kind == "remove_header":
             lowered = action["name"].lower()
+            before = _header_values(headers, lowered)
             headers = [(k, v) for k, v in headers if k.lower() != lowered]
+            note(f"header:{lowered}", before, None)
         elif kind == "replace_body":
-            text = _body_text(Message(message.method, url, headers, body, message.status))
+            text = _body_text(Message(method, url, headers, body, status))
             try:
                 text = safe_regex.sub(_compile(action["pattern"], "body pattern"),
                                       action["value"], text)
             except (re.error, IndexError, ValueError, safe_regex.RegexTimeout) as exc:
-                raise RuleSkipped(f"substitution failed: {exc}") from exc
-            body = text.encode("utf-8")
+                raise RuleSkipped(f"substitution failed: {exc}", error=True) from exc
+            new_body = text.encode("utf-8")
+            note("body", body, new_body, sensitive)
+            body = new_body
         elif kind in ("set_query_param", "remove_query_param"):
+            before = _query_value(url, action["name"])
             parts = urlsplit(url)
             pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
                      if k != action["name"]]
@@ -296,27 +502,67 @@ def _apply_one(rule: CompiledRule, message: Message) -> Message:
                 pairs.append((action["name"], action["value"]))
             url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs),
                               parts.fragment))
+            note(f"query:{action['name']}", before,
+                 action.get("value") if kind == "set_query_param" else None, sensitive)
+        elif kind == "set_method":
+            new_method = action["method"]
+            if (new_method not in SAFE_METHODS and new_method != message.method.upper()):
+                raise RuleSkipped(f"a rule cannot turn {message.method} into {new_method}",
+                                  error=True)
+            note("method", method, new_method)
+            method = new_method
+        elif kind == "rewrite_path":
+            parts = urlsplit(url)
+            try:
+                new_path = safe_regex.sub(_compile(action["pattern"], "path pattern"),
+                                          action["value"], (parts.path or "/")[:8192])
+            except (re.error, IndexError, ValueError, safe_regex.RegexTimeout) as exc:
+                raise RuleSkipped(f"path substitution failed: {exc}", error=True) from exc
+            if not new_path.startswith("/") or any(ch in new_path for ch in "?#\r\n\0 "):
+                raise RuleSkipped("rewritten path is not a valid absolute path", error=True)
+            note("path", parts.path or "/", new_path)
+            url = urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
+        elif kind == "set_status":
+            note("status", status, action["status"])
+            status = action["status"]
     before, after = urlsplit(message.url), urlsplit(url)
-    if (before.scheme, before.netloc, before.path) != (after.scheme, after.netloc, after.path):
-        raise RuleSkipped("a rule cannot change the destination")
-    return Message(message.method, url, headers, body, message.status)
+    if (before.scheme, before.netloc) != (after.scheme, after.netloc):
+        raise RuleSkipped("a rule cannot change the destination", error=True)
+    if before.path != after.path:
+        if method.upper() not in SAFE_METHODS or message.method.upper() not in SAFE_METHODS:
+            raise RuleSkipped("a path rewrite applies to GET, HEAD and OPTIONS only", error=True)
+        if url_guard is not None and not url_guard(url):
+            raise RuleSkipped("the rewritten URL is outside the session's scope", error=True)
+    if trace is not None:
+        trace.extend(steps)
+    return Message(method, url, headers, body, status)
 
 
-def apply_rules(rules: list[CompiledRule], message: Message, phase: str) -> tuple[Message, list]:
+def apply_rules(rules: list[CompiledRule], message: Message, phase: str, *,
+                trace: Optional[list] = None, url_guard=None) -> tuple[Message, list]:
     """Apply the matching rules of ``phase`` in order; returns the new message
-    and the ids of the rules that changed it."""
+    and the ids of the rules that changed it. ``trace`` (a list) receives one
+    entry per changed part; ``url_guard(url) -> bool`` vets a rewritten path."""
     applied = []
     for rule in sorted((r for r in rules if r.phase == phase),
                        key=lambda r: (r.priority, str(r.id))):
+        steps: list = []
         try:
             if not rule.matches(message):
                 continue
-            changed = _apply_one(rule, message)
-        except RuleSkipped:
+            changed = _apply_one(rule, message, steps, url_guard)
+        except RuleSkipped as exc:
+            if exc.error:
+                record_error(rule.id, str(exc))
             continue
-        except Exception:  # fail open
+        except Exception as exc:  # fail open
+            record_error(rule.id, f"{type(exc).__name__}: {exc}")
             continue
-        if (changed.url, changed.headers, changed.body) != (message.url, message.headers, message.body):
+        if ((changed.url, changed.headers, changed.body, changed.method, changed.status)
+                != (message.url, message.headers, message.body, message.method, message.status)):
             applied.append(rule.id)
+            record_hit(rule.id)
+            if trace is not None:
+                trace.extend(steps)
         message = changed
     return message, applied

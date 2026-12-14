@@ -230,6 +230,197 @@ def connect_checked(addresses: list[str], port: int, timeout: float) -> tuple[so
     raise error
 
 
+# --------------------------------------------------------------------------
+# per-host pacing (d4): the backend sends the org's egress profile with each
+# job ("pace"); every job of the org (same pace key) shares one bucket per
+# host in this relay, so parallel sandbox jobs cannot multiply the load.
+# --------------------------------------------------------------------------
+
+PACE_MAX_WAIT = max(1.0, min(float(os.environ.get("PROBE_PACE_MAX_WAIT", "30")), 120.0))
+PACED_TCP_PORTS = (80, 443, 8000, 8008, 8080, 8443, 8888)
+_pace_lock = threading.Lock()
+_pace_hosts: dict = {}  # (pace key, host) -> state
+
+
+def parse_pace(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    key = str(raw.get("key") or "")
+    if not re.fullmatch(r"[0-9a-f]{8,64}", key):
+        return None
+
+    def num(name, low, high, default=0.0):
+        try:
+            value = float(raw.get(name, default) or 0.0)
+        except (TypeError, ValueError):
+            value = default
+        return max(low, min(value, high))
+
+    return {"key": key,
+            "rate": num("rate_per_second", 0.0, 1000.0),
+            "burst": max(1, int(num("burst", 1, 1000, 1))),
+            "max_concurrent": int(num("max_concurrent", 0, 1000)),
+            "backoff_base": num("backoff_base_seconds", 0.0, 60.0),
+            "backoff_cap": num("backoff_cap_seconds", 0.0, 300.0),
+            "checkpoint_backoff": bool(raw.get("checkpoint_backoff", True)),
+            "checkpoint_cooldown": num("checkpoint_cooldown_seconds", 1.0, 300.0, 30.0)}
+
+
+def _pace_state(pace: dict, host: str, now: float) -> dict:
+    key = (pace["key"], _norm_host(host))
+    state = _pace_hosts.get(key)
+    if state is None:
+        state = _pace_hosts[key] = {"tokens": float(pace["burst"]), "updated": now,
+                                    "in_flight": 0, "blocked_until": 0.0, "slow_until": 0.0,
+                                    "failures": 0, "used": now}
+        if len(_pace_hosts) > 4096:  # bounded: drop the least recently used
+            for stale in sorted(_pace_hosts, key=lambda k: _pace_hosts[k]["used"])[:1024]:
+                _pace_hosts.pop(stale, None)
+    state["used"] = now
+    return state
+
+
+def _pace_try(pace: dict, host: str, concurrent: bool) -> float:
+    now = time.monotonic()
+    with _pace_lock:
+        state = _pace_state(pace, host, now)
+        if state["blocked_until"] > now:
+            return state["blocked_until"] - now
+        if concurrent and pace["max_concurrent"] and state["in_flight"] >= pace["max_concurrent"]:
+            return 0.02
+        rate = pace["rate"] / 2.0 if state["slow_until"] > now else pace["rate"]
+        if rate > 0:
+            state["tokens"] = min(float(pace["burst"]), state["tokens"] + (now - state["updated"]) * rate)
+            state["updated"] = now
+            if state["tokens"] < 1.0:
+                return (1.0 - state["tokens"]) / rate
+            state["tokens"] -= 1.0
+        if concurrent:
+            state["in_flight"] += 1
+        return 0.0
+
+
+def pace_acquire(job: dict, host: str, *, concurrent: bool = True,
+                 sleep=time.sleep) -> tuple[bool, float]:
+    """Wait for the host's next slot: (admitted, seconds waited). Refused
+    when the wait would exceed PACE_MAX_WAIT (a long cooldown)."""
+    pace = job.get("pace")
+    if not pace:
+        return True, 0.0
+    waited = 0.0
+    while True:
+        wait = _pace_try(pace, host, concurrent)
+        if wait <= 0:
+            break
+        if waited + wait > PACE_MAX_WAIT:
+            return False, waited
+        step = min(wait, 0.5)
+        sleep(step)
+        waited += step
+    if waited:
+        with _jobs_lock:
+            job["paced_wait"] = job.get("paced_wait", 0.0) + waited
+    return True, waited
+
+
+def pace_release(job: dict, host: str, status: int | None, retry_after: str = "") -> None:
+    pace = job.get("pace")
+    if not pace:
+        return
+    now = time.monotonic()
+    with _pace_lock:
+        state = _pace_state(pace, host, now)
+        state["in_flight"] = max(0, state["in_flight"] - 1)
+        if status not in (429, 503):
+            if status:
+                state["failures"] = 0
+            return
+        state["failures"] += 1
+        delay = None
+        if str(retry_after or "").strip().isdigit():
+            delay = min(float(retry_after), 300.0)
+        if delay is None:
+            delay = min(pace["backoff_cap"], pace["backoff_base"] * (2 ** (state["failures"] - 1)))
+        state["blocked_until"] = max(state["blocked_until"], now + delay)
+
+
+def pace_checkpoint(job: dict, host: str) -> float:
+    """A bot checkpoint: cool the host down and halve its rate. Returns the cooldown."""
+    pace = job.get("pace")
+    if not pace or not pace.get("checkpoint_backoff"):
+        return 0.0
+    now = time.monotonic()
+    cooldown = pace["checkpoint_cooldown"]
+    with _pace_lock:
+        state = _pace_state(pace, host, now)
+        state["blocked_until"] = max(state["blocked_until"], now + cooldown)
+        state["slow_until"] = max(state["slow_until"], now + cooldown * 10)
+        state["tokens"] = 0.0
+    return cooldown
+
+
+# --------------------------------------------------------------------------
+# bot checkpoints: same table and rules as app/services/agent/bot_checkpoint.py
+# (this process cannot import the backend; test_d4_egress keeps them equal)
+# --------------------------------------------------------------------------
+
+CHECKPOINT_SCAN_BYTES = 64 * 1024
+CHECKPOINT_STATUSES = (200, 403, 405, 429, 503)
+CHECKPOINT_SMALL_PAGE = 20_000
+CHECKPOINT_WEAK_HEADER_VENDORS = ("akamai", "imperva", "datadome")
+CHECKPOINT_SENSOR_ONLY = ("/cdn-cgi/challenge-platform/",)
+CHECKPOINT_MARKERS: dict = {
+    "cloudflare": (("cf-mitigated:challenge", "cf-chl-bypass"),
+                   ("/cdn-cgi/challenge-platform/", "cf_chl_opt", "cf-browser-verification",
+                    "<title>just a moment...</title>", "attention required! | cloudflare")),
+    "akamai": (("akamai-grn",),
+               ("/_sec/cp_challenge/", "sec-if-cpt-container", "bm-verify=",
+                "ak_bmsc_challenge")),
+    "perimeterx": (("x-px-block",),
+                   ("_pxcaptcha", "px-captcha", "window._pxappid", "captcha.px-cdn.net",
+                    "/px/captcha")),
+    "datadome": (("x-datadome", "x-dd-b"),
+                 ("geo.captcha-delivery.com", "ct.captcha-delivery.com", "datadome captcha")),
+    "imperva": (("x-iinfo",),
+                ("_incapsula_resource", "incapsula incident id")),
+}
+
+
+def detect_checkpoint(status: int, headers, body) -> dict | None:
+    try:
+        status = int(status or 0)
+    except (TypeError, ValueError):
+        status = 0
+    if status not in CHECKPOINT_STATUSES:
+        return None
+    items = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
+    pairs = [(str(k).lower(), str(v).lower()) for k, v in items]
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body[:CHECKPOINT_SCAN_BYTES]).decode("utf-8", "replace").lower()
+    else:
+        text = str(body or "")[:CHECKPOINT_SCAN_BYTES].lower()
+    body_ok = status != 200 or len(text) < CHECKPOINT_SMALL_PAGE
+    for vendor, (header_markers, body_markers) in CHECKPOINT_MARKERS.items():
+        hit = None
+        for marker in header_markers:
+            name, _, value = marker.partition(":")
+            if any(key == name and (not value or value in val.replace(" ", "")) for key, val in pairs):
+                hit = f"header {marker}"
+                break
+        if hit is not None and status == 200 and vendor in CHECKPOINT_WEAK_HEADER_VENDORS:
+            hit = None
+        if hit is None and body_ok and text:
+            for marker in body_markers:
+                if status == 200 and marker in CHECKPOINT_SENSOR_ONLY:
+                    continue
+                if marker in text:
+                    hit = f"body {marker}"
+                    break
+        if hit is not None:
+            return {"vendor": vendor, "marker": hit, "status": status}
+    return None
+
+
 def _reserve_sent(job: dict) -> bool:
     """Count one upstream request or connection against the job's cap."""
     with _jobs_lock:
@@ -729,18 +920,35 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason=why)
             self._deny(403, why, wfile)
             return
+        admitted, _waited = pace_acquire(job, host)
+        if not admitted:
+            entry.update(allowed=False, reason="egress pacing: host cooling down")
+            self._deny(429, "egress pacing: this host is cooling down (rate limit or bot "
+                            "checkpoint); slow down", wfile)
+            return
+        status_seen = None
+        retry_after = ""
+        try:
+            status_seen, retry_after = self._exchange_paced(
+                job, entry, scheme, host, port, addresses, method, target, request, wfile)
+        finally:
+            if job.get("pace"):
+                pace_release(job, host, status_seen, retry_after)
+
+    def _exchange_paced(self, job, entry, scheme, host, port, addresses, method, target,
+                        request, wfile):
         # Counted only once the request will actually be sent upstream.
         if not _reserve_sent(job):
             entry.update(allowed=False, reason="run request ceiling reached")
             self._deny(429, "the run's request ceiling allows no more requests from this job", wfile)
-            return
+            return None, ""
         started = time.monotonic()
         try:
             upstream, entry["ip"] = connect_checked(addresses, port, SOCKET_TIMEOUT)
         except OSError:
             entry["reason"] = "upstream connect failed"
             self._deny(502, "upstream connect failed", wfile)
-            return
+            return None, ""
         try:
             if scheme == "https":
                 try:
@@ -748,11 +956,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except ssl.SSLCertVerificationError:
                     entry["reason"] = "upstream certificate verification failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
                 except (ssl.SSLError, OSError):
                     entry["reason"] = "upstream TLS handshake failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
             upstream.settimeout(SOCKET_TIMEOUT)
             request.headers, entry["rewritten_by"] = shape_headers(
                 job.get("shaping"), host, method, target, request.headers)
@@ -764,15 +972,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 entry["reason"] = f"bad upstream response: {exc}"
                 self._deny(502, "bad upstream response", wfile)
-                return
+                return None, ""
             if response is None:
                 entry["reason"] = "upstream closed without a response"
                 self._deny(502, entry["reason"], wfile)
-                return
+                return None, ""
             wfile.write(_serialize(response.start, response.headers, response.raw_body))
             wfile.flush()
             self._record(job, entry, scheme, host, port, method, target, request, response,
                          time.monotonic() - started)
+            parts = response.start.split(" ", 2)
+            status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+            return status, response.header("Retry-After")
         finally:
             try:
                 upstream.close()
@@ -799,6 +1010,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
             exchange["response"]["decode_note"] = decode_note
         if entry.get("rewritten_by"):
             exchange["rewritten_by"] = list(entry["rewritten_by"])
+        checkpoint = detect_checkpoint(status, response.headers, resp_body)
+        if checkpoint:
+            cooldown = pace_checkpoint(job, host)
+            signal = {**checkpoint, "host": _norm_host(host), "url": url,
+                      "cooldown_seconds": cooldown}
+            exchange["bot_checkpoint"] = signal
+            entry["bot_checkpoint"] = checkpoint["vendor"]
+            with _jobs_lock:
+                if len(job.setdefault("checkpoints", [])) < 20:
+                    job["checkpoints"].append(signal)
         size = len(json.dumps(exchange, default=str))
         with _jobs_lock:
             if job["recorded_bytes"] + size > MAX_RECORDED_PER_JOB:
@@ -990,6 +1211,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
             addresses, reason = resolve_checked_all(host, port, job["allowed"])
             if not addresses:
                 _tcp_note(job, host, port, False, reason)
+                client.sendall(_socks_reply(2))
+                return
+            if port in PACED_TCP_PORTS and not pace_acquire(job, host, concurrent=False)[0]:
+                _tcp_note(job, host, port, False, "egress pacing: host cooling down")
                 client.sendall(_socks_reply(2))
                 return
             if not _reserve_sent(job):
@@ -1386,6 +1611,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
             shaping = parse_shaping(req.get("shaping"))
+            pace = parse_pace(req.get("pace"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
             max_requests = req.get("max_requests")
@@ -1415,7 +1641,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
                "policy": policy, "max_requests": max_requests, "sent": 0,
                "job_id": job_id, "session_key": session_key, "streams": [],
-               "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping}
+               "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
+               "pace": pace, "checkpoints": [], "paced_wait": 0.0}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -1435,6 +1662,10 @@ class RelayHandler(BaseHTTPRequestHandler):
         # the backend charges exactly that against the run's ceiling.
         result["requests_sent"] = int(job.get("sent") or 0)
         result["tcp"] = _tcp_summary(job)
+        if job["checkpoints"]:
+            result["bot_checkpoints"] = job["checkpoints"]
+        if job["paced_wait"]:
+            result["paced_wait_seconds"] = round(job["paced_wait"], 3)
         if job["udp_count"] or job["udp"]:
             result["udp"] = _udp_summary(job)
         if job.get("revoked"):

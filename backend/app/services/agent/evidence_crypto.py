@@ -90,6 +90,25 @@ def _open_any(keys: list, nonce: bytes, data: bytes, aad: bytes) -> tuple:
     raise InvalidTag()
 
 
+BODY_INFO = b"prowl-evidence-body-v1"
+
+
+def seal_chunk(data: bytes, *, organization_id: Any, aad: bytes) -> bytes:
+    """nonce || AES-GCM(data) for one chunk of a stored full body (d4)."""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(key_for(organization_id, BODY_INFO)).encrypt(nonce, data, aad)
+
+
+def open_chunk(data: bytes, *, organization_id: Any, aad: bytes) -> bytes:
+    """Open a sealed body chunk with the current or a previous key; ValueError if none."""
+    if len(data) < 28:
+        raise ValueError("sealed chunk too short")
+    try:
+        return _open_any(keys_for(organization_id, BODY_INFO), data[:12], data[12:], aad)[0]
+    except InvalidTag as exc:
+        raise ValueError("stored body does not decrypt") from exc
+
+
 def is_envelope(data: Any) -> bool:
     return isinstance(data, dict) and data.get(ENVELOPE_KEY) == 1 and "c" in data and "n" in data
 

@@ -77,6 +77,8 @@ def resolve(organization_id: int, session_id: str, rel_path: str) -> Path:
         raise WorkspaceError("path leaves the session workspace")
     if not real.is_file():
         raise WorkspaceError("not a regular file")
+    if real.lstat().st_nlink > 1:
+        raise WorkspaceError("hard-linked files are refused")
     return real
 
 
@@ -98,6 +100,8 @@ def save(organization_id: int, session_id: str, filename: str, content: bytes) -
     _check_session_quota(base, len(content), target)
     if target.is_symlink():
         raise WorkspaceError("symlinks are not allowed")
+    if target.is_file() and target.lstat().st_nlink > 1:
+        raise WorkspaceError("hard-linked files are refused")
     tmp = base / f".{name}.part"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(tmp, flags, 0o600)
@@ -136,7 +140,8 @@ def list_files(organization_id: int, session_id: str) -> List[Dict]:
     if not base.is_dir():
         return []
     return [describe(p) for p in sorted(base.iterdir())
-            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")]
+            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+            and p.lstat().st_nlink <= 1]
 
 
 def delete(organization_id: int, session_id: str, name: str) -> bool:

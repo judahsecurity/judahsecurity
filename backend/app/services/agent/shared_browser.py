@@ -112,6 +112,10 @@ def lock_timeout_seconds() -> float:
     return float(max(30, int(_setting("AGENT_SHARED_BROWSER_LOCK_TIMEOUT_SECONDS", 900))))
 
 
+def agent_lease_seconds() -> float:
+    return max(0.0, float(_setting("AGENT_SHARED_BROWSER_AGENT_LEASE_SECONDS", 90)))
+
+
 def max_fps() -> float:
     return float(min(10, max(1, int(_setting("AGENT_SHARED_BROWSER_MAX_FPS", 4)))))
 
@@ -259,6 +263,22 @@ class OperatorLock:
 
 
 @dataclass
+class AgentLease:
+    """Which agent of the run is driving the shared browser (d4, T42).
+
+    One specialist's multi-step browser work (log in, open a form, submit)
+    must not be interleaved with another specialist navigating the same
+    page. The agent whose navigating call ran last keeps the browser until
+    it has been idle for ``agent_lease_seconds`` or it finished."""
+
+    key: str
+    label: str
+    acquired_at: float
+    last_used: float
+    handle: Any = None
+
+
+@dataclass
 class _Viewer:
     id: str
     user_id: Optional[int]
@@ -294,6 +314,7 @@ class SharedBrowserSession:
     agent_lock: Optional[asyncio.Lock] = None
     agent_busy: bool = False
     operator: Optional[OperatorLock] = None
+    agent_lease: Optional[AgentLease] = None
     challenge: Optional[Dict[str, Any]] = None
     known_origins: Set[Tuple[str, str, int]] = field(default_factory=set)
     current_origin: Optional[Tuple[str, str, int]] = None
@@ -329,6 +350,7 @@ class SharedBrowserSession:
                 "idle_seconds": round(max(0.0, now - lock.last_activity), 1),
                 "expires_in_seconds": round(max(0.0, lock.last_activity + lock_timeout_seconds() - now), 1),
             },
+            "agent_lease": _lease_view(self.agent_lease, now),
             "challenge": dict(self.challenge) if self.challenge else None,
             "allowed_origins": sorted(_origin_text(o) for o in self.known_origins),
             "lock_timeout_seconds": lock_timeout_seconds(),
@@ -680,6 +702,76 @@ def _refusal(error: str, output: str, **extra: Any) -> Dict[str, Any]:
             "shared_browser": True, **extra}
 
 
+def _lease_view(lease: Optional["AgentLease"], now: float) -> Optional[Dict[str, Any]]:
+    if lease is None or not _lease_live(lease, now):
+        return None
+    return {"holder": lease.label, "acquired_at": lease.acquired_at,
+            "idle_seconds": round(max(0.0, now - lease.last_used), 1),
+            "expires_in_seconds": round(max(0.0, lease.last_used + agent_lease_seconds() - now), 1)}
+
+
+def _calling_agent() -> Tuple[str, str, Any]:
+    """(key, label, handle) of the agent making this call: a specialist
+    instance (its handle id) or the commander."""
+    try:
+        from app.services.agent.specialist_control import current_handle
+
+        handle = current_handle.get()
+    except Exception:
+        handle = None
+    if handle is not None:
+        return f"specialist:{handle.id}", f"{handle.specialist} ({handle.id})", handle
+    return "commander", "commander", None
+
+
+def _lease_live(lease: "AgentLease", now: float) -> bool:
+    if now - lease.last_used >= agent_lease_seconds():
+        return False
+    handle = lease.handle
+    if handle is not None:
+        status = str(getattr(handle, "status", "") or "")
+        if getattr(handle, "killed", False) or status not in ("running", "waiting_operator"):
+            return False  # that specialist finished or was stopped
+    return True
+
+
+def agent_lease_refusal(lease: "AgentLease", now: Optional[float] = None) -> Dict[str, Any]:
+    now = time.time() if now is None else now
+    wait = max(0.0, lease.last_used + agent_lease_seconds() - now)
+    return _refusal(
+        "shared_browser_agent_lease",
+        f"The shared browser is in use by another agent of this run ({lease.label}); it is in the "
+        f"middle of its own browser steps. Navigating, clicking, typing and script actions are "
+        f"refused until it has been idle for {int(agent_lease_seconds())}s (about {int(wait) + 1}s "
+        "from now) or it finishes. Read-only actions (get_source, get_cookies, screenshot, wait) "
+        "still work. Do other work first, or use a request-level tool (http_request) for this "
+        "check; do not retry the browser in a loop.",
+        retryable_after_seconds=round(wait, 1), lease_holder=lease.label,
+    )
+
+
+def _check_agent_lease(s: "SharedBrowserSession") -> Optional[Dict[str, Any]]:
+    """None when the caller may drive the browser now (taking or renewing the
+    lease), else the refusal. Call with the agent lock held."""
+    seconds = agent_lease_seconds()
+    if seconds <= 0:
+        return None
+    key, label, handle = _calling_agent()
+    now = time.time()
+    lease = s.agent_lease
+    if lease is not None and lease.key != key and _lease_live(lease, now):
+        return agent_lease_refusal(lease, now)
+    if lease is None or lease.key != key:
+        s.agent_lease = AgentLease(key=key, label=label, acquired_at=now, last_used=now,
+                                   handle=handle)
+        s.history.append({"event": "agent_lease", "detail": f"{label} drives the browser",
+                          "at": now})
+        del s.history[:-200]
+    else:
+        lease.last_used = now
+    return None
+
+
 def hold_refusal(s: SharedBrowserSession) -> Dict[str, Any]:
     lock = s.operator
     return _refusal(
@@ -799,11 +891,19 @@ async def run_agent_call(s: SharedBrowserSession, spec: Dict[str, Any], actions:
         return hold_refusal(s)
     if s.challenge is not None and not read_only:
         return challenge_refusal(s.challenge)
+    lease = s.agent_lease
+    if (not read_only and lease is not None and agent_lease_seconds() > 0
+            and lease.key != _calling_agent()[0] and _lease_live(lease, time.time())):
+        return agent_lease_refusal(lease)  # without queueing behind its running call
     assert s.agent_lock is not None
     async with s.agent_lock:
         _expire_lock(s)
         if s.operator is not None and not read_only:
             return hold_refusal(s)
+        if not read_only:
+            refusal = _check_agent_lease(s)
+            if refusal is not None:
+                return refusal
         s.agent_busy = True
         s.last_used = time.time()
         registry: List[Tuple[Any, str, Any]] = []
@@ -855,6 +955,11 @@ async def run_agent_call(s: SharedBrowserSession, spec: Dict[str, Any], actions:
             _remove_listeners(registry)
             s.agent_busy = False
             s.last_used = time.time()
+            if not read_only and s.agent_lease is not None:
+                # The idle window starts when the call ends, not when it began.
+                key = _calling_agent()[0]
+                if s.agent_lease.key == key:
+                    s.agent_lease.last_used = s.last_used
         try:
             await refresh_frame(s)
         except Exception:

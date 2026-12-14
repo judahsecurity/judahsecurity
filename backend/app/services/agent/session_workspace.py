@@ -111,6 +111,43 @@ def _resolve(base: str, rel: str) -> str:
     return target
 
 
+HARD_LINK_REFUSAL = "hard-linked files are refused (a second link could expose or alter a file outside the workspace)"
+
+
+def _refuse_hard_link_fd(fd: int) -> os.stat_result:
+    """fstat an opened file: refuse anything but a single-link regular file.
+
+    Checked on the descriptor actually read or written, so a swap between a
+    path check and the open does not slip a hard link through (d4, P28)."""
+    import stat as _stat
+
+    st = os.fstat(fd)
+    if not _stat.S_ISREG(st.st_mode):
+        raise WorkspaceError("not a regular file")
+    if st.st_nlink > 1:
+        raise WorkspaceError(HARD_LINK_REFUSAL)
+    return st
+
+
+def _refuse_hard_link_path(path: str) -> None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if st.st_nlink > 1:
+        raise WorkspaceError(HARD_LINK_REFUSAL)
+
+
+def _open_read(target: str) -> int:
+    fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        _refuse_hard_link_fd(fd)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
 def is_text_name(name: str) -> bool:
     lower = name.lower()
     return lower.endswith(".env.example") or os.path.splitext(lower)[1] in TEXT_EXTENSIONS
@@ -160,6 +197,8 @@ def list_files(organization_id: int, session_id: str) -> Dict[str, Any]:
                     st = os.lstat(full)
                 except OSError:
                     continue
+                if st.st_nlink > 1:
+                    continue  # hard links are never served (d4)
                 rel = os.path.relpath(full, base).replace(os.sep, "/")
                 total += st.st_size
                 if len(files) >= MAX_LIST:
@@ -181,9 +220,10 @@ def read_file(organization_id: int, session_id: str, rel: str,
     target = _resolve(base, rel)
     if not os.path.isfile(target):
         raise FileNotFoundError(rel)
-    size = os.lstat(target).st_size
-    limit = max_bytes if max_bytes is not None else size
-    with open(target, "rb") as handle:
+    fd = _open_read(target)
+    with os.fdopen(fd, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        limit = max_bytes if max_bytes is not None else size
         data = handle.read(max(0, limit))
     return {"path": clean_relative(rel), "size": size, "data": data,
             "truncated": len(data) < size, "preview": preview_kind(target)}
@@ -217,8 +257,17 @@ def write_file(organization_id: int, session_id: str, rel: str, data: bytes, *,
     os.makedirs(os.path.dirname(target), mode=0o750, exist_ok=True)
     # Re-check after creating parents (a parent could not be a link: _resolve refused it).
     _resolve(base, rel)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    _refuse_hard_link_path(target)
+    # No O_TRUNC: the file is checked on the opened descriptor first, so a
+    # hard link swapped in after the path check is refused, not truncated.
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(target, flags, 0o640)
+    try:
+        _refuse_hard_link_fd(fd)
+        os.ftruncate(fd, 0)
+    except Exception:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
     return {"path": clean_relative(rel), "size": len(data),
@@ -230,6 +279,7 @@ def delete_file(organization_id: int, session_id: str, rel: str) -> bool:
     target = _resolve(base, rel)
     if not os.path.isfile(target):
         return False
+    _refuse_hard_link_path(target)
     os.unlink(target)
     return True
 
@@ -251,11 +301,12 @@ def attachment_manifest(organization_id: int, session_id: str, paths: List[Any])
         if not os.path.isfile(target):
             raise WorkspaceError(f"attachment not found: {rel}")
         hasher = hashlib.sha256()
-        with open(target, "rb") as handle:
+        with os.fdopen(_open_read(target), "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 hasher.update(chunk)
         digest = hasher.hexdigest()
-        out.append({"path": rel, "size": os.lstat(target).st_size, "sha256": digest,
+        out.append({"path": rel, "size": size, "sha256": digest,
                     "preview": preview_kind(rel)})
     return out
 
