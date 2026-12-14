@@ -659,6 +659,12 @@ class Settings(BaseSettings):
     AGENT_FIELD_DISCIPLINE_PACK: bool = False
     # Directory ingest_scan_output may read files from (empty: path input off).
     AGENT_SCAN_INGEST_DIR: str = ""
+    # Folder white-box pentests read repositories from: repo_path must resolve
+    # under <PENTEST_REPO_DIR>/<organization id>/ (empty: repo_path refused).
+    PENTEST_REPO_DIR: str = ""
+    # Workspace bytes a run archive carries (sec3); files past the cap are
+    # left out and counted as workspace_skipped in the archive manifest.
+    AGENT_ARCHIVE_WORKSPACE_MAX_BYTES: int = 64 * 1024 * 1024
     # "<org_id>:<sha256 revision>" pairs (comma separated): materialize an org's
     # custom Nuclei templates only when the active catalog matches its pin.
     NUCLEI_TEMPLATE_PINNED_REVISION: str = ""

@@ -28,6 +28,7 @@ from app.models.agent_traffic_shaping import AgentScopeRequest
 from app.models.asset import Asset, AssetType
 from app.models.organization import Organization
 from app.models.pentest_session import ExploitResult, PentestPhase, PentestSession
+from app.models.project_settings import ProjectSettings
 from app.models.user import UserRole
 from app.models.vulnerability import Severity, Vulnerability
 
@@ -47,7 +48,8 @@ def factory(monkeypatch):
     Base.metadata.create_all(engine, tables=[
         Organization.__table__, Asset.__table__, Vulnerability.__table__,
         AgentConversation.__table__, AgentRunLedger.__table__, AgentRunSnapshot.__table__,
-        AgentScopeRequest.__table__, PentestSession.__table__, ExploitResult.__table__])
+        AgentScopeRequest.__table__, PentestSession.__table__, ExploitResult.__table__,
+        ProjectSettings.__table__])
     make = sessionmaker(bind=engine)
     with make() as db:
         db.add_all([Organization(id=ORG_A, name="A"), Organization(id=ORG_B, name="B")])
@@ -465,7 +467,7 @@ def test_pentest_sessions_are_scoped_to_the_callers_org(factory):
 ORG_OWNED_MODELS = {
     "Asset", "Vulnerability", "PortService", "Technology", "AgentConversation", "AgentNote",
     "AgentRunLedger", "ScopedAssessmentRun", "AgentScopeRequest", "AgentPalaceDrawer",
-    "AgentKnowledge", "Scan", "AgentRunSnapshot",
+    "AgentKnowledge", "Scan", "AgentRunSnapshot", "PentestSession",
 }
 
 # (file, function, model): reviewed lookups that are scoped another way.
@@ -528,6 +530,22 @@ def test_agent_code_has_no_unscoped_org_owned_queries():
         "Agent code reads an organization-owned model without an organization filter. "
         "Scope it (tenant_guard.org_filter) or, after review, add it to ALLOWED_UNSCOPED: "
         + json.dumps(unexpected))
+
+
+# sec3: the pentest services. Reviewed exceptions go here (none today: the
+# first load in PentestOrchestrator.run learns the org on the next line, and
+# later loads filter on it).
+PENTEST_ALLOWED_UNSCOPED: set = set()
+
+
+def test_pentest_services_have_no_unscoped_org_owned_queries():
+    root = Path(__file__).resolve().parents[1] / "app" / "services" / "pentest"
+    hits = [hit for path in sorted(root.glob("*.py")) for hit in _unscoped_queries(path)]
+    unexpected = [h for h in hits if h[:3] not in PENTEST_ALLOWED_UNSCOPED]
+    assert not unexpected, (
+        "Pentest code reads an organization-owned model without an organization filter: "
+        + json.dumps(unexpected))
+    assert len(list(root.glob("*.py"))) >= 5  # the scan sees the services
 
 
 def test_agent_tools_never_make_the_org_filter_optional():

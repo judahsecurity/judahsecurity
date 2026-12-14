@@ -715,3 +715,29 @@ def clear_session_controls(session_id: str, organization_id: Optional[int] = Non
     _compact_requested.discard(session_id)
     _load_briefs.pop(session_id, None)
     _price_limits.pop(session_id, None)
+
+
+def purge_session_state(session_id: str, organization_id: Optional[int] = None) -> None:
+    """Forget everything this module holds for a deleted session (sec3).
+
+    Refuses a session whose run is still registered: a live run is stopped
+    first (the delete routes check ``has_running_task``).
+    """
+    if not session_id:
+        return
+    task = _running.get(session_id)
+    if task is not None and not task.done():
+        raise RuntimeError("the session still has a running task")
+    _running.pop(session_id, None)
+    clear_session_controls(session_id, organization_id)
+    _stop_requested.discard(session_id)
+    _run_orgs.pop(session_id, None)
+
+
+def _purge_hook(ctx) -> None:
+    purge_session_state(ctx.session_id, ctx.organization_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("run_control", _purge_hook)

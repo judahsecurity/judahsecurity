@@ -1614,29 +1614,17 @@ async def delete_conversation(
         db.query(AgentRunLedger).filter(AgentRunLedger.id.in_(run_ids)).delete(synchronize_session=False)
     db.delete(conv)
     db.commit()
-    from app.services.agent.evidence_store import purge_session_evidence
-    from app.services.agent.session_runtime import clear_session_runtime
-    from importlib import import_module
+    # sec3: one purge for everything the session id left behind: in-memory
+    # run control, egress ledger, cached controls, specialists, budgets, the
+    # tool runtime, shared browser, evidence, workspace, per-session rows and
+    # the LangGraph checkpoint (sec2), so a later session with the same id
+    # starts clean. See app.services.agent.session_purge.
+    from app.services.agent.session_purge import apurge_session
 
-    purge_session_evidence(conv.organization_id, session_id)
-    agent_module = import_module("app.services.agent.orchestrator")
-    active_orchestrator = getattr(agent_module, "_orchestrator", None)
-    manager = getattr(active_orchestrator, "tool_manager", None)
-    if manager is not None:
-        clear_session_runtime(manager, conv.organization_id, session_id)
-    # P10: the session's shared browser and its profile directory go with it.
-    from app.services.agent.shared_browser import schedule_close
-
-    schedule_close(session_id, reason="session deleted")
-    # sec2: the LangGraph checkpoint is keyed by the session id alone. Once the
-    # conversation row is gone the id may be claimed again, so its saved
-    # graph state (messages, brain) must not outlive the conversation.
-    try:
-        from app.services.agent.checkpointer import get_checkpointer
-
-        await get_checkpointer().adelete_thread(session_id)
-    except Exception:
-        logger.warning("checkpoint thread delete failed for session %s", session_id, exc_info=True)
+    results = await apurge_session(conv.organization_id, session_id)
+    failed = {k: v for k, v in results.items() if v != "ok"}
+    if failed:
+        logger.warning("session %s purge incomplete: %s", session_id, failed)
     return {"ok": True}
 
 
@@ -1805,6 +1793,23 @@ def _authenticate_ws_token(token: str):
         db.close()
 
 
+NEW_SESSION_PLACEHOLDER = "new"
+
+
+@router.post("/sessions", status_code=201)
+async def issue_session_id(current_user: User = Depends(require_analyst)):
+    """A fresh, server-issued session id for a new run (sec3).
+
+    Session ids chosen by the client still work. A server-issued id is a
+    random UUID nobody else knows before it is used, so no other organization
+    can claim it first; the id belongs to the caller's organization from its
+    first use (conversation row, live run, ledger or snapshot).
+    """
+    if not getattr(current_user, "organization_id", None) and not getattr(current_user, "is_superuser", False):
+        raise HTTPException(status_code=403, detail="User must belong to an organization")
+    return {"session_id": str(uuid.uuid4())}
+
+
 @router.websocket("/ws/{session_id}")
 async def agent_websocket(websocket: WebSocket, session_id: str):
     """
@@ -1842,6 +1847,10 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
     """
     await websocket.accept()
 
+    # sec3: "/agent/ws/new" asks the server for a fresh session id (sent in
+    # the "connected" message); the client uses it from then on.
+    if session_id == NEW_SESSION_PLACEHOLDER:
+        session_id = str(uuid.uuid4())
     try:
         await websocket.send_json({"type": "connected", "session_id": session_id})
 

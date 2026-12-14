@@ -85,3 +85,14 @@ def get_session_chain(db, session_id: Optional[str]) -> Optional[dict]:
 def clear_cache() -> None:
     with _LOCK:
         _CACHE.clear()
+
+
+def forget_session(session_id: str) -> None:
+    """Drop the cached model chain of a deleted session (sec3)."""
+    with _LOCK:
+        _CACHE.pop(str(session_id), None)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("llm_chain_cache", lambda ctx: forget_session(ctx.session_id))

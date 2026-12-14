@@ -319,3 +319,14 @@ def urllib_handler(phase: str = TESTING):
 def reset_for_tests() -> None:
     with _budgets_lock:
         _budgets.clear()
+
+
+def purge_session(organization_id, session_id: str) -> bool:
+    """Forget a deleted session's request budget, so the id starts at zero (sec3)."""
+    with _budgets_lock:
+        return _budgets.pop((int(organization_id or 0), str(session_id)), None) is not None
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("request_budget", lambda ctx: purge_session(ctx.organization_id, ctx.session_id))

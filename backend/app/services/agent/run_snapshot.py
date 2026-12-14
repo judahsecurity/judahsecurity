@@ -306,3 +306,26 @@ def _validated_snapshot(data: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         logger.debug("run snapshot load skipped", exc_info=True)
         return {}
+
+
+def delete_run_snapshot(organization_id: int, session_id: str) -> None:
+    """Remove a deleted session's snapshot file (sec3; the row goes with the
+    session rows), so a new session with the same id does not resume it."""
+    try:
+        path = _path(int(organization_id), str(session_id))
+    except (TypeError, ValueError):
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("run snapshot file delete failed for %s", session_id, exc_info=True)
+
+
+def _purge_hook(ctx) -> None:
+    if ctx.organization_id:
+        delete_run_snapshot(ctx.organization_id, ctx.session_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("run_snapshot_file", _purge_hook, durable=True)

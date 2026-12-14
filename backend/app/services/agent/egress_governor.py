@@ -575,3 +575,20 @@ def snapshot(organization_id, session_id) -> dict:
                     "cache_ttl_seconds": profile.cache_ttl_seconds},
         "runs": runs,
     }
+
+
+def purge_session(organization_id, session_id: str) -> int:
+    """Drop a deleted session's governors (pacing, backoff), any run id (sec3)."""
+    dropped = 0
+    with _registry_lock:
+        for key in [k for k in _registry
+                    if len(k) >= 3 and k[2] == session_id
+                    and (organization_id is None or k[1] in (organization_id, str(organization_id)))]:
+            _registry.pop(key, None)
+            dropped += 1
+    return dropped
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("egress_governor", lambda ctx: purge_session(ctx.organization_id, ctx.session_id))

@@ -898,3 +898,13 @@ def evidence_store(manager: Any) -> EvidenceStore:
         except TypeError:
             store._manager_ref = lambda: manager
     return store
+
+
+def _purge_hook(ctx) -> None:
+    if ctx.organization_id:
+        purge_session_evidence(ctx.organization_id, ctx.session_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("evidence", _purge_hook, durable=True)

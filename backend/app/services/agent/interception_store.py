@@ -300,3 +300,14 @@ def decision_row_dict(row) -> dict:
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "decided_at": row.decided_at.isoformat() if row.decided_at else None,
     }
+
+
+def _purge_hook(ctx) -> None:
+    """sec3: a deleted session's cached turbo/rules must not outlive it (the
+    controls row itself goes with the session rows)."""
+    _drop_cached_controls(ctx.session_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("interception_controls_cache", _purge_hook)

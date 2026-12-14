@@ -47,10 +47,12 @@ ROUTE_PERMISSIONS: Tuple[Tuple[FrozenSet[str], "re.Pattern[str]", str], ...] = t
     (frozenset(methods), re.compile(pattern), perm) for methods, pattern, perm in (
         ({"POST"}, r"^/agent/confirmations/[^/]+/decide$", "agent.approve_tools"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/agent/(query|approve|answer|scoped-assessments"
-         r"|sessions/batch-stop"
+         r"|sessions|sessions/batch-stop"
          r"|sessions/[^/]+/(steer|load|compact|stop|candidates|capture-token|har|retarget"
          r"|side-questions|findings/deepen|specialists/[^/]+/(steer|kill|answer)))$", "agent.run"),
         ({"POST", "DELETE"}, r"^/pentest/sessions(/|$)", "agent.run"),
+        # Raw scanner calls outside a run (sec3): active testing.
+        ({"POST"}, r"^/mcp/(call|execute/[^/]+)$", "agent.active_testing"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(scans|scan-schedules|schedules|scan-profiles)(/|$)",
          "scans.run"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(assets|asset-inventory)(/|$)", "assets.edit"),

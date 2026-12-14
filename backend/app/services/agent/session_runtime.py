@@ -63,3 +63,19 @@ class SessionValue:
 
     def __set__(self, obj, value):
         self._bucket(obj)[self.name] = value
+
+
+def _purge_hook(ctx) -> None:
+    """sec3: drop the deleted session's bucket on the process-wide tool manager
+    (run budget, constant-response gate, identities, receipts, evidence cache)."""
+    from importlib import import_module
+
+    orchestrator = getattr(import_module("app.services.agent.orchestrator"), "_orchestrator", None)
+    manager = getattr(orchestrator, "tool_manager", None)
+    if manager is not None:
+        clear_session_runtime(manager, ctx.organization_id, ctx.session_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("tool_runtime", _purge_hook)

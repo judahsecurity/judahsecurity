@@ -284,3 +284,21 @@ def format_lease_brief(exclude_holder: str = "") -> str:
         lines.append(f"- {row['host']}: {row['holder']} via {row['tool']} "
                      f"({row['held_seconds']}s){waiting}")
     return "\n".join(lines)
+
+
+def purge_session(organization_id, session_id: str) -> int:
+    """Drop idle lease tables of one (org, session), whatever the run id (sec3)."""
+    dropped = 0
+    with _registry_lock:
+        for key in [k for k, v in _registry.items()
+                    if len(k) >= 2 and k[1] == session_id
+                    and (organization_id is None or k[0] in (organization_id, str(organization_id)))
+                    and not v.holders]:
+            _registry.pop(key, None)
+            dropped += 1
+    return dropped
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("mutation_leases", lambda ctx: purge_session(ctx.organization_id, ctx.session_id))

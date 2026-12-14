@@ -319,3 +319,31 @@ def save_script(organization_id: Optional[int], session_id: Optional[str], kind:
         return name + ext
     except (WorkspaceError, OSError, ValueError):
         return None
+
+
+def purge_session_workspace(organization_id: int, session_id: str) -> bool:
+    """Delete a deleted session's workspace folder (sec3). True if one existed."""
+    import shutil
+
+    try:
+        base = session_dir(int(organization_id), str(session_id))
+    except (WorkspaceError, TypeError, ValueError):
+        return False
+    if os.path.islink(base) or not os.path.isdir(base):
+        return False
+    shutil.rmtree(base)
+    return True
+
+
+def _purge_hook(ctx) -> None:
+    # An archive made before sec3 does not carry the workspace: keep the
+    # folder for such a session, so deleting the live row loses nothing the
+    # archive cannot give back.
+    if not ctx.organization_id or (ctx.archived and not ctx.workspace_archived):
+        return
+    purge_session_workspace(ctx.organization_id, ctx.session_id)
+
+
+from app.services.agent.session_purge import register as _register_purge  # noqa: E402
+
+_register_purge("workspace", _purge_hook, durable=True)

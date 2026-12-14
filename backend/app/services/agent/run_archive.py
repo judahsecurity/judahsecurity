@@ -310,6 +310,46 @@ def _traffic_har(organization_id: int, session_id: str) -> Optional[bytes]:
         return None
 
 
+def _workspace_files(organization_id: int, session_id: str) -> Tuple[List[Tuple[str, bytes]], int]:
+    """The session workspace as ``workspace/<path>`` members (sec3), capped.
+
+    Returns (members, files skipped over the cap). Links and dot-files are
+    left out, as in the workspace listing.
+    """
+    from app.core.config import settings
+    from app.services.agent import session_workspace
+
+    cap = int(getattr(settings, "AGENT_ARCHIVE_WORKSPACE_MAX_BYTES", 64 * 1024 * 1024))
+    try:
+        base = session_workspace.session_dir(int(organization_id), session_id)
+    except Exception:
+        return [], 0
+    if not os.path.isdir(base) or os.path.islink(base):
+        return [], 0
+    out: List[Tuple[str, bytes]] = []
+    used = skipped = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".")
+                             and not os.path.islink(os.path.join(dirpath, d)))
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            if name.startswith(".") or os.path.islink(full) or not os.path.isfile(full):
+                continue
+            size = os.lstat(full).st_size
+            if used + size > cap:
+                skipped += 1
+                continue
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            try:
+                with open(full, "rb") as handle:
+                    out.append((f"workspace/{rel}", handle.read()))
+            except OSError:
+                skipped += 1
+                continue
+            used += size
+    return out, skipped
+
+
 def collect(db: Any, organization_id: int, session_id: str) -> Tuple[List[Tuple[str, bytes]], Dict[str, Any]]:
     from app.models.agent_conversation import AgentConversation
     from app.models.agent_operator_control import AgentOperatorConstraint
@@ -378,9 +418,12 @@ def collect(db: Any, organization_id: int, session_id: str) -> Tuple[List[Tuple[
     har = _traffic_har(organization_id, session_id)
     if har is not None:
         files.append(("traffic.har", har))
+    workspace, workspace_skipped = _workspace_files(organization_id, session_id)
+    files.extend(workspace)
     counts = {"messages": len(conv.messages or []), "runs": len(runs), "receipts": len(receipts),
               "findings": len(findings), "evidence_records": len(evidence),
-              "goals": len(goals), "traffic_har": har is not None}
+              "goals": len(goals), "traffic_har": har is not None,
+              "workspace_files": len(workspace), "workspace_skipped": workspace_skipped}
     return files, counts
 
 
@@ -508,6 +551,12 @@ def archive_session(organization_id: int, session_id: str, *, created_by: str,
                 trim_conversation(conv, row.id)
                 row.trimmed = True
         db.commit()
+        if trim:
+            # sec3: a trimmed run is finished; drop its in-memory state (the
+            # rows, files and checkpoint stay: the conversation still exists).
+            from app.services.agent.session_purge import purge_session
+
+            purge_session(int(organization_id), session_id, durable=False)
         return view(row)
 
 
@@ -639,10 +688,29 @@ def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> D
                                     waived_at=_parse_dt(goal.get("waived_at"))))
                 restored["goals"] += 1
         restored["evidence_records"] = _restore_evidence(organization_id, row.session_id, members)
+        restored["workspace_files"] = _restore_workspace(organization_id, row.session_id, members)
         row.trimmed = False
         row.restored_at = datetime.utcnow()
         db.commit()
         return {"restored": restored, "archive": view(row)}
+
+
+def _restore_workspace(organization_id: int, session_id: str, members: Dict[str, bytes]) -> int:
+    """Put archived workspace files back where the live folder lacks them."""
+    from app.services.agent import session_workspace
+
+    count = 0
+    for name, data in members.items():
+        if not name.startswith("data/workspace/"):
+            continue
+        rel = name[len("data/workspace/"):]
+        try:
+            session_workspace.write_file(int(organization_id), session_id, rel, data,
+                                         overwrite=False)
+            count += 1
+        except Exception:
+            logger.debug("workspace restore skipped %s", rel, exc_info=True)
+    return count
 
 
 def _restore_evidence(organization_id: int, session_id: str, members: Dict[str, bytes]) -> int:
