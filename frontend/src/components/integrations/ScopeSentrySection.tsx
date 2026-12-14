@@ -28,11 +28,12 @@ interface FormState {
   dimension: 'project' | 'task';
   targets: string[];
   asset_types: ScopeSentryAssetType[];
+  sync_interval_minutes: string;
 }
 
 const EMPTY: FormState = {
   name: '', base_url: '', api_key: '', auth_header: 'Authorization', dimension: 'project',
-  targets: [], asset_types: ['subdomain', 'asset'],
+  targets: [], asset_types: ['subdomain', 'asset'], sync_interval_minutes: '',
 };
 
 const ASSET_TYPES: { value: ScopeSentryAssetType; label: string }[] = [
@@ -83,6 +84,7 @@ export function ScopeSentrySection() {
     setForm({
       name: row.name, base_url: row.base_url, api_key: '', auth_header: row.auth_header,
       dimension: row.dimension, targets: row.targets, asset_types: row.asset_types,
+      sync_interval_minutes: row.sync_interval_minutes ? String(row.sync_interval_minutes) : '',
     });
     setManualTargets(row.targets.join('\n'));
     setChoices([]);
@@ -123,6 +125,7 @@ export function ScopeSentrySection() {
       const payload = {
         name: form.name.trim(), base_url: form.base_url.trim(), auth_header: form.auth_header.trim() || 'Authorization',
         dimension: form.dimension, targets, asset_types: form.asset_types,
+        sync_interval_minutes: parseInt(form.sync_interval_minutes) || 0,
         ...(form.api_key ? { api_key: form.api_key } : {}),
       };
       if (editing) {
@@ -216,6 +219,14 @@ export function ScopeSentrySection() {
               <div className="text-xs text-muted-foreground truncate">
                 {row.base_url} · key {row.api_key_masked || 'none'} · {row.dimension}s: {row.targets.length ? row.targets.join(', ') : 'none selected'}
               </div>
+              {row.sync_interval_minutes && (
+                <div className="text-xs text-muted-foreground">
+                  Every {row.sync_interval_minutes} min
+                  {row.scheduled_sync_available
+                    ? row.next_sync_at ? ` · next ${new Date(row.next_sync_at + (row.next_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString()}` : ''
+                    : ' · scheduler off on this server'}
+                </div>
+              )}
               {row.last_sync_at && (
                 <div className="text-xs text-muted-foreground">
                   Last sync {new Date(row.last_sync_at + (row.last_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString()}
@@ -249,6 +260,16 @@ export function ScopeSentrySection() {
               <div className="space-y-1"><Label>Auth header</Label><Input value={form.auth_header} onChange={(e) => setForm({ ...form, auth_header: e.target.value })} /></div>
             </div>
             <div className="space-y-1"><Label>Base URL</Label><Input placeholder="https://scopesentry.example.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} /></div>
+            <div className="space-y-1">
+              <Label>Scheduled sync (minutes, empty = on demand only)</Label>
+              <Input type="number" min={15} max={10080} placeholder="e.g. 360" value={form.sync_interval_minutes}
+                onChange={(e) => setForm({ ...form, sync_interval_minutes: e.target.value })} />
+              {editing && !editing.scheduled_sync_available && (
+                <p className="text-xs text-muted-foreground">
+                  The scheduler is off on this server (SCOPESENTRY_SCHEDULED_SYNC); the interval is kept but not run.
+                </p>
+              )}
+            </div>
             <div className="space-y-1">
               <Label>API key / token</Label>
               <Input type="password" autoComplete="off" placeholder={editing ? `unchanged (${editing.api_key_masked || 'none'})` : ''} value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />

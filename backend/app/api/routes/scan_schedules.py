@@ -31,9 +31,30 @@ router = APIRouter(prefix="/scan-schedules", tags=["Scan Schedules"])
 def config_for_new_schedule(scan_type: str, supplied: dict | None) -> dict:
     """Apply current defaults only on creation; retain explicit opt-outs."""
     defaults = CONTINUOUS_SCAN_TYPES[scan_type].get("default_config", {})
-    if scan_type == "tester_process":
+    if scan_type in ("tester_process", "agent_run"):
         return {**defaults, **(supplied or {})}
     return supplied or defaults
+
+
+def validate_agent_run_config(db: Session, organization_id: int, scan_type: str, config: dict | None) -> None:
+    """An ``agent_run`` schedule must name a run template of the schedule's organization."""
+    if scan_type != "agent_run":
+        return
+    from app.services.agent import run_templates
+
+    cfg = config or {}
+    try:
+        template_id = int(cfg.get("run_template_id"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="agent_run schedules need config.run_template_id")
+    if run_templates.get(db, organization_id, template_id) is None:
+        raise HTTPException(status_code=400, detail="config.run_template_id is not a run template of this organization")
+    try:
+        max_targets = int(cfg.get("max_targets") or 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="config.max_targets must be a number")
+    if not 1 <= max_targets <= 10:
+        raise HTTPException(status_code=400, detail="config.max_targets must be between 1 and 10")
 
 # Scan types that require IPv4 only (don't support IPv6)
 IPV4_ONLY_SCAN_TYPES = [
@@ -310,6 +331,8 @@ def create_scan_schedule(
         )
 
     enforce_rules_of_engagement(db, schedule_data.organization_id, schedule_data.targets or [], schedule_data.scan_type)
+    validate_agent_run_config(db, schedule_data.organization_id, schedule_data.scan_type,
+                              config_for_new_schedule(schedule_data.scan_type, schedule_data.config))
     
     schedule = ScanSchedule(
         name=schedule_data.name,
@@ -386,6 +409,8 @@ def update_scan_schedule(
         raise HTTPException(status_code=400, detail=f"Invalid scan type '{effective_scan_type}'")
     effective_targets = update_data.get("targets", schedule.targets) or []
     enforce_rules_of_engagement(db, schedule.organization_id, effective_targets, effective_scan_type)
+    validate_agent_run_config(db, schedule.organization_id, effective_scan_type,
+                              update_data.get("config", schedule.config))
     effective_frequency = update_data.get("frequency", schedule.frequency)
     effective_day = update_data.get("run_on_day", schedule.run_on_day)
     effective_cron = update_data.get("cron_expression", schedule.cron_expression)

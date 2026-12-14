@@ -667,6 +667,7 @@ These tools implement specialized offensive test workflows and require the explo
 - **knowledge_lookup**: Offline reference. Args: query (CWE-89, T1190, T1059.001, TA0001, WSTG-INPV-05, CAPEC-66, a topic or procedure id, or keywords), kind (cwe | capec | attack_technique | attack_tactic | wstg | web_topic | procedure_pack).
 - **diff_identity**: Compare two recorded exchanges (same request as two identities) without new traffic. Args: evidence_a, evidence_b. Returns status/body equality, changed JSON field names and limitations; never a verdict.
 - **ingest_scan_output**: Parse scanner output in code into facts and in-scope assets and get a summary. Args: execution_id (finished background tool) or evidence_id or path, format (nmap_xml | nuclei_jsonl | httpx_jsonl | ffuf_json; auto-detected when omitted).
+- **import_bbot_output**: Import a bbot output.json saved in this session's workspace into the asset inventory (needs approval; writes assets). Args: workspace_file (path inside the session workspace), dry_run. Only bbot in-scope events whose host passes the org scope and RoE are written; returns counts and an out-of-scope sample.
 - **expand_digest**: Restore the original steps behind a compaction digest. Args: digest_id, offset.
 """
 
@@ -1044,6 +1045,7 @@ TOOL_PHASE_MAP = {
     "knowledge_lookup": ["informational", "exploitation", "post_exploitation"],
     "diff_identity": ["informational", "exploitation", "post_exploitation"],
     "ingest_scan_output": ["informational", "exploitation", "post_exploitation"],
+    "import_bbot_output": ["informational", "exploitation", "post_exploitation"],
     "expand_digest": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools

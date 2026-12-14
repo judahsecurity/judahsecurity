@@ -1528,6 +1528,24 @@ INSTRUCTIONS:
 """
 
 
+SPECIALIST_FACTS_GUIDANCE = (
+    "\n\nrecord_fact: record a conclusion as you reach it, with its source "
+    "(target_response | tool_output | third_party_intel | inference) and observation_scope "
+    "{host, path, method, actor, status_code}. A negative is only true for the scope you tested."
+)
+
+
+def _with_specialist_facts(allowed_tools: list) -> str:
+    """Add ``record_fact`` to a specialist's tools when AGENT_SPECIALIST_FACTS is on.
+    Returns the prompt guidance to append (empty when off or already present)."""
+    from app.core.config import settings
+
+    if not getattr(settings, "AGENT_SPECIALIST_FACTS", False) or "record_fact" in allowed_tools:
+        return ""
+    allowed_tools.append("record_fact")
+    return SPECIALIST_FACTS_GUIDANCE
+
+
 def _tool_contract(tools_manager: Any, tool_name: str) -> str:
     """Show specialists the actual registered argument names for a tool."""
     registry = getattr(tools_manager, "tools", None)
@@ -2153,6 +2171,11 @@ async def _run_specialist_body(
                              await asyncio.to_thread(_org_skills.org_skills, _tenant_org())):
         if "load_skill" not in allowed_tools:
             allowed_tools.append("load_skill")
+    # Specialist facts (AGENT_SPECIALIST_FACTS, G3): record_fact during the run,
+    # not only through the report. Origin is set server-side from the running
+    # specialist (fact_store origin="specialist", origin_detail=<name>); the
+    # same provenance and observation-scope rules apply as for the commander.
+    suffix += _with_specialist_facts(allowed_tools)
     if getattr(tools_manager, "_source_dir", ""):
         # Source-aware run: every specialist can read the code behind the
         # surface it is testing; code_sast also turns scans into live leads.

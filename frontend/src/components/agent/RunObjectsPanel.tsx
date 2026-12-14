@@ -8,7 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
-import { api, RunArchive, RunGoal, RunOutcome, RunRelation } from "@/lib/api";
+import {
+  api, RetargetIdentityMapping, RetargetIdentityOption, RunArchive, RunGoal, RunOutcome, RunRelation,
+} from "@/lib/api";
 
 const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
 const SEV_CLASS: Record<string, string> = {
@@ -67,6 +69,8 @@ export function RunObjectsPanel({
   const [oldHost, setOldHost] = useState("");
   const [newHost, setNewHost] = useState("");
   const [startRetarget, setStartRetarget] = useState(false);
+  const [identityOptions, setIdentityOptions] = useState<RetargetIdentityOption[] | null>(null);
+  const [identityMap, setIdentityMap] = useState<Record<string, RetargetIdentityMapping>>({});
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -146,16 +150,36 @@ export function RunObjectsPanel({
     }
   };
 
+  const loadIdentityOptions = async () => {
+    setBusy("identities");
+    try {
+      const res = await api.getRetargetIdentityOptions(sessionId, { [oldHost.trim()]: newHost.trim() });
+      setIdentityOptions(res.identities);
+      setIdentityMap({});
+    } catch (err) {
+      fail("Identities", err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setMapping = (name: string, patch: Partial<RetargetIdentityMapping>) =>
+    setIdentityMap((prev) => ({ ...prev, [name]: { ...(prev[name] ?? { action: "drop" }), ...patch } }));
+
   const retarget = async () => {
     setBusy("retarget");
     try {
-      const res = await api.retargetRun(sessionId, { host_map: { [oldHost.trim()]: newHost.trim() }, start: startRetarget });
+      const res = await api.retargetRun(sessionId, {
+        host_map: { [oldHost.trim()]: newHost.trim() }, start: startRetarget, identity_map: identityMap,
+      });
       toast({
         title: "Retargeted run created",
-        description: `${res.cloned.hypotheses} hypotheses, ${res.cloned.constraints} constraints, ${res.cloned.goals} goals cloned${res.started ? "; run started" : ""}.`,
+        description: `${res.cloned.hypotheses} hypotheses, ${res.cloned.constraints} constraints, ${res.cloned.goals} goals cloned, ${res.cloned.identities ?? 0} identities mapped${res.started ? "; run started" : ""}.`,
       });
       setOldHost("");
       setNewHost("");
+      setIdentityOptions(null);
+      setIdentityMap({});
       refresh();
       onOpenSession?.(res.session_id);
     } catch (err) {
@@ -234,6 +258,13 @@ export function RunObjectsPanel({
                 {outcome.usage.output_tokens.toLocaleString()} out tokens · {outcome.tool_calls.total} tool calls
                 {outcome.tool_calls.failed ? ` (${outcome.tool_calls.failed} failed)` : ""}
               </p>
+              {outcome.skill_misses && outcome.skill_misses.total > 0 && (
+                <p className="text-muted-foreground" title="Skills or procedures the agents asked for that do not exist">
+                  Skill misses ({outcome.skill_misses.total}):{" "}
+                  {outcome.skill_misses.items.slice(0, 8).map((m) => `${m.name}${m.count > 1 ? ` ×${m.count}` : ""}`).join(", ")}
+                  {outcome.skill_misses.distinct > 8 ? ` +${outcome.skill_misses.distinct - 8} more` : ""}
+                </p>
+              )}
               {outcome.specialists.length > 0 && (
                 <p className="text-muted-foreground">Specialists: {outcome.specialists.join(", ")}</p>
               )}
@@ -371,14 +402,68 @@ export function RunObjectsPanel({
         <CardContent className="space-y-2 pb-4 text-xs">
           <p className="text-muted-foreground">
             Clone this run&apos;s brain, hypotheses, constraints and goals into a new session for another host. The new
-            host must be an in-scope asset and pass the Rules of Engagement. Evidence is not copied.
+            host must be an in-scope asset and pass the Rules of Engagement. Evidence is not copied. Saved test
+            identities are dropped unless you map each one below.
           </p>
           <div className="flex gap-2">
             <Input className="h-7 text-xs" placeholder="old host (app.example.com)" value={oldHost}
-              onChange={(e) => setOldHost(e.target.value)} />
+              onChange={(e) => { setOldHost(e.target.value); setIdentityOptions(null); }} />
             <Input className="h-7 text-xs" placeholder="new host (staging.example.com)" value={newHost}
-              onChange={(e) => setNewHost(e.target.value)} />
+              onChange={(e) => { setNewHost(e.target.value); setIdentityOptions(null); }} />
+            <Button size="sm" variant="outline" className="h-7" disabled={!oldHost.trim() || !newHost.trim() || busy !== null}
+              onClick={loadIdentityOptions}>
+              {busy === "identities" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              Identities
+            </Button>
           </div>
+          {identityOptions && identityOptions.length === 0 && (
+            <p className="text-muted-foreground">This run has no saved test identities.</p>
+          )}
+          {identityOptions?.map((opt) => {
+            const name = opt.identity.name;
+            const m = identityMap[name] ?? { action: "drop" as const };
+            return (
+              <div key={opt.identity.id} className="space-y-1 rounded border p-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono">{name}</span>
+                  <span className="text-muted-foreground truncate">{opt.identity.target} → {opt.new_target}</span>
+                  <select className="ml-auto h-6 rounded border bg-background px-1 text-xs" value={m.action}
+                    onChange={(e) => setIdentityMap((prev) => ({ ...prev, [name]: { action: e.target.value as RetargetIdentityMapping["action"] } }))}>
+                    <option value="drop">Drop</option>
+                    <option value="reenter">Re-enter for new host</option>
+                    <option value="existing" disabled={opt.existing.length === 0}>Use a saved identity for the new host</option>
+                    <option value="copy">Copy the same secret (explicit)</option>
+                  </select>
+                </div>
+                {m.action === "reenter" && (
+                  <div className="flex gap-2">
+                    <Input className="h-7 text-xs" placeholder="username" value={m.secret?.username ?? ""}
+                      onChange={(e) => setMapping(name, { secret: { ...m.secret, username: e.target.value } })} />
+                    <Input className="h-7 text-xs" type="password" placeholder="password" value={m.secret?.password ?? ""}
+                      onChange={(e) => setMapping(name, { secret: { ...m.secret, password: e.target.value } })} />
+                    <Input className="h-7 text-xs" placeholder="cookies (a=b; c=d)" value={m.secret?.cookies ?? ""}
+                      onChange={(e) => setMapping(name, { secret: { ...m.secret, cookies: e.target.value } })} />
+                  </div>
+                )}
+                {m.action === "existing" && (
+                  <select className="h-7 w-full rounded border bg-background px-1 text-xs" value={m.credential_id ?? ""}
+                    onChange={(e) => setMapping(name, { credential_id: e.target.value })}>
+                    <option value="">Choose an identity saved for {opt.new_target}</option>
+                    {opt.existing.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name} ({c.role || "no role"}, {c.masked.fingerprint})</option>
+                    ))}
+                  </select>
+                )}
+                {m.action === "copy" && (
+                  <label className="flex items-center gap-2 text-amber-600">
+                    <input type="checkbox" checked={m.acknowledge_secret_copy === true}
+                      onChange={(e) => setMapping(name, { acknowledge_secret_copy: e.target.checked })} />
+                    Send this secret to {opt.new_target}. Only if the same account is valid there.
+                  </label>
+                )}
+              </div>
+            );
+          })}
           <div className="flex items-center gap-2">
             <Switch id="retarget-start" checked={startRetarget} onCheckedChange={setStartRetarget} />
             <label htmlFor="retarget-start" className="flex-1">Start the new run now</label>

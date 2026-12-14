@@ -16,6 +16,7 @@ from app.db.database import get_db
 from app.models.llm_profile import mask_secret
 from app.models.scopesentry_integration import ScopeSentryIntegration
 from app.models.user import User
+from app.services import scopesentry_scheduler as scheduler
 from app.services import scopesentry_service as svc
 from app.services.platform_audit import record as audit
 
@@ -36,6 +37,8 @@ class ScopeSentryIn(BaseModel):
     page_size: int = Field(100, ge=10, le=500)
     max_items_per_type: int = Field(10000, ge=100, le=100000)
     is_active: bool = True
+    # Scheduled sync: None/0 = on demand only (default).
+    sync_interval_minutes: Optional[int] = Field(None, ge=0, le=10080)
 
     @field_validator("auth_header")
     @classmethod
@@ -62,6 +65,7 @@ class ScopeSentryUpdate(BaseModel):
     page_size: Optional[int] = Field(None, ge=10, le=500)
     max_items_per_type: Optional[int] = Field(None, ge=100, le=100000)
     is_active: Optional[bool] = None
+    sync_interval_minutes: Optional[int] = Field(None, ge=0, le=10080)  # 0 = on demand only
 
     @field_validator("auth_header")
     @classmethod
@@ -84,8 +88,17 @@ def _out(row: ScopeSentryIntegration) -> Dict[str, Any]:
         "last_tested_at": row.last_tested_at, "last_test_ok": row.last_test_ok,
         "last_sync_at": row.last_sync_at, "last_sync_ok": row.last_sync_ok,
         "last_sync_stats": row.last_sync_stats or {}, "last_error": row.last_error,
+        "sync_interval_minutes": row.sync_interval_minutes, "next_sync_at": row.next_sync_at,
+        "scheduled_sync_available": scheduler.worker_enabled(),
         "created_at": row.created_at,
     }
+
+
+def _set_interval(row: ScopeSentryIntegration, value: Any) -> None:
+    try:
+        scheduler.apply_interval(row, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _org(user: User) -> int:
@@ -164,13 +177,15 @@ async def create_connection(payload: ScopeSentryIn, request: Request, db: Sessio
         max_items_per_type=payload.max_items_per_type, is_active=payload.is_active,
     )
     row.set_api_key(payload.api_key)
+    _set_interval(row, payload.sync_interval_minutes)
     result = await asyncio.to_thread(svc.test_connection, base_url, payload.api_key, payload.auth_header)
     row.last_tested_at, row.last_test_ok = datetime.utcnow(), result["ok"]
     db.add(row)
     db.commit()
     db.refresh(row)
     audit("integration.scopesentry.create", user=user, target=row.name, request=request,
-          detail={"base_url": base_url, "test_ok": result["ok"]})
+          detail={"base_url": base_url, "test_ok": result["ok"],
+                  "sync_interval_minutes": row.sync_interval_minutes})
     return {**_out(row), "test_message": result["message"]}
 
 
@@ -188,13 +203,16 @@ async def update_connection(integration_id: int, payload: ScopeSentryUpdate, req
             row.set_api_key(key or None)
     if "asset_types" in data and data["asset_types"] is not None:
         data["asset_types"] = list(dict.fromkeys(data["asset_types"]))
+    if "sync_interval_minutes" in data:
+        _set_interval(row, data.pop("sync_interval_minutes"))
     for field, value in data.items():
         if value is not None:
             setattr(row, field, value)
     db.commit()
     db.refresh(row)
     audit("integration.scopesentry.update", user=user, target=row.name, request=request,
-          detail={"fields": sorted(payload.model_dump(exclude_unset=True))})
+          detail={"fields": sorted(payload.model_dump(exclude_unset=True)),
+                  "sync_interval_minutes": row.sync_interval_minutes})
     return _out(row)
 
 

@@ -439,7 +439,7 @@ def create_scan(
 @router.get("/scan-types")
 def get_available_scan_types():
     """Return the single catalog used to build the manual scan launcher."""
-    schedule_only = {"cleanup", "tester_process"}
+    schedule_only = {"cleanup", "tester_process", "agent_run"}
     catalog = {
         scan_type: {**definition, "launch_endpoint": "adhoc"}
         for scan_type, definition in CONTINUOUS_SCAN_TYPES.items()

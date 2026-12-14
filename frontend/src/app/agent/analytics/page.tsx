@@ -19,6 +19,7 @@ import {
 import {
   api, getApiErrorMessage, type CommandHistoryItem, type ToolStatsResponse,
 } from '@/lib/api';
+import { LessonUsageCard } from '@/components/agent/LessonUsageCard';
 import { useAuth } from '@/store/auth';
 import { useToast } from '@/hooks/use-toast';
 
@@ -179,6 +180,8 @@ export default function AgentAnalyticsPage() {
             </CardContent>
           </Card>
         )}
+
+        <LessonUsageCard />
 
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm">Command history</CardTitle></CardHeader>

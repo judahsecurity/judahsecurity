@@ -7,11 +7,14 @@ conversation's ``token_usage`` / ``cost_usd`` totals.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import String, cast, func
+
+logger = logging.getLogger(__name__)
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 
@@ -186,6 +189,37 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
         "specialists": sorted(specialists),
         "cost_per_confirmed_finding_usd": round(cost / confirmed, 4) if confirmed else None,
         "goals": goals,
-        # Prowl does not record skill misses yet (no per-run skill lookup log).
-        "skill_misses": None,
+        "skill_misses": _skill_misses(db, organization_id, session_id),
     }
+
+
+def _skill_misses(db: Any, organization_id: int, session_id: str) -> Optional[Dict[str, Any]]:
+    """Skills and methodology procedures requested in this run that did not
+    resolve (P8 ``agent_skill_events`` with ``kind='miss'``), grouped by name.
+    ``None`` when the table is unavailable."""
+    try:
+        from app.models.agent_skill_library import AgentSkillEvent as E
+
+        rows = (db.query(E.skill_name, E.category, func.count(E.id), func.max(E.created_at))
+                .filter(E.organization_id == int(organization_id), E.session_id == str(session_id),
+                        E.kind == "miss")
+                .group_by(E.skill_name, E.category)
+                .order_by(func.count(E.id).desc(), E.skill_name).limit(50).all())
+        agents = {}
+        for name, agent in (db.query(E.skill_name, E.agent)
+                            .filter(E.organization_id == int(organization_id),
+                                    E.session_id == str(session_id), E.kind == "miss")
+                            .distinct().limit(500).all()):
+            agents.setdefault(name, set()).add(agent)
+    except Exception:
+        logger.debug("skill misses unavailable for %s", session_id, exc_info=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return None
+    items = [{"name": name, "category": category, "count": int(count),
+              "agents": sorted(agents.get(name, ())),
+              "last_at": last.isoformat() if last else None}
+             for name, category, count, last in rows]
+    return {"total": sum(i["count"] for i in items), "distinct": len(items), "items": items}

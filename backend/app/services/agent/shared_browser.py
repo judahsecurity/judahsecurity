@@ -394,6 +394,45 @@ def question_hold(session_id: str) -> Optional[Dict[str, Any]]:
             "url": _safe_url(_page_url(s.page))}
 
 
+# Commander ``ask_user`` questions asked while the browser needed a human
+# (G3). On hand-back with a note, the note answers the paused commander.
+# Per process, like the rest of this module's state.
+_commander_questions: Dict[str, Dict[str, Any]] = {}
+
+
+def note_commander_question(session_id: str, question_id: str, question: str) -> Optional[Dict[str, Any]]:
+    """Remember a commander question asked during a browser hold. Returns the
+    hold (to attach to the question) or None when the browser needs no human."""
+    if not enabled() or not session_id:
+        return None
+    hold = question_hold(session_id)
+    if hold is None:
+        return None
+    _commander_questions[str(session_id)] = {"question_id": str(question_id or ""),
+                                             "question": str(question or "")[:500],
+                                             "asked_at": time.time()}
+    return hold
+
+
+def commander_question(session_id: str) -> Optional[Dict[str, Any]]:
+    return _commander_questions.get(str(session_id or ""))
+
+
+def clear_commander_question(session_id: str) -> None:
+    _commander_questions.pop(str(session_id or ""), None)
+
+
+async def _answer_commander(session_id: str, organization_id: Optional[int], message: str,
+                            by: str) -> bool:
+    """Deliver the hand-back message as the answer to a paused commander question."""
+    pending = _commander_questions.pop(str(session_id), None)
+    if pending is None:
+        return False
+    from app.api.routes.agent import resume_answer_in_background
+
+    return await resume_answer_in_background(session_id, organization_id, message, by=by)
+
+
 # ---------------------------------------------------------------- timeline / audit
 
 
@@ -942,27 +981,41 @@ async def hand_back(session_id: str, organization_id: Optional[int], user: Any, 
     s.challenge = None
     note = (note or "").strip()[:1000]
     answered = 0
+    message = "The operator handed the shared browser back"
+    if challenge:
+        message += f" after handling the {challenge.get('kind')} step"
+    try:
+        message += f". Page: {_safe_url(_page_url(s.page)) or 'unknown'}."
+    except Exception:
+        message += "."
+    if note:
+        message += f" Operator note: {note}"
     try:
         from app.services.agent import specialist_control
 
-        message = "The operator handed the shared browser back"
-        if challenge:
-            message += f" after handling the {challenge.get('kind')} step"
-        message += f". Page: {_safe_url(_page_url(s.page)) or 'unknown'}."
-        if note:
-            message += f" Operator note: {note}"
         answered = specialist_control.answer_browser_holds(session_id, message, by=_actor(user))
     except Exception:
         logger.debug("shared browser: answering held questions failed", exc_info=True)
+    # A paused commander ask_user about this hold is answered only when the
+    # operator left a note: the note is the answer (G3).
+    answered_commander = False
+    if note:
+        try:
+            answered_commander = await _answer_commander(session_id, s.organization_id, message,
+                                                         _actor(user))
+        except Exception:
+            logger.debug("shared browser: answering the commander failed", exc_info=True)
     detail = f"{_actor(user)} handed the shared browser back" + (" (forced)" if force and
                                                                  lock.user_id != getattr(user, "id", None) else "")
     await _record(s, "operator_handback", detail, user=user, audit_action="agent.browser_handback",
                   audit_detail={"held_seconds": round(time.time() - lock.acquired_at, 1),
                                 "holder": lock.actor, "forced": bool(force and lock.user_id != getattr(user, "id", None)),
                                 "cleared_challenge": (challenge or {}).get("kind"),
-                                "answered_questions": answered})
+                                "answered_questions": answered,
+                                "answered_commander": answered_commander})
     view = s.view()
     view["answered_questions"] = answered
+    view["answered_commander"] = answered_commander
     return view
 
 

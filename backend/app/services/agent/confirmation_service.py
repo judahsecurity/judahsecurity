@@ -119,6 +119,12 @@ READONLY_TOOLS = {
     "workspace_write_file",
 }
 
+# Tools that write platform data (assets) without target traffic: they ask a
+# person unless the org's policy names them explicitly (G3, import_bbot_output).
+CONFIRM_BY_DEFAULT_TOOLS = {
+    "import_bbot_output",
+}
+
 # Passive / light recon: always auto-allow unless explicitly denied.
 # Prevents assessment kickoff from stalling on approve-every-httpx.
 SAFE_RECON_TOOLS = {
@@ -543,6 +549,8 @@ async def gate(
         decision = _explicit_decision(policy_map, policy_name) or "confirm"
     else:
         decision = _resolve_decision(policy_map, tool_name)
+        if tool_name in CONFIRM_BY_DEFAULT_TOOLS and _explicit_decision(policy_map, tool_name) is None:
+            decision = "confirm"
 
     nuclei_recon = _is_bounded_nuclei_recon(tool_name, tool_args)
 

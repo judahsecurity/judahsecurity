@@ -155,8 +155,11 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
       const next = await api.handBackAgentBrowser(sessionId, note.trim());
       setState(next);
       setNote("");
-      if (next.answered_questions) {
-        toast({ title: "Handed back", description: `Answered ${next.answered_questions} waiting question(s).` });
+      if (next.answered_questions || next.answered_commander) {
+        const parts = [];
+        if (next.answered_questions) parts.push(`answered ${next.answered_questions} specialist question(s)`);
+        if (next.answered_commander) parts.push("your note answered the commander's question; the run resumes");
+        toast({ title: "Handed back", description: parts.join("; ") + "." });
       }
     } catch (err) {
       fail(err);
@@ -359,7 +362,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
                     onClick={navigate}>Go</Button>
                 </div>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} className="h-8 text-xs"
-                  placeholder="Note for the agent on hand-back (optional), e.g. logged in as the test user" />
+                  placeholder="Note for the agent on hand-back (optional; answers a waiting commander question), e.g. logged in as the test user" />
                 <p className="text-muted-foreground">
                   In scope: {state?.allowed_origins.join(", ") || "none"}. Requests to other origins, and DELETE, are blocked.
                 </p>
