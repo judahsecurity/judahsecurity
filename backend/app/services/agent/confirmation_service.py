@@ -174,6 +174,10 @@ class PendingConfirmation:
     timeout_seconds: int = 300
     waiters: list[asyncio.Future] = field(default_factory=list)
     ai_review: Optional[dict] = None
+    # Set for risky/high-risk calls (governance/approvals.py): human-only,
+    # approver needs agent.approve_tools; who/when/why is chained in the audit.
+    governance: Optional[dict] = None
+    initiator_user_id: Optional[int] = None
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -407,6 +411,10 @@ async def gate(
     # request always reaches a human: never auto, never autonomous
     # auto-approve, never the AI reviewer, whatever the policy says.
     delete_request = tool_name == DELETE_APPROVAL_TOOL
+    # Risky action classes / high risk score (governance/): same human-only path.
+    from app.services.agent.governance import approval_requirement
+    governance = approval_requirement(tool_name, tool_args)
+    delete_request = delete_request or bool(governance.get("required"))
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
             and not login_crawl and not delete_request):
         if existing_token:
@@ -455,7 +463,7 @@ async def gate(
         decision = "confirm"
         roe_escalated = True
 
-    if delete_request:
+    if delete_request and (tool_name == DELETE_APPROVAL_TOOL or decision != "deny"):
         decision = "confirm"
         roe_escalated = True
 
@@ -523,6 +531,10 @@ async def gate(
         session_id=session_id,
         timeout_seconds=timeout_seconds,
     )
+    if governance.get("required"):
+        from app.services.agent.tools import current_user_id
+
+        pc.governance, pc.initiator_user_id = governance, current_user_id.get()
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
         tool_name, organization_id, session_id, pc.token,

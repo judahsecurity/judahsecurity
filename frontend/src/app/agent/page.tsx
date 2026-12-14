@@ -53,6 +53,16 @@ type PendingToolConfirmation = {
   expires_at?: number;
   message?: string;
   ai_review?: { decision: string; reason: string } | null;
+  // Set when Prowl governance requires a human (risky class / high risk score).
+  governance?: {
+    risk_classes: string[];
+    score?: number;
+    level?: string;
+    reasons: string[];
+    tainted?: boolean;
+    separate_approver?: boolean;
+    reason_required?: boolean;
+  } | null;
 };
 
 // ═══════════════════════════════════════════════════════
@@ -761,6 +771,7 @@ function AgentPageContent() {
   } | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingToolConfirmation | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmReason, setConfirmReason] = useState('');
   const [liveCost, setLiveCost] = useState<number | null>(null);
   const [spendLimit, setSpendLimit] = useState<number | null>(null);
   const [pendingLoadSessionId, setPendingLoadSessionId] = useState<string | null>(null);
@@ -880,8 +891,10 @@ function AgentPageContent() {
           setPendingConfirmation(previous => {
             if (!next) return null;
             if (previous?.token === next.token) {
-              if (!next.ai_review || previous.ai_review?.reason === next.ai_review.reason) return previous;
-              return { ...previous, ai_review: next.ai_review };
+              const governance = previous.governance ?? next.governance;
+              if ((!next.ai_review || previous.ai_review?.reason === next.ai_review.reason)
+                  && governance === previous.governance) return previous;
+              return { ...previous, ai_review: next.ai_review ?? previous.ai_review, governance };
             }
             lastAgentActivityRef.current = Date.now();
             return {
@@ -890,6 +903,7 @@ function AgentPageContent() {
               tool_args: next.tool_args || {},
               message: `Tool '${next.tool_name}' requires operator approval before continuing.`,
               ai_review: next.ai_review,
+              governance: next.governance,
             };
           });
         })
@@ -2119,21 +2133,50 @@ function AgentPageContent() {
                     AI reviewer passed this to you: {pendingConfirmation.ai_review.reason}
                   </p>
                 )}
+                {pendingConfirmation.governance && (
+                  <div className="mt-2 space-y-1 text-xs">
+                    <p className="font-semibold text-orange-200">
+                      Risky action: {pendingConfirmation.governance.risk_classes.join(', ') || 'high risk score'}
+                      {typeof pendingConfirmation.governance.score === 'number'
+                        && ` (risk ${pendingConfirmation.governance.level} ${pendingConfirmation.governance.score.toFixed(2)})`}
+                      {pendingConfirmation.governance.tainted && ' after a prompt injection in tool output'}
+                    </p>
+                    <ul className="list-disc pl-4 text-muted-foreground">
+                      {pendingConfirmation.governance.reasons.map(reason => <li key={reason}>{reason}</li>)}
+                    </ul>
+                    {pendingConfirmation.governance.separate_approver && (
+                      <p className="text-muted-foreground">A different user from the one who started the run must approve.</p>
+                    )}
+                  </div>
+                )}
                 {pendingConfirmation.tool_args && (
                   <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
                     {JSON.stringify(pendingConfirmation.tool_args, null, 2).slice(0, 2500)}
                   </pre>
                 )}
               </div>
+              {pendingConfirmation.governance && (
+                <input
+                  value={confirmReason}
+                  onChange={event => setConfirmReason(event.target.value)}
+                  placeholder={pendingConfirmation.governance.reason_required
+                    ? 'Why approve? (required, recorded in the audit log)'
+                    : 'Reason (recorded in the audit log)'}
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm"
+                />
+              )}
               <div className="flex gap-2 flex-wrap">
                 <Button
                   size="sm"
-                  disabled={confirmBusy}
+                  disabled={confirmBusy || Boolean(pendingConfirmation.governance?.reason_required
+                    && !confirmReason.trim())}
                   onClick={async () => {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);
                     try {
-                      await api.decideAgentConfirmation(pendingConfirmation.token, true);
+                      await api.decideAgentConfirmation(pendingConfirmation.token, true,
+                        confirmReason.trim() || undefined);
+                      setConfirmReason('');
                       setPendingConfirmation(null);
                       toast({ title: 'Approved', description: `${pendingConfirmation.tool_name} will continue.` });
                     } catch (e) {
@@ -2158,7 +2201,9 @@ function AgentPageContent() {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);
                     try {
-                      await api.decideAgentConfirmation(pendingConfirmation.token, false, 'Operator denied');
+                      await api.decideAgentConfirmation(pendingConfirmation.token, false,
+                        confirmReason.trim() || 'Operator denied');
+                      setConfirmReason('');
                       setPendingConfirmation(null);
                       toast({ title: 'Denied', description: `${pendingConfirmation.tool_name} blocked.` });
                     } catch (e) {
