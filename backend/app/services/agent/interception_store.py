@@ -72,15 +72,42 @@ ORG_RULES_KEY = "interception_rules"
 MAX_RULES = 200
 
 
-def parse_rules(raw: Any, *, session_id: Optional[str] = None) -> list[InterceptionRule]:
-    """Valid rules from stored dicts; invalid entries are skipped and logged."""
+def _fail_closed_rule(item: dict, session_id: Optional[str]) -> Optional[InterceptionRule]:
+    """d1 (T26): a stored deny/confirm rule that no longer validates still
+    holds calls in its tool scope: a deny rule denies every call of that
+    tool, a confirm rule asks a person. Allow rules (and entries whose action
+    cannot be read) are dropped, which only ever removes an approval."""
+    action = str(item.get("action") or "").strip().lower()
+    if action not in ("deny", "confirm") or item.get("enabled", True) is False:
+        return None
+    tool = item.get("tool")
+    tool = tool.strip() if isinstance(tool, str) and 0 < len(tool.strip()) <= 128 else "*"
+    rule_id = str(item.get("id") or "invalid")[:64]
+    return InterceptionRule(
+        id=rule_id, action=action, match_type="tool", tool=tool,
+        priority=1000, name=f"{str(item.get('name') or rule_id)[:80]} (invalid rule: held for every call of '{tool}')",
+        session_id=session_id, origin="fail_closed")
+
+
+def parse_rules(raw: Any, *, session_id: Optional[str] = None,
+                fail_closed: bool = False) -> list[InterceptionRule]:
+    """Valid rules from stored dicts.
+
+    Invalid entries are logged. For display and editing they are skipped;
+    with ``fail_closed`` (the gate) an invalid deny/confirm rule becomes a
+    match-all rule of the same action for its tool pattern instead."""
     rules = []
     for item in raw if isinstance(raw, list) else []:
         try:
             rule = validate_rule({**item, "session_id": session_id} if session_id else item)
         except (ValueError, TypeError):
-            logger.warning("Skipping invalid interception rule %r", (item or {}).get("id")
-                           if isinstance(item, dict) else item)
+            logger.warning("Invalid interception rule %r%s", (item or {}).get("id")
+                           if isinstance(item, dict) else item,
+                           " (held fail-closed)" if fail_closed else " (skipped)")
+            if fail_closed and isinstance(item, dict):
+                held = _fail_closed_rule(item, session_id)
+                if held is not None:
+                    rules.append(held)
             continue
         rules.append(rule)
     return rules
@@ -100,27 +127,40 @@ def _controls_sync(session_id: str) -> dict:
         db.close()
 
 
+def _last_known(key: tuple) -> Any:
+    with _cache_lock:
+        hit = _cache.get(key)
+    return hit[1] if hit else None
+
+
 async def session_controls(session_id: Optional[str]) -> dict:
     """Turbo state and session-only rules, cached for a few seconds.
 
-    If the database cannot be read, turbo is off and there are no session
-    rules. The gate loads the organization policy from the same database
-    first and refuses non-read-only tools when that fails, so this does not
-    open a path around a session deny rule.
-    """
+    d1 (T26): if the database cannot be read, the last value read for this
+    session is used, however old (turbo included: it was the operator's
+    last choice). With nothing cached the result has ``unknown: True``,
+    turbo off and no rules; the gate then asks a person for every tool that
+    is not read-only, since a session deny rule may exist."""
     if not session_id:
         return {"turbo": False, "rules": []}
+    key = ("controls", None, session_id)
     try:
-        return await asyncio.to_thread(
-            _cached, ("controls", None, session_id), lambda: _controls_sync(session_id))
+        return await asyncio.to_thread(_cached, key, lambda: _controls_sync(session_id))
     except Exception as exc:
-        logger.debug("Session controls unavailable (%s); turbo off", type(exc).__name__)
-        return {"turbo": False, "rules": []}
+        last = _last_known(key)
+        if last is not None:
+            logger.warning("Session controls of %s unavailable (%s); using the last known value",
+                           session_id, type(exc).__name__)
+            return last
+        logger.warning("Session controls of %s unavailable (%s); session rules unknown",
+                       session_id, type(exc).__name__)
+        return {"turbo": False, "rules": [], "unknown": True}
 
 
 def rules_for(policy_cfg: dict, controls: dict, session_id: Optional[str]) -> list[InterceptionRule]:
-    return (parse_rules((policy_cfg or {}).get(ORG_RULES_KEY))
-            + parse_rules(controls.get("rules"), session_id=session_id))
+    """Org and session rules for the gate: invalid deny/confirm rules fail closed."""
+    return (parse_rules((policy_cfg or {}).get(ORG_RULES_KEY), fail_closed=True)
+            + parse_rules(controls.get("rules"), session_id=session_id, fail_closed=True))
 
 
 def _drop_cached_controls(session_id: str) -> None:

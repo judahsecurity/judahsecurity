@@ -98,20 +98,26 @@ async def test_turbo_switch_is_recorded_and_accepts_requests(env):
 
 @pytest.mark.asyncio
 async def test_always_allow_approves_and_covers_only_similar_calls(env):
-    first = await confirmation.gate("execute_nmap", {"args": "-sV -p 443 a.test"}, 7, "s1")
+    # d1 (T28): an active scanner such as nmap can no longer be always allowed.
+    nmap = await confirmation.gate("execute_nmap", {"args": "-sV -p 443 a.test"}, 7, "s1")
+    resp = env.client.post(f"/agent/confirmations/{nmap['token']}/always-allow",
+                           json={"scope": "session"})
+    assert resp.status_code == 422 and "cannot be always allowed" in resp.text
+
+    first = await confirmation.gate("execute_tlsx", {"args": "-u a.test -p 443"}, 7, "s1")
     assert first["decision"] == "confirm"
     resp = env.client.post(f"/agent/confirmations/{first['token']}/always-allow",
-                           json={"scope": "session", "reason": "service scan is fine"})
+                           json={"scope": "session", "reason": "TLS grab is fine"})
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "approved"
-    assert body["rule"]["match_type"] == "argv" and body["rule"]["pattern"] == ["nmap"]
+    assert body["rule"]["match_type"] == "argv" and body["rule"]["pattern"] == ["tlsx"]
     assert env.store.get(first["token"]).decided_by_kind == "human"
 
-    again = await confirmation.gate("execute_nmap", {"args": "-sV -p 8443 a.test"}, 7, "s1")
+    again = await confirmation.gate("execute_tlsx", {"args": "-u a.test -p 8443"}, 7, "s1")
     assert again["decision"] == "auto" and again["decided_by_kind"] == "rule"
     # Session rule only.
-    assert (await confirmation.gate("execute_nmap", {"args": "-sV a.test"}, 7, "s9"))["decision"] == "confirm"
+    assert (await confirmation.gate("execute_tlsx", {"args": "-u a.test"}, 7, "s9"))["decision"] == "confirm"
     rules = env.client.get("/agent/sessions/s1/interception-rules").json()["rules"]
     assert len(rules) == 1 and rules[0]["origin"] == "always_allow"
 
@@ -122,16 +128,16 @@ async def test_always_allow_refuses_protected_tools_and_org_scope_needs_admin(en
     pending = env.store.create("request_delete_approval", {"record": "x"}, 7, "s1")
     resp = env.client.post(f"/agent/confirmations/{pending.token}/always-allow", json={})
     assert resp.status_code == 422
-    nmap = await confirmation.gate("execute_nmap", {"args": "-sV a.test"}, 7, "s1")
-    resp = env.client.post(f"/agent/confirmations/{nmap['token']}/always-allow", json={"scope": "org"})
+    tlsx = await confirmation.gate("execute_tlsx", {"args": "-u a.test"}, 7, "s1")
+    resp = env.client.post(f"/agent/confirmations/{tlsx['token']}/always-allow", json={"scope": "org"})
     assert resp.status_code == 403
     env.user.role = UserRole.ADMIN
-    resp = env.client.post(f"/agent/confirmations/{nmap['token']}/always-allow", json={"scope": "org"})
+    resp = env.client.post(f"/agent/confirmations/{tlsx['token']}/always-allow", json={"scope": "org"})
     assert resp.status_code == 200
     org_rules = env.client.get("/agent/interception/rules").json()["rules"]
-    assert org_rules[0]["pattern"] == ["nmap"]
+    assert org_rules[0]["pattern"] == ["tlsx"]
     # The org rule applies to every session.
-    assert (await confirmation.gate("execute_nmap", {"args": "-sV b.test"}, 7, "s5"))["decision"] == "auto"
+    assert (await confirmation.gate("execute_tlsx", {"args": "-u b.test"}, 7, "s5"))["decision"] == "auto"
 
 
 @pytest.mark.asyncio

@@ -79,6 +79,10 @@ def test_tool_registered_and_confirmation_gated(monkeypatch):
     store = confirmation.ConfirmationStore()
     monkeypatch.setattr(confirmation, "get_store", lambda: store)
     monkeypatch.setattr(confirmation, "_roe_requires_confirmation", lambda _org: False)
+    # d1: unreadable session controls (no test DB) now ask a person; this
+    # test is not about them, so stub "no session controls".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     for policy in (default_agent_config(), {**default_agent_config(), "tool_confirmation_policy": {}}):
         monkeypatch.setattr(confirmation, "_load_policy", lambda _org, p=policy: p)
         result = asyncio.run(confirmation.gate("import_bbot_output", {"workspace_file": "a.json"}, 7, "s"))

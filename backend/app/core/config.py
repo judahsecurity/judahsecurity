@@ -809,6 +809,11 @@ class Settings(BaseSettings):
     AGENT_ORG_SKILLS_ENABLED: bool = True
     AGENT_SKILL_USAGE_ENABLED: bool = True
     AGENT_CUSTOM_TOOLS_ENABLED: bool = True
+    # d1 (docs/parity/d1-interception-hardening.md, T53): autonomous runs with
+    # agent_autonomous_auto_approve never auto-approve never-auto tools
+    # (NEVER_AUTO_TOOLS / prefixes) or custom tool calls; those wait for a
+    # person (or the AI reviewer). Default on; false restores the old behaviour.
+    AGENT_AUTONOMOUS_NEVER_AUTO_HUMAN: bool = True
     AGENT_CUSTOM_PROMPTS_ENABLED: bool = True
     # Workspace browser on top of the P13b session workspace
     # (AGENT_WORKSPACE_DIR, services/agent/workspace.py): chat attachments,
