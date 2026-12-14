@@ -582,6 +582,7 @@ from app.services.agent.assessment_proxy import assessment_httpx_options as _tar
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 from app.services.agent.artifact_tools import ARTIFACT_TOOLS, ArtifactTools
+from app.services.agent.protocol_assessment import PROTOCOL_TOOLS, ProtocolAssessmentTools
 
 
 
@@ -599,7 +600,8 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools,
+                      ProtocolAssessmentTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -938,6 +940,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
         tools["vulnx_query"] = self.vulnx_query         # search CVEs by technology/query
         tools.update({name: getattr(self, name) for name in CAPABILITY_TOOLS})
         tools.update({name: getattr(self, name) for name in ARTIFACT_TOOLS})
+        tools.update({name: getattr(self, name) for name in PROTOCOL_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:

@@ -1170,6 +1170,14 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
 
 _SPECIALISTS_BY_NAME: dict[str, SpecialistProfile] = {s.name: s for s in DEFAULT_SPECIALISTS}
 
+# GraphQL / WebSocket / gRPC tools (protocol_common.PROTOCOL_SPECIALIST_TOOLS).
+from app.services.agent.protocol_common import PROTOCOL_SPECIALIST_TOOLS as _PROTOCOL_GRANTS  # noqa: E402
+
+for _name, _granted in _PROTOCOL_GRANTS.items():
+    if _name in _SPECIALISTS_BY_NAME:
+        _SPECIALISTS_BY_NAME[_name].allowed_tools.extend(
+            t for t in _granted if t not in _SPECIALISTS_BY_NAME[_name].allowed_tools)
+
 # Tools through which a specialist sends its own HTTP to the target.
 SENDS_HTTP_TOOLS = frozenset({
     "run_custom_probe", "run_poc_python", "execute_curl", "replay_http_request",
