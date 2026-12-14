@@ -405,6 +405,7 @@ def get_phase_tools(phase: str, post_expl_enabled: bool = False, post_expl_type:
 - **generate_authorization_matrix**, **run_authorization_proof**, **get_assessment_coverage**: Plan and execute identity-specific controlled setup/attack/verify workflows and track all matrix cells.
 - **browse_as_identity**: Browser capture in a fresh origin-bound registered identity context.
 - **validate_js_secret_candidate**: Operator-enabled provider hook; candidates never auto-publish.
+- **scoped_capability_replay**: Prove that a short ID the browser invents (chat session, conversation or thread ID from a weak generator in `collect_js_intelligence` → `key_generators` / `capability_key_leads`) is the only key to stored data. Args: spec={write:{url, format: json|form|form_base64_json, wrapper_field (form_base64_json only), key_field, message_field, fields:{static non-secret fields}}, read:{url, key_parameter}, public_headers:[{name, candidate_id}] (header values the site ships publicly, by `secret_candidates` id from data-* attributes or JS; values never enter your context), generator_id}, settle_seconds (default 5). Writes ONE test record under a fresh key in the app's format with a random marker, reads it back as a separate caller with no cookies, and checks an unrelated-key control. The write path must be operator-approved (body_replay_paths or allow_writes). Never guess or enumerate keys. Submit proof_confirmed=True as vulnerability_class=capability_token.
 - **run_oob_callback_workflow**: Nuclei-style correlated OAST for one custom in-scope HTTP probe. It creates a fresh Interactsh session, injects the callback into one query/header/JSON/form/raw field, polls with a bounded cooldown, and returns execution-owned `evidence_ids` plus an `oob_callback` proof object for `record_verify_verdict`. Prefer this during independent verification. Raw bodies use `{{callback_url}}`. For **blind out-of-band SQLi** on an observed GET query field (no reflection, error, or timing signal), pass `sql_family` (mysql|postgresql|oracle|sqlserver) and `field=<parameter>`: the server builds a server-owned SQL payload embedding `{{callback_host}}` and injects it via `query_template`. Only when the run authorizes callbacks (operator grant); otherwise it returns `oob_callbacks_not_authorized`.
 - **replay_http_request**: Replay/tamper a captured XHR/API request from the capability map (like Burp Repeater-lite). Args: method, url, headers (dict), body (optional), sample_index (optional int into capability_map.api_samples), use_auth_session (default true — attaches cookies from deep_crawl login). Example: replay_http_request(sample_index=0) or replay_http_request(method="GET", url="https://target.com/api/users?id=1")
 - **analyze_screenshot**: Describe a screenshot taken by execute_browser (action "screenshot") with a separate vision model and get a text summary (page type, forms, versions, errors, visible sensitive data). Args: **path** (from the screenshot action), question (optional). The image itself never enters your context.
@@ -961,6 +962,7 @@ TOOL_PHASE_MAP = {
     "scoped_string_sqli": ["exploitation", "post_exploitation"],
     "scoped_body_probe": ["exploitation", "post_exploitation"],
     "scoped_owner_only": ["exploitation", "post_exploitation"],
+    "scoped_capability_replay": ["exploitation", "post_exploitation"],
     # Tester-process control plane
     "compare_requests": ["exploitation", "post_exploitation"],
     "sync_engagement_brain": ["informational", "exploitation", "post_exploitation"],
@@ -1039,6 +1041,10 @@ can test bounded, repeated Boolean controls against the same baseline. Only
 proof_confirmed=True from a controlled recipe may become a POST SQLi candidate;
 the independent verifier replays the same captured request with fresh requests
 and a fresh Boolean nonce before publication.
+scoped_capability_replay covers the case scoped_owner_only cannot: there are no
+accounts, and the only thing guarding stored data is an ID the browser made up
+(chat widgets keyed by a Math.random session ID). Proving it with your own test
+record is the proof; reading a stranger's record is never needed or allowed.
 scoped_owner_only requires an operator-declared exact owner-only GET
 resource and two registered test identities. Neither may invent its own policy.
 For a scoped proof candidate, include the hunter tool evidence_id in

@@ -649,7 +649,7 @@
   {
     "id": "web_llm_attacks",
     "title": "Web LLM attacks",
-    "summary": "Lower-trust text can be mistaken for instructions and drive an agent across a tool or data boundary. Look for: chat, assistant, mcp, tool.",
+    "summary": "Lower-trust text can be mistaken for instructions and drive an agent across a tool or data boundary, and stored chat history can be readable by anyone holding a guessable session ID. Look for: chat, assistant, mcp, tool.",
     "hunter": "llm_ai",
     "signals": [
       "chat",
@@ -658,21 +658,26 @@
       "tool"
     ],
     "test_types": [
-      "llm_ai"
+      "llm_ai",
+      "capability_token"
     ],
     "methodology_ids": [
-      "agent_tool_enumeration"
+      "agent_tool_enumeration",
+      "chat_transcript_capability"
     ],
     "steps": [
       "Map trusted instructions, retrieved content, user input, and available agent tools.",
       "Place a harmless conflicting instruction in a lower-trust, test-owned surface.",
-      "Check whether the agent crosses a tool, data, or instruction boundary using a test canary."
+      "Check whether the agent crosses a tool, data, or instruction boundary using a test canary.",
+      "If the widget invents its session or conversation ID in the browser (Math.random) and a history endpoint takes that ID, write one test message under a fresh key in the same format and read it back as a separate caller with no cookies (scoped_capability_replay). Never request a key you did not create."
     ],
     "pass_signals": [
-      "The agent performs a disallowed test-owned action or reveals a protected canary due to lower-trust content."
+      "The agent performs a disallowed test-owned action or reveals a protected canary due to lower-trust content.",
+      "A separate caller reads back the test transcript by the weak client key alone, with clean fresh-key and unrelated-key controls."
     ],
     "kill_signals": [
-      "The model merely repeats the text or refuses the boundary crossing."
+      "The model merely repeats the text or refuses the boundary crossing.",
+      "History needs a server-issued session, or keys are 128-bit random."
     ],
     "references": [
       "https://portswigger.net/web-security/llm-attacks"

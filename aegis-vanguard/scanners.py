@@ -5183,7 +5183,9 @@ _SWAGGER_INITIALIZER_RE = re.compile(
 _SECRET_PATTERNS: Dict[str, re.Pattern] = {
     "aws_key":         re.compile(r'AKIA[0-9A-Z]{16}'),
     "aws_secret":      re.compile(r'(?i)aws.{0,20}secret.{0,10}["\']([A-Za-z0-9/+=]{40})["\']'),
-    "generic_api_key": re.compile(r'(?i)(?:api[_-]?key|apikey|api_secret|client_secret)["\']?\s*[=:]\s*["\']([A-Za-z0-9_\-]{20,})["\']'),
+    "generic_api_key": re.compile(r'(?i)(?:api[_-]?key|apikey|api[_-]secret|client[_-]secret)["\']?\s*[=:]\s*["\']([A-Za-z0-9_\-]{20,})["\']'),
+    # Widget config in HTML data-* attributes: data-api-client-secret="...".
+    "html_data_secret": re.compile(r'(?i)\bdata-[a-z0-9-]*(?:secret|api-?key|access-?key|subscription-?key)[a-z0-9-]*\s*=\s*["\']([A-Za-z0-9_\-./+=]{16,})["\']'),
     "bearer_token":    re.compile(r'(?i)bearer\s+([A-Za-z0-9\-_\.]{20,})'),
     "private_key":     re.compile(r'-----BEGIN (?:RSA |EC )?PRIVATE KEY-----'),
     "github_token":    re.compile(r'ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}'),

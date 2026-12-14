@@ -996,6 +996,7 @@ async def run_independent_verifiers(
                 _verify_scoped_response_candidate,
                 _verify_scoped_cors_candidate,
                 _verify_scoped_race_candidate,
+                _verify_scoped_capability_candidate,
                 _verify_scoped_xml_xxe_candidate,
                 _verify_scoped_injection_candidate,
                 _verify_scoped_csrf_candidate,
@@ -1759,6 +1760,77 @@ async def _verify_scoped_race_candidate(
         except Exception:
             logging.getLogger(__name__).exception("Race verifier replay failed")
             failure = "Race verifier replay failed"
+    apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
+                  evidence=failure, summary=failure)
+    return {"candidate_id": cand.id, "title": cand.title,
+            "status": "inconclusive", "verifier_summary": failure,
+            "key_findings": [], "tool_calls": 1, "error": None}
+
+
+async def _verify_scoped_capability_candidate(
+    tools_manager: Any, cand: FindingCandidate, run: Any,
+) -> Optional[Dict[str, Any]]:
+    """Repeat the weak client-key readback with the verifier's own key and marker."""
+    import logging
+
+    from app.services.agent.evidence_store import evidence_store
+    from app.services.agent.proof_policy import validate_proof
+
+    if cand.vulnerability_class != "capability_token":
+        return None
+    store = evidence_store(tools_manager)
+    hunter = next(((eid, store.records[eid]) for eid in cand.evidence_ids
+                   if eid in store.records
+                   and store.records[eid].get("kind") == "scoped_capability_replay"
+                   and store.records[eid].get("target") == cand.target
+                   and store.records[eid].get("payload", {}).get("proof_confirmed") is True), None)
+    failure = "A confirmed scoped_capability_replay receipt is required"
+    if hunter:
+        hunter_id, receipt = hunter
+        payload = receipt.get("payload", {})
+        spec = {
+            "write": {"url": payload.get("write_url"), "format": payload.get("write_format"),
+                      "wrapper_field": payload.get("wrapper_field") or "",
+                      "key_field": payload.get("key_field"),
+                      "message_field": payload.get("message_field"),
+                      "fields": payload.get("static_fields") or {}},
+            "read": {"url": payload.get("read_url"), "key_parameter": payload.get("key_parameter")},
+            "public_headers": payload.get("public_headers") or [],
+            "generator_id": payload.get("generator_id"),
+        }
+        try:
+            replay = await tools_manager._scoped_capability_run(spec)
+            artifact_id = store.record(
+                "scoped_capability_replay", replay, target=replay["target"], identity="anonymous",
+                coverage_cell_id=cand.coverage_cell_id, test_type="capability_token",
+                success=replay["proof_confirmed"],
+            )
+            if replay.get("proof_confirmed") is True:
+                proof = {"kind": "scoped_capability_replay",
+                         "hunter_artifact_id": hunter_id, "artifact_id": artifact_id}
+                valid, why = validate_proof(store, cand, proof, [artifact_id])
+                fresh, fresh_why = store.validate(
+                    [artifact_id], candidate_id=cand.id, revision=cand.revision,
+                    run_id=run.id, target=cand.target,
+                )
+                if valid and fresh:
+                    verified = apply_verdict(
+                        tools_manager, candidate_id=cand.id, verdict="confirmed",
+                        evidence=("A separate caller read back the verifier's own test record "
+                                  "using only a fresh key in the app's weak format."),
+                        evidence_ids=[artifact_id], proof=proof,
+                    )
+                    if verified and verified.status == "confirmed":
+                        return {"candidate_id": cand.id, "title": cand.title,
+                                "status": "confirmed", "verifier_summary":
+                                "Fresh client-key readback matched the hunter receipt",
+                                "key_findings": [], "tool_calls": 1, "error": None}
+                failure = why or fresh_why or "Capability proof policy rejected the replay"
+            else:
+                failure = "Fresh client-key readback did not reproduce (see checks)"
+        except Exception:
+            logging.getLogger(__name__).exception("Capability verifier replay failed")
+            failure = "Capability verifier replay failed"
     apply_verdict(tools_manager, candidate_id=cand.id, verdict="inconclusive",
                   evidence=failure, summary=failure)
     return {"candidate_id": cand.id, "title": cand.title,

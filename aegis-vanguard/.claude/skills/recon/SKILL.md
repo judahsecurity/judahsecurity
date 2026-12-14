@@ -69,6 +69,12 @@ python3 .claude/skills/_lib/run_dir.py mint <target-host> [--fresh]
 4. **JS endpoints.** For first-party scripts: extract API paths, GraphQL
    operations, base URLs, source-map references. Record paths and names only —
    never copy secret values; note "possible secret in <file>" for `/pentest`.
+   Also read `data-*` attributes on HTML and on config pages the JS loads
+   (`*config*.html`): widgets ship endpoints and API client keys there. Keep API
+   hosts on another in-scope origin (www → api). Note client-made IDs
+   (`Math.random().toString(36).substring(2, N)`, `Date.now()`) next to
+   session/conversation/thread names, with length and bits, under
+   `capability_key_leads`.
 5. **Parameter inventory.** One row per (method, host, path, name, location:
    query|body_form|body_json|header|cookie|path), with source and the coverage
    classes from `data/vuln_classes.json` that apply (e.g. `id` → `authz`,

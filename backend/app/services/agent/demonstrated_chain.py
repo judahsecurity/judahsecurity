@@ -49,6 +49,7 @@ PROOF_TOOLS = frozenset({
     "scoped_query_probe",
     "scoped_body_probe",
     "scoped_owner_only",
+    "scoped_capability_replay",
     "scoped_assessment_probe",
     "scoped_input_probe_assigned",
     "scoped_assessment_probe_assigned",

@@ -629,6 +629,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     _scoped_assessment_partial_reason = SessionValue(lambda: "")
     _proof_engine = SessionValue(lambda: None)
     _js_intelligence = SessionValue(lambda: None)
+    _capability_api_origins = SessionValue(set)
     _secret_validation_policy = SessionValue(dict)
     _identity_captures = SessionValue(dict)
     _assessment_workflows = SessionValue(dict)

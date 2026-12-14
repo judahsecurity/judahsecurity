@@ -27,6 +27,14 @@
         "authz"
       ]
     },
+    "capability_token": {
+      "proof_kinds": [
+        "scoped_capability_replay"
+      ],
+      "confirmable": true,
+      "severity_cap": null,
+      "coverage_classes": []
+    },
     "client_prototype_pollution": {
       "proof_kinds": [
         "scoped_browser_client"
@@ -306,6 +314,7 @@
     "blind_sqli": "sql_injection",
     "bola": "authorization",
     "broken_access_control": "authorization",
+    "capability_token": "capability_token",
     "cmdi": "command_injection",
     "cors": "cors",
     "crlf": "crlf",
@@ -316,10 +325,12 @@
     "dom-xss": "xss",
     "dom_xss": "xss",
     "exposure": "exposure",
+    "guessable_session_id": "capability_token",
     "header_injection": "crlf",
     "idor": "authorization",
     "info_disclosure": "exposure",
     "information_disclosure": "exposure",
+    "insecure_randomness": "capability_token",
     "known_cve": "known_cve",
     "lfi": "path_traversal",
     "mass_assignment": "authorization",
@@ -333,6 +344,7 @@
     "redirect": "open_redirect",
     "reflected_xss": "xss",
     "secret_exposure": "exposure",
+    "session_prediction": "capability_token",
     "sql": "sql_injection",
     "sqli": "sql_injection",
     "ssrf": "ssrf",
@@ -340,6 +352,7 @@
     "stored_xss": "xss",
     "template_injection": "ssti",
     "user_enumeration": "account_enumeration",
+    "weak_session_id": "capability_token",
     "xss": "xss",
     "xxe": "xxe"
   }

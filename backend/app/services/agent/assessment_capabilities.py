@@ -26,6 +26,7 @@ CAPABILITY_TOOLS = (
     "scoped_string_sqli",
     "scoped_body_probe",
     "scoped_owner_only",
+    "scoped_capability_replay",
     "list_scoped_browser_exchanges",
     "scoped_ingest_caido_exchange",
     "scoped_assessment_summary",
@@ -435,15 +436,40 @@ class AssessmentCapabilities:
         result = await intelligence.collect(url, fetch=fetch, max_files=max_files)
         from urllib.parse import urljoin
 
-        requests = []
+        from app.services.agent.assessment_scope import assert_url_in_scope
+
+        requests, cross_origin = [], []
         for source in result["sources"]:
             for endpoint in source["endpoints"]:
                 resolved = urljoin(url, endpoint)
                 try:
                     if origin(resolved) == origin(url):
                         requests.append(dict(url=resolved, method="GET"))
+                        continue
+                    # First-party code calling an API on another in-scope host
+                    # (www -> api.) is part of the application, not a third party.
+                    assert_url_in_scope(self, resolved)
                 except ValueError:
                     continue
+                requests.append(dict(url=resolved, method="GET"))
+                cross_origin.append(resolved.split("?", 1)[0])
+        result["in_scope_cross_origin_endpoints"] = sorted(set(cross_origin))[:200]
+        if cross_origin:
+            from app.services.agent.scoped_assessment.browser import origin as url_origin
+
+            known = set(getattr(self, "_capability_api_origins", None) or set())
+            self._capability_api_origins = known | {url_origin(item) for item in cross_origin}
+        generators = [g for source in result["sources"] for g in source.get("key_generators") or []]
+        if generators:
+            result["capability_key_leads"] = [
+                dict(generator_id=g["id"], source=g["source"], expression=g["expression"],
+                     bits=g["bits"], kind=g["kind"], context_terms=g["context_terms"],
+                     storage_keys=g["storage_keys"],
+                     next_step=("If an endpoint stores or returns data keyed by this ID "
+                                "(session/conversation/thread), call scoped_capability_replay "
+                                "with this generator_id."))
+                for g in generators if g.get("key_like") and g.get("bits", 0) < 64
+            ][:20]
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         ingest_operations(brain, requests, identity=identity, source="javascript_hint")
         brain.js_intelligence = result

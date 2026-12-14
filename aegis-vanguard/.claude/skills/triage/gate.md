@@ -20,7 +20,7 @@ on an HTTP port, or a template whose protocol the live response contradicts →
 | Q1 | Can an attacker trigger it now with a real request (or file:line + reachable entry point for `/code-scan`)? Template match or "code suggests" alone is not yes. | `improve` (missing request) or `refuted` (unreachable) |
 | Q2 | Is the impact type meaningful? Version banner, missing header alone → no. | `refuted` |
 | Q3 | Is the asset in scope (scope file / threat model)? Third-party CDN, chat, analytics → no. | `refuted` |
-| Q4 | Does it work without privileges the attacker cannot get? "Admin can admin" → no. For authz: which identity proved it (anonymous / A / B / privileged)? Own-data-only → no. | `refuted`; unknown identity → `improve` |
+| Q4 | Does it work without privileges the attacker cannot get? "Admin can admin" → no. For authz: which identity proved it (anonymous / A / B / privileged)? Own-data-only → no, **except** `capability_token`: when the only key is a weak client-made ID, a separate caller reading back the hunter's own test record is the proof (never read a stranger's). | `refuted`; unknown identity → `improve` |
 | Q5 | Is it not already known / accepted in this instance? | `refuted` (duplicate) |
 | Q6 | Is impact demonstrated, not theoretical? (XSS executes; SSRF returns internal HTTP data; IDOR returns another identity's object; SQLi gives a controlled differential.) | `improve` |
 | Q7 | Is severity calibrated to the achieved impact and preconditions? | `confirmed` at the lower severity (downgrade, do not drop) |
@@ -36,6 +36,10 @@ deterministic artifact in the run dir. Otherwise:
 - class has proof kinds but no receipt → `improve`, next_step = `prowl_client.py verify`
 - class has no proof kinds (`confirmable: false`) → at most `low`, labelled lead
 - `known_cve` is never confirmable and is capped at `low` (version in range is a lead)
+- `capability_token` (chat/session ID made with `Math.random`, under 64 bits, is the
+  only key to stored data): proof kind `scoped_capability_replay` only. Severity is
+  medium unless keys are predictable or leaked elsewhere; a 31-bit space still
+  needs millions of guesses per hit. Enumerating real keys is never a proof.
 
 ## 3. Discipline rules (each failure → `improve` or `refuted`)
 
@@ -68,7 +72,8 @@ deterministic artifact in the run dir. Otherwise:
 - SSRF that is DNS/OOB ping only (needs internal HTTP body or metadata)
 - Host header injection (needs password-reset poisoning proof)
 - OpenAPI/Swagger found (a foothold, not a finding)
-- SPA exposing an OAuth `client_id` (public by design)
+- SPA exposing an OAuth `client_id` or a widget's API client id/secret (public by
+  design); it matters only as the key that makes a `capability_token` reachable
 - Clickjacking on non-sensitive pages; missing rate limit on non-auth / non-OTP forms
 - Default or weak login alone (needs a privileged action after login)
 - 400/500 on malformed input; stack trace without secrets

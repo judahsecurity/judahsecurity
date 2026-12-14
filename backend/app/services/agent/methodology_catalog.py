@@ -161,6 +161,11 @@ _ML_PIPELINE_RE = re.compile(
 )
 
 
+_CHAT_TRANSCRIPT_RE = re.compile(
+    r"conversation_message|message_queue|chat[_-]?history|conversation[_-]?history|transcript|"
+    r"user_session_id|conversation_id|thread_id|chat_id|/conversations?/|/threads?/", re.I)
+
+
 def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
     """
     Derive ranked methodologies from a CapabilityMap (object or dict).
@@ -2133,6 +2138,47 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
             owasp="LLM08 Excessive Agency / LLM01 Prompt Injection",
             evidence=str(chat_ev),
             why="Chatbot/AI/agent/MCP surface observed — enumerate tools before payload spray",
+        ))
+
+    # Stored chat history keyed by an ID the browser makes up. Not prompt
+    # injection: an access-control question about the transcript store.
+    js_blob = " ".join(str(j) for j in js_endpoints)
+    transcript_hint = _CHAT_TRANSCRIPT_RE.search(f"{combined} {js_blob}")
+    if has_ai or transcript_hint:
+        add(Methodology(
+            id="chat_transcript_capability",
+            title="Chat transcript readable by session ID alone (client-generated key)",
+            hunt="agent_tools",
+            specialist="agent_tools",
+            priority="high",
+            assumption=(
+                "The widget invents its session/conversation ID in the browser and the "
+                "server returns stored messages to anyone who sends that ID; a short "
+                "Math.random ID makes every live transcript guessable"
+            ),
+            test=(
+                "1) collect_js_intelligence on the page hosting the widget: note "
+                "key_generators/capability_key_leads, data-* config attributes and "
+                "in_scope_cross_origin_endpoints (history, message_queue, transcript) "
+                "2) Identify the write (send message) and read (history) calls and the key "
+                "parameter 3) scoped_capability_replay with the generator_id and public "
+                "header candidate ids (operator must approve the write path) "
+                "4) Never request any key you did not create"
+            ),
+            pass_criteria=(
+                "A separate caller with no cookies reads back the test record by key alone; "
+                "fresh key before the write and an unrelated key both return no marker; "
+                "generator under 64 bits"
+            ),
+            kill_criteria=(
+                "History needs a server-issued session/cookie, keys are 128-bit "
+                "crypto.randomUUID, or the read is bound to the writer"
+            ),
+            cwe_ids=["CWE-639", "CWE-330", "CWE-340", "CWE-359"],
+            capec_ids=["CAPEC-59", "CAPEC-21"],
+            owasp="A01:2021 Broken Access Control / LLM06 Sensitive Information Disclosure",
+            evidence=str(transcript_hint.group(0) if transcript_hint else "chat widget"),
+            why="Chat surface or transcript/history endpoint observed",
         ))
 
     # Azure Function Apps — anonymous HTTP triggers that dump process env

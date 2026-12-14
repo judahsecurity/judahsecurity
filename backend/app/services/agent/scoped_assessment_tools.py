@@ -22,7 +22,7 @@ from app.services.agent.assessment_sessions import browser_storage_state, identi
 from app.services.agent.evidence_store import evidence_store, verification_run
 from app.services.agent.private_capture_store import delete_capture, load_capture, persist_capture
 from app.services.agent.scoped_assessment import (
-    authz_proof, body_probe, browser, browser_post_replay, browser_traffic, http_observe,
+    authz_proof, body_probe, capability_probe, browser, browser_post_replay, browser_traffic, http_observe,
     planning, query_probe, sqli_boolean, sqli_string, sqli_time, sqli_union, technology,
 )
 from app.services.agent.scoped_assessment.browser_actions import allowed_discovery_path
@@ -38,6 +38,7 @@ SCOPED_ASSESSMENT_TOOLS = (
     "scoped_string_sqli",
     "scoped_body_probe",
     "scoped_owner_only",
+    "scoped_capability_replay",
     "list_scoped_browser_exchanges",
     "scoped_ingest_caido_exchange",
     "scoped_assessment_summary",
@@ -1173,6 +1174,70 @@ class ScopedAssessmentTools:
             "scoped_owner_only", result, target=target, identity=owner_identity,
             success=result["proof_confirmed"],
         )
+        return json.dumps(result)
+
+    def _capability_origin(self, url: str) -> str:
+        """A target origin, or an in-scope API origin the app's own JS called."""
+        try:
+            return self._scoped_origin(url)
+        except ValueError:
+            pass
+        assert_url_in_scope(self, url)
+        selected = browser.origin(url)
+        seen = getattr(self, "_capability_api_origins", None) or set()
+        if selected not in seen:
+            raise ValueError("Origin is neither the target nor an API the target's JavaScript calls; "
+                             "run collect_js_intelligence on the page first")
+        browser.assert_in_scope(url, [selected])
+        return selected
+
+    async def _scoped_capability_run(self, spec: dict, *, settle_seconds: float = 5.0) -> dict:
+        """Resolve the generator and public header values, then run one bounded proof."""
+        clean = capability_probe.validate_spec(spec)
+        _, intelligence = self._assessment_engines()
+        generator = intelligence.generators.get(clean["generator_id"])
+        if not generator:
+            raise ValueError("Unknown generator_id; collect_js_intelligence must record it first")
+        if generator.get("kind") not in ("radix", "range"):
+            raise ValueError("This generator cannot mint a test key (time-based); report it as a lead")
+        headers = {row["name"]: intelligence.public_value(row["candidate_id"])
+                   for row in clean["public_headers"]}
+        write_origin = self._capability_origin(clean["write"]["url"])
+        read_origin = self._capability_origin(clean["read"]["url"])
+        write_path = urlsplit(clean["write"]["url"]).path or "/"
+        if not replay_approved(self, write_path):
+            raise ValueError("The write path is not operator-approved: add it to body_replay_paths "
+                             "or open writes for this assessment")
+        self._scoped_claim_gets(6)
+        self._scoped_claim_posts(1)
+        result = await asyncio.to_thread(
+            capability_probe.probe_capability_replay, clean, generator=generator,
+            public_headers=headers, allowed_origins=sorted({write_origin, read_origin}),
+            settle_seconds=settle_seconds,
+        )
+        result["finding"] = False
+        return result
+
+    async def scoped_capability_replay(self, spec: dict, settle_seconds: float = 5.0) -> str:
+        """Prove a client-chosen, weakly generated ID is the only key to stored data.
+
+        Writes one test record under a fresh key in the app's own format, reads it
+        back as a separate caller with no cookies, and checks two controls. Never
+        guesses or reads anyone else's key.
+        """
+        self._scoped_assessment_started = True
+        result = await self._scoped_capability_run(spec, settle_seconds=settle_seconds)
+        result["evidence_id"] = evidence_store(self).record(
+            "scoped_capability_replay", result, target=result["target"], identity="anonymous",
+            test_type="capability_token", success=result["proof_confirmed"],
+        )
+        if result["proof_confirmed"]:
+            result["next_step"] = (
+                "Submit a candidate with vulnerability_class=capability_token, "
+                f"target={result['target']} and evidence_ids=[{result['evidence_id']}]. "
+                "The verifier repeats the proof with its own key and marker.")
+        else:
+            result["next_step"] = "Not proven. Keep it as a lead and say which check failed."
         return json.dumps(result)
 
     def _unmapped_parameter_error(self, kind: str, url: str, parameter: str,

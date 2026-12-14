@@ -96,6 +96,9 @@ VANGUARD_ALIASES = {
     "directory_listing": "exposure", "secret_exposure": "exposure", "exposure": "exposure",
     "cve": "known_cve", "known_cve": "known_cve", "outdated_component": "known_cve",
     "user_enumeration": "account_enumeration", "account_enumeration": "account_enumeration",
+    "capability_token": "capability_token", "weak_session_id": "capability_token",
+    "guessable_session_id": "capability_token", "session_prediction": "capability_token",
+    "insecure_randomness": "capability_token",
 }
 
 

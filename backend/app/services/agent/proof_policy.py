@@ -57,6 +57,10 @@ PROOFS_BY_CLASS = {
     # it (client_first_pass.py); the verifier re-fetches the script.
     "known_cve": frozenset({"library_version"}),
     "account_enumeration": frozenset(),
+    # A short ID the browser invents (Math.random) is the only key to stored
+    # data: a separate caller with no cookies reads a test record by that ID,
+    # with both controls clean (capability_probe.py). Never by enumeration.
+    "capability_token": frozenset({"scoped_capability_replay"}),
 }
 
 
@@ -97,6 +101,10 @@ _CLAIM_PATTERNS = (
     ("path_traversal", r"\bpath traversal\b|\bdirectory traversal\b|\bLFI\b|local file inclusion"),
     ("csrf", r"\bCSRF\b|cross[ -]?site request forgery"),
     ("account_enumeration", r"\baccount enumeration\b|\buser enumeration\b"),
+    ("capability_token", (
+        r"\b(?:guessable|predictable|weak|low[- ]entropy|enumerable|short)\b.{0,40}"
+        r"\b(?:session|conversation|thread|chat|transcript)[ _-]?(?:id|identifier|key)s?\b|"
+        r"\bcapability (?:token|key|url)\b|\bclient[- ]generated (?:session|conversation|thread) id")),
     ("authorization", r"\bIDOR\b|\bBOLA\b|\b(?:unauthorized|unauthenticated)\b.{0,50}"
      r"\b(?:mutation|write|update|change|access|action|request|operation)\b|"
      r"\bauthori[sz]ation bypass\b|\bauthentication bypass\b|\bcross[ -]?(?:tenant|user)\b|"
@@ -281,6 +289,25 @@ def validate_proof(
             records.append(item)
         return (True, "") if evaluate(check, records) else (
             False, "The fresh recheck no longer shows the issue")
+    if kind == "scoped_capability_replay":
+        from app.services.agent.scoped_assessment.capability_probe import capability_pair_valid
+
+        hunter_id = proof.get("hunter_artifact_id")
+        hunter = (store.records.get(hunter_id)
+                  if isinstance(hunter_id, str) and hunter_id in (candidate.evidence_ids or []) else None)
+        verifier = row("artifact_id")
+        if (not hunter or not verifier or hunter["id"] == verifier["id"]
+                or hunter["kind"] != "scoped_capability_replay"
+                or verifier["kind"] != "scoped_capability_replay"
+                or hunter["created_at"] >= verifier["created_at"]):
+            return False, "Distinct ordered hunter and verifier execution evidence is required"
+        if hunter["target"] != verifier["target"] or hunter["target"] != candidate.target:
+            return False, "Both actors must prove the same candidate target"
+        if candidate.vulnerability_class != "capability_token" or not capability_pair_valid(
+                hunter["payload"], verifier["payload"]):
+            return False, ("Independent cross-caller readback of a fresh weak client key, "
+                           "with clean controls, is required")
+        return True, ""
     if kind in _SERVER_INJECTION_KINDS or kind in {"scoped_csrf_state_change", "scoped_jwt_forgery",
                                                     "scoped_jwt_key_url_fetch"}:
         ok, why = _validate_hunter_verifier_pair(store, candidate, proof, evidence_ids, kind)
