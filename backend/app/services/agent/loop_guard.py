@@ -269,6 +269,35 @@ def _route_source(args: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
     return "", args
 
 
+# Shell and script tools carry the destination inside a command string
+# (``sandbox_shell`` running curl, a probe script). The route is read from it
+# only when the command names exactly one route, so a loop over several URLs
+# in one call is never mistaken for a sweep.
+_COMMAND_KEYS = ("command", "cmd", "script", "code")
+_COMMAND_URL = re.compile(r"""\bhttps?://[^\s'"<>`|;)]+""", re.I)
+_COMMAND_METHOD = re.compile(r"(?:^|\s)(?:-X|--request)\s*['\"]?([A-Za-z]+)")
+_COMMAND_BODY = re.compile(r"(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form|--json)\b")
+
+
+def _command_route(args: Mapping[str, Any]) -> tuple[str, str]:
+    """(url, method) named by a shell/script argument, or ("", "")."""
+    for key in _COMMAND_KEYS:
+        text = args.get(key)
+        if not isinstance(text, str) or "://" not in text:
+            continue
+        urls = _COMMAND_URL.findall(text)
+        routes = set()
+        for url in urls:
+            parts = urlsplit(url)
+            routes.add((parts.scheme.lower(), (parts.netloc or "").lower(), parts.path.rstrip("/") or "/"))
+        if len(routes) != 1:
+            return "", ""
+        match = _COMMAND_METHOD.search(text)
+        method = match.group(1).upper() if match else ("POST" if _COMMAND_BODY.search(text) else "")
+        return urls[0], method
+    return "", ""
+
+
 def call_route(tool: str, args: Optional[Mapping[str, Any]]) -> str:
     """``METHOD scheme://host/path`` for a call, or "" when it names no route.
 
@@ -277,10 +306,12 @@ def call_route(tool: str, args: Optional[Mapping[str, Any]]) -> str:
     """
     args = dict(args or {})
     raw, container = _route_source(args)
-    if not raw:
-        return ""
     method = ""
-    for source in (container, args):
+    if not raw:
+        raw, method = _command_route(args)
+        if not raw:
+            return ""
+    for source in (() if method else (container, args)):
         for key in _METHOD_KEYS:
             value = source.get(key)
             if isinstance(value, str) and value.strip():

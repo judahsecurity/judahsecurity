@@ -1409,7 +1409,9 @@ def _specialist_opening(
                 if text.strip():
                     parts.append("## Shared engagement state (scoped to your directive)\n" + text)
             else:
-                text = format_engagement_brain_for_prompt(brain) or ""
+                from app.services.agent.worker_projection import session_cold_view
+
+                text = format_engagement_brain_for_prompt(brain, cold_view=session_cold_view()) or ""
                 if text.strip():
                     parts.append("## Shared engagement state\n" + text[:_OPENING_BRAIN_CHARS])
     except Exception:
@@ -1781,7 +1783,23 @@ async def _wrap_up_specialist(
         report.progress = f"Stopped by {exhausted_by.replace('_', ' ')}; last tools: {last}"
 
 
-async def _run_specialist(
+async def _run_specialist(profile: "SpecialistProfile", *args: Any, **kwargs: Any) -> "SpecialistReport":
+    """Run one specialist with its own governance taint key (see ``_run_specialist_body``).
+
+    An injection a specialist reads escalates that specialist's later calls,
+    not its teammates'. The key is reset on return because some callers await
+    a specialist in their own task.
+    """
+    from app.services.agent.governance.hooks import current_worker
+
+    token = current_worker.set(f"{profile.name}:{uuid.uuid4().hex[:8]}")
+    try:
+        return await _run_specialist_body(profile, *args, **kwargs)
+    finally:
+        current_worker.reset(token)
+
+
+async def _run_specialist_body(
     profile: SpecialistProfile,
     mission: str,
     targets: Iterable[str],

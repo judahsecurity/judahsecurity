@@ -402,6 +402,7 @@ class _ScopeState:
     failures: Dict[str, float] = field(default_factory=dict)
     task: Optional[asyncio.Task] = None
     last_run: float = 0.0
+    last_view: Optional["ColdView"] = None
 
 
 _SCOPES: "OrderedDict[str, _ScopeState]" = OrderedDict()
@@ -603,7 +604,25 @@ def on_planner_round(brain: Any, *, scope: str,
             pending.append(block)
     if uncovered >= params.min_uncovered:
         _maybe_start_pass(st, scope, pending, nodes, llm_factory, params)
+    st.last_view = view
     return view
+
+
+def scope_key(organization_id: Any, session_id: Any) -> str:
+    return f"{organization_id or ''}:{session_id or ''}"
+
+
+def latest_view(organization_id: Any, session_id: Any) -> Optional[ColdView]:
+    """The planner's most recent view for a session, without advancing a round.
+
+    Fireteam specialists and ``brain_overview`` render the whole brain from
+    the same digests the planner used, at most one planner round old. Reading
+    it never moves cold clocks or starts a compaction pass.
+    """
+    if not compaction_enabled():
+        return None
+    st = _SCOPES.get(scope_key(organization_id, session_id))
+    return st.last_view if st is not None else None
 
 
 def cheap_llm_factory(organization_id: Optional[int]) -> Callable[[], Any]:
@@ -632,7 +651,7 @@ def cold_view_for_state(state: Mapping[str, Any], *,
     if not isinstance(brain, Mapping) or not brain:
         return None
     org_id = state.get("organization_id")
-    scope = f"{org_id or ''}:{state.get('session_id') or ''}"
+    scope = scope_key(org_id, state.get("session_id"))
     return on_planner_round(brain, scope=scope,
                             llm_factory=llm_factory or cheap_llm_factory(org_id))
 

@@ -260,7 +260,8 @@ class BrainOverview:
             try:
                 from app.services.agent.engagement_brain import format_engagement_brain_for_prompt
 
-                text = format_engagement_brain_for_prompt(brain) or ""
+                text = format_engagement_brain_for_prompt(
+                    brain, cold_view=session_cold_view()) or ""
             except Exception:
                 text = ""
             if not text.strip():
@@ -270,6 +271,18 @@ class BrainOverview:
         return {"tool": OVERVIEW_TOOL, "scope": scope, "summary": text}
 
 
+def session_cold_view() -> Any:
+    """The planner's cold-node digests for this session (cold_graph.py), or None."""
+    try:
+        from app.services.agent.cold_graph import latest_view
+        from app.services.agent.tools import current_session_id, get_tenant_context
+
+        _user, org_id = get_tenant_context()
+        return latest_view(org_id, current_session_id.get() or None)
+    except Exception:
+        return None
+
+
 __all__ = [
     "BrainOverview",
     "OVERVIEW_CONTRACT",
@@ -277,5 +290,6 @@ __all__ = [
     "directive_hosts",
     "project_brain",
     "projection_enabled",
+    "session_cold_view",
     "specialist_projection",
 ]

@@ -64,14 +64,30 @@ def taint_tracker() -> TaintTracker:
     return _TAINT
 
 
+# Set by the fireteam around each specialist (its own asyncio task, so the
+# value never leaks to siblings). An injection a specialist reads taints that
+# specialist, not every teammate running in parallel.
+current_worker: ContextVar[str] = ContextVar("governance_current_worker", default="")
+
+
+def run_key() -> str:
+    """The run (or, outside a ledgered run, the session), ignoring the worker."""
+    token = current_worker.set("")
+    try:
+        return task_key()
+    finally:
+        current_worker.reset(token)
+
+
 def task_key() -> str:
-    """The run (or, outside a ledgered run, the session) the current call belongs to."""
+    """The worker, run or (outside a ledgered run) session the current call belongs to."""
+    worker = current_worker.get()
     try:
         from app.services.agent.action_ledger import active_run_id
 
         run_id = active_run_id.get()
         if run_id:
-            return f"run:{run_id}"
+            return f"run:{run_id}:worker:{worker}" if worker else f"run:{run_id}"
     except Exception:
         pass
     try:
@@ -132,7 +148,11 @@ def build_context(executor: Any, tool_name: str) -> CallContext:
         readonly = tool_name in READONLY_TOOLS or tool_name.endswith("_help")
     except Exception:
         readonly = False
+    # A worker is escalated by its own taint and by the run's (the commander
+    # read the injection before dispatching it); siblings stay clean.
     tainted, reason, severity = taint_tracker().active(task_key())
+    if not tainted and current_worker.get():
+        tainted, reason, severity = taint_tracker().active(run_key())
     try:
         threshold = float(getattr(settings, "AGENT_RISK_APPROVAL_THRESHOLD", 0.65) or 0.65)
     except (TypeError, ValueError):
@@ -289,4 +309,4 @@ def audit_event(event_type: str, **fields: Any) -> None:
 
 
 __all__ = ["approval_requirement", "audit_event", "build_context", "current_verdict", "mode",
-           "note_shield_report", "pre_tool_call", "score", "task_key", "taint_tracker"]
+           "note_shield_report", "pre_tool_call", "score", "task_key", "taint_tracker", "current_worker", "run_key"]
