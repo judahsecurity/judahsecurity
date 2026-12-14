@@ -690,6 +690,10 @@ These tools implement specialized offensive test workflows and require the explo
     if ghidra_tools.tool_map():
         tools += "\n### Static binary analysis (Ghidra sidecar)" + ghidra_tools.TOOL_DOCS
 
+    # N2 Android static surface (AGENT_ANDROID_SURFACE_TOOLS).
+    from app.services.agent import android_tools
+    tools += android_tools.tool_docs()
+
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
     from app.core.config import settings
@@ -1047,6 +1051,9 @@ TOOL_PHASE_MAP = {
     "ingest_scan_output": ["informational", "exploitation", "post_exploitation"],
     "import_bbot_output": ["informational", "exploitation", "post_exploitation"],
     "expand_digest": ["informational", "exploitation", "post_exploitation"],
+    # N2 Android static surface: workspace APK analysis, no target traffic
+    "android_surface": ["informational", "exploitation", "post_exploitation"],
+    "ingest_android_surface": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
     "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],

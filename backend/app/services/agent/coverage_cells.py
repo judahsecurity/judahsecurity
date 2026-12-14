@@ -23,6 +23,28 @@ CELL_TERMINAL = frozenset({"finding", "tested_clean", "skipped"})
 CELL_OPEN = frozenset({"untested", "in_focus", "inconclusive"})
 CELL_STATUSES = frozenset({*CELL_TERMINAL, *CELL_OPEN, "leased", "blocked"})
 MAX_COVERAGE_CELLS = 10_000
+# Entry vector of a cell (E62). ``web`` is the default and is left out of the
+# cell id so every pre-existing id stays stable; ``android_static`` cells come
+# from APK surface ingest, ``device`` cells need a running device or emulator.
+VECTOR_WEB = "web"
+VECTOR_ANDROID_STATIC = "android_static"
+VECTOR_DEVICE = "device"
+VECTORS = (VECTOR_WEB, VECTOR_ANDROID_STATIC, VECTOR_DEVICE)
+
+
+def cell_vector(value: Any) -> str:
+    """Normalized entry vector; anything unknown or empty is ``web``."""
+    text = str(value or "").strip().lower()
+    return text if text in VECTORS else VECTOR_WEB
+
+
+def cell_requires_device(cell: dict[str, Any]) -> bool:
+    """A cell that only a device run can settle; it never blocks static completion."""
+    if not isinstance(cell, dict):
+        return False
+    if "requires_device" in cell:
+        return bool(cell.get("requires_device"))
+    return cell_vector(cell.get("vector")) == VECTOR_DEVICE
 
 
 def lead_packet_for_cell(cell: dict[str, Any]) -> dict[str, Any]:
@@ -119,10 +141,11 @@ def coverage_cell_id(
     tenant: str = "",
     parameter: str = "",
     test_type: str = "",
+    vector: str = "",
 ) -> str:
     """Return a stable ID for the dimensions that define one coverage unit."""
     method, path, host, _ = _surface_parts(method, path, host)
-    dimensions = (
+    dimensions: tuple[str, ...] = (
         method,
         host,
         path,
@@ -132,6 +155,10 @@ def coverage_cell_id(
         _text(parameter) or "endpoint",
         _text(test_type).lower() or "surface_review",
     )
+    vector = cell_vector(vector)
+    if vector != VECTOR_WEB:
+        # Only non-web vectors extend the key: web ids are unchanged.
+        dimensions = (*dimensions, vector)
     digest = hashlib.sha256(json.dumps(dimensions).encode()).hexdigest()[:24]
     return "cov-" + digest
 
@@ -212,9 +239,12 @@ def _new_cell(
     reason: str = "",
     evidence_ids: Iterable[str] | None = None,
     specialists: dict[str, str] | None = None,
+    vector: str = "",
+    requires_device: bool | None = None,
     **trace: Any,
 ) -> dict[str, Any]:
     method, path, host, surface_key = _surface_parts(method, path, host)
+    vector = cell_vector(vector)
     identity = _text(identity) or "unspecified"
     parameter = _text(parameter) or "endpoint"
     test_type = _text(test_type).lower() or "surface_review"
@@ -229,6 +259,7 @@ def _new_cell(
             tenant=tenant,
             parameter=parameter,
             test_type=test_type,
+            vector=vector,
         ),
         "surface_key": surface_key,
         "method": method,
@@ -265,7 +296,14 @@ def _new_cell(
         "task_lease_id": _text(trace.get("task_lease_id")),
         "attempts": int(trace.get("attempts") or 0),
         "updated_at": _text(trace.get("updated_at")),
+        "vector": vector,
+        "requires_device": (
+            vector == VECTOR_DEVICE if requires_device is None else bool(requires_device)
+        ),
     }
+    if vector != VECTOR_WEB:
+        # Static APK / device work is never a web specialist's lease.
+        cell["specialist"] = "mobile_device" if cell["requires_device"] else "mobile_static"
     return cell
 
 
@@ -342,6 +380,10 @@ def migrate_coverage_cells(
                 "source": raw.get("source", "coverage"),
                 "reason": raw.get("reason", ""),
                 "evidence_ids": raw.get("evidence_ids", []),
+                "vector": raw.get("vector", ""),
+                "requires_device": (
+                    raw.get("requires_device") if "requires_device" in raw else None
+                ),
                 **{
                     key: raw.get(key)
                     for key in (
@@ -1259,7 +1301,11 @@ def record_coverage_cell(
             reason=reason,
             evidence_ids=[evidence_id] if evidence_id else [],
             source="record_surface_coverage",
-            **trace,
+            **{
+                **trace,
+                "vector": existing.get("vector", ""),
+                "requires_device": existing.get("requires_device"),
+            },
         )
     existing = next(
         (c for c in brain.coverage_cells if c.get("id") == proposed["id"]), None
@@ -1420,6 +1466,7 @@ def claim_coverage_cell_leases(
             for cell in brain.coverage_cells
             if cell.get("status") in CELL_OPEN
             and not cell.get("lease_id")
+            and cell_vector(cell.get("vector")) == VECTOR_WEB
             and (not allowed_sources or cell.get("source") in allowed_sources)
             and (not excluded_test_types or cell.get("test_type") not in excluded_test_types)
             and (allowed_cell_ids is None or cell.get("id") in allowed_cell_ids)
@@ -1573,3 +1620,123 @@ def trace_for_cell(brain: Any, cell_id: str) -> dict[str, Any]:
             "finding_id",
         )
     } | {"coverage_cell_id": cell["id"]}
+
+
+# ---------------------------------------------------------------------------
+# Android static surface cells (E61 / E62)
+# ---------------------------------------------------------------------------
+
+ANDROID_TEST_TYPES = (
+    "exported_component",
+    "deeplink",
+    "provider_access",
+    "insecure_config",
+    "hardcoded_secret",
+)
+MAX_ANDROID_CELLS = 2000
+
+
+def android_cell_host(package: str) -> str:
+    """Surface host of an app's cells: ``android:<package>``, never a network host."""
+    return "android:" + _text(package).lower()[:200]
+
+
+def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dict[str, Any]]:
+    """Seed coverage work from an ``android_surface.v1`` document.
+
+    Each exported component, deep link and provider gets a static review cell
+    (``android_static``) and a runtime cell (``device``, ``requires_device``)
+    that does not block static-phase completion; risky manifest / network
+    security flags and every detected secret get a static cell. Existing cells
+    keep their status (re-ingest is idempotent).
+    """
+    migrate_coverage_cells(brain)
+    app = surface.get("app") or {}
+    package = _text(app.get("package"))
+    if not package:
+        return []
+    host = android_cell_host(package)
+    wanted: list[dict[str, Any]] = []
+
+    def add(kind: str, path: str, test_type: str, *, device: bool, reason: str) -> None:
+        for vector in ((VECTOR_ANDROID_STATIC, VECTOR_DEVICE) if device else (VECTOR_ANDROID_STATIC,)):
+            wanted.append(_new_cell(
+                brain,
+                method=kind.upper(),
+                path="/" + path.lstrip("/")[:400],
+                host=host,
+                identity="unprivileged_app" if vector == VECTOR_DEVICE else "static",
+                parameter="endpoint",
+                test_type=test_type,
+                source="android_surface",
+                reason=reason[:500],
+                vector=vector,
+            ))
+
+    for comp in surface.get("components") or []:
+        if not comp.get("exported_effective") or comp.get("type") == "provider":
+            continue
+        guard = f" (permission {comp['permission']})" if comp.get("permission") else ""
+        add(comp.get("type") or "component", _text(comp.get("name")), "exported_component",
+            device=True, reason=f"exported {comp.get('type')} {comp.get('name')}{guard}")
+    for link in surface.get("deep_links") or []:
+        add("deeplink", _text(link.get("uri")), "deeplink", device=True,
+            reason=f"deep link handled by {link.get('component')}")
+    for provider in surface.get("providers") or []:
+        if not (provider.get("exported_effective") or provider.get("grant_uri_permissions")):
+            continue
+        for authority in provider.get("authorities") or [provider.get("name")]:
+            add("provider", _text(authority), "provider_access", device=True,
+                reason=f"provider {provider.get('name')} exported={provider.get('exported_effective')} "
+                       f"grantUriPermissions={provider.get('grant_uri_permissions')}")
+    effective = app.get("effective") or {}
+    for flag, on in (
+        ("debuggable", effective.get("debuggable")),
+        ("allow_backup", effective.get("allow_backup")),
+        ("uses_cleartext_traffic", effective.get("uses_cleartext_traffic")),
+        ("test_only", app.get("test_only")),
+    ):
+        if on:
+            add("manifest", flag, "insecure_config", device=False, reason=f"manifest {flag}=true")
+    nsc = surface.get("network_security_config") or {}
+    if nsc.get("base_cleartext") or nsc.get("cleartext_domains"):
+        add("manifest", "nsc_cleartext", "insecure_config", device=False,
+            reason="network security config permits cleartext: "
+                   + ", ".join(nsc.get("cleartext_domains") or ["base-config"]))
+    if nsc.get("user_ca_trusted"):
+        add("manifest", "nsc_user_ca", "insecure_config", device=False,
+            reason="network security config trusts user-installed CAs")
+    for secret in surface.get("secrets") or []:
+        add("secret", f"{secret.get('kind')}/{secret.get('fingerprint')}", "hardcoded_secret",
+            device=False, reason=f"{secret.get('kind')} {secret.get('redacted')} in "
+                                 + ", ".join(secret.get("sources") or []))
+
+    existing = {cell.get("id") for cell in brain.coverage_cells}
+    added: list[dict[str, Any]] = []
+    for cell in wanted[:MAX_ANDROID_CELLS]:
+        if cell["id"] in existing or len(brain.coverage_cells) >= MAX_COVERAGE_CELLS:
+            continue
+        existing.add(cell["id"])
+        brain.coverage_cells.append(cell)
+        added.append(cell)
+    return added
+
+
+def coverage_vector_summary(cells: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Open/total counts per entry vector, plus static vs device-required open cells."""
+    by_vector: dict[str, dict[str, int]] = {}
+    static_open = device_open = 0
+    for cell in cells or []:
+        if not isinstance(cell, dict):
+            continue
+        vector = cell_vector(cell.get("vector"))
+        row = by_vector.setdefault(vector, {"total": 0, "open": 0})
+        row["total"] += 1
+        if cell.get("status") in CELL_TERMINAL:
+            continue
+        row["open"] += 1
+        if cell_requires_device(cell):
+            device_open += 1
+        else:
+            static_open += 1
+    return {"by_vector": by_vector, "static_open": static_open, "device_open": device_open}

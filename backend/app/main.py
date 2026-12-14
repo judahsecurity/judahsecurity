@@ -949,6 +949,13 @@ def apply_oracle_migrations():
         # existing assets table, so any full Asset load 500s without them.
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS rest_endpoints JSON DEFAULT '[]'::json",
         "ALTER TABLE assets ADD COLUMN IF NOT EXISTS api_specs JSON DEFAULT '[]'::json",
+
+        # T56 mobile application assets (docs/parity/n2-android-surface.md).
+        "ALTER TYPE assettype ADD VALUE IF NOT EXISTS 'APP'",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS bundle_id VARCHAR(255)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS app_name VARCHAR(255)",
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS platform VARCHAR(20)",
+        "CREATE INDEX IF NOT EXISTS ix_assets_bundle_id ON assets (bundle_id)",
     ]
 
     try:

@@ -21,6 +21,9 @@ class AssetType(str, enum.Enum):
     CLOUD_RESOURCE = "CLOUD_RESOURCE"
     API_ENDPOINT = "API_ENDPOINT"
     EMAIL = "EMAIL"
+    # Mobile application (T56). ``value`` is ``<platform>:<bundle id>`` (never a
+    # hostname), so it is a coverage-only scope root and grants no egress.
+    APP = "APP"
     OTHER = "OTHER"
 
 
@@ -149,6 +152,11 @@ class Asset(Base):
     rest_endpoints = Column(JSON, default=list)
     # Discovered swagger/openapi documents [{url, title, version, spec, last_captured}]
     api_specs = Column(JSON, default=list)
+
+    # Mobile application assets (asset_type APP, T56)
+    bundle_id = Column(String(255), nullable=True, index=True)  # e.g. com.example.app
+    app_name = Column(String(255), nullable=True)
+    platform = Column(String(20), nullable=True)  # android | ios
     
     # IP Resolution - multi-value to handle load balancers, CDNs, and IP changes over time
     ip_addresses = Column(JSON, default=list)  # Current IPs: ["1.2.3.4", "5.6.7.8"]
