@@ -40,9 +40,27 @@ export interface NotificationChannel {
   config: Record<string, unknown>;
   last_status: string;
   last_error: string;
+  filters: NotificationChannelFilters;
+  /** 0 = no limit. Excess events in a window are held and sent as one digest. */
+  rate_limit_count: number;
+  rate_limit_window_seconds: number;
+  digest_mode: 'off' | 'hourly' | 'daily';
+  /** Deliveries waiting for the next digest. */
+  held_count: number;
   created_by: string;
   created_at: string | null;
   updated_at: string | null;
+}
+
+/** Scope filters of a channel; empty lists mean no restriction. */
+export interface NotificationChannelFilters {
+  session_ids: string[];
+  asset_ids: number[];
+  /** Asset groups (labels). */
+  label_ids: number[];
+  /** CWE ids (CWE-79 or 79) or category words; exclusion wins. */
+  vuln_include: string[];
+  vuln_exclude: string[];
 }
 
 export interface NotificationChannelInput {
@@ -52,6 +70,10 @@ export interface NotificationChannelInput {
   min_severity: string;
   event_kinds: string[];
   config: Record<string, unknown>;
+  filters?: NotificationChannelFilters;
+  rate_limit_count?: number;
+  rate_limit_window_seconds?: number;
+  digest_mode?: NotificationChannel['digest_mode'];
 }
 
 export interface NotificationDelivery {
@@ -61,13 +83,15 @@ export interface NotificationDelivery {
   event_kind: string;
   title: string;
   severity: string;
-  status: 'pending' | 'sending' | 'sent' | 'failed';
+  status: 'pending' | 'sending' | 'sent' | 'failed' | 'held' | 'digested';
   attempts: number;
   max_attempts: number;
   last_error: string;
   next_attempt_at: string | null;
   created_at: string | null;
   sent_at: string | null;
+  /** Set on held deliveries that were folded into a digest delivery. */
+  digest_id?: number | null;
 }
 
 export interface NotificationsMeta {
@@ -78,6 +102,9 @@ export interface NotificationsMeta {
   secret_fields: Record<string, string[]>;
   webhook_methods: string[];
   template_fields: string[];
+  digest_modes?: string[];
+  /** Event kinds the asset / group / class filters apply to. */
+  filter_kinds?: string[];
 }
 
 /** Inbound Telegram bot settings (backend: services/chat_bridge.py). */
@@ -2191,7 +2218,8 @@ export interface RunTemplate {
 export interface RunTrigger {
   id: number;
   name: string;
-  event_kind: 'finding.created' | 'run.finished' | 'asset.added' | 'retest.verdict';
+  event_kind: 'finding.created' | 'run.finished' | 'asset.added' | 'retest.verdict'
+    | 'interval' | 'goal.met' | 'run.timeout' | 'tool.call' | 'run.created';
   min_severity: string;
   template_id: number;
   enabled: boolean;
@@ -2200,13 +2228,23 @@ export interface RunTrigger {
   max_per_day: number;
   run_as_user_id: number;
   last_fired_at: string | null;
+  /** interval triggers: every N minutes plus 0..jitter_seconds random delay. */
+  interval_minutes?: number | null;
+  jitter_seconds?: number;
+  next_due_at?: string | null;
+  /** interval triggers: fixed in-scope target (empty: the template's first target). */
+  target?: string | null;
+  /** tool.call triggers: tool names, `*` patterns allowed. */
+  tool_names?: string[];
+  /** serial: skip while one of its runs runs; parallel: up to max_concurrent; merge: steer the running run. */
+  concurrency_policy?: 'serial' | 'parallel' | 'merge';
 }
 
 export interface RunTriggerFire {
   id: number;
   trigger_id: number;
   event_kind: string;
-  status: 'pending' | 'started' | 'skipped' | 'refused' | 'failed';
+  status: 'pending' | 'started' | 'merged' | 'skipped' | 'refused' | 'failed';
   reason: string;
   target: string;
   session_id: string | null;
@@ -2361,6 +2399,15 @@ export interface LlmHealth {
   retry: LlmRetryPolicy;
   soft_fail_trip_after: number;
   writer: { queued: number; dropped: number; written: number };
+  /** Chain members passed over because their context window could not hold the request (d3). */
+  skips?: {
+    at: number;
+    label: string | null;
+    profile_id: number | null;
+    session_id: string | null;
+    reason: string;
+    detail: string;
+  }[];
   note: string;
 }
 
@@ -4982,6 +5029,7 @@ class ApiClient {
       priceLimitUsd?: number;
       llmProfileIds?: number[];
       llmRotate?: boolean;
+      llmRotation?: 'priority' | 'round_robin';
       targetless?: boolean;
       templateId?: number;
       attachments?: string[];
@@ -5007,6 +5055,7 @@ class ApiClient {
       assessment_policy: options?.assessmentPolicy ?? undefined,
       llm_profile_ids: options?.llmProfileIds?.length ? options.llmProfileIds : undefined,
       llm_rotate: options?.llmProfileIds?.length ? Boolean(options?.llmRotate) : undefined,
+      llm_rotation: options?.llmProfileIds?.length ? options?.llmRotation : undefined,
       targetless: options?.targetless || undefined,
       template_id: options?.templateId ?? undefined,
       attachments: options?.attachments?.length ? options.attachments : undefined,

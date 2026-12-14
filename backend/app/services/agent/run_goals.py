@@ -555,7 +555,21 @@ def prove_goal(organization_id: int, session_id: str, goal_id: str, *,
         row.note = note
         row.proven_at = datetime.utcnow()
         db.commit()
-        return _view(row)
+        out = _view(row)
+        remaining = (db.query(model.id)
+                     .filter(model.organization_id == int(organization_id),
+                             model.session_id == str(session_id),
+                             model.status != GOAL_PROVEN).count())
+    if remaining == 0:
+        # d3: every goal of the run is proven (waived goals do not count).
+        try:
+            from app.services.agent.run_triggers import emit_run_event
+
+            emit_run_event(int(organization_id), "goal.met", session_id=str(session_id),
+                           title="All run goals proven")
+        except Exception:
+            logger.debug("goal.met trigger event skipped", exc_info=True)
+    return out
 
 
 def waive_goal(organization_id: int, session_id: str, goal_id: str, *, user_id: int,

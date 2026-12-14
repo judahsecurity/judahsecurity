@@ -70,11 +70,17 @@ HELP_TEXT = (
     "Prowl chat commands:\n"
     "/runs - the ten most recent runs\n"
     "/run <id> - select the run this chat works on (no id: show it)\n"
-    "/stop [id] - stop a run (/pause is the same)\n"
+    "/stop [id] - stop a run (/pause is the same: Prowl has no resumable pause yet)\n"
+    "/resume [id] - explains how to continue a stopped run\n"
     "/findings [id] - finding counts and the most severe findings\n"
     "/whoami - this chat's ID and your user ID\n"
     "/help - this list\n"
-    "Any other message is sent to the selected run as a steer."
+    "Any other message is sent to the selected run as a steer; the bot confirms where it went."
+)
+RESUME_TEXT = (
+    "Prowl has no resumable pause yet: /pause stops the run (its ledger, evidence and "
+    "findings are kept). To carry on, open the run in Prowl and send a follow-up message "
+    "there; that starts a new run that continues the same session."
 )
 
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="chat-bridge")
@@ -233,6 +239,7 @@ class BridgeConfig:
     allowed_users: Set[str] = field(default_factory=set)
     share_text: bool = False
     update_offset: int = 0
+    config_version: int = 1
 
 
 def _session():
@@ -284,7 +291,20 @@ def config_from_row(row: Any) -> BridgeConfig:
         organization_id=int(row.organization_id), token=_row_token(row),
         allowed_chats=_ids(row.allowed_chat_ids), allowed_users=_ids(row.allowed_user_ids),
         share_text=bool(row.share_text), update_offset=int(row.update_offset or 0),
+        config_version=int(getattr(row, "config_version", None) or 1),
     )
+
+
+def fresh_config(db: Any, organization_id: int) -> Optional[BridgeConfig]:
+    """The org's bridge settings as stored now (not the poller's cached copy)."""
+    from app.models.chat_bridge import ChatBridgeConfig
+
+    db.expire_all()
+    row = db.query(ChatBridgeConfig).filter(ChatBridgeConfig.organization_id == organization_id,
+                                            ChatBridgeConfig.kind == "telegram").first()
+    if row is None or not row.enabled:
+        return None
+    return config_from_row(row)
 
 
 def load_configs(session_factory: Optional[Callable] = None) -> List[BridgeConfig]:
@@ -442,12 +462,23 @@ class Bridge:
             if head in ("/stop", "/pause"):
                 session_id = self._target(db, cfg, chat_id, arg)
                 if not session_id:
-                    return "No such run. Use /runs, then /stop <id>."
+                    return f"No such run. Use /runs, then {head} <id>."
                 stopped = (self._stop_run or _default_stop)(session_id)
-                self._audit("chatbridge.stop", cfg, user_id, session_id, {"cancelled": bool(stopped)})
+                self._audit("chatbridge.stop", cfg, user_id, session_id,
+                            {"cancelled": bool(stopped), "command": head})
                 logger.info("[chatbridge] user %s stopped run %s from chat %s", user_id, session_id, chat_id)
-                return (f"Stop requested for run {session_id[:8]}." if stopped
+                note = ("\nNote: pause = stop. The run will not resume by itself; /resume explains "
+                        "how to continue." if head == "/pause" else "")
+                return (f"Stop requested for run {session_id[:8]}." + note if stopped
                         else f"Run {session_id[:8]} is not running here; nothing to stop.")
+            if head == "/resume":
+                session_id = self._target(db, cfg, chat_id, arg)
+                if arg and not session_id:
+                    return "No such run. Use /runs."
+                running = bool(session_id) and (self._running or _default_running)(session_id)
+                if running:
+                    return f"Run {session_id[:8]} is still running; there is nothing to resume."
+                return RESUME_TEXT
             if head == "/findings":
                 session_id = self._target(db, cfg, chat_id, arg) if arg else self._selected(db, cfg, chat_id)
                 if arg and not session_id:
@@ -468,10 +499,23 @@ class Bridge:
         is_running = (self._running or _default_running)(selected)
         if not is_running:
             return f"Run {selected[:8]} is not running; nothing was sent."
-        (self._steer or _default_steer)(selected, text[:4000])
-        self._audit("chatbridge.steer", cfg, user_id, selected, {"chars": len(text)})
+        delivered = (self._steer or _default_steer)(selected, text[:4000])
+        self._audit("chatbridge.steer", cfg, user_id, selected,
+                    {"chars": len(text), "delivered": bool(delivered)})
         logger.info("[chatbridge] user %s steered run %s from chat %s", user_id, selected, chat_id)
-        return f"Sent to run {selected[:8]} as a steer."
+        return self._steer_ack(cfg, selected, text, bool(delivered))
+
+    def _steer_ack(self, cfg: BridgeConfig, session_id: str, text: str, delivered: bool) -> str:
+        """Short relay back to the chat: the steer was received and where it went."""
+        cut = len(text) > 4000
+        where = (f"queued as an operator steer for run {session_id[:8]}; the commander reads it "
+                 "at its next step" if delivered else
+                 f"queued for run {session_id[:8]}, but the run did not confirm it is still "
+                 "active; it is read if the run continues")
+        ack = f"Received ({min(len(text), 4000)} chars{', cut to 4000' if cut else ''}): {where}."
+        if cfg.share_text:
+            ack += "\nYou said: " + filter_text(text, limit=200)
+        return ack
 
     def _label(self, cfg: BridgeConfig, objective: str) -> str:
         return filter_text(objective, limit=80) if cfg.share_text else "(objective hidden)"
@@ -562,7 +606,8 @@ class Bridge:
                             organization_id=cfg.organization_id, confirmation_token=pc.token,
                             session_id=pc.session_id, chat_id=chat.chat_id,
                             message_id=(message or {}).get("message_id"), nonce_hash=nonce_hash(nonce),
-                            expires_at=expires, status="pending"))
+                            expires_at=expires, status="pending",
+                            config_version=cfg.config_version))
                         db.commit()
                         sent += 1
         return sent
@@ -619,7 +664,21 @@ class Bridge:
         approved = data[0] == "a"
         digest = nonce_hash(data[2:])
         now = self._now()
+        changed_text = ("The chat bridge settings changed after this message was sent, so its "
+                        "buttons no longer work. Decide in Prowl.")
         with self._factory() as db:
+            # d3: authorize against the settings as stored now, and bind the
+            # version: a press under other settings than the message was sent
+            # with (allowlist, token, sharing, enabled) is refused.
+            fresh = fresh_config(db, cfg.organization_id)
+            if fresh is None:
+                return answer("The chat bridge is turned off for this organization. Decide in Prowl.")
+            ok, why = authorize(fresh, chat_id, str(chat.get("type") or ""), user_id)
+            if not ok:
+                logger.info("[chatbridge] refused press by user %s in chat %s (current settings)",
+                            user_id, chat_id)
+                return answer(why)
+            bound = fresh.config_version
             spent = db.execute(
                 update(ChatApprovalMessage)
                 .where(ChatApprovalMessage.nonce_hash == digest,
@@ -628,13 +687,37 @@ class Bridge:
                        ChatApprovalMessage.message_id == message_id,
                        ChatApprovalMessage.used_at.is_(None),
                        ChatApprovalMessage.status == "pending",
+                       ChatApprovalMessage.config_version == bound,
                        ChatApprovalMessage.expires_at > now)
                 .values(used_at=now, status="decided")
             ).rowcount
             db.commit()
             if spent != 1:
+                stale = db.query(ChatApprovalMessage).filter(
+                    ChatApprovalMessage.nonce_hash == digest,
+                    ChatApprovalMessage.organization_id == cfg.organization_id,
+                    ChatApprovalMessage.chat_id == chat_id,
+                    ChatApprovalMessage.status == "pending",
+                    ChatApprovalMessage.used_at.is_(None)).first()
+                if stale is not None and stale.config_version != bound:
+                    stale.status, stale.outcome = "closed", "Settings changed. Decide in Prowl."
+                    db.commit()
+                    self._audit("chatbridge.approval_refused", cfg, user_id,
+                                stale.confirmation_token,
+                                {"reason": "config_version", "bound": stale.config_version,
+                                 "current": bound})
+                    self._edit(chat_id, message_id,
+                               (message.get("text") or "Approval") + "\n\n" + changed_text)
+                    return answer(changed_text)
                 return answer("This button has expired or was already used. Decide in Prowl.")
             row = db.query(ChatApprovalMessage).filter(ChatApprovalMessage.nonce_hash == digest).first()
+            again = fresh_config(db, cfg.organization_id)
+            if again is None or again.config_version != bound:
+                # Settings changed between the check and the decision.
+                row.status, row.outcome = "closed", "Settings changed. Decide in Prowl."
+                db.commit()
+                self._edit(chat_id, message_id, (message.get("text") or "Approval") + "\n\n" + changed_text)
+                return answer(changed_text)
             pc = self.store().get(row.confirmation_token)
             decided = None
             if pc is not None and pc.organization_id == cfg.organization_id:
@@ -646,7 +729,8 @@ class Bridge:
             else:
                 outcome = f"{'Allowed' if approved else 'Denied'} by telegram:{user_id}."
                 self._audit("chatbridge.approval", cfg, user_id, row.confirmation_token,
-                            {"approved": approved, "tool": getattr(pc, "tool_name", "")})
+                            {"approved": approved, "tool": getattr(pc, "tool_name", ""),
+                             "config_version": bound})
                 logger.info("[chatbridge] user %s %s approval %s in chat %s", user_id,
                             "allowed" if approved else "denied", row.confirmation_token, chat_id)
             row.outcome = outcome

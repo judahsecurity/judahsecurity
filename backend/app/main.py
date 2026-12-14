@@ -936,6 +936,21 @@ def apply_oracle_migrations():
         # d2: run goals carry their asset scope and a decomposition warning.
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS scope JSONB",
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS warning TEXT",
+        # d3-platform-depth: notification filters / rate limit / digest, trigger
+        # conditions and concurrency, chat bridge config version binding.
+        "ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS filters JSON",
+        "ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS rate_limit_count INTEGER DEFAULT 0",
+        "ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS rate_limit_window_seconds INTEGER DEFAULT 3600",
+        "ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS digest_mode VARCHAR(10) DEFAULT 'off'",
+        "ALTER TABLE notification_deliveries ADD COLUMN IF NOT EXISTS digest_id INTEGER",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS interval_minutes INTEGER",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS jitter_seconds INTEGER DEFAULT 0",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS next_due_at TIMESTAMP",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS target VARCHAR(512)",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS tool_names JSON",
+        "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS concurrency_policy VARCHAR(16) DEFAULT 'parallel'",
+        "ALTER TABLE chat_bridge_configs ADD COLUMN IF NOT EXISTS config_version INTEGER DEFAULT 1",
+        "ALTER TABLE chat_approval_messages ADD COLUMN IF NOT EXISTS config_version INTEGER",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_interval_minutes INTEGER",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS next_sync_at TIMESTAMP",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",

@@ -337,6 +337,7 @@ def pool_health(
     current_user: User = Depends(require_viewer),
 ):
     from app.models.project_settings import MODULE_AGENT, ProjectSettings
+    from app.services.agent.llm_pool import recent_skips
     from app.services.agent.llm_usage import writer_stats
     from app.services.agent.model_router import merged_breaker_snapshot, retry_policy
 
@@ -366,6 +367,7 @@ def pool_health(
         "retry": retry_policy(cfg),
         "soft_fail_trip_after": int(getattr(app_settings, "LLM_SOFT_FAIL_TRIP_AFTER", 0) or 0),
         "writer": writer_stats(),
+        "skips": recent_skips(org),
         "note": ("Breakers trip per process; with a shared coordination backend this view "
                  "merges every live process (open if open anywhere)."),
     }

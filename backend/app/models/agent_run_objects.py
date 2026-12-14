@@ -125,6 +125,16 @@ class AgentRunTrigger(Base):
     last_fired_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # d3 conditions: interval (every N minutes + random jitter, fixed target),
+    # goal.met, run.timeout, tool.call (tool_names), run.created.
+    interval_minutes = Column(Integer, nullable=True)
+    jitter_seconds = Column(Integer, nullable=True, default=0)
+    next_due_at = Column(DateTime, nullable=True)
+    target = Column(String(512), nullable=True)
+    tool_names = Column(JSON, nullable=True)
+    # serial (skip while one of its runs is running) | parallel (up to
+    # max_concurrent) | merge (steer the running run instead of a new run)
+    concurrency_policy = Column(String(16), nullable=True, default="parallel")
 
 
 class AgentRunTriggerFire(Base):
@@ -137,7 +147,7 @@ class AgentRunTriggerFire(Base):
     trigger_id = Column(Integer, nullable=False, index=True)
     event_kind = Column(String(32), nullable=False)
     event_data = Column(JSON, nullable=False, default=dict)
-    # pending | started | skipped | refused | failed
+    # pending | started | merged | skipped | refused | failed
     status = Column(String(16), nullable=False, default="pending", index=True)
     reason = Column(Text, nullable=False, default="")
     target = Column(String(512), nullable=False, default="")

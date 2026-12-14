@@ -167,6 +167,9 @@ class AgentQueryRequest(BaseModel):
     # whether successive worker runs rotate through them. Stored on the session.
     llm_profile_ids: Optional[list[int]] = Field(default=None, max_length=8)
     llm_rotate: bool = False
+    # Per-call member order inside the chain: "priority" (chain order) or
+    # "round_robin" (least recently used first among equal profile priorities).
+    llm_rotation: Optional[Literal["priority", "round_robin"]] = None
     # Runs as objects (docs/parity/p9-runs.md).
     # An autonomous run must name a target unless the operator says it has none.
     targetless: bool = False
@@ -229,7 +232,8 @@ def _pilot_launch_config(raw: Optional[dict], organization_id: int, session_id: 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate) -> Optional[dict]:
+def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate,
+                         rotation=None) -> Optional[dict]:
     """Normalize a launch-time model chain; every id must be an enabled profile of the org."""
     from app.services.agent.llm_chain import MAX_CHAIN, normalize_chain
 
@@ -237,7 +241,9 @@ def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate
         raise ValueError("llm_profile_ids must be a list of profile ids")
     if profile_ids and len(profile_ids) > MAX_CHAIN:
         raise ValueError(f"At most {MAX_CHAIN} LLM profiles per run")
-    chain = normalize_chain(profile_ids, bool(rotate))
+    if rotation not in (None, "", "priority", "round_robin"):
+        raise ValueError("llm_rotation must be priority or round_robin")
+    chain = normalize_chain(profile_ids, bool(rotate), rotation)
     if chain is None:
         return None
     from app.db.database import SessionLocal
@@ -814,7 +820,8 @@ async def query_agent(
         if block:
             question = f"{question}\n\n{block}"
     try:
-        llm_chain = _validated_llm_chain(db, org_id, request.llm_profile_ids, request.llm_rotate)
+        llm_chain = _validated_llm_chain(db, org_id, request.llm_profile_ids, request.llm_rotate,
+                                         request.llm_rotation)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     saved = _save_conversation(db, session_id, current_user.id, org_id, "user", question, mode=mode)
@@ -2209,6 +2216,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     llm_chain = await asyncio.to_thread(
                         _validated_llm_chain, None, org_id,
                         data.get("llm_profile_ids"), data.get("llm_rotate"),
+                        data.get("llm_rotation"),
                     )
                 except ValueError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})

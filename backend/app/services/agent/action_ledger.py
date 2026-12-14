@@ -52,7 +52,18 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
             started_at=now, deadline_at=now + timedelta(seconds=budget_seconds),
         ))
         db.commit()
+    _trigger_event(organization_id, "run.created", session_id, "Run started")
     return run_id
+
+
+def _trigger_event(organization_id, kind: str, session_id: str, title: str) -> None:
+    """Run lifecycle events for event triggers (d3). Never raises, never blocks."""
+    try:
+        from app.services.agent.run_triggers import emit_run_event
+
+        emit_run_event(organization_id, kind, session_id=session_id, title=title)
+    except Exception:
+        logger.debug("run trigger event %s skipped", kind, exc_info=True)
 
 
 async def append_action_async(run_id: str | None, *args, **kwargs) -> None:
@@ -87,6 +98,14 @@ def append_action(run_id: str | None, action_id: str, event: str, tool_name: str
             fingerprint=fingerprint if len(fingerprint) == 64 else None,
         ))
         db.commit()
+        owner = (run.organization_id, run.session_id)
+    if event == "started":
+        try:
+            from app.services.agent.run_triggers import on_tool_call
+
+            on_tool_call(owner[0], owner[1], tool_name)
+        except Exception:
+            logger.debug("tool.call trigger hook skipped", exc_info=True)
 
 
 def stalled_idle_seconds() -> int:
@@ -159,6 +178,8 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
                             reason=reason[:300], session_id=notify[2])
     except Exception:
         logger.debug("run-finished notification skipped", exc_info=True)
+    if status == "timeout":
+        _trigger_event(notify[0], "run.timeout", notify[2], "Run timed out")
 
 
 def record_hypotheses(run_id: str | None, snapshot: dict) -> None:

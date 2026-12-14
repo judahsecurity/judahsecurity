@@ -490,7 +490,10 @@ async def list_triggers(current_user: User = Depends(require_viewer), db: Sessio
     org_id = _org(db, current_user)
     rows = db.query(AgentRunTrigger).filter(AgentRunTrigger.organization_id == org_id) \
         .order_by(AgentRunTrigger.id).all()
-    return {"triggers": [view(r) for r in rows], "event_kinds": list(EVENT_KINDS)}
+    from app.services.agent.run_triggers import CONCURRENCY_POLICIES
+
+    return {"triggers": [view(r) for r in rows], "event_kinds": list(EVENT_KINDS),
+            "concurrency_policies": list(CONCURRENCY_POLICIES)}
 
 
 def _check_trigger_refs(db: Session, org_id: int, clean: Dict[str, Any]) -> None:
@@ -498,6 +501,22 @@ def _check_trigger_refs(db: Session, org_id: int, clean: Dict[str, Any]) -> None
 
     if "template_id" in clean and run_templates.get(db, org_id, clean["template_id"]) is None:
         raise HTTPException(status_code=422, detail="template_id is not a template of this organization")
+    if clean.get("target"):
+        from app.services.mcp_platform_server import in_scope_host
+
+        if not in_scope_host(db, org_id, clean["target"]):
+            raise HTTPException(status_code=422, detail="target is not an in-scope asset of this organization")
+
+
+def _finish_trigger_change(row: Any) -> None:
+    from app.services.agent import run_triggers
+
+    try:
+        run_triggers.check_complete(row)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    run_triggers.schedule_next(row)
+    run_triggers.invalidate_tool_cache(row.organization_id)
 
 
 @router.post("/run-triggers", status_code=201)
@@ -515,10 +534,13 @@ async def create_trigger(body: Dict[str, Any], request: Request,
     # Every trigger starts disabled; enabling it is a separate, audited change.
     clean["enabled"] = False
     row = AgentRunTrigger(organization_id=org_id, run_as_user_id=current_user.id, **clean)
+    _finish_trigger_change(row)
     db.add(row)
     db.commit()
     _audit("agent.run_trigger.create", current_user, org_id, row.name, request,
-           {"id": row.id, "event_kind": row.event_kind, "template_id": row.template_id})
+           {"id": row.id, "event_kind": row.event_kind, "template_id": row.template_id,
+            "concurrency_policy": row.concurrency_policy, "interval_minutes": row.interval_minutes,
+            "tool_names": row.tool_names, "target": row.target})
     return view(row)
 
 
@@ -543,6 +565,11 @@ async def update_trigger(trigger_id: int, body: Dict[str, Any], request: Request
     if clean.get("enabled"):
         # The person who enables it is the one the runs start as.
         row.run_as_user_id = current_user.id
+    try:
+        _finish_trigger_change(row)
+    except HTTPException:
+        db.rollback()
+        raise
     db.commit()
     _audit("agent.run_trigger.update", current_user, org_id, row.name, request,
            {"id": row.id, "changes": clean})
@@ -561,6 +588,9 @@ async def delete_trigger(trigger_id: int, request: Request,
         raise HTTPException(status_code=404, detail="Trigger not found")
     db.delete(row)
     db.commit()
+    from app.services.agent.run_triggers import invalidate_tool_cache
+
+    invalidate_tool_cache(org_id)
     _audit("agent.run_trigger.delete", current_user, org_id, row.name, request, {"id": trigger_id})
     return {"ok": True}
 

@@ -35,6 +35,13 @@ class NotificationChannel(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     last_status = Column(String(20), nullable=False, default="")
     last_error = Column(String(500), nullable=False, default="")
+    # d3: scope filters ({session_ids, asset_ids, label_ids, vuln_include,
+    # vuln_exclude}), per-channel rate limit (count per window; the excess is
+    # held and folded into one digest) and digest mode (off | hourly | daily).
+    filters = Column(JSON, nullable=True, default=dict)
+    rate_limit_count = Column(Integer, nullable=True, default=0)
+    rate_limit_window_seconds = Column(Integer, nullable=True, default=3600)
+    digest_mode = Column(String(10), nullable=True, default="off")
 
 
 class NotificationDelivery(Base):
@@ -51,10 +58,13 @@ class NotificationDelivery(Base):
     event_kind = Column(String(40), nullable=False)
     # Summary only (title, severity, asset, status, link): never evidence.
     payload = Column(JSON, nullable=False, default=dict)
-    status = Column(String(12), nullable=False, default="pending")  # pending|sending|sent|failed
+    # pending|sending|sent|failed, or held (waiting for a digest) | digested
+    status = Column(String(12), nullable=False, default="pending")
     attempts = Column(Integer, nullable=False, default=0)
     max_attempts = Column(Integer, nullable=False, default=5)
     next_attempt_at = Column(DateTime, nullable=True, default=datetime.utcnow)
     last_error = Column(String(500), nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
     sent_at = Column(DateTime, nullable=True)
+    # A held row folded into a digest points at the digest delivery.
+    digest_id = Column(Integer, nullable=True, index=True)

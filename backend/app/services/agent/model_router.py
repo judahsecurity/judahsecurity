@@ -900,6 +900,10 @@ class ResilientFallbackChatModel(BaseChatModel):
     # Same-member retries for transient errors (after the SDK's own retries).
     transient_retries: int = 0
     backoff_seconds: float = 2.0
+    # Per-call member selection (llm_pool): "priority" keeps the chain order,
+    # "round_robin" rotates least-recently-used first among equal priorities.
+    rotation: str = "priority"
+    rotation_key: str = ""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -982,6 +986,50 @@ class ResilientFallbackChatModel(BaseChatModel):
             )
         return eligible
 
+    def _plan(self, messages, kwargs) -> List[int]:
+        """Members to try for this call: healthy ones (``_eligible``), rotated
+        when ``rotation="round_robin"``, minus members whose profile context
+        window cannot hold the request (each skip is recorded)."""
+        from app.services.agent import llm_pool
+
+        order = self._eligible()
+        chain = self._chain()
+        metas = [self._member(i) for i in range(len(chain))]
+        if self.rotation == "round_robin" and len(order) > 1:
+            order = llm_pool.rotate(order, metas, self._breaker_keys(),
+                                    self.rotation_key or self._default_rotation_key())
+        if not any(m.get("context_window") for m in metas):
+            return order
+        try:
+            tokens = llm_pool.request_tokens(messages, kwargs)
+        except Exception:
+            return order
+        fits, skipped = [], []
+        for i in order:
+            reason = llm_pool.fit_reason(metas[i], chain[i], tokens)
+            (skipped if reason else fits).append((i, reason))
+        if not skipped:
+            return order
+        tags = self.usage_tags or {}
+        if not fits:
+            # Nothing fits: try only the largest window and let the context
+            # guard / provider decide, instead of failing without a call.
+            best = max(order, key=lambda i: int(metas[i].get("context_window") or 0) or 10**12)
+            for i, reason in skipped:
+                if i != best:
+                    llm_pool.record_skip(tags.get("organization_id"), tags.get("session_id"),
+                                         metas[i], reason, tags=tags, messages=messages,
+                                         kwargs=kwargs)
+            return [best]
+        for i, reason in skipped:
+            llm_pool.record_skip(tags.get("organization_id"), tags.get("session_id"), metas[i],
+                                 reason, tags=tags, messages=messages, kwargs=kwargs)
+        return [i for i, _ in fits]
+
+    def _default_rotation_key(self) -> str:
+        tags = self.usage_tags or {}
+        return f"{tags.get('organization_id')}|{tags.get('session_id') or ''}|{tags.get('task') or ''}"
+
     def _call_kwargs(self, llm: Any, meta: dict, kwargs: dict) -> dict:
         out = per_model_kwargs(llm, kwargs)
         affinity = meta.get("affinity") or {}
@@ -1058,6 +1106,12 @@ class ResilientFallbackChatModel(BaseChatModel):
             return result
 
     def _on_success(self, index: int) -> None:
+        if self.rotation == "round_robin":
+            from app.services.agent import llm_pool
+
+            llm_pool.note_used(self.rotation_key or self._default_rotation_key(),
+                               llm_pool.member_key(self._member(index),
+                                                   self._breaker_keys()[index], index))
         _PROVIDER_BREAKERS.record_success(
             self._breaker_keys()[index], label=self._labels()[index],
             org=self.usage_tags.get("organization_id"),
@@ -1087,7 +1141,7 @@ class ResilientFallbackChatModel(BaseChatModel):
         while True:
             chain = self._chain()
             labels = self._labels()
-            order = self._eligible()
+            order = self._plan(messages, kwargs)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -1165,7 +1219,7 @@ class ResilientFallbackChatModel(BaseChatModel):
         while True:
             chain = self._chain()
             labels = self._labels()
-            order = self._eligible()
+            order = self._plan(messages, kwargs)
             for pos, i in enumerate(order):
                 llm = chain[i]
                 try:
@@ -1485,9 +1539,18 @@ def _order_chain(profiles, rotate: bool, organization_id, session_id, task, rota
     return order
 
 
+def session_chain_rotation(db, session_id: Optional[str]) -> str:
+    """Per-call rotation mode of the run's launch-time chain (llm_pool)."""
+    from app.services.agent.llm_chain import get_session_chain
+    from app.services.agent.llm_pool import normalize_rotation
+
+    chain = get_session_chain(db, session_id) if session_id else None
+    return normalize_rotation((chain or {}).get("rotation"))
+
+
 def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id, rotation_scope,
                          temperature, max_tokens, timeout, retry, usage_tags,
-                         use_profile_output_cap=False):
+                         use_profile_output_cap=False, rotation: str = "priority"):
     from app.services.agent.llm_profiles import affinity_for, build_profile_chat_model
     from app.services.agent.observability import register_model_pricing
 
@@ -1508,7 +1571,11 @@ def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id,
         labels.append(profile.label)
         keys.append(_profile_breaker_key(profile))
         metas.append({"label": profile.label, "provider": profile.provider, "model": profile.model,
-                      "profile_id": profile.id, "prices": prices, "affinity": affinity_for(profile)})
+                      "profile_id": profile.id, "prices": prices, "affinity": affinity_for(profile),
+                      "context_window": profile.context_window,
+                      "max_output_tokens": (getattr(llm, "max_tokens", None)
+                                            or profile.max_output_tokens),
+                      "priority": profile.priority})
     if not models:
         return None
     logger.info("Resolved LLM task=%s org=%s -> profile chain %s", task, organization_id, labels)
@@ -1516,7 +1583,8 @@ def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id,
         primary=models[0], fallbacks=models[1:], fallback_labels=labels[1:],
         primary_label=labels[0], breaker_keys=keys, member_meta=metas,
         usage_tags=usage_tags, transient_retries=retry["transient_retries"],
-        backoff_seconds=retry["backoff_seconds"],
+        backoff_seconds=retry["backoff_seconds"], rotation=rotation,
+        rotation_key=f"{organization_id}|{session_id or rotation_scope or ''}|{task}",
     )
 
 
@@ -1531,8 +1599,11 @@ def describe_task_resolution(db, organization_id: Optional[int], task: str, *,
     if profiles:
         return {
             "task": task, "source": source, "rotate": rotate,
+            "rotation": (session_chain_rotation(db, session_id)
+                         if source == "session_chain" else "priority"),
             "chain": [{"label": p.label, "profile_id": p.id, "name": p.name,
                        "provider_format": p.provider_format, "model": p.model,
+                       "priority": p.priority, "context_window": p.context_window,
                        "breaker_open": _PROVIDER_BREAKERS.is_open(_profile_breaker_key(p))}
                       for p in profiles],
         }
@@ -1706,6 +1777,8 @@ def get_llm_for_task(
             session_id=session_id, rotation_scope=rotation_scope, temperature=temperature,
             max_tokens=max_tokens, timeout=timeout, retry=retry, usage_tags=tags,
             use_profile_output_cap=use_profile_output_cap,
+            rotation=(session_chain_rotation(db, session_id)
+                      if _source == "session_chain" else "priority"),
         )
         if built is not None:
             return built

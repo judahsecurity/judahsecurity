@@ -328,8 +328,12 @@ def report_call(
     error: Optional[BaseException],
     error_class: Optional[str],
     latency_ms: int,
+    status: Optional[str] = None,
 ) -> None:
-    """Queue one usage row (and record, when enabled). Never raises."""
+    """Queue one usage row (and record, when enabled). Never raises.
+
+    ``status`` overrides the derived ``ok``/``error`` (``skipped`` for a pool
+    member passed over before any call; no record body is kept for it)."""
     if not usage_logging_enabled():
         return
     try:
@@ -368,14 +372,14 @@ def report_call(
             "cache_write_tokens": int(usage.get("cache_write_tokens") or 0),
             "cost_usd": float(cost),
             "latency_ms": int(latency_ms),
-            "status": "error" if error is not None else "ok",
+            "status": status or ("error" if error is not None else "ok"),
             "error_class": error_class,
             "context": context_sizes(messages, kwargs)
             if getattr(settings, "LLM_CONTEXT_TELEMETRY", True) else None,
         }
         _WRITER.submit("usage", row)
         policy = tags.get("records") or {}
-        if policy.get("enabled"):
+        if policy.get("enabled") and status != "skipped":
             limit = int(policy.get("max_bytes") or 32768)
             req, t1 = serialize_request(messages, limit)
             resp, t2 = serialize_response(result, error, limit)

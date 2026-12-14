@@ -40,6 +40,11 @@ class ChannelPayload(BaseModel):
     enabled: bool = True
     min_severity: str = "high"
     event_kinds: List[str] = Field(default_factory=lambda: ["finding.created"])
+    # d3: scope filters, rate limit (0 = off) and digest mode.
+    filters: Optional[Dict[str, Any]] = None
+    rate_limit_count: int = 0
+    rate_limit_window_seconds: int = 3600
+    digest_mode: str = "off"
 
 
 class ChatBridgePayload(BaseModel):
@@ -74,10 +79,32 @@ def _channel_out(row: NotificationChannel) -> Dict[str, Any]:
         "min_severity": row.min_severity, "event_kinds": list(row.event_kinds or []),
         "config": mask_config(ns.channel_config(row), ns.SECRET_FIELDS.get(row.type, ())),
         "last_status": row.last_status or "", "last_error": row.last_error or "",
+        "filters": _filters_out(row.filters),
+        "rate_limit_count": int(row.rate_limit_count or 0),
+        "rate_limit_window_seconds": int(row.rate_limit_window_seconds or 3600),
+        "digest_mode": row.digest_mode or "off",
+        "held_count": _held_count(row),
         "created_by": row.created_by or "",
         "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
         "updated_at": row.updated_at.isoformat() + "Z" if row.updated_at else None,
     }
+
+
+def _filters_out(raw: Any) -> Dict[str, Any]:
+    try:
+        return ns.validate_channel_filters(raw if isinstance(raw, dict) else {})
+    except ns.ConfigError:
+        return ns.validate_channel_filters({})
+
+
+def _held_count(row: NotificationChannel) -> int:
+    from sqlalchemy.orm import object_session
+
+    db = object_session(row)
+    if db is None:
+        return 0
+    return db.query(NotificationDelivery.id).filter(
+        NotificationDelivery.channel_id == row.id, NotificationDelivery.status == "held").count()
 
 
 def _delivery_out(row: NotificationDelivery, names: Dict[int, str]) -> Dict[str, Any]:
@@ -91,6 +118,7 @@ def _delivery_out(row: NotificationDelivery, names: Dict[int, str]) -> Dict[str,
         "next_attempt_at": row.next_attempt_at.isoformat() + "Z" if row.next_attempt_at else None,
         "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
         "sent_at": row.sent_at.isoformat() + "Z" if row.sent_at else None,
+        "digest_id": row.digest_id,
     }
 
 
@@ -108,6 +136,10 @@ def _apply(row: NotificationChannel, body: ChannelPayload, old_config: Dict[str,
     try:
         config = ns.validate_config(body.type, raw)
         severity, kinds = ns.validate_filters(body.min_severity, body.event_kinds)
+        filters = ns.validate_channel_filters(body.filters if body.filters is not None
+                                              else (row.filters or {}))
+        rate_count, rate_window, digest_mode = ns.validate_delivery_policy(
+            body.rate_limit_count, body.rate_limit_window_seconds, body.digest_mode)
     except ns.ConfigError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     row.type = body.type
@@ -116,6 +148,10 @@ def _apply(row: NotificationChannel, body: ChannelPayload, old_config: Dict[str,
     row.min_severity = severity
     row.event_kinds = kinds
     row.config_encrypted = encrypt_json(config)
+    row.filters = filters
+    row.rate_limit_count = rate_count
+    row.rate_limit_window_seconds = rate_window
+    row.digest_mode = digest_mode
 
 
 @router.get("/meta")
@@ -128,6 +164,8 @@ def notifications_meta(current_user: User = Depends(require_analyst)):
         "secret_fields": {k: list(v) for k, v in ns.SECRET_FIELDS.items()},
         "webhook_methods": list(ns.WEBHOOK_METHODS),
         "template_fields": list(ns.TEMPLATE_FIELDS),
+        "digest_modes": list(ns.DIGEST_MODES),
+        "filter_kinds": sorted(ns.FINDING_KINDS),
     }
 
 
@@ -166,7 +204,8 @@ def update_channel(channel_id: int, body: ChannelPayload, organization_id: Optio
     db.refresh(row)
     _audit("notifications.channel.update", current_user, org, f"channel:{row.id}",
            {"type": row.type, "enabled": row.enabled, "event_kinds": row.event_kinds,
-            "min_severity": row.min_severity})
+            "min_severity": row.min_severity, "filters": row.filters,
+            "rate_limit_count": row.rate_limit_count, "digest_mode": row.digest_mode})
     return _channel_out(row)
 
 
@@ -252,6 +291,7 @@ def _bridge_out(row: Optional[ChatBridgeConfig]) -> Dict[str, Any]:
         "allowed_chat_ids": list(row.allowed_chat_ids or []) if row else [],
         "allowed_user_ids": list(row.allowed_user_ids or []) if row else [],
         "share_text": bool(row.share_text) if row else False,
+        "config_version": int(row.config_version or 1) if row else 0,
         "status": {"state": (row.status if row and row.enabled else "off"),
                    "last_error": row.last_error if row else "",
                    "bot_username": row.bot_username if row else ""},
@@ -343,6 +383,11 @@ def put_chat_bridge(body: ChatBridgePayload, organization_id: Optional[int] = No
             f"Chat {clash} is already allowlisted by another organization on the same bot. "
             "A chat can belong to one organization per bot: use a separate bot token, or ask "
             "a platform admin to remove it there first."))
+    if changed:
+        # Approval buttons bind the version they were sent under; a press
+        # after any access change is refused (d3).
+        row.config_version = int(row.config_version or 1) + 1
+        changed["config_version"] = row.config_version
     db.commit()
     db.refresh(row)
     _audit("chatbridge.update", current_user, org, "telegram", changed)

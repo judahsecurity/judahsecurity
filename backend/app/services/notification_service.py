@@ -2,16 +2,21 @@
 
 Events
 ------
-``finding.created``, ``run.finished``, ``run.failed``, ``approval.pending`` and
-``retest.verdict`` are emitted where they happen (agent finding write, run
-ledger close, confirmation gate, retest verdict). ``emit`` never raises and by
+``finding.created``, ``run.finished``, ``run.failed``, ``approval.pending``,
+``retest.verdict`` and ``finding.status_changed`` are emitted where they
+happen (agent finding write, run ledger close, confirmation gate, retest
+verdict, finding status edits). ``emit`` never raises and by
 default runs on a small background pool, so a slow database or a broken
 channel never delays an agent run.
 
 Each emitted event is matched against the organization's enabled channels
 (event kind list, and minimum severity for events that carry one: findings and
 retest verdicts) and the organization-wide switches in the ``notifications``
-settings module. Every match becomes one ``notification_deliveries`` row.
+settings module. Channels may also carry scope filters (runs, assets, asset
+groups, vulnerability class include/exclude). Every match becomes one
+``notification_deliveries`` row: ``pending`` to send now, or ``held`` when the
+channel is in digest mode (hourly / daily) or its rate limit (N per window) is
+used up. Held rows are folded into one ``digest`` delivery when due.
 
 Delivery
 --------
@@ -48,10 +53,17 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_TYPES = ("slack", "teams", "discord", "webhook", "email", "telegram")
 EVENT_KINDS = ("finding.created", "run.finished", "run.failed", "approval.pending", "retest.verdict",
-               "scope.request")
+               "scope.request", "finding.status_changed")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 SEVERITY_RANK = {name: rank for rank, name in enumerate(SEVERITIES)}
-SEVERITY_FILTERED_KINDS = {"finding.created", "retest.verdict"}
+SEVERITY_FILTERED_KINDS = {"finding.created", "retest.verdict", "finding.status_changed"}
+# Events about one finding: asset, asset-group (label) and vulnerability-class
+# filters apply to these only; the run filter applies to every event that
+# belongs to a run (findings through their originating session).
+FINDING_KINDS = {"finding.created", "retest.verdict", "finding.status_changed"}
+DIGEST_MODES = ("off", "hourly", "daily")
+FILTER_LIST_LIMIT = 100
+DIGEST_ITEM_LIMIT = 50
 # Organization-wide switches (notifications settings module) per event kind.
 ORG_SWITCH = {
     "finding.created": "notify_findings",
@@ -60,6 +72,7 @@ ORG_SWITCH = {
     "approval.pending": "notify_approvals",
     "scope.request": "notify_approvals",
     "retest.verdict": "notify_retests",
+    "finding.status_changed": "notify_findings",
 }
 SECRET_FIELDS = {
     "slack": ("webhook_url",),
@@ -212,8 +225,179 @@ def validate_filters(min_severity: str, event_kinds: List[str]) -> Tuple[str, Li
 # ---------------------------------------------------------------------------
 
 
-def matches(channel: Any, kind: str, severity: Optional[str]) -> bool:
-    """Does an event of ``kind`` (and ``severity``) pass this channel's filters?"""
+def _str_list(raw: Any, name: str, *, pattern: Optional["re.Pattern[str]"] = None,
+              max_len: int = 64) -> List[str]:
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, str):
+        raw = [part for part in re.split(r"[\s,;]+", raw) if part]
+    if not isinstance(raw, (list, tuple)):
+        raise ConfigError(f"{name} must be a list")
+    out: List[str] = []
+    for item in raw:
+        value = str(item).strip()
+        if not value:
+            continue
+        if len(value) > max_len or (pattern is not None and not pattern.fullmatch(value)):
+            raise ConfigError(f"{name}: invalid entry {value[:40]!r}")
+        if value not in out:
+            out.append(value)
+    if len(out) > FILTER_LIST_LIMIT:
+        raise ConfigError(f"{name} accepts at most {FILTER_LIST_LIMIT} entries")
+    return out
+
+
+def _int_list(raw: Any, name: str) -> List[int]:
+    return [int(v) for v in _str_list(raw, name, pattern=re.compile(r"\d{1,10}"))]
+
+
+_SESSION_REF = re.compile(r"[A-Za-z0-9_.:-]{4,64}")
+_CLASS_TERM = re.compile(r"[A-Za-z0-9 _./:+#-]{1,64}")
+
+
+def validate_channel_filters(raw: Any) -> Dict[str, Any]:
+    """Normalize a channel's scope filters. Empty lists mean "no restriction".
+
+    ``session_ids``: runs (session id or a unique prefix of at least 4 chars);
+    ``asset_ids`` / ``label_ids``: assets and asset groups (labels);
+    ``vuln_include`` / ``vuln_exclude``: CWE ids (``CWE-79`` or ``79``) or
+    category words, matched case-insensitively against the finding's CWE,
+    category, type and tags. Exclusion wins over inclusion.
+    """
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("filters must be an object")
+    unknown = set(raw) - {"session_ids", "asset_ids", "label_ids", "vuln_include", "vuln_exclude"}
+    if unknown:
+        raise ConfigError(f"unknown filter: {sorted(unknown)[0][:40]}")
+    return {
+        "session_ids": _str_list(raw.get("session_ids"), "session_ids", pattern=_SESSION_REF),
+        "asset_ids": _int_list(raw.get("asset_ids"), "asset_ids"),
+        "label_ids": _int_list(raw.get("label_ids"), "label_ids"),
+        "vuln_include": [t.lower() for t in _str_list(raw.get("vuln_include"), "vuln_include",
+                                                       pattern=_CLASS_TERM)],
+        "vuln_exclude": [t.lower() for t in _str_list(raw.get("vuln_exclude"), "vuln_exclude",
+                                                       pattern=_CLASS_TERM)],
+    }
+
+
+def validate_delivery_policy(rate_limit_count: Any, rate_limit_window_seconds: Any,
+                             digest_mode: Any) -> Tuple[int, int, str]:
+    try:
+        count = int(rate_limit_count or 0)
+        window = int(rate_limit_window_seconds or 3600)
+    except (TypeError, ValueError):
+        raise ConfigError("rate limit values must be integers") from None
+    if not 0 <= count <= 1000:
+        raise ConfigError("rate_limit_count must be between 0 (off) and 1000")
+    if not 60 <= window <= 86400:
+        raise ConfigError("rate_limit_window_seconds must be between 60 and 86400")
+    mode = str(digest_mode or "off").lower()
+    if mode not in DIGEST_MODES:
+        raise ConfigError(f"digest_mode must be one of {', '.join(DIGEST_MODES)}")
+    return count, window, mode
+
+
+def _cwe_terms(term: str) -> List[str]:
+    term = term.strip().lower()
+    if re.fullmatch(r"\d{1,6}", term):
+        return [f"cwe-{term}"]
+    return [term]
+
+
+def _class_hit(terms: List[str], haystack: str, cwe: str) -> bool:
+    for raw in terms:
+        for term in _cwe_terms(raw):
+            if term.startswith("cwe-"):
+                if cwe and cwe == term:
+                    return True
+            elif term and term in haystack:
+                return True
+    return False
+
+
+def filters_match(filters: Any, kind: str, context: Optional[Dict[str, Any]]) -> bool:
+    """Scope filters of one channel against an event's context."""
+    if not isinstance(filters, dict) or not any(filters.get(k) for k in (
+            "session_ids", "asset_ids", "label_ids", "vuln_include", "vuln_exclude")):
+        return True
+    ctx = context or {}
+    sessions = filters.get("session_ids") or []
+    if sessions:
+        sid = str(ctx.get("session_id") or "")
+        if not sid or not any(sid == ref or (len(ref) >= 4 and sid.startswith(ref))
+                              for ref in sessions):
+            return False
+    if kind not in FINDING_KINDS:
+        return True
+    assets = set(filters.get("asset_ids") or [])
+    if assets and not assets & set(ctx.get("asset_ids") or []):
+        return False
+    labels = set(filters.get("label_ids") or [])
+    if labels and not labels & set(ctx.get("label_ids") or []):
+        return False
+    haystack = str(ctx.get("vuln_class") or "").lower()
+    cwe = str(ctx.get("cwe") or "").lower()
+    if filters.get("vuln_exclude") and _class_hit(filters["vuln_exclude"], haystack, cwe):
+        return False
+    if filters.get("vuln_include") and not _class_hit(filters["vuln_include"], haystack, cwe):
+        return False
+    return True
+
+
+def _normal_cwe(value: Any) -> str:
+    match = re.search(r"(\d{1,6})", str(value or ""))
+    return f"cwe-{match.group(1)}" if match else ""
+
+
+def event_context(db: Any, organization_id: int, kind: str, event: Dict[str, Any]) -> Dict[str, Any]:
+    """Run, asset, asset groups and vulnerability class of an event (org-scoped)."""
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    ctx: Dict[str, Any] = {"session_id": str(data.get("session_id") or "") or None,
+                           "asset_ids": [], "label_ids": [], "vuln_class": "", "cwe": ""}
+    if kind not in FINDING_KINDS or data.get("finding_id") in (None, ""):
+        if data.get("asset_id") not in (None, ""):
+            try:
+                ctx["asset_ids"] = [int(data["asset_id"])]
+            except (TypeError, ValueError):
+                pass
+        return ctx
+    try:
+        fid = int(data.get("finding_id"))
+    except (TypeError, ValueError):
+        return ctx
+    from app.models.asset import Asset
+    from app.models.label import asset_labels
+    from app.models.vulnerability import Vulnerability
+
+    vuln = (db.query(Vulnerability).join(Asset, Asset.id == Vulnerability.asset_id)
+            .filter(Asset.organization_id == organization_id, Vulnerability.id == fid).first())
+    if vuln is None:
+        return ctx
+    meta = vuln.metadata_ if isinstance(vuln.metadata_, dict) else {}
+    if not ctx["session_id"]:
+        ctx["session_id"] = str(meta.get("session_id") or "") or None
+    ctx["asset_ids"] = [int(vuln.asset_id)]
+    ctx["label_ids"] = [int(r[0]) for r in db.query(asset_labels.c.label_id)
+                        .filter(asset_labels.c.asset_id == vuln.asset_id).all()]
+    cwe = _normal_cwe(getattr(vuln, "cwe_id", ""))
+    parts = [cwe, str(getattr(vuln, "oracle_opes_category", "") or ""),
+             str(meta.get("category") or ""), str(meta.get("vuln_class") or ""),
+             str(meta.get("vuln_type") or ""), str(getattr(vuln, "title", "") or "")]
+    tags = getattr(vuln, "tags", None)
+    if isinstance(tags, list):
+        parts += [str(t) for t in tags[:20]]
+    ctx["cwe"] = cwe
+    ctx["vuln_class"] = " ".join(p for p in parts if p).lower()
+    return ctx
+
+
+def matches(channel: Any, kind: str, severity: Optional[str],
+            context: Optional[Dict[str, Any]] = None) -> bool:
+    """Does an event of ``kind`` (and ``severity``) pass this channel's filters?
+
+    ``context`` (from :func:`event_context`) feeds the scope filters; without
+    it only kind and severity are checked."""
     if not getattr(channel, "enabled", False):
         return False
     if kind not in (getattr(channel, "event_kinds", None) or []):
@@ -222,7 +406,50 @@ def matches(channel: Any, kind: str, severity: Optional[str]) -> bool:
         minimum = SEVERITY_RANK.get(str(getattr(channel, "min_severity", "") or "info").lower(), 0)
         if SEVERITY_RANK.get(str(severity or "info").lower(), 0) < minimum:
             return False
+    if context is not None and not filters_match(getattr(channel, "filters", None), kind, context):
+        return False
     return True
+
+
+def _has_filters(channel: Any) -> bool:
+    filters = getattr(channel, "filters", None)
+    return isinstance(filters, dict) and any(filters.get(k) for k in (
+        "session_ids", "asset_ids", "label_ids", "vuln_include", "vuln_exclude"))
+
+
+def _next_boundary(now: datetime, mode: str) -> datetime:
+    if mode == "daily":
+        return now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+
+def delivery_slot(db: Any, channel: Any, now: datetime) -> Tuple[str, datetime]:
+    """``("pending", now)`` to send now, or ``("held", due)`` to fold the event
+    into a digest sent at ``due`` (digest mode, or the channel's rate limit is
+    used up for the current window)."""
+    from app.models.notification_channel import NotificationDelivery
+
+    mode = str(getattr(channel, "digest_mode", "") or "off")
+    if mode in ("hourly", "daily"):
+        return "held", _next_boundary(now, mode)
+    limit = int(getattr(channel, "rate_limit_count", 0) or 0)
+    if limit <= 0:
+        return "pending", now
+    window = int(getattr(channel, "rate_limit_window_seconds", 0) or 3600)
+    held = (db.query(NotificationDelivery.next_attempt_at)
+            .filter(NotificationDelivery.channel_id == channel.id,
+                    NotificationDelivery.status == "held")
+            .order_by(NotificationDelivery.next_attempt_at).first())
+    if held and held[0] is not None:
+        return "held", held[0]
+    recent = (db.query(NotificationDelivery.id)
+              .filter(NotificationDelivery.channel_id == channel.id,
+                      NotificationDelivery.created_at >= now - timedelta(seconds=window),
+                      NotificationDelivery.event_kind != "test",
+                      ~NotificationDelivery.status.in_(("held", "digested"))).count())
+    if recent >= limit:
+        return "held", now + timedelta(seconds=window)
+    return "pending", now
 
 
 def org_switch_on(org_config: Dict[str, Any], kind: str) -> bool:
@@ -300,18 +527,32 @@ def _emit_now(organization_id: int, kind: str, event: Dict[str, Any]) -> int:
                 NotificationChannel.enabled.is_(True),
             ).all()
             count = 0
+            now = datetime.utcnow()
+            context: Optional[Dict[str, Any]] = None
+            if any(_has_filters(c) for c in channels):
+                try:
+                    context = event_context(db, organization_id, kind, event)
+                except Exception:
+                    logger.debug("notification event context failed", exc_info=True)
+                    context = {}
+            immediate = 0
             for channel in channels:
-                if not matches(channel, kind, event.get("severity")):
+                if not matches(channel, kind, event.get("severity"),
+                               context if _has_filters(channel) else None):
                     continue
+                status, due = delivery_slot(db, channel, now)
                 db.add(NotificationDelivery(
                     organization_id=organization_id, channel_id=channel.id, event_kind=kind,
-                    payload=event, status="pending", attempts=0, max_attempts=MAX_ATTEMPTS,
-                    next_attempt_at=datetime.utcnow(),
+                    payload=event, status=status, attempts=0, max_attempts=MAX_ATTEMPTS,
+                    next_attempt_at=due, created_at=now,
                 ))
+                db.flush()  # the next channel's rate-limit count sees this row
                 count += 1
+                immediate += status == "pending"
             if count:
                 db.commit()
-                wake_worker()
+                if immediate:
+                    wake_worker()
             return count
     except Exception:
         logger.exception("Notification emit failed for %s", kind)
@@ -511,6 +752,73 @@ def _claim(db: Any, now: datetime, limit: int) -> List[Any]:
     return rows
 
 
+def digest_event(channel: Any, rows: List[Any], now: datetime) -> Dict[str, Any]:
+    """One summary event for held deliveries (titles, kinds, severities, links)."""
+    mode = str(getattr(channel, "digest_mode", "") or "off")
+    reason = {"hourly": "hourly digest", "daily": "daily digest"}.get(mode, "rate limit digest")
+    kinds: Dict[str, int] = {}
+    worst = ""
+    items = []
+    for row in rows:
+        payload = row.payload or {}
+        kinds[row.event_kind] = kinds.get(row.event_kind, 0) + 1
+        sev = str(payload.get("severity") or "")
+        if sev in SEVERITY_RANK and SEVERITY_RANK[sev] > SEVERITY_RANK.get(worst, -1):
+            worst = sev
+        if len(items) < DIGEST_ITEM_LIMIT:
+            items.append({"kind": row.event_kind, "title": str(payload.get("title") or "")[:200],
+                          "severity": sev, "url": payload.get("url") or "",
+                          "occurred_at": payload.get("occurred_at")})
+    lines = [f"Prowl {reason}: {len(rows)} notification(s) "
+             + "(" + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())) + ")"]
+    for item in items:
+        sev = f"[{item['severity']}] " if item["severity"] else ""
+        lines.append(f"- {sev}{item['title'] or item['kind']}")
+    if len(rows) > len(items):
+        lines.append(f"... and {len(rows) - len(items)} more")
+    event = make_event("digest", title=f"Prowl {reason}: {len(rows)} notification(s)",
+                       severity=worst, text="\n".join(lines),
+                       data={"count": len(rows), "kinds": kinds, "items": items, "mode": mode})
+    return event
+
+
+def flush_digests(db: Any, now: datetime) -> int:
+    """Fold held deliveries whose digest is due into one delivery per channel."""
+    from app.models.notification_channel import NotificationChannel, NotificationDelivery
+
+    query = (db.query(NotificationDelivery)
+             .filter(NotificationDelivery.status == "held",
+                     NotificationDelivery.next_attempt_at <= now)
+             .order_by(NotificationDelivery.id).limit(2000))
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        query = query.with_for_update(skip_locked=True)
+    rows = query.all()
+    if not rows:
+        return 0
+    by_channel: Dict[int, List[Any]] = {}
+    for row in rows:
+        by_channel.setdefault(row.channel_id, []).append(row)
+    made = 0
+    for channel_id, held in by_channel.items():
+        channel = db.get(NotificationChannel, channel_id)
+        if channel is None or not channel.enabled:
+            for row in held:
+                row.status, row.last_error, row.next_attempt_at = (
+                    "failed", "channel was disabled or deleted", None)
+            continue
+        digest = NotificationDelivery(
+            organization_id=channel.organization_id, channel_id=channel.id, event_kind="digest",
+            payload=digest_event(channel, held, now), status="pending", attempts=0,
+            max_attempts=MAX_ATTEMPTS, next_attempt_at=now, created_at=now)
+        db.add(digest)
+        db.flush()
+        for row in held:
+            row.status, row.digest_id, row.next_attempt_at = "digested", digest.id, None
+        made += 1
+    db.commit()
+    return made
+
+
 def process_due(*, now: Optional[datetime] = None, limit: int = 20,
                 sender: Optional[Sender] = None, session_factory: Optional[Callable] = None) -> int:
     """Send due deliveries once. Returns how many were attempted."""
@@ -520,6 +828,11 @@ def process_due(*, now: Optional[datetime] = None, limit: int = 20,
     sender = sender or send
     factory = session_factory or _session
     with factory() as db:
+        try:
+            flush_digests(db, now)
+        except Exception:
+            db.rollback()
+            logger.warning("notification digest flush failed", exc_info=True)
         rows = _claim(db, now, limit)
         for row in rows:
             channel = db.get(NotificationChannel, row.channel_id)
@@ -656,6 +969,22 @@ def emit_retest_verdict(organization_id: Optional[int], *, finding_id: Any, titl
         "retest.verdict", title=f"Retest {verdict}: {(title or '')[:120]}", severity=severity,
         text=text, path="/findings",
         data={"finding_id": finding_id, "verdict": verdict, "status": status}))
+
+
+def emit_finding_status_changed(organization_id: Optional[int], *, finding_id: Any, title: str,
+                                severity: str, old_status: str, new_status: str,
+                                changed_by: str = "") -> Any:
+    """A person (or a bulk update) moved a finding to another status."""
+    old_status = str(getattr(old_status, "value", old_status) or "")
+    new_status = str(getattr(new_status, "value", new_status) or "")
+    if not new_status or old_status == new_status:
+        return None
+    text = (f"Finding #{finding_id} ({(title or '')[:200]}) moved from {old_status or 'unknown'} "
+            f"to {new_status}" + (f" by {changed_by[:120]}" if changed_by else "") + ".")
+    return emit(organization_id, "finding.status_changed", make_event(
+        "finding.status_changed", title=f"Finding {new_status}: {(title or '')[:120]}",
+        severity=str(getattr(severity, "value", severity) or ""), text=text, path="/findings",
+        data={"finding_id": finding_id, "old_status": old_status, "new_status": new_status}))
 
 
 def emit_asset_added(organization_id: Optional[int], *, asset_id: Any, value: str,
