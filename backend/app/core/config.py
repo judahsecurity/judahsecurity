@@ -658,6 +658,15 @@ class Settings(BaseSettings):
     AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS: int = 300
     # Event triggers worker. Each trigger is created disabled.
     AGENT_RUN_TRIGGERS_ENABLED: bool = True
+    # G3 (docs/parity/g3-functional.md).
+    # ScopeSentry scheduled sync worker. Off by default; each connection also
+    # needs its own sync_interval_minutes (NULL = on demand only).
+    SCOPESENTRY_SCHEDULED_SYNC: bool = False
+    SCOPESENTRY_SCHEDULED_SYNC_TICK_SECONDS: int = 60
+    # Specialists get the record_fact tool (origin=specialist:<name>, server-set).
+    AGENT_SPECIALIST_FACTS: bool = False
+    # Repeater history: analyst replays kept per session (newest N).
+    AGENT_REPLAY_HISTORY_MAX: int = 50
     # P13a engine memory. Additive persistence and read-only tools default on;
     # anything that changes what the planner or a specialist sees defaults off.
     # Exploration graph (agent_graph_nodes/edges) populated from run events.

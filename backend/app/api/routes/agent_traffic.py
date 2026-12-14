@@ -240,6 +240,8 @@ class ReplayRequest(BaseModel):
     identity: str = Field("", max_length=40,
                           description="Registered test identity whose credentials to use")
     allow_state_change: bool = False
+    # Repeater tab name kept with the history entry (optional).
+    label: str = Field("", max_length=120)
 
 
 @router.post("/sessions/{session_id}/traffic/{evidence_id}/replay", status_code=201)
@@ -285,7 +287,57 @@ async def replay_traffic(
                           target=payload.url[:500], request=request,
                           detail={**audit, "evidence_id": result["evidence_id"],
                                   "response_status": result["response"]["status"]})
+    from app.services.agent import replay_history
+
+    try:
+        result["history_entry"] = await asyncio.to_thread(
+            replay_history.record, db, org_id, session_id, original_id=evidence_id, result=result,
+            headers=payload.headers, body=payload.body, identity=payload.identity,
+            allow_state_change=payload.allow_state_change, label=payload.label,
+            by=str(getattr(current_user, "email", "") or current_user.id))
+    except Exception:
+        db.rollback()
+        result["history_entry"] = None
     return result
+
+
+@router.get("/sessions/{session_id}/traffic-replays")
+async def list_replays(session_id: str, limit: int = Query(50, ge=1, le=500),
+                       current_user: User = Depends(require_viewer), db: Session = Depends(get_db)):
+    """Repeater history for the session, newest first (last N kept)."""
+    from app.services.agent import replay_history
+
+    org_id = _session_org(db, current_user, session_id)
+    items = await asyncio.to_thread(replay_history.list_history, db, org_id, session_id, limit)
+    return {"items": items, "keep": replay_history.keep_max()}
+
+
+@router.delete("/sessions/{session_id}/traffic-replays/{entry_id}", status_code=204)
+async def delete_replay(session_id: str, entry_id: int, request: Request,
+                        current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    from app.services.agent import replay_history
+
+    org_id = _session_org(db, current_user, session_id)
+    if not await asyncio.to_thread(replay_history.delete, db, org_id, session_id, entry_id):
+        raise HTTPException(status_code=404, detail="History entry not found")
+    platform_audit.record("agent.traffic.replay_history_delete", user=current_user, organization_id=org_id,
+                          target=session_id, request=request, detail={"entry_id": entry_id})
+
+
+@router.get("/sessions/{session_id}/traffic-diff")
+async def diff_traffic(session_id: str, a: str = Query(..., max_length=32), b: str = Query(..., max_length=32),
+                       current_user: User = Depends(require_viewer), db: Session = Depends(get_db)):
+    """Side-by-side diff of two recorded exchanges of this session (no traffic)."""
+    from app.services.agent import replay_history
+
+    org_id = _session_org(db, current_user, session_id)
+    if not (_EVIDENCE_ID.fullmatch(a) and _EVIDENCE_ID.fullmatch(b)):
+        raise HTTPException(status_code=404, detail="Exchange not found or expired")
+    try:
+        return await asyncio.to_thread(
+            lambda: replay_history.diff_exchanges(tw.session_store(org_id, session_id), a, b))
+    except tw.TrafficError as exc:
+        raise _http(exc)
 
 
 @router.get("/traffic/retention")

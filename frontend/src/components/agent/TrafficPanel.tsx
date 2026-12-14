@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Loader2, PenLine, Radio, RefreshCw, Repeat, Search } from "lucide-react";
+import { Download, GitCompare, History, Loader2, PenLine, Radio, RefreshCw, Repeat, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,10 @@ import {
   type AgentTrafficDetail,
   type AgentTrafficFilters,
   type AgentTrafficItem,
+  type AgentTrafficBodyDiff,
+  type AgentTrafficDiff,
+  type AgentTrafficHeaderChange,
+  type AgentTrafficReplayEntry,
 } from "@/lib/api";
 
 const PAGE = 50;
@@ -167,6 +171,13 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
   const [selected, setSelected] = useState<AgentTrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [prefill, setPrefill] = useState<AgentTrafficReplayEntry | null>(null);
+  const [history, setHistory] = useState<AgentTrafficReplayEntry[]>([]);
+  const [historyKeep, setHistoryKeep] = useState(0);
+  const [showHistory, setShowHistory] = useState(false);
+  const [compare, setCompare] = useState<string[]>([]);
+  const [diff, setDiff] = useState<AgentTrafficDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
 
   const load = useCallback(async (offset = 0) => {
     setLoading(true);
@@ -188,8 +199,15 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       .catch(() => {});
   }, [sessionId]);
 
+  const loadHistory = useCallback(() => {
+    api.getAgentTrafficReplays(sessionId)
+      .then((h) => { setHistory(h.items); setHistoryKeep(h.keep); })
+      .catch(() => {});
+  }, [sessionId]);
+
   useEffect(() => { load(0); }, [load]);
   useEffect(() => { loadHosts(); }, [loadHosts]);
+  useEffect(() => { loadHistory(); }, [loadHistory]);
 
   useEffect(() => {
     if (!live) return;
@@ -224,6 +242,51 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       toast({ title: "Could not open the exchange", description: errorText(err), variant: "destructive" });
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  // Re-open a Repeater history entry in the editor: load the exchange it was
+  // made from (or the replay itself if that has expired) and prefill the edit.
+  const reopen = async (entry: AgentTrafficReplayEntry) => {
+    setDetailLoading(true);
+    try {
+      let base: AgentTrafficDetail;
+      try {
+        base = await api.getAgentTrafficDetail(sessionId, entry.original_evidence_id);
+      } catch {
+        base = await api.getAgentTrafficDetail(sessionId, entry.evidence_id);
+      }
+      setPrefill(entry);
+      setSelected(base);
+    } catch (err) {
+      toast({ title: "Could not re-open the replay", description: errorText(err), variant: "destructive" });
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const removeEntry = async (entry: AgentTrafficReplayEntry) => {
+    try {
+      await api.deleteAgentTrafficReplay(sessionId, entry.id);
+      setHistory((h) => h.filter((e) => e.id !== entry.id));
+    } catch (err) {
+      toast({ title: "Could not delete the entry", description: errorText(err), variant: "destructive" });
+    }
+  };
+
+  const toggleCompare = (evidenceId: string) => setCompare((prev) => {
+    if (prev.includes(evidenceId)) return prev.filter((x) => x !== evidenceId);
+    return [...prev, evidenceId].slice(-2);
+  });
+
+  const runDiff = async (a: string, b: string) => {
+    setDiffLoading(true);
+    try {
+      setDiff(await api.diffAgentTraffic(sessionId, a, b));
+    } catch (err) {
+      toast({ title: "Diff failed", description: errorText(err), variant: "destructive" });
+    } finally {
+      setDiffLoading(false);
     }
   };
 
@@ -263,6 +326,12 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <Button size="sm" variant="outline" className="h-8 px-2" onClick={() => { load(0); loadHosts(); }}
             disabled={loading} aria-label="Refresh">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </Button>
+          <Button size="sm" variant="outline" className="h-8" disabled={compare.length !== 2 || diffLoading}
+            onClick={() => runDiff(compare[0], compare[1])}
+            title="Tick two exchanges in the list, then compare them side by side">
+            {diffLoading ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <GitCompare className="mr-1 h-3.5 w-3.5" />}
+            Compare{compare.length ? ` (${compare.length}/2)` : ""}
           </Button>
           <Button size="sm" variant="outline" className="h-8" onClick={exportHar} disabled={exporting}>
             {exporting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1 h-3.5 w-3.5" />}
@@ -321,8 +390,14 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           </p>
         )}
         {items.map((item) => (
-          <button key={item.evidence_id} type="button" onClick={() => open(item)}
-            className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-muted/50">
+          <div key={item.evidence_id} className="flex items-center hover:bg-muted/50">
+          <span className="pl-2">
+            <Checkbox checked={compare.includes(item.evidence_id)}
+              onCheckedChange={() => toggleCompare(item.evidence_id)}
+              aria-label={`Select ${item.method} ${item.path} for compare`} />
+          </span>
+          <button type="button" onClick={() => open(item)}
+            className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
             <span className="w-12 shrink-0 font-mono font-semibold">{item.method}</span>
             <Badge variant={statusVariant(item.status)} className="shrink-0 px-1.5 py-0 text-[10px]">
               {item.status ?? "-"}
@@ -339,6 +414,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
             )}
             <span className="shrink-0 text-muted-foreground">{timeOf(item.created_at)}</span>
           </button>
+          </div>
         ))}
       </div>
       {items.length < total && !live && (
@@ -349,17 +425,70 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       )}
       {detailLoading && <p className="text-muted-foreground">Opening…</p>}
 
-      <TrafficDetailDialog sessionId={sessionId} detail={selected} identities={identities}
-        onClose={() => setSelected(null)}
-        onReplayed={(result) => { setSelected(result); if (!live) load(0); }} />
+      <div className="rounded-md border">
+        <button type="button" className="flex w-full items-center justify-between px-2 py-1.5 text-left"
+          onClick={() => setShowHistory((v) => !v)} aria-expanded={showHistory}>
+          <span className="flex items-center gap-1.5 font-medium">
+            <History className="h-3.5 w-3.5" />Repeater history
+            <span className="font-normal text-muted-foreground">
+              {history.length} saved{historyKeep ? ` (last ${historyKeep} kept)` : ""}
+            </span>
+          </span>
+          <span className="text-muted-foreground">{showHistory ? "Hide" : "Show"}</span>
+        </button>
+        {showHistory && (
+          <div className="divide-y border-t">
+            {history.length === 0 && (
+              <p className="p-3 text-center text-muted-foreground">
+                Replays you send from an exchange are kept here so you can re-open, resend and compare them.
+              </p>
+            )}
+            {history.map((entry) => (
+              <div key={entry.id} className="flex items-center gap-2 px-2 py-1.5">
+                <span className="w-12 shrink-0 font-mono font-semibold">{entry.method}</span>
+                <Badge variant={statusVariant(entry.response_status)} className="shrink-0 px-1.5 py-0 text-[10px]">
+                  {entry.response_status ?? "-"}
+                </Badge>
+                <span className="min-w-0 flex-1 truncate font-mono" title={entry.url}>
+                  {entry.label ? <span className="mr-1 font-sans font-medium">{entry.label}</span> : null}
+                  {entry.url}
+                </span>
+                {entry.identity && entry.identity !== "anonymous" && (
+                  <span className="shrink-0 text-muted-foreground">{entry.identity}</span>
+                )}
+                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => reopen(entry)}
+                  title="Re-open in the editor to change and resend">
+                  <Repeat className="mr-1 h-3 w-3" />Open
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 px-2"
+                  disabled={!entry.evidence_id || diffLoading}
+                  onClick={() => runDiff(entry.original_evidence_id, entry.evidence_id)}
+                  title="Compare this replay with the exchange it was made from">
+                  <GitCompare className="mr-1 h-3 w-3" />Diff
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => removeEntry(entry)}
+                  aria-label="Delete history entry">
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <TrafficDetailDialog sessionId={sessionId} detail={selected} identities={identities} prefill={prefill}
+        onClose={() => { setSelected(null); setPrefill(null); }}
+        onReplayed={(result) => { setSelected(result); setPrefill(null); loadHistory(); if (!live) load(0); }} />
+      <TrafficDiffDialog diff={diff} onClose={() => setDiff(null)} />
     </div>
   );
 }
 
-function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplayed }: {
+function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, onReplayed }: {
   sessionId: string;
   detail: AgentTrafficDetail | null;
   identities: string[];
+  prefill?: AgentTrafficReplayEntry | null;
   onClose: () => void;
   onReplayed: (result: AgentTrafficDetail) => void;
 }) {
@@ -371,6 +500,7 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
   const [body, setBody] = useState("");
   const [identity, setIdentity] = useState("");
   const [allowStateChange, setAllowStateChange] = useState(false);
+  const [label, setLabel] = useState("");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<AgentTrafficDetail | null>(null);
   const originalId = useRef("");
@@ -385,9 +515,25 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
       setBody(detail.request.body);
       setIdentity(detail.identity && !["anonymous", "legacy"].includes(detail.identity) ? detail.identity : "");
       setAllowStateChange(false);
+      setLabel("");
       setResult(null);
     }
   }, [detail, editing]);
+
+  // A re-opened history entry starts in the editor with what was sent last
+  // time (redacted record; credentials still come from the identity).
+  useEffect(() => {
+    if (!detail || !prefill) return;
+    setMethod(prefill.method);
+    setUrl(prefill.url);
+    setHeaderText(headersToText(prefill.headers));
+    setBody(prefill.body);
+    setIdentity(prefill.identity && !["anonymous", "legacy"].includes(prefill.identity) ? prefill.identity : "");
+    setAllowStateChange(false);
+    setLabel(prefill.label);
+    setResult(null);
+    setEditing(true);
+  }, [detail, prefill]);
 
   const stateChanging = useMemo(() => !SAFE.has(method), [method]);
 
@@ -397,6 +543,7 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
       const replayed = await api.replayAgentTraffic(sessionId, originalId.current, {
         method, url, headers: textToHeaders(headerText), body: body || undefined,
         identity: identity || undefined, allow_state_change: allowStateChange,
+        label: label.trim() || undefined,
       });
       setResult(replayed);
       onReplayed(replayed);
@@ -493,6 +640,11 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
                       {identities.filter((i) => i !== "anonymous").map((i) => <option key={i} value={i} />)}
                     </datalist>
                   </div>
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs" htmlFor="replay-label">Label</Label>
+                    <Input id="replay-label" className="h-8 w-40 text-xs" placeholder="optional" maxLength={120}
+                      value={label} onChange={(e) => setLabel(e.target.value)} />
+                  </div>
                   {stateChanging && (
                     <label className="flex items-center gap-2 text-amber-600">
                       <Checkbox checked={allowStateChange}
@@ -521,6 +673,112 @@ function TrafficDetailDialog({ sessionId, detail, identities, onClose, onReplaye
                 )}
               </div>
             )}
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function HeaderChanges({ title, changes }: { title: string; changes: AgentTrafficHeaderChange[] }) {
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">{title}</p>
+      {changes.length === 0 ? (
+        <p className="text-muted-foreground">Same on both sides.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-md border">
+          <table className="w-full table-fixed font-mono text-[11px]">
+            <thead className="bg-muted/50 text-left">
+              <tr><th className="w-1/4 px-2 py-1">Header</th><th className="px-2 py-1">A</th><th className="px-2 py-1">B</th></tr>
+            </thead>
+            <tbody className="divide-y">
+              {changes.map((c) => (
+                <tr key={`${c.name}-${c.change}`}>
+                  <td className="break-all px-2 py-1">{c.name}</td>
+                  <td className={`break-all px-2 py-1 ${c.change !== "added" ? "bg-red-500/10" : "text-muted-foreground"}`}>
+                    {c.a ?? "(absent)"}
+                  </td>
+                  <td className={`break-all px-2 py-1 ${c.change !== "removed" ? "bg-green-500/10" : "text-muted-foreground"}`}>
+                    {c.b ?? "(absent)"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BodyDiff({ title, diff }: { title: string; diff: AgentTrafficBodyDiff }) {
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">{title}</p>
+      {diff.equal ? (
+        <p className="text-muted-foreground">Identical.</p>
+      ) : diff.equal_normalized ? (
+        <p className="text-muted-foreground">Same JSON content (only key order or whitespace differ).</p>
+      ) : (
+        <pre className="max-h-72 overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-[11px]">
+          {diff.lines.map((line, i) => (
+            <div key={i} className={
+              line.startsWith("+") && !line.startsWith("+++") ? "bg-green-500/15"
+                : line.startsWith("-") && !line.startsWith("---") ? "bg-red-500/15"
+                  : line.startsWith("@@") ? "text-primary" : ""
+            }>{line || " "}</div>
+          ))}
+        </pre>
+      )}
+      {(diff.lines_truncated || diff.input_truncated) && (
+        <p className="text-muted-foreground">Diff truncated: bodies are capped before comparing.</p>
+      )}
+    </div>
+  );
+}
+
+/** Side-by-side comparison of two recorded exchanges (redacted records). */
+function TrafficDiffDialog({ diff, onClose }: { diff: AgentTrafficDiff | null; onClose: () => void }) {
+  return (
+    <Dialog open={diff !== null} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
+        {diff && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="text-sm">Compare exchanges</DialogTitle>
+              <DialogDescription className="text-xs">
+                Redacted records. JSON bodies are compared pretty-printed with sorted keys.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              {(["a", "b"] as const).map((side) => {
+                const s = diff[side];
+                return (
+                  <div key={side} className="space-y-0.5 rounded-md border p-2">
+                    <p className="font-semibold uppercase text-muted-foreground">{side}</p>
+                    <p className="break-all font-mono">{s.method} {s.url}</p>
+                    <p>
+                      HTTP {s.status ?? "?"} · {s.length} bytes
+                      {s.elapsed_s != null && ` · ${Math.round(s.elapsed_s * 1000)} ms`}
+                      {s.identity && ` · ${s.identity}`}
+                    </p>
+                    <p className="text-muted-foreground">evidence {s.evidence_id}{s.source && ` · ${s.source}`}</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="text-xs">
+              {diff.request_line_equal ? "Same request line" : "Request line differs"}
+              {" · "}
+              {diff.status_equal ? "same status" : "status differs"}
+            </p>
+            <div className="space-y-3 text-xs">
+              <HeaderChanges title="Request headers" changes={diff.request_headers} />
+              <BodyDiff title="Request body" diff={diff.request_body} />
+              <HeaderChanges title="Response headers" changes={diff.response_headers} />
+              <BodyDiff title="Response body" diff={diff.response_body} />
+            </div>
           </>
         )}
       </DialogContent>

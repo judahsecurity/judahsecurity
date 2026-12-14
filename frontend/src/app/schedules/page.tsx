@@ -49,7 +49,7 @@ import {
   History,
   Pencil,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, RunTemplate } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import { ScanNavTabs } from '@/components/scanning/ScanNavTabs';
@@ -194,7 +194,10 @@ export default function SchedulesPage() {
     targets: '',
     is_enabled: true,
     autonomous_followup: true,
+    run_template_id: '',
+    max_targets: '1',
   });
+  const [runTemplates, setRunTemplates] = useState<RunTemplate[]>([]);
   const [editFormData, setEditFormData] = useState({
     name: '',
     description: '',
@@ -205,8 +208,44 @@ export default function SchedulesPage() {
     targets: '',
     is_enabled: true,
     autonomous_followup: false,
+    run_template_id: '',
+    max_targets: '1',
   });
   const { toast } = useToast();
+
+  const agentRunConfig = (form: { run_template_id: string; max_targets: string }) => ({
+    run_template_id: form.run_template_id ? parseInt(form.run_template_id) : null,
+    max_targets: Math.max(1, Math.min(10, parseInt(form.max_targets) || 1)),
+  });
+
+  const renderAgentRunFields = (
+    form: { run_template_id: string; max_targets: string },
+    update: (patch: { run_template_id?: string; max_targets?: string }) => void,
+  ) => (
+    <div className="space-y-2">
+      <Label>Run template *</Label>
+      <Select value={form.run_template_id} onValueChange={(value) => update({ run_template_id: value })}>
+        <SelectTrigger>
+          <SelectValue placeholder={runTemplates.length ? 'Choose a run template' : 'No run templates yet'} />
+        </SelectTrigger>
+        <SelectContent>
+          {runTemplates.map((t) => (
+            <SelectItem key={t.id} value={t.id.toString()}>{t.name}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <div className="flex items-center gap-2">
+        <Label className="whitespace-nowrap">Max targets per run</Label>
+        <Input type="number" min={1} max={10} className="w-24" value={form.max_targets}
+          onChange={(e) => update({ max_targets: e.target.value })} />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        One agent run per target, launched with the whole template (objective, mode, depth, playbook, model chain,
+        policy, interception rules, category, flags). Scope, RoE and approval gates still apply. With no targets
+        listed, the template&apos;s own targets are used.
+      </p>
+    </div>
+  );
 
   const fetchData = async () => {
     setLoading(true);
@@ -219,6 +258,7 @@ export default function SchedulesPage() {
 
       setSchedules(schedulesData || []);
       setScanTypes(typesData || {});
+      api.getRunTemplates().then(setRunTemplates).catch(() => setRunTemplates([]));
       setOrganizations(orgsData || []);
       
       if (orgsData.length > 0 && !formData.organization_id) {
@@ -272,7 +312,7 @@ export default function SchedulesPage() {
           config: formData.scan_type === 'tester_process' ? {
             ...(scanTypes.tester_process?.default_config || {}),
             autonomous_followup: formData.autonomous_followup,
-          } : undefined,
+          } : formData.scan_type === 'agent_run' ? agentRunConfig(formData) : undefined,
         }),
       });
 
@@ -293,6 +333,8 @@ export default function SchedulesPage() {
         targets: '',
         is_enabled: true,
         autonomous_followup: true,
+        run_template_id: '',
+        max_targets: '1',
       });
       fetchData();
     } catch (error: any) {
@@ -374,6 +416,8 @@ export default function SchedulesPage() {
       targets: schedule.targets?.join('\n') || '',
       is_enabled: schedule.is_enabled,
       autonomous_followup: schedule.config?.autonomous_followup === true,
+      run_template_id: schedule.config?.run_template_id ? String(schedule.config.run_template_id) : '',
+      max_targets: schedule.config?.max_targets ? String(schedule.config.max_targets) : '1',
     });
     setEditDialogOpen(true);
   };
@@ -402,7 +446,7 @@ export default function SchedulesPage() {
           config: editFormData.scan_type === 'tester_process' ? {
             ...(editingSchedule.config || scanTypes.tester_process?.default_config || {}),
             autonomous_followup: editFormData.autonomous_followup,
-          } : undefined,
+          } : editFormData.scan_type === 'agent_run' ? agentRunConfig(editFormData) : undefined,
         }),
       });
 
@@ -528,6 +572,9 @@ export default function SchedulesPage() {
                     </p>
                   )}
                 </div>
+
+                {formData.scan_type === 'agent_run' &&
+                  renderAgentRunFields(formData, (patch) => setFormData({ ...formData, ...patch }))}
 
                 {formData.scan_type === 'tester_process' && (
                   <div className="space-y-1">
@@ -934,6 +981,9 @@ export default function SchedulesPage() {
                   </SelectContent>
                 </Select>
               </div>
+
+              {editFormData.scan_type === 'agent_run' &&
+                renderAgentRunFields(editFormData, (patch) => setEditFormData({ ...editFormData, ...patch }))}
 
               {editFormData.scan_type === 'tester_process' && (
                 <div className="space-y-1">

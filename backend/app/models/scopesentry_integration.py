@@ -42,6 +42,13 @@ class ScopeSentryIntegration(Base):
     last_sync_ok = Column(Boolean, nullable=True)
     last_sync_stats = Column(JSON, nullable=True)
     last_error = Column(Text, nullable=True)
+    # Scheduled sync (G3): NULL interval = on demand only (the default). The
+    # worker runs only with SCOPESENTRY_SCHEDULED_SYNC; a lease keeps two
+    # backend workers from syncing the same connection at once.
+    sync_interval_minutes = Column(Integer, nullable=True)
+    next_sync_at = Column(DateTime, nullable=True)
+    sync_lease_owner = Column(String(64), nullable=True)
+    sync_lease_until = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

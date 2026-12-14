@@ -4,13 +4,15 @@ from app.models.scan import ScanType
 from app.models.scan_schedule import CONTINUOUS_SCAN_TYPES
 from app.models.scan_profile import ScanProfile
 from app.services.scan_profiles import profile_config
-from app.services.scan_registry import job_type_for_scan_type, resolve_scan_type
+from app.services.scan_registry import SCHEDULE_ONLY_SCAN_TYPES, job_type_for_scan_type, resolve_scan_type
 from app.api.routes.scans import get_available_scan_types
 
 
 def test_every_adhoc_catalog_type_has_an_explicit_resolution():
     for scan_type_id in CONTINUOUS_SCAN_TYPES:
-        if scan_type_id == "tester_process":
+        if scan_type_id in SCHEDULE_ONLY_SCAN_TYPES:
+            with pytest.raises(ValueError):
+                resolve_scan_type(scan_type_id)
             continue
         resolved = resolve_scan_type(scan_type_id)
         assert job_type_for_scan_type(resolved)

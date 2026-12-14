@@ -141,6 +141,24 @@ class RetargetRequest(BaseModel):
     objective: Optional[str] = Field(default=None, max_length=8000)
     new_session_id: Optional[str] = Field(default=None, max_length=64)
     start: bool = False
+    # Source identity name -> {action: drop|reenter|existing|copy, ...}. Unnamed identities drop.
+    identity_map: Optional[Dict[str, Dict[str, Any]]] = Field(default=None, max_length=25)
+
+
+class RetargetIdentityOptionsRequest(BaseModel):
+    host_map: Dict[str, str] = Field(min_length=1, max_length=10)
+
+
+@router.post("/sessions/{session_id}/retarget/identity-options")
+async def retarget_identity_options(session_id: str, body: RetargetIdentityOptionsRequest,
+                                    current_user: User = Depends(require_analyst),
+                                    db: Session = Depends(get_db)):
+    """The source run's saved identities (masked) and, per identity, identities the
+    organization already saved for the mapped new host."""
+    from app.services.agent.run_retarget import identity_options
+
+    org_id = _session_org(db, current_user, session_id)
+    return await asyncio.to_thread(identity_options, db, org_id, session_id, body.host_map)
 
 
 @router.post("/sessions/{session_id}/retarget", status_code=201)
@@ -153,15 +171,21 @@ async def retarget_session(session_id: str, body: RetargetRequest, request: Requ
     try:
         result = await asyncio.to_thread(retarget, db, org_id, session_id, body.host_map,
                                          user_id=current_user.id, objective=body.objective,
-                                         new_session_id=body.new_session_id)
+                                         new_session_id=body.new_session_id,
+                                         identity_map=body.identity_map)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RetargetError as exc:
         _audit("agent.run.retarget", current_user, org_id, session_id, request,
-               {"host_map": body.host_map, "reason": str(exc)[:300]}, outcome="refused")
+               {"host_map": body.host_map, "reason": str(exc)[:300],
+                "identity_actions": {k: str((v or {}).get("action") or "drop")
+                                     for k, v in (body.identity_map or {}).items()}},
+               outcome="refused")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit("agent.run.retarget", current_user, org_id, session_id, request,
-           {"new_session_id": result["session_id"], "host_map": result["host_map"]})
+           {"new_session_id": result["session_id"], "host_map": result["host_map"],
+            "identities": [{k: i.get(k) for k in ("source", "action", "name", "target", "from_session_id")}
+                           for i in result.get("identities") or []]})
     if body.start:
         from app.api.routes.agent import AgentQueryRequest, query_agent
 

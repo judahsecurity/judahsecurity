@@ -390,6 +390,59 @@ class ConversationSummary(BaseModel):
     running: bool = False
 
 
+_WS_TEMPLATE_FIELDS = ("playbook_id", "assessment_mode", "price_limit_usd", "assessment_policy",
+                       "llm_profile_ids")
+
+
+def _ws_template_fill(data: dict, merged: "AgentQueryRequest") -> dict:
+    """Template values for WS launch fields the message did not send."""
+    fill: dict = {}
+    for key in _WS_TEMPLATE_FIELDS + ("llm_rotate",):
+        if data.get(key) is not None:
+            continue
+        value = getattr(merged, key, None)
+        if value in (None, [], "") or (key == "llm_rotate" and not value):
+            continue
+        fill[key] = value.model_dump() if hasattr(value, "model_dump") else value
+    return fill
+
+
+def _ws_launch_request(db: Session, org_id: int, session_id: str, data: dict, question: str) -> tuple:
+    """Build and gate a WS launch. The server applies the whole template, exactly
+    as for ``POST /agent/query``: fields the message leaves unset come from the
+    template; rules and category are applied after launch.
+
+    Returns (data with template values filled in, target, mode, playbook_id,
+    request, template). Raises HTTPException / ValueError like the HTTP path.
+    """
+    target = data.get("target")
+    mode = data.get("mode") or None
+    launch_fields = {
+        "targetless": (bool(data["targetless"]) if data.get("targetless") is not None else None),
+        "template_id": data.get("template_id"),
+        "category_id": data.get("category_id"),
+        "parent_session_id": data.get("parent_session_id"),
+        "relation_kind": data.get("relation_kind"),
+        "relation_finding_id": data.get("relation_finding_id"),
+        "load_session_id": data.get("load_session_id") or None,
+        "target": target,
+        "mode": mode,
+    }
+    sent = {k: v for k, v in launch_fields.items() if v is not None}
+    # Fields validated further down from the raw message: mark them as sent
+    # (None) so the template does not override what the operator chose.
+    markers = {k: None for k in _WS_TEMPLATE_FIELDS if data.get(k) is not None}
+    if data.get("llm_rotate") is not None:
+        markers["llm_rotate"] = bool(data.get("llm_rotate"))
+    request = AgentQueryRequest(question=question, **sent, **markers)
+    merged, template = _launch_gate_and_template(db, org_id, session_id, request)
+    if template is not None:
+        target = merged.target
+        mode = merged.mode
+        data = {**data, **_ws_template_fill(data, merged)}
+    return data, target, mode or "assist", data.get("playbook_id"), request, template
+
+
 def _launch_gate_and_template(db: Session, org_id: int, session_id: str,
                               request: "AgentQueryRequest") -> tuple:
     """Apply a run template and the objective ambiguity gate to a new run.
@@ -946,6 +999,51 @@ async def answer_agent_question(
 
     _save_conversation(db, request.session_id, current_user.id, org_id, "agent", result.answer or "", result)
     return _build_agent_response(result, request.session_id)
+
+
+_background_answers: set = set()
+
+
+async def resume_answer_in_background(session_id: str, organization_id: Optional[int], answer: str,
+                                      *, by: str = "") -> bool:
+    """Answer a paused commander question without a client request (shared
+    browser hand-back, G3). Runs as the session's owner, like ``/answer``; the
+    message records who handed back. Returns False when a run is in flight or
+    the session is unknown."""
+    from app.services.agent.run_control import has_running_task
+
+    if not session_id or has_running_task(session_id):
+        return False
+
+    def _owner():
+        with SessionLocal() as db:
+            conv = db.query(AgentConversation).filter(AgentConversation.session_id == session_id).first()
+            if conv is None or (organization_id is not None and conv.organization_id != organization_id):
+                return None
+            _save_conversation(db, session_id, conv.user_id, conv.organization_id, "user",
+                               f"[shared browser hand-back by {by or 'operator'}] {answer}")
+            return conv.user_id, conv.organization_id
+
+    owner = await asyncio.to_thread(_owner)
+    if owner is None:
+        return False
+    user_id, org_id = owner
+
+    async def _run() -> None:
+        try:
+            orchestrator = await get_agent_orchestrator()
+            result = await asyncio.wait_for(orchestrator.resume_after_answer(
+                session_id=session_id, user_id=str(user_id), organization_id=org_id, answer=answer),
+                timeout=_run_timeout_s())
+            await asyncio.to_thread(_save_conversation, None, session_id, user_id, org_id, "agent",
+                                    result.answer or "", result)
+        except Exception:
+            logger.exception("hand-back answer resume failed for session %s", session_id)
+
+    task = asyncio.create_task(_run())
+    _background_answers.add(task)
+    task.add_done_callback(_background_answers.discard)
+    return True
 
 
 def _require_session_org(db: Session, current_user: User, session_id: str) -> int:
@@ -1991,30 +2089,15 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                     continue
                 playbook_id = data.get("playbook_id")
                 target = data.get("target")
-                mode = data.get("mode", "assist")
-                if mode not in ("assist", "agent", "pilot"):
+                mode = data.get("mode") or None
+                if mode not in (None, "assist", "agent", "pilot"):
                     await websocket.send_json({"type": "error", "message": "Invalid agent mode"})
                     continue
                 db_check = SessionLocal()
                 try:
+                    (data, target, mode, playbook_id, launch_request,
+                     ws_template) = _ws_launch_request(db_check, org_id, session_id, data, question)
                     _check_pilot_session(db_check, session_id, user_id, mode)
-                    # The client sends the template's fields itself; the server
-                    # applies its targetless flag, rules and category.
-                    launch_fields = {
-                        "targetless": (bool(data["targetless"])
-                                       if data.get("targetless") is not None else None),
-                        "template_id": data.get("template_id"),
-                        "category_id": data.get("category_id"),
-                        "parent_session_id": data.get("parent_session_id"),
-                        "relation_kind": data.get("relation_kind"),
-                        "relation_finding_id": data.get("relation_finding_id"),
-                        "load_session_id": data.get("load_session_id") or None,
-                    }
-                    launch_request = AgentQueryRequest(
-                        question=question, target=target, mode=mode,
-                        **{k: v for k, v in launch_fields.items() if v is not None})
-                    _launch_request, ws_template = _launch_gate_and_template(
-                        db_check, org_id, session_id, launch_request)
                 except HTTPException as exc:
                     detail = exc.detail
                     if isinstance(detail, dict):

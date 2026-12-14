@@ -203,3 +203,97 @@ def apply_after_launch(organization_id: int, session_id: str, template: Any, *, 
     except Exception:
         logger.warning("template %s side effects failed for session %s", template.id, session_id,
                        exc_info=True)
+
+
+def _is_cidr(value: Any) -> bool:
+    import ipaddress
+
+    text = str(value or "").strip()
+    if "/" not in text or "://" in text:
+        return False
+    try:
+        ipaddress.ip_network(text, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def scheduled_request_fields(template: Any, target: str, *, schedule_name: str = "") -> Dict[str, Any]:
+    """AgentQueryRequest fields for a scheduled launch. ``template_id`` stays set so
+    ``query_agent`` merges and applies the template exactly as for an interactive
+    launch (rules, category, policy, model chain, flags)."""
+    fields = request_fields(template, target=target)
+    objective = fields.get("question") or f"Assess {target}"
+    if schedule_name:
+        objective = f"{objective}\n\nStarted by schedule: {schedule_name[:200]}"
+    fields["question"] = objective
+    fields["target"] = target
+    if fields.get("mode") not in MODES:
+        fields["mode"] = "agent"
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+async def launch_scheduled_runs(db: Any, schedule: Any, targets: List[str], operator: Any, *,
+                                start_run: Any = None) -> Dict[str, Any]:
+    """Start one templated agent run per target (up to ``max_targets``).
+
+    The schedule creator must still be an active analyst/admin of the org; every
+    launch goes through ``query_agent`` (scope, RoE, objective gate, approval).
+    Each launch is audited as ``agent.schedule.launch``.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.routes.agent import AgentQueryRequest
+    from app.models.user import UserRole
+    from app.services import platform_audit
+
+    cfg = schedule.config or {}
+    out: Dict[str, Any] = {"started": [], "refused": [], "summary": ""}
+    template = None
+    try:
+        template = await asyncio.to_thread(get, db, schedule.organization_id, int(cfg.get("run_template_id")))
+    except (TypeError, ValueError):
+        template = None
+    if template is None:
+        out["summary"] = "run template not found"
+        return out
+    if (operator is None or not operator.is_active
+            or not (operator.is_superuser or operator.role in (UserRole.ADMIN, UserRole.ANALYST))
+            or not (operator.is_superuser or operator.organization_id == schedule.organization_id)):
+        out["summary"] = "Schedule creator no longer has analyst access to this organization"
+        return out
+    if start_run is None:
+        from app.api.routes.agent import query_agent
+
+        async def start_run(request, user, session):
+            return await query_agent(request, current_user=user, db=session)
+
+    limit = max(1, min(int(cfg.get("max_targets") or 1), 10))
+    from app.services.agent.scheduled_hunt import web_targets
+
+    chosen = web_targets([t for t in (targets or []) if not _is_cidr(t)]
+                         or list(template.targets or []), limit=limit)
+    for target in chosen:
+        fields = scheduled_request_fields(template, target, schedule_name=schedule.name or "")
+        try:
+            response = await start_run(AgentQueryRequest(**fields), operator, db)
+            sid = getattr(response, "session_id", None)
+            out["started"].append({"target": target, "session_id": sid})
+            outcome, detail = "success", {"session_id": sid}
+        except HTTPException as exc:
+            reason = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+            out["refused"].append({"target": target, "reason": str(reason)[:300]})
+            outcome, detail = "refused", {"reason": str(reason)[:300]}
+        except Exception as exc:  # noqa: BLE001 - one target must not stop the others
+            out["refused"].append({"target": target, "reason": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            outcome, detail = "failure", {"reason": type(exc).__name__}
+        platform_audit.record("agent.schedule.launch", organization_id=schedule.organization_id,
+                              actor=f"schedule:{schedule.id}", target=target, outcome=outcome,
+                              detail={"template_id": template.id, **detail})
+    out["summary"] = (f"{len(out['started'])} run(s) started from template {template.name!r}; "
+                      f"{len(out['refused'])} refused" + (
+                          ": " + "; ".join(f"{r['target']}: {r['reason']}" for r in out["refused"][:5])
+                          if out["refused"] else ""))
+    return out
