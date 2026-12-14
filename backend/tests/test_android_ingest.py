@@ -200,6 +200,9 @@ def test_tools_registered_documented_and_ingest_confirm_gated(monkeypatch):
     monkeypatch.setattr(confirmation, "get_store", lambda: store)
     monkeypatch.setattr(confirmation, "_roe_requires_confirmation", lambda _org: False)
     monkeypatch.setattr(confirmation, "_load_policy", lambda _org: default_agent_config())
+    # Unreadable session controls (no test DB) ask a person since D1; stub "none".
+    monkeypatch.setattr("app.services.agent.interception_store.session_controls",
+                        lambda _s: asyncio.sleep(0, result={"turbo": False, "rules": []}))
     assert asyncio.run(confirmation.gate("ingest_android_surface", {"path": "a.apk"}, 7, "s"))[
         "decision"] == "confirm"
     assert asyncio.run(confirmation.gate("android_surface", {"path": "a.apk"}, 7, "s"))[
