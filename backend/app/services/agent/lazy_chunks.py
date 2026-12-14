@@ -14,6 +14,8 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from app.services.agent.assessment_proxy import assessment_httpx_options
+
 MAX_CHUNKS = 60
 MAX_DISCOVER = 200
 MAX_BYTES = 16_000_000
@@ -256,7 +258,9 @@ async def fetch_lazy_chunks(
     if not bundle_url.startswith("http"):
         return {"ok": False, "error": "bundle_url must be https://..."}
     origin_host = _host(base_url or bundle_url)
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **assessment_httpx_options(verify_target=False,
+                                                            budget_phase="discovery")) as client:
         try:
             resp = await client.get(bundle_url)
         except Exception as exc:
@@ -282,7 +286,9 @@ async def fetch_lazy_chunks(
     }
     if dry_run:
         return result
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **assessment_httpx_options(verify_target=False,
+                                                            budget_phase="discovery")) as client:
         for url in urls:
             try:
                 r = await client.get(url)

@@ -206,7 +206,7 @@ def assert_in_session_scope(seed: str, url: str) -> str:
     from app.services.agent.assessment_scope import assert_url_in_scope, register_scope
 
     manager = SimpleNamespace(_assessment_scope=set(), _fallback_target="", _identity_registry=None)
-    register_scope(manager, seed)
+    register_scope(manager, seed, publish=False)
     # Empty context: no other run's seed/scope contextvars can widen this check.
     return contextvars.Context().run(assert_url_in_scope, manager, url)
 

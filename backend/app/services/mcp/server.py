@@ -1689,6 +1689,15 @@ class MCPServer:
         """
         ok_codes = success_exit_codes or {0}
         process = None
+        # Under AGENT_EGRESS_PROFILE != passthrough, target-HTTP scanners in an
+        # agent run go through the run's governed forward proxy (no-op otherwise).
+        try:
+            from app.services.agent.egress_forward_proxy import govern_scanner_command
+
+            command, env = await govern_scanner_command(command, env)
+        except Exception:
+            logger.warning("egress forward proxy wiring failed; running %s ungoverned",
+                           command[:1], exc_info=True)
         # A background tool execution keeps a bounded live tail of output.
         from app.services.agent.tool_executions import output_tail_sink
 
