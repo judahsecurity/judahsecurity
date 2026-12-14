@@ -2002,12 +2002,16 @@ export interface ScopeRequest {
   session_id: string;
   host: string;
   reason: string;
-  status: 'pending' | 'approved' | 'denied';
+  status: 'pending' | 'approved' | 'denied' | 'revoked';
   pinned_addresses: string[];
   decided_by: string | null;
   decision_note: string;
   created_at: string | null;
   decided_at: string | null;
+  /** T60: set when an approval was revoked mid-run. */
+  revoked_by?: string | null;
+  revoke_note?: string;
+  revoked_at?: string | null;
 }
 
 export interface NoiseStatus {
@@ -2750,7 +2754,7 @@ class ApiClient {
     return response.data;
   }
 
-  async exportAssetInventory(params: { format: 'csv' | 'xlsx'; organization_id?: number; asset_type?: string; search?: string }): Promise<ArrayBuffer> {
+  async exportAssetInventory(params: { format: 'csv' | 'xlsx'; organization_id?: number; asset_type?: string; search?: string; dsl?: string }): Promise<ArrayBuffer> {
     const response = await this.client.get('/asset-inventory/export', { params, responseType: 'arraybuffer' });
     return response.data;
   }
@@ -3260,6 +3264,8 @@ class ApiClient {
     include_cidr?: boolean;
     collapse_related_ips?: boolean;
     has_geo?: boolean;
+    /** Asset query language filter (P53), ANDed with the other filters. */
+    dsl?: string;
   }) {
     const response = await this.client.get('/assets/', { params });
     return response.data;
@@ -5306,6 +5312,18 @@ class ApiClient {
   async listScopeRequests(params: { status?: string; session_id?: string } = {}) {
     const response = await this.client.get('/agent/scope-requests', { params });
     return (response.data as { requests: ScopeRequest[] }).requests;
+  }
+
+  /** Approved-target pins (T60) of one session, or of the whole organization. */
+  async listScopePins(params: { session_id?: string; include_revoked?: boolean } = {}) {
+    const response = await this.client.get('/agent/scope-pins', { params });
+    return (response.data as { pins: ScopeRequest[] }).pins;
+  }
+
+  /** Withdraw an approval; the host leaves the session's scope before its next tool call. */
+  async revokeScopePin(id: number, note = '') {
+    const response = await this.client.post(`/agent/scope-pins/${id}/revoke`, { note });
+    return response.data as ScopeRequest;
   }
 
   async decideScopeRequest(id: number, approve: boolean, note = '') {

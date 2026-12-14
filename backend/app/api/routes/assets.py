@@ -441,12 +441,21 @@ def list_assets(
     has_geo: Optional[bool] = Query(None, description="Filter for assets with geo data (latitude/longitude)"),
     include_cidr: bool = Query(False, description="Include IP_RANGE/CIDR assets (excluded by default)"),
     collapse_related_ips: bool = Query(False, description="Omit non-owned DNS-linked or CDN edge IP records as standalone assets"),
+    dsl: Optional[str] = Query(None, max_length=2000, description="Asset query language filter, ANDed with the other filters (e.g. tech=nginx && port>=8000)"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100000),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
     """List assets with filtering options. By default excludes IP_RANGE/CIDR blocks (use netblocks endpoint for those)."""
+    dsl_filter = None
+    if dsl and dsl.strip():
+        from app.services import asset_dsl
+
+        try:
+            dsl_filter = asset_dsl.compile_filter(dsl)
+        except asset_dsl.DSLError as exc:
+            raise HTTPException(status_code=400, detail=exc.to_detail())
     # Use eager loading to avoid N+1 queries - only load what we need.
     # Explicitly noload vulnerabilities/screenshots so serializers cannot lazy-load them.
     query = db.query(Asset).options(
@@ -492,6 +501,9 @@ def list_assets(
             (Asset.ip_address.ilike(f"%{search}%"))
         )
     
+    if dsl_filter is not None:
+        query = query.filter(dsl_filter)
+
     # Filter by live status
     if is_live is True:
         query = query.filter(Asset.is_live == True)
@@ -547,6 +559,8 @@ def list_assets(
             (Asset.value.ilike(f"%{search}%")) |
             (Asset.ip_address.ilike(f"%{search}%"))
         )
+    if dsl_filter is not None:
+        count_query = count_query.filter(dsl_filter)
     if is_live is True:
         count_query = count_query.filter(Asset.is_live == True)
     elif is_live is False:

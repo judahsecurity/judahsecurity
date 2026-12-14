@@ -39,7 +39,7 @@ def _hash_embedding(text: str, dim: int = _HASH_DIM) -> list[float]:
     if not tokens:
         return vec
     for tok in tokens:
-        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest(), 16)
+        h = int(hashlib.md5(tok.encode("utf-8"), usedforsecurity=False).hexdigest(), 16)
         idx = h % dim
         sign = 1.0 if (h >> 8) & 1 else -1.0
         vec[idx] += sign

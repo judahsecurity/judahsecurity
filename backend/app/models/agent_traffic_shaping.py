@@ -77,7 +77,7 @@ class AgentScopeRequest(Base):
     session_id = Column(String(64), nullable=False, index=True)
     host = Column(String(255), nullable=False)
     reason = Column(Text, nullable=True)
-    # pending | approved | denied | expired
+    # pending | approved | denied | expired | revoked
     status = Column(String(16), nullable=False, default="pending", index=True)
     # Addresses the host resolved to when it was approved (DNS pin).
     pinned_addresses = Column(JSON, nullable=False, default=list)
@@ -85,6 +85,10 @@ class AgentScopeRequest(Base):
     decision_note = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
     decided_at = Column(DateTime, nullable=True)
+    # T60: an approval withdrawn mid-run (status becomes "revoked").
+    revoked_by = Column(String(200), nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoke_note = Column(Text, nullable=True)
 
 
 class AgentUpstreamProxy(Base):

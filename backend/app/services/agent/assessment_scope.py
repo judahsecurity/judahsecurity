@@ -45,6 +45,11 @@ def allowed_hosts(manager) -> set[str]:
     from app.services.agent.assessment_sessions import identity_registry
     from app.services.agent.tools import current_seed_target
 
+    if getattr(manager, "_scope_grants", None):
+        # T60: an approval revoked mid-run leaves the scope before the next call.
+        from app.services.agent.scope_requests import prune_revoked
+
+        prune_revoked(manager)
     hosts = set(getattr(manager, "_assessment_scope", set()) or set())
     for target in (
         current_seed_target.get(),

@@ -41,11 +41,19 @@ def export_assets(
     in_scope: Optional[bool] = None,
     is_live: Optional[bool] = None,
     tag: Optional[str] = Query(None, max_length=64),
+    dsl: Optional[str] = Query(None, max_length=2000),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
     org_id = _org(current_user, organization_id)
     query = db.query(Asset).filter(Asset.organization_id == org_id)
+    if dsl and dsl.strip():
+        from app.services import asset_dsl
+
+        try:
+            query = query.filter(asset_dsl.compile_filter(dsl))
+        except asset_dsl.DSLError as exc:
+            raise HTTPException(status_code=400, detail=exc.to_detail()) from None
     if asset_type:
         try:
             query = query.filter(Asset.asset_type == AssetType(asset_type.upper()))
@@ -62,7 +70,8 @@ def export_assets(
     if tag:
         assets = [a for a in assets if tag in (a.tags or [])]
     audit("asset.export", user=current_user, organization_id=org_id, target=format,
-          detail={"rows": len(assets), "asset_type": asset_type, "search": search})
+          detail={"rows": len(assets), "asset_type": asset_type, "search": search,
+                  "dsl": (dsl or "")[:300] or None})
     if format == "xlsx":
         return Response(asset_inventory.export_xlsx(assets),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -149,6 +158,16 @@ def _check_filters(filters: Dict[str, Any]) -> None:
 
     if len(json.dumps(filters, default=str)) > 4000:
         raise HTTPException(status_code=422, detail="filters are too large")
+    dsl = filters.get("dsl")
+    if dsl not in (None, ""):
+        from app.services import asset_dsl
+
+        if not isinstance(dsl, str):
+            raise HTTPException(status_code=422, detail="filters.dsl must be a string")
+        try:
+            asset_dsl.validate(dsl)
+        except asset_dsl.DSLError as exc:
+            raise HTTPException(status_code=422, detail=f"filters.dsl: {exc}")
 
 
 @router.get("/saved-views")

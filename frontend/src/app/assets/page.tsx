@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { AssetInventoryToolbar, BulkEditButton } from '@/components/assets/AssetInventoryToolbar';
 import { BbotImportButton } from '@/components/assets/BbotImportButton';
+import { AssetDslInput, assetDslErrorFrom, type AssetDslError } from '@/components/assets/AssetDslInput';
 import { useRouter } from 'next/navigation';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
@@ -186,6 +187,8 @@ export default function AssetsPage() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [dsl, setDsl] = useState('');
+  const [dslError, setDslError] = useState<AssetDslError | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -271,6 +274,7 @@ export default function AssetsPage() {
           active_only: statusFilter === 'all',
           collapse_related_ips: true,
           search: search || undefined,
+          dsl: dsl || undefined,
           limit: PAGE_SIZE,
           skip: skip,
         }),
@@ -301,7 +305,15 @@ export default function AssetsPage() {
 
       setAssets(transformedAssets);
       setOrganizations(orgsData);
+      setDslError(null);
     } catch (error: any) {
+      const queryError = assetDslErrorFrom(error);
+      if (queryError) {
+        setDslError(queryError);
+        setAssets([]);
+        setTotalAssets(0);
+        return;
+      }
       console.error('Failed to fetch assets:', error);
       // Extract meaningful error message
       let errorMessage = 'Failed to fetch assets';
@@ -327,7 +339,7 @@ export default function AssetsPage() {
     setCurrentPage(1);
     const timer = setTimeout(() => fetchData(1), search ? 500 : 0);
     return () => clearTimeout(timer);
-  }, [orgFilter, typeFilter, statusFilter, search]);
+  }, [orgFilter, typeFilter, statusFilter, search, dsl]);
 
   // Filter and sort assets; optionally group by host for consolidated view
   const displayedAssets = useMemo((): AssetRow[] => {
@@ -653,15 +665,19 @@ export default function AssetsPage() {
             asset_type: typeFilter !== 'all' ? typeFilter : undefined,
             status: statusFilter !== 'all' ? statusFilter : undefined,
             organization: orgFilter !== 'all' ? orgFilter : undefined,
+            dsl: dsl || undefined,
           }}
           onApplyView={(view) => {
             setSearch(view.search || '');
+            setDsl(view.dsl || '');
             setTypeFilter(view.asset_type || 'all');
             setStatusFilter(view.status || 'all');
             setOrgFilter(view.organization || 'all');
           }}
           onImported={() => fetchData(1)}
         />
+
+        <AssetDslInput value={dsl} error={dslError} onApply={setDsl} />
 
         <div className="flex justify-end -mt-3">
           <BbotImportButton

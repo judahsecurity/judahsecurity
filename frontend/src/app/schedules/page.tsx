@@ -165,6 +165,38 @@ export default function SchedulesPage() {
     }
   };
 
+  // E65: queue blocked work again. A block that needs ledger reconciliation
+  // asks the operator to confirm they checked it first.
+  const needsReconciliation = (run: AutonomyWork) =>
+    /reconcil|snapshot|could not be measured/i.test(run.stop_reason || '');
+
+  const rerunWork = async (run: AutonomyWork | null) => {
+    if (!autonomySchedule) return;
+    const blocked = run ? [run] : autonomyRuns.filter((r) => r.status === 'blocked');
+    const reconcile = blocked.some(needsReconciliation);
+    if (reconcile && !window.confirm(
+      'Some of this work was blocked because a turn died mid-flight or its spend/snapshot is unknown. '
+      + 'Confirm you reconciled its action ledger and spend before running it again.')) {
+      return;
+    }
+    const body = JSON.stringify({ acknowledge_reconciliation: reconcile, extra_turns: 1 });
+    try {
+      if (run) {
+        await api.request(`/scan-schedules/${autonomySchedule.id}/autonomy-work/${run.id}/rerun`, { method: 'POST', body });
+        toast({ title: 'Queued again', description: `${run.target} will run on the next worker pass.` });
+      } else {
+        const data = await api.request(`/scan-schedules/${autonomySchedule.id}/autonomy-work/rerun-blocked`, { method: 'POST', body });
+        toast({
+          title: `${data.rerun?.length || 0} queued again`,
+          description: data.skipped?.length ? `${data.skipped.length} skipped: ${data.skipped[0].reason}` : undefined,
+        });
+      }
+      await showAutonomyRuns(autonomySchedule);
+    } catch (error: any) {
+      toast({ title: 'Rerun refused', description: error?.response?.data?.detail || 'Could not queue this work again.', variant: 'destructive' });
+    }
+  };
+
   const showAutonomyRuns = async (schedule: ScanSchedule) => {
     setAutonomySchedule(schedule);
     setAutonomyRuns([]);
@@ -887,6 +919,13 @@ export default function SchedulesPage() {
             </DialogHeader>
             {autonomyLoading && <Loader2 className="h-5 w-5 animate-spin" />}
             {!autonomyLoading && autonomyRuns.length === 0 && <p className="text-sm text-muted-foreground">No autonomy runs yet.</p>}
+            {autonomyRuns.some((run) => run.status === 'blocked') && (
+              <div className="flex justify-end">
+                <Button size="sm" variant="outline" onClick={() => rerunWork(null)}>
+                  <RefreshCw className="h-4 w-4 mr-2" />Rerun all blocked
+                </Button>
+              </div>
+            )}
             {autonomyRuns.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {autonomyRuns.map((run) => (
@@ -901,6 +940,11 @@ export default function SchedulesPage() {
               <div key={run.id} className="text-sm space-y-1">
                 <p>{run.turns} turns · {run.recon_leads} leads · {run.verified_candidates} verified · ${run.spent_usd.toFixed(2)} reported spend</p>
                 {run.stop_reason && <p className="text-muted-foreground">Stopped: {run.stop_reason}</p>}
+                {run.status === 'blocked' && (
+                  <Button size="sm" variant="secondary" onClick={() => rerunWork(run)}>
+                    <RefreshCw className="h-4 w-4 mr-2" />Rerun{needsReconciliation(run) ? ' (after reconciling)' : ''}
+                  </Button>
+                )}
               </div>
             ))}
             <div className="space-y-2">

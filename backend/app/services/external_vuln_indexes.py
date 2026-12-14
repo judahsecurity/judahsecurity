@@ -159,7 +159,7 @@ def refresh_nuclei_cve_index(
         actual = hashlib.sha256(raw).hexdigest()
         # ProjectDiscovery currently publishes an MD5 value in this legacy
         # checksum file; accept either that format or a future SHA-256 value.
-        checksum_actual = hashlib.md5(raw).hexdigest() if len(expected) == 32 else actual  # nosec B324
+        checksum_actual = hashlib.md5(raw, usedforsecurity=False).hexdigest() if len(expected) == 32 else actual  # nosec B324
         if expected and expected != checksum_actual:
             raise ValueError("Nuclei cves.json checksum mismatch")
         entries = parse_nuclei_cve_index(raw)

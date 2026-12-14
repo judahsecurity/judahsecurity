@@ -46,7 +46,7 @@ def _sanitize_filename(url: str) -> str:
     for char in [":", "/", "?", "&", "=", "#", "%"]:
         name = name.replace(char, "_")
     if len(name) > 200:
-        name = name[:200] + "_" + hashlib.md5(url.encode()).hexdigest()[:8]
+        name = name[:200] + "_" + hashlib.md5(url.encode(), usedforsecurity=False).hexdigest()[:8]
     return name
 
 

@@ -363,7 +363,7 @@ def candidate_id(title: str, target: str = "", coverage_cell_id: str = "") -> st
     blob = f"{(title or '').strip().lower()}|{(target or '').strip()}"
     if coverage_cell_id:
         blob += "|" + coverage_cell_id.strip()
-    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+    return hashlib.sha1(blob.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 _ID_SEGMENT = re.compile(

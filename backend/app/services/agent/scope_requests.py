@@ -34,6 +34,26 @@ Safety rules, enforced here and not in the UI:
 
 Every request and decision is audited (``agent.scope.*``) and a new request
 emits the ``scope.request`` notification event.
+
+Revocation (parity T60)
+-----------------------
+
+An operator can withdraw an approval mid-run (``revoke``). The row becomes
+``revoked`` (only while it is still ``approved``: one conditional UPDATE), so
+its DNS pin leaves the traffic shaping policy. The host also leaves the live
+session's scope before the next tool call:
+
+* ``note_grant`` records which request put a host into a tool manager's
+  scope; ``prune_revoked`` (called from ``assessment_scope.allowed_hosts``)
+  drops every host whose request is revoked.
+* This process learns of a revocation at once (``mark_revoked``); other
+  processes through the coordination broadcast ``scope.pin_revoked``, which
+  also clears their policy caches. Without the coordination layer, a policy
+  reloaded after the grant that no longer carries the host's pin counts as
+  revocation too, so a missed message still takes effect within the policy
+  cache lifetime (seconds).
+
+A later ``request_network_access`` for the host files a new request.
 """
 
 from __future__ import annotations
@@ -42,6 +62,9 @@ import ipaddress
 import logging
 import re
 import socket
+import threading
+import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Callable, Optional
@@ -230,7 +253,10 @@ def to_dict(row) -> dict:
             "pinned_addresses": list(row.pinned_addresses or []),
             "decided_by": row.decided_by, "decision_note": row.decision_note or "",
             "created_at": row.created_at.isoformat() if row.created_at else None,
-            "decided_at": row.decided_at.isoformat() if row.decided_at else None}
+            "decided_at": row.decided_at.isoformat() if row.decided_at else None,
+            "revoked_by": getattr(row, "revoked_by", None),
+            "revoke_note": getattr(row, "revoke_note", None) or "",
+            "revoked_at": row.revoked_at.isoformat() if getattr(row, "revoked_at", None) else None}
 
 
 def _db():
@@ -379,3 +405,180 @@ def recheck_approved(organization_id: Optional[int], host: str) -> Optional[str]
         return roe_exclusion(db, organization_id, host)
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# Revocation (T60)
+# ---------------------------------------------------------------------------
+
+MAX_REVOKED_REMEMBERED = 4096
+_revoked_lock = threading.Lock()
+_revoked: "OrderedDict[int, tuple]" = OrderedDict()  # request id -> (org, session, host)
+
+
+class NotApproved(ScopeRequestRefused):
+    """Only an approved request can be revoked."""
+
+
+def mark_revoked(request_id: int, organization_id=None, session_id: str = "", host: str = "") -> None:
+    """Remember in this process that ``request_id`` no longer grants its host."""
+    with _revoked_lock:
+        _revoked[int(request_id)] = (organization_id, str(session_id or ""), str(host or ""))
+        _revoked.move_to_end(int(request_id))
+        while len(_revoked) > MAX_REVOKED_REMEMBERED:
+            _revoked.popitem(last=False)
+
+
+def is_revoked(request_id) -> bool:
+    try:
+        key = int(request_id)
+    except (TypeError, ValueError):
+        return False
+    with _revoked_lock:
+        return key in _revoked
+
+
+def _invalidate_caches(organization_id) -> None:
+    from app.services.agent import traffic_shaping_store
+
+    traffic_shaping_store.invalidate(organization_id)
+    if organization_id not in (None, ""):
+        try:
+            traffic_shaping_store.invalidate(int(organization_id))
+        except (TypeError, ValueError):
+            pass
+
+
+def _on_remote_revocation(payload: dict) -> dict:
+    """Coordination handler: another process revoked an approval."""
+    request_id = payload.get("request_id")
+    if request_id is None:
+        return {"ok": False}
+    mark_revoked(int(request_id), payload.get("organization_id"), payload.get("session_id") or "",
+                 payload.get("host") or "")
+    _invalidate_caches(payload.get("organization_id"))
+    return {"ok": True}
+
+
+def _register_handler() -> None:
+    try:
+        from app.services.coordination import handler
+
+        handler("scope.pin_revoked")(_on_remote_revocation)
+    except Exception:  # pragma: no cover - coordination is optional
+        logger.debug("scope.pin_revoked handler not registered", exc_info=True)
+
+
+_register_handler()
+
+
+def broadcast_revocation(out: dict) -> int:
+    """Tell every other live process; 0 when there is no coordination layer."""
+    try:
+        from app.services import coordination
+
+        coordinator = coordination.get()
+        if not getattr(coordinator, "distributed", False):
+            return 0
+        return int(coordinator.broadcast("scope.pin_revoked", {
+            "request_id": out["id"], "organization_id": out.get("organization_id"),
+            "session_id": out.get("session_id"), "host": out.get("host")}) or 0)
+    except Exception:
+        logger.debug("scope.pin_revoked broadcast failed", exc_info=True)
+        return 0
+
+
+def revoke(db, row, *, by: str, note: str = "") -> dict:
+    """Withdraw an approved request. Raises ``NotApproved`` otherwise (also
+    when a concurrent revocation got there first)."""
+    from sqlalchemy import update
+
+    from app.models.agent_traffic_shaping import AgentScopeRequest
+
+    if row.status != "approved":
+        raise NotApproved(f"request is {row.status}; only an approved request can be revoked")
+    result = db.execute(update(AgentScopeRequest)
+                        .where(AgentScopeRequest.id == row.id,
+                               AgentScopeRequest.status == "approved")
+                        .values(status="revoked", revoked_by=str(by or "")[:200],
+                                revoke_note=str(note or "")[:1000], revoked_at=datetime.utcnow())
+                        .execution_options(synchronize_session=False))
+    db.commit()
+    db.refresh(row)
+    if not result.rowcount:
+        raise NotApproved(f"request is {row.status}; only an approved request can be revoked")
+    out = to_dict(row)
+    out["organization_id"] = row.organization_id
+    mark_revoked(row.id, row.organization_id, row.session_id, row.host)
+    _invalidate_caches(row.organization_id)
+    out["processes_notified"] = broadcast_revocation(out)
+    return out
+
+
+def note_grant(manager, host: str, request_id) -> None:
+    """Record that ``request_id`` put ``host`` into this manager's scope."""
+    grants = getattr(manager, "_scope_grants", None)
+    if not isinstance(grants, dict):
+        grants = {}
+        try:
+            manager._scope_grants = grants
+        except Exception:
+            return
+    try:
+        grants[str(host)] = (int(request_id), time.monotonic())
+    except (TypeError, ValueError):
+        pass
+
+
+def _policy_dropped_pin(organization_id, session_id: str, host: str, granted_at: float) -> bool:
+    """True when a policy loaded after the grant no longer pins ``host``.
+
+    Reads only the in-process policy cache (never the database). The policy
+    holds a pin for every approved request of the session, so its absence
+    after the grant means the approval was withdrawn.
+    """
+    try:
+        from app.services.agent import traffic_shaping_store as store
+
+        key = ("policy", organization_id, session_id or "")
+        with store._lock:
+            hit = store._cache.get(key)
+        if not hit:
+            return False
+        loaded_at, policy = hit
+        if loaded_at <= granted_at or time.monotonic() - loaded_at > store.CACHE_TTL:
+            return False
+        return host not in (getattr(policy, "pins", None) or {})
+    except Exception:
+        return False
+
+
+def prune_revoked(manager) -> list:
+    """Drop hosts whose approval was revoked from the manager's scope.
+
+    Returns the hosts removed. Never touches the database.
+    """
+    grants = getattr(manager, "_scope_grants", None)
+    if not isinstance(grants, dict) or not grants:
+        return []
+    organization_id = session_id = None
+    try:
+        from app.services.agent.tools import current_organization_id, current_session_id
+
+        organization_id = current_organization_id.get()
+        session_id = str(current_session_id.get() or "")
+    except Exception:
+        pass
+    removed = []
+    for host, (request_id, granted_at) in list(grants.items()):
+        if is_revoked(request_id) or (
+                organization_id not in (None, "") and session_id
+                and _policy_dropped_pin(organization_id, session_id, host, granted_at)):
+            grants.pop(host, None)
+            scope = getattr(manager, "_assessment_scope", None)
+            if isinstance(scope, set):
+                scope.discard(host)
+            removed.append(host)
+    if removed:
+        logger.info("Scope approval revoked; removed from session scope: %s", ", ".join(removed))
+    return removed

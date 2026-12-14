@@ -207,7 +207,7 @@ def engagement_brain_from_dict(data: Optional[Dict[str, Any]]) -> EngagementBrai
 
 def _hyp_id(*parts: str) -> str:
     raw = "|".join(p.strip().lower() for p in parts if p)
-    return hashlib.sha1(raw.encode()).hexdigest()[:12]
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------

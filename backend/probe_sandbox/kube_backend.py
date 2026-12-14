@@ -230,7 +230,7 @@ class KubeAPI:
             sock.close()
             raise KubeError(f"attach refused: {status_line[:80]}")
         expected = base64.b64encode(hashlib.sha1(  # noqa: S324 - RFC 6455 accept key
-            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode(), usedforsecurity=False).digest()).decode()
         headers = {k.strip().lower(): v.strip() for k, _, v in
                    (line.partition(":") for line in header_blob.split("\r\n") if line)}
         if headers.get("sec-websocket-accept") != expected:

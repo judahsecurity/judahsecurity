@@ -698,7 +698,7 @@ class HuntEngine:
             if not isinstance(row, dict) or not row.get("summary"):
                 continue
             key = "prior:" + hashlib.sha1("|".join(
-                str(row.get(k) or "") for k in ("summary", "target", "parameter")).encode()).hexdigest()[:16]
+                str(row.get(k) or "") for k in ("summary", "target", "parameter")).encode(), usedforsecurity=False).hexdigest()[:16]
             fact = self.add_fact(summary=str(row["summary"]), source="earlier_hunt",
                                  confidence=str(row.get("confidence") or "inferred"),
                                  negative=bool(row.get("negative")),
