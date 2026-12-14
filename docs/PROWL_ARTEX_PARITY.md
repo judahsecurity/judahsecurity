@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 70 | 18 | 46 | 1 | 4 | 1 |
+| Agent engine | 70 | 18 | 47 | 1 | 3 | 1 |
 | Traffic, evidence, control | 65 | 15 | 48 | 0 | 2 | 0 |
-| Platform, integrations | 66 | 11 | 52 | 0 | 3 | 0 |
-| **Total** | **201** | **44** | **146** | **1** | **9** | **1** |
+| Platform, integrations | 66 | 11 | 53 | 0 | 2 | 0 |
+| **Total** | **201** | **44** | **148** | **1** | **7** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -179,7 +179,7 @@ accepts target approvals).
 | E64 | Interactive PTY shell sessions in the sandbox | DONE | N5: `shell_open/send/read/close/list` on a pty under a per-job uid, every line through the interception gate (`AGENT_SANDBOX_PTY`, off) |
 | E65 | Re-run blocked/exhausted work items | PARTIAL | N1: rerun for blocked scheduled-assessment work; live in-run intents are in-memory only |
 | E66 | Delayed intents (`not_before`) | MISSING | E31 waits have no due time |
-| E67 | Bot-checkpoint detection in HTTP tools | MISSING | In progress (D4); shared browser already detects interstitials |
+| E67 | Bot-checkpoint detection in HTTP tools | DONE | D4: `bot_checkpoint.py` (Cloudflare/Akamai/PerimeterX/DataDome/Imperva markers) in HTTP tools and probe egress; host cool-down + halved rate |
 | E68 | Task deadline extension | MISSING | Needs a run wall clock first |
 | E69 | White-box code audit | HAVE | `services/pentest/source_analysis.py` |
 | E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
@@ -316,7 +316,7 @@ accepts target approvals).
 | P56 | Pre-submission bounty report review | DONE | N4: `POST /vulnerabilities/{id}/report-review` with falsification battery; no auto-submission |
 | P57 | UI localisation | MISSING | English only |
 | P58 | DingTalk / Feishu / WeCom channels | DONE | N4: three channel types with DingTalk HMAC-SHA256 and Feishu signed-timestamp signing, net_guard-checked, secrets encrypted |
-| P59 | Notification rate limit + digest mode | MISSING | In progress (D3) |
+| P59 | Notification rate limit + digest mode | DONE | D3: per-channel N-per-window limit, hourly/daily digests, held/digested delivery log |
 | P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |
 | P61 | Asset inventory + agent asset tools | HAVE | `asset_inventory`, `assets.py` |
 | P62 | Benchmark harness | HAVE | `harness/` |
