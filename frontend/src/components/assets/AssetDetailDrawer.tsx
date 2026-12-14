@@ -37,6 +37,7 @@ import { SitemapInventory } from '@/components/assets/SitemapInventory';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AppAssetCard, isAppAsset } from '@/components/assets/AppAssetCard';
 import {
   Sheet,
   SheetContent,
@@ -78,6 +79,9 @@ type AssetDetail = {
   value: string;
   name?: string;
   asset_type?: string;
+  bundle_id?: string | null;
+  app_name?: string | null;
+  platform?: string | null;
   status?: string;
   description?: string;
   organization_name?: string;
@@ -333,6 +337,7 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                   <Stat label="Technologies" value={asset.technologies?.length ?? 0} icon={Layers3} tone="text-purple-400" />
                 </div>
 
+                {isAppAsset(asset) && <AppAssetCard asset={asset} />}
                 <Card>
                   <CardHeader><CardTitle className="text-base">Asset identity</CardTitle></CardHeader>
                   <CardContent className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">

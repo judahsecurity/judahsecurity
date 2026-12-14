@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Optional, List, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.models.asset import AssetType, AssetStatus
 
@@ -24,6 +24,26 @@ class AssetCreate(AssetBase):
     discovery_source: Optional[str] = None
     criticality: str = "medium"
     is_monitored: bool = True
+    # Mobile application assets (asset_type APP, T56)
+    bundle_id: Optional[str] = Field(None, max_length=255)
+    app_name: Optional[str] = Field(None, max_length=255)
+    platform: Optional[str] = Field(None, max_length=20)
+
+    @model_validator(mode="after")
+    def _app_value(self):
+        """An APP asset's value is ``<platform>:<bundle id>``, never a hostname."""
+        if self.asset_type != AssetType.APP:
+            return self
+        from app.services.app_assets import AppAssetError, app_asset_value, normalize_bundle_id
+
+        try:
+            bundle = normalize_bundle_id(self.bundle_id or self.value)
+            self.value = app_asset_value(self.platform or "android", bundle)
+        except AppAssetError as exc:
+            raise ValueError(str(exc)) from exc
+        self.bundle_id = bundle
+        self.platform = self.value.split(":", 1)[0]
+        return self
 
 
 class AssetUpdate(BaseModel):
@@ -147,6 +167,11 @@ class AssetResponse(AssetBase):
     js_files: List[str] = []
     rest_endpoints: List[dict] = []
     api_specs: List[dict] = []
+
+    # Mobile application assets (APP)
+    bundle_id: Optional[str] = None
+    app_name: Optional[str] = None
+    platform: Optional[str] = None
     
     # Technologies
     technologies: List[TechnologySummary] = []

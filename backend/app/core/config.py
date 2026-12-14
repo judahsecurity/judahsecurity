@@ -665,6 +665,12 @@ class Settings(BaseSettings):
     SCOPESENTRY_SCHEDULED_SYNC_TICK_SECONDS: int = 60
     # Specialists get the record_fact tool (origin=specialist:<name>, server-set).
     AGENT_SPECIALIST_FACTS: bool = False
+    # N2 Android static surface (docs/parity/n2-android-surface.md). Additive
+    # tools android_surface / ingest_android_surface (ingest is confirm-gated).
+    AGENT_ANDROID_SURFACE_TOOLS: bool = True
+    # ingest_android_surface stores out-of-scope / third-party hosts as facts;
+    # off: as agent notes (category android_host).
+    AGENT_ANDROID_INGEST_FACTS: bool = True
     # Repeater history: analyst replays kept per session (newest N).
     AGENT_REPLAY_HISTORY_MAX: int = 50
     # P13a engine memory. Additive persistence and read-only tools default on;

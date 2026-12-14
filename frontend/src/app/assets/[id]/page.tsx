@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { MainLayout } from '@/components/layout/MainLayout';
+import { AppAssetCard, isAppAsset } from '@/components/assets/AppAssetCard';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,7 @@ import {
   FileText,
   Settings,
   Monitor,
+  Smartphone,
   Wifi,
   Database,
   Calendar,
@@ -174,6 +176,9 @@ interface Asset {
   metadata_: Record<string, any>;
   discovery_source?: string;
   discovery_chain?: DiscoveryStep[];
+  bundle_id?: string | null;
+  app_name?: string | null;
+  platform?: string | null;
   association_reason?: string;
   association_confidence?: number;
   first_seen: string;
@@ -258,6 +263,7 @@ const assetTypeIcons: Record<string, any> = {
   service: Cpu,
   certificate: Lock,
   api_endpoint: Database,
+  app: Smartphone,
 };
 
 const TABS = [
@@ -720,7 +726,7 @@ export default function AssetDetailPage() {
     );
   }
 
-  const AssetIcon = assetTypeIcons[asset.asset_type] || Monitor;
+  const AssetIcon = assetTypeIcons[(asset.asset_type || '').toLowerCase()] || Monitor;
   const acsScore = asset.acs_score || 5;
   const arsScore = asset.ars_score || asset.risk_score || 0;
   const vulnCount = asset.vulnerability_count || vulnerabilities.length;
@@ -1004,6 +1010,7 @@ export default function AssetDetailPage() {
         {/* Details Tab */}
         {activeTab === 'details' && (
           <>
+            {isAppAsset(asset) && <AppAssetCard asset={asset} />}
             {/* Asset Information */}
         <Card>
           <CardHeader>

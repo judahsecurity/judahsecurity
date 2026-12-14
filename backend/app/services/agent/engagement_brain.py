@@ -4243,7 +4243,11 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
     # the migration is idempotent, so its result is reused rather than rebuilt.
     seed_coverage_from_surfaces(brain)
     denom = denominator_surfaces(brain)
-    from app.services.agent.coverage_cells import CELL_TERMINAL
+    from app.services.agent.coverage_cells import (
+        CELL_TERMINAL,
+        cell_requires_device,
+        coverage_vector_summary,
+    )
 
     cells = brain.coverage_cells
     by_key = {
@@ -4279,7 +4283,10 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
         for row in (brain.proof_escalations or [])
         if isinstance(row, dict) and row.get("status") in ("pending", "verifying")
     ]
-    ready = len(open_cells) == 0 and len(pending_proofs) == 0
+    # Device-only cells (E62) are tracked but never block static completion.
+    static_open = [cell for cell in open_cells if not cell_requires_device(cell)]
+    vectors = coverage_vector_summary(cells)
+    ready = len(static_open) == 0 and len(pending_proofs) == 0
     return {
         "denominator": denom_n,
         "finding": len(buckets["finding"]),
@@ -4292,6 +4299,9 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
         "cell_denominator": len(cells),
         "cell_counts": cell_counts,
         "open_cell_count": len(open_cells),
+        "static_open_cell_count": len(static_open),
+        "device_open_cell_count": len(open_cells) - len(static_open),
+        "coverage_by_vector": vectors["by_vector"],
         "open_cells": open_cells[:50],
         "coverage_cells": cells[:100],
         "pending_proof_escalation_count": len(pending_proofs),
@@ -4305,6 +4315,8 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
             f"(finding={len(buckets['finding'])} clean={len(buckets['tested_clean'])} "
             f"skipped={len(buckets['skipped'])} untested={len(untested)}); "
             f"cells {len(cells) - len(open_cells)}/{len(cells)} complete"
+            + (f"; device-only open={len(open_cells) - len(static_open)}"
+               if len(open_cells) != len(static_open) else "")
         ),
     }
 

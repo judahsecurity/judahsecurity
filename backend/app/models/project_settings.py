@@ -308,6 +308,7 @@ def default_agent_config():
             "create_scan": "confirm",
             "add_asset": "auto",
             "import_bbot_output": "confirm",
+            "ingest_android_surface": "confirm",
         },
         # Global override: when true, the gate is active; when false the
         # confirmation layer is bypassed (handy for headless automation).

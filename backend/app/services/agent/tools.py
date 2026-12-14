@@ -611,6 +611,7 @@ from app.services.agent.tenant_guard import NO_ORG_MESSAGE as _NO_ORG_REFUSAL  #
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 from app.services.agent.engine_memory_tools import ENGINE_MEMORY_TOOLS, EngineMemoryTools
+from app.services.agent.android_tools import ANDROID_TOOLS, AndroidSurfaceTools
 
 
 
@@ -628,7 +629,8 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
+                      AndroidSurfaceTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -1000,6 +1002,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # P13a engine memory: facts, exploration graph, worker traces, planning
         # waits, capabilities, frontier, knowledge, identity diff, scan ingest.
         tools.update({name: getattr(self, name) for name in ENGINE_MEMORY_TOOLS})
+        # N2 Android static surface (workspace APKs only, no target traffic).
+        from app.services.agent import android_tools
+        if android_tools.enabled():
+            tools.update({name: getattr(self, name) for name in ANDROID_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:

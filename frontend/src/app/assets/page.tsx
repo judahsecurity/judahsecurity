@@ -69,6 +69,7 @@ import {
   CheckSquare,
   MinusSquare,
   Radar,
+  Smartphone,
 } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { api } from '@/lib/api';
@@ -126,6 +127,10 @@ interface Asset {
   country?: string;
   city?: string;
   has_login_portal?: boolean;
+  // Mobile application assets (asset_type app)
+  bundle_id?: string | null;
+  app_name?: string | null;
+  platform?: string | null;
   login_portals?: Array<{ url: string; type: string; status?: number; title?: string }>;
 }
 
@@ -142,6 +147,7 @@ const assetIcons: Record<string, typeof Globe> = {
   cloud_resource: Server,
   api_endpoint: Layers,
   email: Globe,
+  app: Smartphone,
   other: Globe,
 };
 
@@ -158,6 +164,7 @@ const assetColors: Record<string, string> = {
   cloud_resource: 'text-yellow-400',
   api_endpoint: 'text-pink-400',
   email: 'text-teal-400',
+  app: 'text-lime-400',
   other: 'text-gray-400',
 };
 
@@ -605,6 +612,7 @@ export default function AssetsPage() {
         { label: 'Service', value: 'service' },
         { label: 'Certificate', value: 'certificate' },
         { label: 'API Endpoint', value: 'api_endpoint' },
+        { label: 'Mobile App', value: 'app' },
       ],
     },
     {
