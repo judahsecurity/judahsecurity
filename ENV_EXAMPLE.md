@@ -329,6 +329,10 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Folded-branch digests: llm (a background model call writes a synthesis)
 # or deterministic (rule-based summary only).
 # AGENT_DAVID_DIGESTS=llm
+# Scope growth: subdomains (the planner may add up to 10 subdomains it found
+# in this run's tool output, under an in-scope domain, resolving to public
+# addresses only) or off.
+# AGENT_DAVID_SCOPE_GROWTH=subdomains
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

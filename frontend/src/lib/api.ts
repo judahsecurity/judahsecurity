@@ -3073,6 +3073,28 @@ class ApiClient {
     return response.data;
   }
 
+  async getDavidScope(sessionId: string) {
+    const response = await this.client.get(`/agent/david/${sessionId}/scope`);
+    return response.data as {
+      targets: string[];
+      added: { host: string; url: string; by: string; reason: string; removed?: boolean }[];
+      untested: string[];
+      growth: string;
+      growth_parents: string[];
+      growth_max: number;
+    };
+  }
+
+  async addDavidScope(sessionId: string, url: string, reason = '') {
+    const response = await this.client.post(`/agent/david/${sessionId}/scope`, { url, reason });
+    return response.data;
+  }
+
+  async removeDavidScope(sessionId: string, host: string) {
+    const response = await this.client.delete(`/agent/david/${sessionId}/scope/${encodeURIComponent(host)}`);
+    return response.data;
+  }
+
   async extendDavidRun(sessionId: string, seconds: number) {
     const response = await this.client.post(`/agent/david/${sessionId}/extend`, { seconds });
     return response.data;

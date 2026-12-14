@@ -574,6 +574,59 @@ the organization's other David runs by fingerprint. Matches are stored as
 `possible_duplicates` and told to the worker. Nothing is merged or refused,
 because finding a bug again is evidence that it is still open.
 
+## Worker kit, probe exchanges as proof, scope growth
+
+**Heavier worker kit** (`agent_worker.WORKER_TOOLS`). As in ARTEX, workers
+get the sandboxed shell (`sandbox_shell`), custom probes, sqlmap, nuclei,
+httpx, nmap, dalfox, commix, katana, JWT tooling, interactsh/OOB, race,
+request smuggling, cache poisoning, 403 bypass, CVE lookup, and passive
+subdomain discovery (subfinder, dnsx). Every call still goes through the
+platform's confirmation gate and David's per-host mutation lease.
+`sandbox_shell` needs `AGENT_CUSTOM_PROBE_MODE=isolated` and
+`AGENT_SANDBOX_SHELL=true`. Its network goes only through the probe
+runner's scope-checked proxies. Command-line scanners take free-text
+arguments, so David checks them itself before the call
+(`scope.kit_refusal`): every URL or host they name must be in the run's
+scope. Discovery tools may also name the in-scope registrable domain.
+HTTP tools are not checked this way: they enforce scope themselves, and
+they legitimately carry outside hosts as open-redirect or SSRF payloads.
+
+**Probe exchanges are proof.** Each HTTP exchange that `sandbox_shell` or
+`run_custom_probe` sends through the recording proxy becomes its own
+`probe_exchange` activity, up to 20 per call. The row records method, host,
+path, status and a readable transcript of the request line, status, headers
+and body. A finding can cite these exchanges as baseline, proof or
+verification traffic, and quotes match the body verbatim. The worker sees
+the new activity ids after the call. The outcome record counts them apart
+from tool calls.
+
+**Scope growth** (`scope.py`, `AGENT_DAVID_SCOPE_GROWTH=subdomains|off`).
+The planner can send `"add_scope": [{"host", "reason"}]`, the equivalent of
+ARTEX's `add_task_scope`. David accepts a host only if all of these hold:
+
+- it is a subdomain of an in-scope registrable domain; on a shared hosting
+  platform such as github.io or herokuapp.com, it must be a subdomain of
+  the in-scope host itself;
+- it appears in this run's own recorded tool output;
+- it resolves, and only to public addresses;
+- a reason is given;
+- the run has added fewer than 10 hosts.
+
+An added host joins `scope_targets` and gets coverage cells. It is audited
+as a hint node that records who added it, why, and the activity it was
+found in. It is registered on the live tool scope when the next worker
+starts (`scope.sync`). The planner's context gets a Scope section: what it
+may grow under, what it added, and which added hosts no worker has sent a
+request to yet (ARTEX's `list_untested_assets`).
+
+Through the API, the operator can add any host they are authorized to test,
+and can remove a host that was added during the run. Removing a host stops
+its open intents, waives its coverage, and drops it from the live tool
+scope. The planner cannot add a removed host back. Routes:
+`GET/POST /david/{s}/scope` and `DELETE /david/{s}/scope/{host}`. The
+request-time guards (the loopback/SSRF guard included) apply to every
+connection regardless.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -860,6 +913,7 @@ backend/app/services/agent/david/
   ask.py          side questions answered from a snapshot
   approvals.py    approval-gated tool calls: UI request, audit log, blocked facts
   dedup.py        advisory duplicate check across the organization's runs
+  scope.py        scope growth to discovered subdomains; worker CLI scope check
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop

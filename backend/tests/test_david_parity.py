@@ -361,7 +361,7 @@ async def test_generic_worker_refuses_tools_outside_its_kit(Session):
     run, _, intent = _run_and_intent(db)
     tools = FakeTools({})
     llm = ScriptedLLM(
-        {"calls": [{"tool": "sandbox_shell", "args": {"cmd": "id"}}]},
+        {"calls": [{"tool": "execute_hydra", "args": {"args": "-l admin"}}]},
         {"actions": [{"finish": {"verdict": "killed", "summary": "nothing"}}]},
     )
     report = await aw.run_generic_intent(db, run.id, intent, llm=llm, tools_manager=tools,

@@ -117,9 +117,9 @@ async def test_worker_ingests_scan_and_notes_tool_gaps(db):
     r = aw._Run(db=db, run_id=run_id, intent=it, tools_manager=TM())
     await aw._call_tool(r, "execute_feroxbuster", {"args": "-u https://shop.test/"}, list(aw.WORKER_TOOLS))
     assert any(f.origin == "scan" for f in gs.nodes_by_kind(db, run_id, S.KIND_FACT))
-    msg = await aw._call_tool(r, "execute_sqlmap", {}, list(aw.WORKER_TOOLS))
+    msg = await aw._call_tool(r, "execute_hydra", {}, list(aw.WORKER_TOOLS))
     assert msg.startswith("Refused")
-    assert gs.run_context(db, run_id)["tool_gaps"] == {"execute_sqlmap": 1}
+    assert gs.run_context(db, run_id)["tool_gaps"] == {"execute_hydra": 1}
 
 
 # --- related runs ---------------------------------------------------------

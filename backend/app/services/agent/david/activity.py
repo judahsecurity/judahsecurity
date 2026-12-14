@@ -192,6 +192,57 @@ def record(
     return row
 
 
+# Tool name on rows that record one HTTP exchange a probe sent through the
+# recording proxy (sandbox_shell, run_custom_probe). Each is citable proof.
+PROBE_EXCHANGE_TOOL = "probe_exchange"
+PROBE_TOOLS = frozenset({"sandbox_shell", "run_custom_probe"})
+PROBE_EXCHANGES_MAX = 20
+
+
+def exchange_text(method: str, url: str, request_body: str, status: Optional[int],
+                  headers: Dict[str, Any], body: str) -> str:
+    """A readable HTTP transcript: quotes from the body match it verbatim."""
+    lines = [f"{method} {url}"]
+    if request_body:
+        lines += ["", request_body]
+    lines += ["", f"HTTP {status if status is not None else '?'}"]
+    lines += [f"{k}: {v}" for k, v in list(headers.items())[:40]]
+    lines += ["", body]
+    return "\n".join(lines)
+
+
+def record_exchange(
+    db: Session, run_id: str, intent_id: str, *, via: str, parent_id: str,
+    evidence_id: str, method: str, url: str, status: Optional[int],
+    headers: Dict[str, Any], body: str, request_body: str = "",
+) -> DavidActivity:
+    """Store one proxied probe exchange as its own activity row."""
+    method = (method or "GET").upper()
+    text = exchange_text(method, url, request_body, status, headers, body)
+    parts = urlsplit(url if "://" in url else "http://" + url)
+    row = DavidActivity(
+        id="act_" + uuid.uuid4().hex[:20],
+        run_id=run_id,
+        intent_id=intent_id or "",
+        tool=PROBE_EXCHANGE_TOOL,
+        args={"via": via, "parent_activity": parent_id, "method": method, "url": url[:2000]},
+        ok=1 if isinstance(status, int) and status > 0 else 0,
+        output=text[:OUTPUT_CAP],
+        output_sha=sha(text),
+        evidence_id=(evidence_id or "")[:64],
+        method=method[:12],
+        host=(parts.hostname or "").lower()[:255],
+        path=(parts.path or "/")[:500],
+        status=status if isinstance(status, int) and status > 0 else None,
+        body_len=len(body),
+        body_sha=sha(body) if isinstance(status, int) and status > 0 else "",
+        mutating=0 if method in READ_ONLY_METHODS else 1,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
 def _safe_args(args: Dict[str, Any]) -> Dict[str, Any]:
     try:
         return json.loads(json.dumps(args, default=str)[:8000])

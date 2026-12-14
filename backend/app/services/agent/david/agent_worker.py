@@ -72,6 +72,34 @@ WORKER_TOOLS = (
     "check_test_identity",
     "register_test_identity",
     "test_authorization_boundary",
+    # Heavier attack kit (as ARTEX's worker toolbox). The sandboxed shell and
+    # custom probes reach the network only through the probe runner's
+    # scope-checked recording proxies; each exchange they send becomes its own
+    # citable activity. Command-line scanners are scope-checked by David
+    # before the call (scope.kit_refusal). All still pass the platform's
+    # confirmation gate and per-host mutation lease.
+    "sandbox_shell",
+    "run_custom_probe",
+    "execute_sqlmap",
+    "execute_nuclei",
+    "execute_httpx",
+    "execute_nmap",
+    "execute_dalfox",
+    "execute_commix",
+    "execute_katana",
+    "execute_jwt",
+    "scoped_jwt_probe",
+    "execute_interactsh",
+    "run_oob_callback_workflow",
+    "test_race_condition",
+    "test_request_smuggling",
+    "test_cache_poisoning",
+    "bypass_403",
+    "search_cve",
+    "check_cve_applicability",
+    # Passive subdomain discovery under the in-scope domain (feeds scope growth).
+    "execute_subfinder",
+    "execute_dnsx",
 )
 MAX_CALLS_PER_TURN = 3
 # An observed fact's quote must be at least this long: a short token such as
@@ -130,6 +158,10 @@ Rules:
 - Make a read-only GET/HEAD request to a host before any state-changing one.
   If a state-changing call is refused because another worker holds the host,
   do read-only work or finish.
+- sandbox_shell and run_custom_probe list every HTTP exchange they sent as
+  its own activity id ("Recorded exchanges"). Cite those ids, not the shell
+  call, as traffic. Command-line scanners may name only in-scope hosts; ask
+  for a discovered subdomain to be added (report it as a fact) instead.
 - Bind your evidence with roles: baseline = the normal request it is
   compared with, proof = the exchange that shows the bug, verification = an
   extra exchange confirming it, supporting = context. Quotes must come from
@@ -277,6 +309,13 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
         except Exception:
             r.db.rollback()
         return f"Refused: {tool!r} is not in your tool kit."
+    from app.services.agent.david import scope
+
+    refusal = scope.kit_refusal(tool, args, _live_scope(r))
+    if refusal:
+        row = act.record(r.db, r.run_id, r.intent.id, tool, args, {"success": False, "output": refusal})
+        r.report.tool_calls.append({"tool": tool, "activity_id": row.id, "ok": False})
+        return f"[{row.id}] {tool} ok=False\n{refusal}"
     token = hostlock.current_intent.set((r.intent.id, r.intent.unclaim_token or ""))
     try:
         result = await r.tools_manager.execute(tool, args)
@@ -306,6 +345,14 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
         except Exception:
             r.db.rollback()
     r.report.tool_calls.append({"tool": tool, "activity_id": row.id, "ok": bool(row.ok)})
+    if tool in act.PROBE_TOOLS:
+        try:
+            exchanges = _record_probe_exchanges(r, tool, row)
+        except Exception:
+            r.db.rollback()
+            exchanges = ""
+        if exchanges:
+            kept = (kept + "\n" + exchanges).strip()
     sig = act.ResponseSig(row.method, row.host, row.path, row.status, row.body_len, row.body_sha)
     events = r.detectors.observe_call(
         tool, args, sig, ok=bool(row.ok), error_text="" if row.ok else row.output,
@@ -315,6 +362,64 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
     shown = row.output[:RESULT_CHARS]
     return (f"[{row.id}] {tool} ok={bool(row.ok)}\n" + frame_untrusted(shown)
             + (f"\n{kept}" if kept else ""))
+
+
+def _live_scope(r: _Run) -> List[str]:
+    """Hosts the worker's tools may target: the run's scope plus the live tool scope."""
+    from app.services.agent.david import scope
+
+    hosts = list(scope.scope_hosts(r.db, r.run_id))
+    try:
+        from app.services.agent.assessment_scope import allowed_hosts
+
+        hosts += sorted(allowed_hosts(r.tools_manager))
+    except Exception:
+        pass
+    return hosts
+
+
+def _record_probe_exchanges(r: _Run, tool: str, row: Any) -> str:
+    """Turn a probe's proxied exchanges into citable activity rows.
+
+    The probe's own output lists exchanges[] with evidence ids; the bodies
+    are in the session's evidence store. Each becomes one ``probe_exchange``
+    activity (method, host, path, status, body) tied to this intent, so a
+    finding can cite it as baseline/proof/verification traffic.
+    """
+    try:
+        data = json.loads(row.output)
+    except Exception:
+        return ""
+    items = data.get("exchanges") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return ""
+    from app.services.agent.evidence_store import evidence_store
+
+    store = evidence_store(r.tools_manager)
+    lines: List[str] = []
+    for ex in items[: act.PROBE_EXCHANGES_MAX]:
+        if not isinstance(ex, dict) or not ex.get("evidence_id"):
+            continue
+        rec = (getattr(store, "records", {}) or {}).get(str(ex["evidence_id"]))
+        payload: Dict[str, Any] = dict((rec or {}).get("payload") or {})
+        req: Dict[str, Any] = dict(payload.get("request") or {})
+        resp: Dict[str, Any] = dict(payload.get("response") or {})
+        status = resp.get("status", ex.get("status"))
+        url = str(req.get("url") or ex.get("url") or "")
+        headers = resp.get("headers") if isinstance(resp.get("headers"), dict) else {}
+        body = str(resp.get("body_preview") or resp.get("body") or "")
+        ex_row = act.record_exchange(
+            r.db, r.run_id, r.intent.id, via=tool, parent_id=row.id,
+            evidence_id=str(ex["evidence_id"]), method=str(req.get("method") or ex.get("method") or "GET"),
+            url=url, status=status if isinstance(status, int) else None,
+            headers=headers or {}, body=body, request_body=str(req.get("body") or "")[:2000],
+        )
+        lines.append(f"  [{ex_row.id}] {ex_row.method} {url[:200]} -> {ex_row.status}")
+    if not lines:
+        return ""
+    more = len(items) - act.PROBE_EXCHANGES_MAX
+    return ("Recorded exchanges (each is its own activity; cite these ids as traffic):\n"
+            + "\n".join(lines) + (f"\n  ... {more} more not recorded as activities" if more > 0 else ""))
 
 
 def _handle_events(r: _Run, events: List[DetectorEvent]) -> None:
@@ -781,6 +886,12 @@ async def run_generic_intent(
 ) -> S.WorkerReport:
     cfg = config or GenericWorkerConfig()
     r = _Run(db=db, run_id=run_id, intent=intent, tools_manager=tools_manager)
+    from app.services.agent.david import scope
+
+    try:
+        scope.sync(db, run_id, tools_manager)
+    except Exception:
+        db.rollback()
     allowed = available_tools(tools_manager, cfg.tools)
     payload: Dict[str, Any] = dict(intent.payload or {})
     r.transcript = [dict(m) for m in payload.get("transcript") or []]

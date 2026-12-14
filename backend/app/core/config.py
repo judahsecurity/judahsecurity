@@ -233,6 +233,9 @@ class Settings(BaseSettings):
     # Digest bodies for folded branches: "llm" (a background model call
     # writes a synthesis, as in ARTEX) or "deterministic" (rule-based only).
     AGENT_DAVID_DIGESTS: str = "llm"
+    # Scope growth: "subdomains" lets the planner add subdomains it discovered
+    # under an in-scope domain (capped, audited, public DNS only); "off".
+    AGENT_DAVID_SCOPE_GROWTH: str = "subdomains"
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

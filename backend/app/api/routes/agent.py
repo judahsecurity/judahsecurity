@@ -1717,6 +1717,59 @@ async def remove_david_constraint(
     return result.to_dict(run.status)
 
 
+class DavidScopeRequest(BaseModel):
+    url: str = Field(..., max_length=2000)
+    reason: str = Field("", max_length=1000)
+
+
+@router.get("/david/{session_id}/scope")
+async def get_david_scope(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The run's scope: original targets, hosts added during the run, untested ones."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return controls.scope_view(db, run.id)
+
+
+@router.post("/david/{session_id}/scope")
+async def add_david_scope(
+    session_id: str,
+    body: DavidScopeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Add a host (absolute http(s) URL) the operator is authorized to test."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.add_scope(db, run.id, body.url, body.reason)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.delete("/david/{session_id}/scope/{host}")
+async def remove_david_scope(
+    session_id: str,
+    host: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a host that was added during the run; its open work stops."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.remove_scope(db, run.id, host)
+    if not result.ok:
+        raise HTTPException(status_code=404, detail=result.message)
+    return result.to_dict(run.status)
+
+
 @router.post("/david/{session_id}/hints")
 async def add_david_hint(
     session_id: str,

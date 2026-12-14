@@ -617,3 +617,39 @@ def retarget_run(db: Session, run_id: str, new_target: str, reason: str = "") ->
     resume = _wake(db, run_id, "retargeted by the operator")
     return ControlResult(True, f"retargeted to {new_target}: {rewritten} goal(s) rewritten, "
                                f"{stopped} intent(s) on the old host stopped", resume)
+
+
+def add_scope(db: Session, run_id: str, url: str, reason: str = "") -> ControlResult:
+    """The operator adds a host to the run's scope (any host they are authorized for)."""
+    from app.services.agent.david import scope
+
+    if gs.get_run(db, run_id) is None:
+        return ControlResult(False, "run missing")
+    ok, msg = scope.operator_add(db, run_id, url, _clean(reason))
+    if not ok:
+        return ControlResult(False, msg)
+    return ControlResult(True, msg, _wake(db, run_id, "the operator added a host to scope"))
+
+
+def remove_scope(db: Session, run_id: str, host: str, reason: str = "") -> ControlResult:
+    """The operator takes a host added during the run back out of scope."""
+    from app.services.agent.david import scope
+
+    if gs.get_run(db, run_id) is None:
+        return ControlResult(False, "run missing")
+    ok, msg = scope.operator_remove(db, run_id, host, _clean(reason))
+    return ControlResult(ok, msg)
+
+
+def scope_view(db: Session, run_id: str) -> Dict[str, Any]:
+    from app.services.agent.david import scope
+
+    rc = gs.run_context(db, run_id)
+    return {
+        "targets": [str(t) for t in rc.get("scope_targets") or []],
+        "added": [a for a in rc.get("scope_added") or [] if isinstance(a, dict)],
+        "untested": scope.untested(db, run_id),
+        "growth": scope.mode(),
+        "growth_parents": scope.growth_parents(scope.scope_hosts(db, run_id)),
+        "growth_max": scope.SCOPE_GROWTH_MAX,
+    }

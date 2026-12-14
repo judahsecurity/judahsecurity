@@ -46,6 +46,17 @@ export function DavidControls({
   const blockedCount = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'blocked').length;
   const awaiting = graph.nodes.filter((n) => n.kind === 'intent'
     && Boolean((n.payload as Record<string, unknown> | undefined)?.awaiting_approval));
+  // Hosts added to scope during the run (planner discoveries or the operator),
+  // minus any the operator removed since.
+  const scopeEvents = graph.nodes.filter((n) => n.kind === 'hint'
+    && ['scope_added', 'scope_removed'].includes(String((n.payload as Record<string, unknown> | undefined)?.action)));
+  const addedHosts = new Map<string, string>();
+  for (const n of scopeEvents) {
+    const p = (n.payload || {}) as Record<string, unknown>;
+    const host = String(p.target_id || '');
+    if (p.action === 'scope_added') addedHosts.set(host, String(n.origin || ''));
+    else addedHosts.delete(host);
+  }
 
   const act = async (fn: () => Promise<ControlReply>) => {
     setBusy(true);
@@ -113,7 +124,28 @@ export function DavidControls({
               onClick={() => act(async () => { const r = await api.addDavidHint(sessionId, runText); setRunText(''); return r; })}>
               Add hint
             </Button>
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]"
+              disabled={busy || !/^https?:\/\//i.test(runText.trim())}
+              title="Add an absolute http(s) URL you are authorized to test to this run's scope"
+              onClick={() => act(async () => { const r = await api.addDavidScope(sessionId, runText.trim()); setRunText(''); return r; })}>
+              Add host to scope
+            </Button>
           </div>
+        </div>
+      ) : null}
+
+      {addedHosts.size ? (
+        <div className="space-y-1">
+          <div className="text-[11px] text-muted-foreground">Hosts added to scope during this run</div>
+          {[...addedHosts.entries()].map(([host, by]) => (
+            <div key={`scope-${host}`} className="flex items-center justify-between gap-2 rounded border border-border/50 px-2 py-1">
+              <span className="truncate">{host} <span className="text-muted-foreground">(by {by})</span></span>
+              <Button size="sm" variant="ghost" className="h-5 px-1.5 text-[11px]" disabled={busy}
+                onClick={() => act(() => api.removeDavidScope(sessionId, host))}>
+                Remove
+              </Button>
+            </div>
+          ))}
         </div>
       ) : null}
 

@@ -42,6 +42,10 @@ def note_tool_gap(db: Session, run_id: str, tool: str) -> None:
 def _tools(db: Session, run_id: str) -> Dict[str, Any]:
     rows = db.query(DavidActivity.tool, DavidActivity.ok, DavidActivity.output).filter(
         DavidActivity.run_id == run_id).all()
+    from app.services.agent.david.activity import PROBE_EXCHANGE_TOOL
+
+    exchanges = sum(1 for r in rows if r[0] == PROBE_EXCHANGE_TOOL)
+    rows = [r for r in rows if r[0] != PROBE_EXCHANGE_TOOL]
     calls: Dict[str, Dict[str, int]] = {}
     missing: Dict[str, int] = {}
     for tool, ok, output in rows:
@@ -53,7 +57,7 @@ def _tools(db: Session, run_id: str) -> Dict[str, Any]:
                 missing[tool] = missing.get(tool, 0) + 1
     return {"total": len(rows), "by_tool": calls,
             "failed": {t: c["failed"] for t, c in calls.items() if c["failed"]},
-            "unavailable": missing}
+            "unavailable": missing, "probe_exchanges": exchanges}
 
 
 def _approvals(rc: Dict[str, Any]) -> Dict[str, Any]:
@@ -123,6 +127,8 @@ def build(db: Session, run_id: str, *, status: str = "", reason: str = "", round
         "tools": _tools(db, run_id),
         "tool_gaps": dict(rc.get("tool_gaps") or {}),
         "approvals": _approvals(rc),
+        "scope_added": [{k: a.get(k) for k in ("host", "by", "reason", "activity_id", "removed")}
+                        for a in rc.get("scope_added") or [] if isinstance(a, dict)],
         "coverage": complete.get("coverage"),
         "complete": bool(complete.get("complete")),
     }
