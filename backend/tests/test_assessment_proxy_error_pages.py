@@ -179,7 +179,7 @@ def scripted(monkeypatch, proxied):
             kwargs.pop("proxy", None)
             kwargs.pop("proxies", None)
             kwargs["verify"] = True
-            return original(transport=httpx.MockTransport(lambda req: queue.pop(0)), **kwargs)
+            return original(**{**kwargs, "transport": httpx.MockTransport(lambda req: queue.pop(0))})
 
         monkeypatch.setattr(httpx, "AsyncClient", client)
         return queue

@@ -245,7 +245,7 @@ def transport(monkeypatch):
         monkeypatch.setattr(
             httpx,
             "AsyncClient",
-            lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+            lambda **kwargs: original(**{**kwargs, "transport": httpx.MockTransport(handler)}),
         )
 
     return install
@@ -694,10 +694,10 @@ async def test_http_transport_verifies_tls_by_default(manager, monkeypatch):
 
     def client(**kwargs):
         options.update(kwargs)
-        return original(
-            transport=httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        return original(**{
             **kwargs,
-        )
+            "transport": httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        })
 
     monkeypatch.delenv("AEGIS_ALLOW_INSECURE_TLS", raising=False)
     monkeypatch.delenv("AEGIS_ASSESSMENT_CA_BUNDLE", raising=False)
@@ -722,10 +722,10 @@ async def test_http_transport_uses_caido_without_disabling_tls(manager, monkeypa
         kwargs.pop("proxy", None)
         kwargs.pop("proxies", None)
         kwargs["verify"] = True
-        return original(
-            transport=httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        return original(**{
             **kwargs,
-        )
+            "transport": httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        })
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
     await manager._http_exchange("GET", "https://a.test/")

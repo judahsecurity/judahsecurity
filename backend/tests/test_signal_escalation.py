@@ -195,7 +195,7 @@ async def test_compare_requests_automatically_queues_proof(monkeypatch):
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: original(**{**kwargs, "transport": httpx.MockTransport(handler)}),
     )
     org_token = current_organization_id.set(98765)
     session_token = current_session_id.set("signal-escalation-test")

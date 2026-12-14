@@ -68,15 +68,20 @@ def signing_enabled() -> bool:
     return bool(getattr(settings, "AGENT_RUN_ARCHIVE_SIGNING", True))
 
 
-def signing_keys() -> Dict[str, Any]:
-    """{"hmac_key", "hmac_key_id", "ed25519_private" (or None), "ed25519_public", "ed25519_key_id"}."""
-    from app.core.config import settings
+def signing_keys(secret: Optional[str] = None) -> Dict[str, Any]:
+    """{"hmac_key", "hmac_key_id", "ed25519_private" (or None), "ed25519_public", "ed25519_key_id"}.
 
-    secret = str(getattr(settings, "SECRET_KEY", "") or "")
+    Keys of the current SECRET_KEY, or of ``secret`` (key history)."""
+    if secret is None:
+        from app.core.key_ring import current_secret
+
+        secret = current_secret()
+    secret = str(secret or "")
     fingerprint = sha256_bytes(b"archive-keys:" + secret.encode())
     with _keys_lock:
-        if _keys_cache.get("fingerprint") == fingerprint:
-            return _keys_cache["keys"]
+        cached = _keys_cache.get(fingerprint)
+        if cached is not None:
+            return cached
         hmac_key = derive_hmac_key(secret)
         keys: Dict[str, Any] = {"hmac_key": hmac_key, "hmac_key_id": key_id(hmac_key),
                                 "ed25519_private": None, "ed25519_public": None,
@@ -90,8 +95,41 @@ def signing_keys() -> Dict[str, Any]:
             keys.update(ed25519_private=private, ed25519_public=public, ed25519_key_id=key_id(public))
         except ImportError:  # pragma: no cover - cryptography is a platform dependency
             logger.info("cryptography not installed: archives get an HMAC signature only")
-        _keys_cache.update(fingerprint=fingerprint, keys=keys)
+        if len(_keys_cache) > 16:
+            _keys_cache.clear()
+        _keys_cache[fingerprint] = keys
         return keys
+
+
+def key_history() -> List[Dict[str, Any]]:
+    """Keys of SECRET_KEY and of every SECRET_KEY_PREVIOUS key, current first.
+
+    Used to verify archives signed before a rotation; nothing secret is
+    returned by :func:`public_key_history`."""
+    from app.core.key_ring import secret_keys
+
+    return [signing_keys(secret) for secret in secret_keys()]
+
+
+def _public_entry(keys: Dict[str, Any], *, current: bool) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"current": current, "hmac_key_id": keys["hmac_key_id"],
+                             "ed25519": None}
+    if keys["ed25519_public"] is not None:
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PublicFormat, load_der_public_key,
+        )
+
+        der = bytes.fromhex("302a300506032b6570032100") + keys["ed25519_public"]
+        pem = load_der_public_key(der).public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+        entry["ed25519"] = {"key_id": keys["ed25519_key_id"],
+                            "public_key_b64": base64.b64encode(keys["ed25519_public"]).decode(),
+                            "public_key_pem": pem}
+    return entry
+
+
+def public_key_history() -> List[Dict[str, Any]]:
+    """Public half of :func:`key_history` (what an offline verifier keeps)."""
+    return [_public_entry(keys, current=index == 0) for index, keys in enumerate(key_history())]
 
 
 def signer(manifest_bytes: bytes) -> Dict[str, Any]:
@@ -110,21 +148,17 @@ def signer(manifest_bytes: bytes) -> Dict[str, Any]:
 
 def public_key_info() -> Dict[str, Any]:
     """What an offline verifier needs (no secret material)."""
-    keys = signing_keys()
-    info: Dict[str, Any] = {"signing_enabled": signing_enabled(), "hmac_key_id": keys["hmac_key_id"],
-                            "ed25519": None,
+    history = public_key_history()
+    current = history[0] if history else _public_entry(signing_keys(), current=True)
+    info: Dict[str, Any] = {"signing_enabled": signing_enabled(), "hmac_key_id": current["hmac_key_id"],
+                            "ed25519": current["ed25519"],
+                            # Keys of SECRET_KEY_PREVIOUS: archives signed before a
+                            # rotation verify with these (save this JSON as the
+                            # verifier's --key-history file).
+                            "history": history[1:],
                             "verify_command": ("python -I backend/scripts/verify_run_archive.py PACKAGE "
-                                               "--public-key prowl-archive.pub")}
-    if keys["ed25519_public"] is not None:
-        from cryptography.hazmat.primitives.serialization import (
-            Encoding, PublicFormat, load_der_public_key,
-        )
-
-        der = bytes.fromhex("302a300506032b6570032100") + keys["ed25519_public"]
-        pem = load_der_public_key(der).public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
-        info["ed25519"] = {"key_id": keys["ed25519_key_id"],
-                           "public_key_b64": base64.b64encode(keys["ed25519_public"]).decode(),
-                           "public_key_pem": pem}
+                                               "--public-key prowl-archive.pub "
+                                               "[--key-history prowl-archive-keys.json]")}
     return info
 
 
@@ -425,11 +459,13 @@ def view(row: Any) -> Dict[str, Any]:
 
 
 def _verify_kwargs() -> Dict[str, Any]:
-    """Keys the server checks with. A signature made with an older SECRET_KEY
-    reads as ``unknown_key`` (not a failure): the recorded package and manifest
+    """Keys the server checks with: the current key and SECRET_KEY_PREVIOUS
+    keys. A signature made with a key that is no longer in that history reads
+    as ``unknown_key`` (not a failure): the recorded package and manifest
     digests still bind the stored bytes to this row."""
-    keys = signing_keys()
-    return {"hmac_key": keys["hmac_key"], "public_key": keys["ed25519_public"]}
+    history = key_history()
+    return {"hmac_keys": [k["hmac_key"] for k in history],
+            "public_keys": [k["ed25519_public"] for k in history if k["ed25519_public"] is not None]}
 
 
 def _verify_stored(store: Any, location: str, sha: str, manifest_sha: Optional[str]) -> Dict[str, Any]:

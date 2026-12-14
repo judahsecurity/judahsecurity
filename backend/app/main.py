@@ -53,6 +53,7 @@ from app.api.routes import agent_workspace as agent_workspace_router
 from app.api.routes import asset_imports as asset_imports_router
 from app.api.routes import scopesentry as scopesentry_router
 from app.api.routes import admin_logs as admin_logs_router
+from app.api.routes import admin_key_rotation as admin_key_rotation_router
 from app.api.routes import system_updates as system_updates_router
 from app.api.routes import agent_tool_stats as agent_tool_stats_router
 from app.api.routes import sandbox_control as sandbox_control_router
@@ -283,6 +284,7 @@ app.include_router(agent_workspace_router.router, prefix=settings.API_PREFIX)
 app.include_router(asset_imports_router.router, prefix=settings.API_PREFIX)
 app.include_router(scopesentry_router.router, prefix=settings.API_PREFIX)
 app.include_router(admin_logs_router.router, prefix=settings.API_PREFIX)
+app.include_router(admin_key_rotation_router.router, prefix=settings.API_PREFIX)
 app.include_router(system_updates_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
 app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)

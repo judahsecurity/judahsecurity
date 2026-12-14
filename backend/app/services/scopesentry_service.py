@@ -60,10 +60,19 @@ class ScopeSentryError(RuntimeError):
 Transport = Callable[[str, Dict[str, str], bytes], Tuple[int, bytes]]
 
 
-def _default_transport(url: str, headers: Dict[str, str], body: bytes) -> Tuple[int, bytes]:
+def _default_transport(url: str, headers: Dict[str, str], body: bytes,
+                       pinner: Any = None) -> Tuple[int, bytes]:
     import httpx
 
-    with httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False) as client:
+    if pinner is not None:
+        # g2: connect to the addresses the base-URL check judged.
+        from app.services.pinned_transport import pinned_client
+
+        client = pinned_client(pinner, timeout=TIMEOUT_SECONDS, follow_redirects=False,
+                               trust_env=False)
+    else:
+        client = httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False)
+    with client:
         with client.stream("POST", url, headers=headers, content=body) as resp:
             chunks, size = [], 0
             for chunk in resp.iter_bytes():
@@ -77,17 +86,27 @@ def _default_transport(url: str, headers: Dict[str, str], body: bytes) -> Tuple[
 class ScopeSentryClient:
     def __init__(self, base_url: str, api_key: str | None, *, auth_header: str = "Authorization",
                  transport: Optional[Transport] = None, check_url: bool = True):
-        from app.services.agent.llm_profiles import BaseUrlRejected, check_base_url
+        from app.services.agent.llm_profiles import (
+            BaseUrlRejected, check_base_url, check_base_url_pinned,
+        )
 
+        pinner = None
         if check_url:
             try:
-                base_url = check_base_url(base_url)
+                if transport is None:
+                    # One lookup: the requests go to the addresses judged here.
+                    base_url, pinner = check_base_url_pinned(base_url)
+                else:
+                    base_url = check_base_url(base_url)
             except BaseUrlRejected as exc:
                 raise ScopeSentryError(str(exc)) from None
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or ""
         self.auth_header = auth_header or "Authorization"
-        self._transport = transport or _default_transport
+        if transport is None:
+            def transport(url: str, headers: Dict[str, str], body: bytes) -> Tuple[int, bytes]:
+                return _default_transport(url, headers, body, pinner=pinner)
+        self._transport = transport
 
     def post(self, path: str, payload: Dict[str, Any]) -> Any:
         headers = {"Content-Type": "application/json", "Accept": "application/json",

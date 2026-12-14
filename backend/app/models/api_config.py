@@ -29,16 +29,46 @@ def get_encryption_key():
     return key
 
 
-def get_cipher():
-    """Get Fernet cipher for encryption/decryption."""
-    key = get_encryption_key()
-    key = key.encode() if isinstance(key, str) else key
+def fernet_for(secret):
+    """Fernet for one raw secret (a Fernet key as is, anything else hashed)."""
+    key = secret.encode() if isinstance(secret, str) else secret
     # Ensure key is valid Fernet key (32 url-safe base64-encoded bytes)
     if len(key) != 44:
         # Generate a deterministic key from the provided key
         import hashlib
         key = base64.urlsafe_b64encode(hashlib.sha256(key).digest())
     return Fernet(key)
+
+
+_CIPHERS: dict = {}
+
+
+def get_cipher():
+    """Cipher for encryption/decryption (``MultiFernet``).
+
+    Encrypts with the current key; decrypts with the current key or any
+    previous one (``SECRET_KEY_PREVIOUS`` / ``API_KEY_ENCRYPTION_KEY_PREVIOUS``,
+    see ``app.core.key_ring``). ``rotate(token)`` re-encrypts with the current key.
+    """
+    from cryptography.fernet import MultiFernet
+
+    from app.core.key_ring import fernet_secrets
+
+    secrets = tuple(fernet_secrets())
+    cipher = _CIPHERS.get(secrets)
+    if cipher is None:
+        cipher = MultiFernet([fernet_for(s) for s in secrets])
+        if len(_CIPHERS) > 16:
+            _CIPHERS.clear()
+        _CIPHERS[secrets] = cipher
+    return cipher
+
+
+def current_cipher():
+    """Fernet of the current key only (``rekey`` uses it to tell what is current)."""
+    from app.core.key_ring import fernet_secrets
+
+    return fernet_for(fernet_secrets()[0])
 
 
 class APIConfig(Base):

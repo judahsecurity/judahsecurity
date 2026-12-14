@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
-from app.services.net_guard import UnsafeURL, allow_private_targets, check_url
+from app.services.net_guard import UnsafeURL, allow_private_targets, check_url, pinner_for
 
 logger = logging.getLogger(__name__)
 
@@ -348,20 +348,29 @@ def render_template(template: str, event: Dict[str, Any]) -> Any:
 
 
 def _http_send(method: str, url: str, *, json_body: Any, headers: Optional[Dict[str, str]] = None,
-               timeout: float = 10.0) -> httpx.Response:
-    """One HTTP request with redirects disabled. Replaced in tests."""
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+               timeout: float = 10.0, pinner: Any = None) -> httpx.Response:
+    """One HTTP request with redirects disabled. Replaced in tests.
+
+    With ``pinner`` (``net_guard.pinner_for``) the connection goes to the
+    addresses the SSRF check judged (no second DNS lookup)."""
+    if pinner is not None:
+        from app.services.pinned_transport import pinned_client
+
+        client = pinned_client(pinner, timeout=timeout, follow_redirects=False)
+    else:
+        client = httpx.Client(timeout=timeout, follow_redirects=False)
+    with client:
         return client.request(method, url, json=json_body, headers=headers or {})
 
 
 def _post_json(method: str, url: str, body: Any, headers: Optional[Dict[str, str]] = None,
                *, require_https: bool = True) -> None:
     try:
-        check_url(url, allow_private=allow_private_targets(), require_https=require_https)
+        pinner = pinner_for(url, allow_private=allow_private_targets(), require_https=require_https)
     except UnsafeURL as exc:
         raise DeliveryError(f"URL refused: {exc}", permanent=True) from None
     try:
-        response = _http_send(method, url, json_body=body, headers=headers)
+        response = _http_send(method, url, json_body=body, headers=headers, pinner=pinner)
     except httpx.HTTPError as exc:
         # httpx messages can include the URL, which may carry a token.
         raise DeliveryError(f"transport error: {type(exc).__name__}") from None
@@ -388,7 +397,8 @@ def _send_email(config: Dict[str, Any], event: Dict[str, Any]) -> None:
         raise DeliveryError("no sender address configured", permanent=True)
     try:
         # SMTP relays are often internal: private ranges are fine, metadata is not.
-        check_url(f"http://{host}:{port}", allow_private=True)
+        literal = f"[{host}]" if ":" in str(host) else host
+        pinner = pinner_for(f"http://{literal}:{port}", allow_private=True)
     except UnsafeURL as exc:
         raise DeliveryError(f"SMTP host refused: {exc}", permanent=True) from None
     msg = EmailMessage()
@@ -397,10 +407,11 @@ def _send_email(config: Dict[str, Any], event: Dict[str, Any]) -> None:
     msg["To"] = ", ".join(config.get("to") or [])
     msg.set_content(str(event.get("text") or ""))
     try:
-        if port == 465:
-            server = smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context())
-        else:
-            server = smtplib.SMTP(host, port, timeout=15)
+        from app.services.pinned_transport import pinned_smtp
+
+        # The socket goes to the address checked above; TLS verifies ``host``.
+        server = pinned_smtp(pinner, host, port, implicit_tls=port == 465,
+                             ssl_context=ssl.create_default_context() if port == 465 else None)
         with server:
             if port != 465 and config.get("starttls", True):
                 server.starttls(context=ssl.create_default_context())

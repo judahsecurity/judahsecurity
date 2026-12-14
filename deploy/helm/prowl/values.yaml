@@ -29,6 +29,7 @@ secrets:
   existingSecret: ""
   values: {}
   optionalKeys:
+    - SECRET_KEY_PREVIOUS            # key rotation (DEPLOYMENT.md "Key rotation")
     - ANTHROPIC_API_KEY
     - OPENAI_API_KEY
     - DEEPSEEK_API_KEY

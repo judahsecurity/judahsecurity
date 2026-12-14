@@ -144,10 +144,26 @@ def _ed25519_verify(public_key: bytes, signature: bytes, data: bytes) -> bool:
         return False
 
 
+def _by_key_id(single: Optional[bytes], many: Optional[Iterable[bytes]]) -> Dict[str, bytes]:
+    keys = [k for k in ([single] if single is not None else []) + list(many or []) if k]
+    out: Dict[str, bytes] = {}
+    for key in keys:
+        out.setdefault(key_id(key), key)
+    return out
+
+
 def check_signature(manifest_bytes: bytes, signature: Optional[Dict[str, Any]], *,
                     hmac_key: Optional[bytes] = None,
-                    public_key: Optional[bytes] = None) -> Dict[str, Any]:
-    """Status per method: valid | invalid | absent | unknown_key | not_checked."""
+                    public_key: Optional[bytes] = None,
+                    hmac_keys: Optional[Iterable[bytes]] = None,
+                    public_keys: Optional[Iterable[bytes]] = None) -> Dict[str, Any]:
+    """Status per method: valid | invalid | absent | unknown_key | not_checked.
+
+    ``hmac_keys`` / ``public_keys`` hold a key history (current and previous
+    keys after a SECRET_KEY rotation): the signature's ``key_id`` picks the key.
+    """
+    hmac_by_id = _by_key_id(hmac_key, hmac_keys)
+    public_by_id = _by_key_id(public_key, public_keys)
     sig = signature if isinstance(signature, dict) else {}
     result: Dict[str, Any] = {"present": bool(sig), "hmac": "not_checked", "ed25519": "not_checked",
                               "hmac_key_id": None, "ed25519_key_id": None}
@@ -158,27 +174,28 @@ def check_signature(manifest_bytes: bytes, signature: Optional[Dict[str, Any]], 
         return result
     mac = sig.get("hmac") if isinstance(sig.get("hmac"), dict) else None
     result["hmac_key_id"] = (mac or {}).get("key_id")
-    if hmac_key is not None:
+    if hmac_by_id:
         if mac is None:
             result["hmac"] = "absent"
-        elif mac.get("key_id") != key_id(hmac_key):
+        elif mac.get("key_id") not in hmac_by_id:
             result["hmac"] = "unknown_key"
         else:
-            expected = hmac_manifest(manifest_bytes, hmac_key)
+            expected = hmac_manifest(manifest_bytes, hmac_by_id[mac.get("key_id")])
             result["hmac"] = "valid" if _hmac.compare_digest(expected, str(mac.get("value") or "")) else "invalid"
     ed = sig.get("ed25519") if isinstance(sig.get("ed25519"), dict) else None
     result["ed25519_key_id"] = (ed or {}).get("key_id")
-    if public_key is not None:
+    if public_by_id:
         if ed is None:
             result["ed25519"] = "absent"
-        elif ed.get("key_id") != key_id(public_key):
+        elif ed.get("key_id") not in public_by_id:
             result["ed25519"] = "unknown_key"
         else:
             try:
                 raw_sig = base64.b64decode(str(ed.get("signature") or ""), validate=True)
             except ValueError:
                 raw_sig = b""
-            result["ed25519"] = "valid" if _ed25519_verify(public_key, raw_sig, manifest_bytes) else "invalid"
+            result["ed25519"] = ("valid" if _ed25519_verify(public_by_id[ed.get("key_id")], raw_sig,
+                                                            manifest_bytes) else "invalid")
     return result
 
 
@@ -300,7 +317,9 @@ def read_package(path: str) -> Tuple[Dict[str, Any], Dict[str, bytes]]:
 def verify_package(path: str, *, expect_sha256: Optional[str] = None,
                    expect_manifest_sha256: Optional[str] = None,
                    hmac_key: Optional[bytes] = None, public_key: Optional[bytes] = None,
-                   strict_signature: bool = False) -> Dict[str, Any]:
+                   strict_signature: bool = False,
+                   hmac_keys: Optional[Iterable[bytes]] = None,
+                   public_keys: Optional[Iterable[bytes]] = None) -> Dict[str, Any]:
     """Verify a package file. Returns a summary; raises ArchiveError on any problem.
 
     Any signature that is present and checked must be valid. With
@@ -315,7 +334,8 @@ def verify_package(path: str, *, expect_sha256: Optional[str] = None,
     if expect_manifest_sha256 and manifest["_manifest_sha256"] != expect_manifest_sha256.lower():
         raise ArchiveError("manifest SHA-256 differs from the recorded value")
     signature = check_signature(manifest["_manifest_bytes"], manifest["_signature"],
-                                hmac_key=hmac_key, public_key=public_key)
+                                hmac_key=hmac_key, public_key=public_key,
+                                hmac_keys=hmac_keys, public_keys=public_keys)
     for method in ("hmac", "ed25519"):
         status = signature[method]
         if status == "invalid":
@@ -335,3 +355,68 @@ def verify_package(path: str, *, expect_sha256: Optional[str] = None,
         "bytes": sum(len(v) for v in members.values()),
         "signature": signature,
     }
+
+
+def _pack(members: List[Tuple[str, bytes]]) -> bytes:
+    raw = io.BytesIO()
+    with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o600
+                info.mtime = 0
+                tar.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def resign_package(path: str, signer: Signer) -> bytes:
+    """The same package with a new ``manifest.sig.json`` (after a key rotation).
+
+    The manifest bytes and every data file are kept exactly; only the
+    signature document is replaced, so the manifest digest stays the same.
+    The package itself (and its SHA-256) changes.
+    """
+    manifest, members = read_package(path)
+    manifest_bytes = manifest["_manifest_bytes"]
+    signature = {"format": SIGNATURE_FORMAT, "version": 1,
+                 "manifest_sha256": sha256_bytes(manifest_bytes), **signer(manifest_bytes)}
+    head = [(MANIFEST, manifest_bytes),
+            (SIGNATURE, json.dumps(signature, sort_keys=True, indent=1).encode())]
+    return _pack(head + sorted(members.items()))
+
+
+def load_key_history(text: str) -> Tuple[List[bytes], List[str]]:
+    """Ed25519 public keys from a key-history document.
+
+    Accepts the JSON of ``GET /agent/archives/signing-key`` (current key plus
+    ``history``) or of ``scripts/rekey.py --export-key-history``; returns
+    (raw public keys, their key ids).
+    """
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise ArchiveError("key history is not JSON") from None
+    entries: List[Any] = []
+    if isinstance(data, dict):
+        entries.append(data.get("ed25519"))
+        entries.extend(data.get("history") or [])
+        entries.extend(data.get("keys") or [])
+    elif isinstance(data, list):
+        entries.extend(data)
+    keys: List[bytes] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry = entry.get("ed25519") if isinstance(entry.get("ed25519"), dict) else entry
+        text_key = entry.get("public_key_b64") or entry.get("public_key_pem")
+        if not text_key:
+            continue
+        key = load_public_key(str(text_key))
+        if entry.get("key_id") and entry.get("key_id") != key_id(key):
+            raise ArchiveError(f"key history entry {entry.get('key_id')!r} does not match its key")
+        if key not in keys:
+            keys.append(key)
+    if not keys:
+        raise ArchiveError("key history holds no Ed25519 public key")
+    return keys, [key_id(k) for k in keys]

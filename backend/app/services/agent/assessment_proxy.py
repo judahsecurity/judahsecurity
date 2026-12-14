@@ -8,6 +8,13 @@ These helpers are also where the per-host egress governor
 from ``assessment_httpx_options()`` and urllib openers from
 ``assessment_build_opener()`` share one per-run limiter. Under the default
 ``passthrough`` profile both return exactly what they did before.
+
+Connect-time pinning (g2, ``assessment_pinning``): without a recording or
+upstream proxy, target connections go through ``pinned_transport`` so the
+address connected to is the one judged (metadata, RoE exclusions, P11
+scope-request pins). httpx call sites wrap their options with
+:func:`pin_assessment_options`; :func:`assessment_urllib_handlers` returns
+pinned HTTP(S) handlers. Through a proxy, the proxy resolves the name.
 """
 
 from __future__ import annotations
@@ -172,16 +179,40 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     route = proxy_url or upstream
 
     if governed and GovernedAsyncTransport is not None and active_profile().enabled:
-        inner = httpx.AsyncHTTPTransport(
-            verify=verify, trust_env=False,
-            proxy=httpx.Proxy(route) if route else None,
-        )
+        if route:
+            inner = httpx.AsyncHTTPTransport(verify=verify, trust_env=False, proxy=httpx.Proxy(route))
+        else:
+            from app.services.agent.assessment_pinning import assessment_pinner
+            from app.services.pinned_transport import pinned_transport
+
+            inner = pinned_transport(assessment_pinner(), asynchronous=True, verify=verify,
+                                     trust_env=False)
         options["transport"] = GovernedAsyncTransport(inner)
         return options
     if route:
         argument = "proxy" if "proxy" in inspect.signature(httpx.AsyncClient).parameters else "proxies"
         options[argument] = route
     return options
+
+
+def pin_assessment_options(options: dict) -> dict:
+    """``options`` with a pinned transport when the client would connect directly.
+
+    Wrap ``assessment_httpx_options()`` at a call site:
+    ``httpx.AsyncClient(**pin_assessment_options(assessment_httpx_options()))``.
+    Options that already carry a transport (the governed transport, which is
+    pinned inside, or a test transport) or a proxy are returned unchanged."""
+    from app.services import pinned_transport
+
+    if (not pinned_transport.enabled() or "transport" in options or options.get("proxy")
+            or options.get("proxies")):
+        return options
+    from app.services.agent.assessment_pinning import assessment_pinner
+
+    out = dict(options)
+    out["transport"] = pinned_transport.pinned_transport(
+        assessment_pinner(), asynchronous=True, verify=options.get("verify", True), trust_env=False)
+    return out
 
 
 def _proxy_error_page_handler():
@@ -219,8 +250,17 @@ def assessment_urllib_handlers() -> list:
     proxy_url = assessment_proxy_url()
     certificate = assessment_ca_bundle(proxy_url)
     handlers = [ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {})]
-    if isinstance(certificate, str):
-        handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=certificate)))
+    context = ssl.create_default_context(cafile=certificate) if isinstance(certificate, str) else None
+    from app.services import pinned_transport
+
+    if not proxy_url and pinned_transport.enabled():
+        # Direct connections go to judged addresses; a request the shaping
+        # handler routes through an upstream proxy is sent unpinned.
+        from app.services.agent.assessment_pinning import assessment_pinner
+
+        handlers.extend(pinned_transport.pinned_urllib_handlers(assessment_pinner(), context))
+    elif context is not None:
+        handlers.append(HTTPSHandler(context=context))
     if proxy_url:
         handlers.append(_proxy_error_page_handler())
     from app.services.agent.request_budget import urllib_handler
