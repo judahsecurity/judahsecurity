@@ -54,6 +54,8 @@ class LLMStateStore(Protocol):
 
     def set_cursor(self, scope_key: str, value: int, ttl_seconds: float) -> None: ...
 
+    def next_cursor(self, scope_key: str, ttl_seconds: float) -> int | None: ...
+
     def clear(self, kind: str) -> None: ...
 
 
@@ -73,6 +75,9 @@ class NullLLMStateStore:
         return None
 
     def set_cursor(self, scope_key: str, value: int, ttl_seconds: float) -> None:
+        return None
+
+    def next_cursor(self, scope_key: str, ttl_seconds: float) -> int | None:
         return None
 
     def clear(self, kind: str) -> None:
@@ -174,6 +179,18 @@ class RedisLLMStateStore:
     def set_cursor(self, scope_key: str, value: int, ttl_seconds: float) -> None:
         ttl_ms = max(1, int(ttl_seconds * 1000))
         self._call(lambda c: c.set(self._cursor_name(scope_key), int(value), px=ttl_ms))
+
+    def next_cursor(self, scope_key: str, ttl_seconds: float) -> int | None:
+        """Atomically take the next ticket (1, 2, 3, ...) shared by every worker."""
+        name = self._cursor_name(scope_key)
+        ttl_ms = max(1, int(ttl_seconds * 1000))
+
+        def _incr(c):
+            value = int(c.incr(name))
+            c.pexpire(name, ttl_ms)
+            return value
+
+        return self._call(_incr)
 
     def clear(self, kind: str) -> None:
         pattern = f"{NAMESPACE}:{kind}:*"

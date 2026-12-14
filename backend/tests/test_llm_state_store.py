@@ -71,6 +71,11 @@ class FakeRedis:
         self.data[name] = str(value)
         self.ttl_ms[name] = px
 
+    def incr(self, name):
+        self._check()
+        self.data[name] = str(int(self.data.get(name) or 0) + 1)
+        return int(self.data[name])
+
     def scan_iter(self, match, count=None):
         self._check()
         return [k for k in list(self.data) if fnmatch.fnmatch(k, match)]
@@ -173,3 +178,15 @@ def test_store_selection(monkeypatch):
     monkeypatch.setattr(llm_state_store.settings, "AGENT_LLM_STATE_STORE", "memory", raising=False)
     assert isinstance(llm_state_store.get_llm_state_store(), NullLLMStateStore)
     set_llm_state_store(None)
+
+
+def test_rotation_is_shared_live_between_workers(fake):
+    key = rotation_scope_key(7, "session-a", "offensive")
+    worker_a = model_router._ProviderRotation()
+    worker_b = model_router._ProviderRotation()
+    scope = (7, "session-a", "offensive")
+    picks = [w.pick(scope, [True, True], store_key=key) for w in (worker_a, worker_b, worker_a, worker_b)]
+    # Without a shared counter both workers would start at A.
+    assert picks == [0, 1, 0, 1]
+    # An unavailable provider is skipped without breaking the sequence.
+    assert worker_a.pick(scope, [False, True], store_key=key) == 1

@@ -518,12 +518,18 @@ class _ProviderRotation:
         if not n:
             return None
         store = get_llm_state_store() if store_key else None
+        ttl = float(getattr(settings, "AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS", 86400) or 86400)
+        # Shared store: one atomic ticket per pick, so parallel workers in
+        # different processes alternate too (A, B, A, B across the fleet).
+        ticket = store.next_cursor(store_key, ttl) if store is not None else None
         persisted = None
-        if store is not None and scope not in self._next:
+        if ticket is None and store is not None and scope not in self._next:
             persisted = store.get_cursor(store_key)
         chosen: Optional[int] = None
         with self._lock:
-            if persisted is not None and scope not in self._next:
+            if ticket is not None:
+                self._next[scope] = ticket - 1
+            elif persisted is not None and scope not in self._next:
                 self._next[scope] = persisted
             start = self._next.get(scope, 0) % n
             for step in range(n):
@@ -535,8 +541,7 @@ class _ProviderRotation:
                         self._next.popitem(last=False)
                     chosen = index
                     break
-        if chosen is not None and store is not None:
-            ttl = float(getattr(settings, "AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS", 86400) or 86400)
+        if chosen is not None and store is not None and ticket is None:
             store.set_cursor(store_key, chosen + 1, ttl)
         return chosen
 
