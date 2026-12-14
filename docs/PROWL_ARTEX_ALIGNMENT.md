@@ -212,12 +212,51 @@ passing `rotation_scope` to `get_llm_for_task` once per run.
 - **State.** Cursors are kept in process memory, keyed by organization,
   session and task, so organizations never share one. Bounded LRU (4096
   scopes); picking never awaits, so concurrent specialists can't receive the
-  same slot.
+  same slot. With a Redis store (4c) cursors also survive a restart.
 - **Accounting.** Each specialist report carries `model` (`provider:model`)
   and its own `token_usage`. Every specialist model call is also added to the
   session's `token_usage.calls` with its `model`, `task` and `agent` name.
   This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
   run budgets, whether rotation is on or off.
+
+#### 4c: model-layer resilience (streaming failover, persisted breakers, local models)
+
+Independent Python implementations of ideas in ARTEX `llmpool/pool.go`,
+`server/llmpool.go`, `llmpolicy/` and ARTEX-Ultra `server/local_gateways.go`.
+
+- **Mid-stream-safe failover** (always on). `ResilientFallbackChatModel` now
+  implements `_stream`/`_astream`. It fails over to the next provider (same
+  credit/quota/auth rule and breakers as `invoke`) only while nothing has
+  reached the caller: opening chunks without output (Anthropic `message_start`,
+  usage-only chunks, empty text/thinking block starts) are held until the
+  first text or tool-call chunk. After that a failure is raised as-is (and
+  still trips the breaker) instead of splicing a second provider's answer
+  onto the first. `invoke` keeps the atomic `_generate` chain even when a
+  streaming callback is attached. Chain members without streaming yield
+  their whole reply as one chunk.
+- **Persisted breakers and rotation cursors** (`llm_state_store.py`).
+  `AGENT_LLM_STATE_STORE=auto` (default) uses Redis when
+  `AGENT_LLM_STATE_REDIS_URL` or `REDIS_URL` is set, else memory; `redis` and
+  `memory` force a mode. Keys: `prowl:llmstate:v1:breaker:<provider:model|key
+  digest>` (trip count and reopen time, TTL equal to the 1 / 5 / 30 minute
+  window) and `prowl:llmstate:v1:rot:<org>:<task>:<scope digest>` (TTL
+  `AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS`, default 86400). No key material is
+  stored. Each process re-reads a breaker at most every 10 s. Redis calls use
+  a 250 ms timeout; any failure silently falls back to in-memory state for
+  30 s, which is exactly the old behaviour.
+- **Local model discovery** (`local_model_discovery.py`,
+  `POST /integrations/local-models/detect`, admin + `integrations.manage`).
+  Probes Ollama (`/api/tags`), LM Studio, vLLM, llama.cpp, LocalAI, LiteLLM,
+  Jan, TGI, One/New API, text-generation-webui, KoboldCpp, SGLang and GPT4All
+  (`/v1/models`) in parallel with a 700 ms timeout. Only hosts in
+  `LOCAL_MODEL_DISCOVERY_HOSTS` (default `127.0.0.1,host.docker.internal`)
+  plus the host of `OLLAMA_BASE_URL` are probed, on the catalog's fixed ports;
+  the request carries no host, so it cannot be used for SSRF. Probes send no
+  credentials (`trust_env=False`, no redirects, 256 KiB cap). Settings > API
+  Keys > Ollama has a "Detect local models" button; picking a preset saves it
+  on the org's Ollama entry and shows the `OLLAMA_BASE_URL`/`OLLAMA_MODEL`
+  values the router reads. `LOCAL_MODEL_DISCOVERY_ENABLED` (default on) turns
+  the endpoint off.
 
 ### Phase 5: guards and memory borrowed from ARTEX's agent
 

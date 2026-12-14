@@ -235,6 +235,8 @@ from app.api.routes import audit_chain as audit_chain_router
 app.include_router(audit_chain_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import roles as roles_router
 app.include_router(roles_router.router, prefix=settings.API_PREFIX)
+from app.api.routes import local_models as local_models_router
+app.include_router(local_models_router.router, prefix=settings.API_PREFIX)
 from app.api.routes import asset_inventory as asset_inventory_router
 app.include_router(asset_inventory_router.router, prefix=settings.API_PREFIX)
 app.include_router(mitre_router.router, prefix=settings.API_PREFIX)
