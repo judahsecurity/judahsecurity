@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`). ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream). ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,17 +15,23 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 59 | 16 | 42 | 0 | 0 | 1 |
-| Traffic, evidence, control | 55 | 12 | 43 | 0 | 0 | 0 |
-| Platform, integrations | 51 | 5 | 46 | 0 | 0 | 0 |
-| **Total** | **165** | **33** | **131** | **0** | **0** | **1** |
+| Agent engine | 70 | 18 | 42 | 0 | 9 | 1 |
+| Traffic, evidence, control | 65 | 15 | 43 | 0 | 7 | 0 |
+| Platform, integrations | 66 | 11 | 47 | 0 | 8 | 0 |
+| **Total** | **201** | **44** | **132** | **0** | **24** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-No rows are PARTIAL or MISSING. The container features (T37, P22, T13) were
+The `e24929d` re-audit added 24 MISSING rows (E60–E68, T56–T62, P52–P59) and 12
+rows Prowl already had. A depth check of DONE rows also found narrower or
+fail-open behaviour in about 20 of them (interception parsing, budgets,
+mutation leases, kill switch, pacing); fixes are tracked in
+`docs/parity/d1-*.md` to `d4-*.md`.
+
+Before the re-audit, no rows were PARTIAL or MISSING. The container features (T37, P22, T13) were
 verified against a live Docker daemon in P14a; see `docs/parity/p14a-containers.md`
 for the commands and the limits (no Kubernetes backend, transparent capture on the
 shared runner only).
@@ -166,6 +172,17 @@ accepts target approvals).
 | E57 | Durable state, lease recovery | HAVE | Postgres checkpointer, snapshots |
 | E58 | RSI Loop C contract | DONE | P13a: `docs/RSI_CONTRACT.md` + `AGENT_RSI_GUARD` |
 | E59 | Field methodology lessons | DONE | P13a: `field_discipline` skill pack (`AGENT_FIELD_DISCIPLINE_PACK`) |
+| E60 | APK static surface extractor (`android_surface.v1`) | MISSING | In progress (N2): pure-Python AXML/manifest/deep-link/NSC/host extractor |
+| E61 | `ingest_android_surface` tool | MISSING | In progress (N2): in-scope hosts → assets, others → facts, coverage seeds |
+| E62 | Coverage entry vector + `requires_device` cells | MISSING | In progress (N2): `coverage_cells.py` gains a vector dimension |
+| E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | MISSING | Nearest: MCP platform `start_run`, Telegram `/run` |
+| E64 | Interactive PTY shell sessions in the sandbox | MISSING | Only one-shot `sandbox_shell` |
+| E65 | Re-run blocked/exhausted work items | MISSING | In progress (N1, if no fireteam change is needed) |
+| E66 | Delayed intents (`not_before`) | MISSING | E31 waits have no due time |
+| E67 | Bot-checkpoint detection in HTTP tools | MISSING | In progress (D4); shared browser already detects interstitials |
+| E68 | Task deadline extension | MISSING | Needs a run wall clock first |
+| E69 | White-box code audit | HAVE | `services/pentest/source_analysis.py` |
+| E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
 
 ## Inventory: traffic, evidence, control (T)
 
@@ -226,6 +243,16 @@ accepts target approvals).
 | T53 | Persistence-tool approvals always human | DONE | P1: never turbo/always-allow; autonomous auto-approve still applies, see note |
 | T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
 | T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
+| T56 | App scope kind + mobile app asset type | MISSING | In progress (N2) |
+| T57 | Controlled ADB device access (broker, protocol filter) | MISSING | Large; only for mobile pentest deployments |
+| T58 | KVM passthrough for workers (emulators) | MISSING | Small; depends on T57 |
+| T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | MISSING | Next after D1 lands; P16 had deferred #1150 |
+| T60 | Approved-target pins: list and revoke | MISSING | In progress (N1) |
+| T61 | Target-gate exemptions + posture | MISSING | RoE (T35) covers the exemptions half |
+| T62 | WAF-event corroboration of a run | MISSING | Akamai/Cloudflare connectors exist, no correlation |
+| T63 | Global asset blocklist | HAVE | RoE exclusions |
+| T64 | CORS proof validation | HAVE | `response_probe.probe_cors`, `independent_verify` |
+| T65 | Cross-run finding dedup | HAVE | `finding_deduplication_service` |
 
 ## Inventory: platform and integrations (P)
 
@@ -282,6 +309,21 @@ accepts target approvals).
 | P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
 | P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
+| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | MISSING | P42 Ghidra covers native binaries; N2 writes the design |
+| P53 | Asset query DSL | MISSING | In progress (N1) |
+| P54 | Per-profile extra request arguments (`extra_body`) | MISSING | Next after D3 lands |
+| P55 | LLM refusal-posture probe before binding a profile | MISSING | P5 connection test only |
+| P56 | Pre-submission bounty report review | MISSING | E40 `report_state`, HackerOne integration |
+| P57 | UI localisation | MISSING | English only |
+| P58 | DingTalk / Feishu / WeCom channels | MISSING | Low value for current users |
+| P59 | Notification rate limit + digest mode | MISSING | In progress (D3) |
+| P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |
+| P61 | Asset inventory + agent asset tools | HAVE | `asset_inventory`, `assets.py` |
+| P62 | Benchmark harness | HAVE | `harness/` |
+| P63 | nuclei / ffuf with bundled wordlists | HAVE | `nuclei_service`, `ffuf_service`, `discovery_service` |
+| P64 | Audit log | HAVE | `api/routes/audit.py` |
+| P65 | Advisory review | HAVE | `cve_impact`, vuln-intel feeds |
+| P66 | Secret rotation | DONE | G2: key ring + `/admin/key-rotation` |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in
