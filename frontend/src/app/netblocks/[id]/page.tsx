@@ -441,7 +441,7 @@ export default function NetblockDetailPage() {
                 <div className="p-4 bg-white dark:bg-gray-900 rounded-lg border">
                   <h4 className="font-medium mb-2">Organization Match</h4>
                   <p className="text-sm text-muted-foreground mb-2">
-                    Does "{netblock.org_name || 'Unknown'}" match your target?
+                    Does &quot;{netblock.org_name || 'Unknown'}&quot; match your target?
                   </p>
                   <div className="flex gap-2">
                     <Badge variant={netblock.ownership_confidence >= 80 ? 'default' : 'secondary'}>

@@ -357,7 +357,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          Pick a preset to fill the box, then edit freely. Leave empty for nmap's top ports.
+          Pick a preset to fill the box, then edit freely. Leave empty for nmap&apos;s top ports.
         </p>
       </div>
 

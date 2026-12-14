@@ -620,13 +620,9 @@ function OpenFindingsTable({ findings, onSelect }: { findings: OracleFinding[]; 
   );
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitation: any; analysis_status?: string; analysis_error?: string } }) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const cve = data.cve ?? {} as any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const a = data.analysis ?? {} as any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const e = data.exploitation ?? {} as any;
   const brief: AnalystBrief | undefined = a.analyst_brief;
   const tierMeta = brief?.exploitability_tier ? (EXPLOITABILITY_TIER_META[brief.exploitability_tier] ?? EXPLOITABILITY_TIER_META.moderate) : null;
@@ -691,7 +687,6 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
             <CardDescription className="text-xs">Facts that must hold for exploitation. Verify each on the target.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
             {a.preconditions.map((p: any) => (
               <div key={p.id} className="rounded-lg border p-2.5">
                 <div className="flex items-center gap-2 mb-1">
@@ -1204,6 +1199,8 @@ function AgentPageContent() {
       toast({ variant: 'destructive', title: 'Agent error', description: errMsg });
       appendAgentMessage({ answer: `Error: ${errMsg}` });
     }
+    // Stable handler read through handleWsMessageRef; state is set via updaters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   handleWsMessageRef.current = handleWsMessage;
@@ -1665,7 +1662,7 @@ function AgentPageContent() {
     }
   };
 
-  const useHuntAsContext = async (sourceSessionId: string) => {
+  const applyHuntAsContext = async (sourceSessionId: string) => {
     const sid = sessionId;
     if (!sid || sourceSessionId === sid) {
       toast({ title: 'Already this session', description: 'Open a new conversation first, then load this hunt as context.' });
@@ -2315,7 +2312,7 @@ function AgentPageContent() {
       </div>
       <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
         title="Use as context for this hunt"
-        onClick={(e) => { e.stopPropagation(); useHuntAsContext(c.session_id); }}>
+        onClick={(e) => { e.stopPropagation(); applyHuntAsContext(c.session_id); }}>
         <FolderInput className="h-3 w-3" />
       </Button>
       <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"

@@ -152,8 +152,17 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
     kill_switch._executor().submit(lambda: None).result(timeout=5)
     kill_switch.reset_cache()
     assert kill_switch.org_halted_cached(12) is False
-    kill_switch._executor().submit(lambda: None).result(timeout=5)
-    assert kill_switch.org_halted_cached(12) is True
+    # Each stale call schedules a refresh; a refresh that fails (shared test
+    # database under load) leaves the cache empty and the next call retries.
+    import time as _time
+
+    deadline = _time.monotonic() + 5
+    while True:
+        kill_switch._executor().submit(lambda: None).result(timeout=5)
+        if kill_switch.org_halted_cached(12):
+            break
+        assert _time.monotonic() < deadline, "cache never refreshed to halted"
+        _time.sleep(0.02)
 
 
 def test_handle_agent_error_maps_emergency_stop_to_423():

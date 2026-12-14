@@ -641,7 +641,7 @@ export default function SettingsPage() {
               Default Discovery Settings
             </CardTitle>
             <CardDescription>
-              These are saved as defaults for your organization. You can override them per-discovery in the Discovery page's Advanced Options.
+              These are saved as defaults for your organization. You can override them per-discovery in the Discovery page&apos;s Advanced Options.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -910,7 +910,7 @@ export default function SettingsPage() {
               CommonCrawl Subdomain Enumeration
             </CardTitle>
             <CardDescription>
-              Controls how far back into CommonCrawl's petabyte-scale web archive we search for
+              Controls how far back into CommonCrawl&apos;s petabyte-scale web archive we search for
               historically observed subdomains when an organization is created or a scan is triggered.
               Wider ranges yield more coverage but take longer to complete.
             </CardDescription>
@@ -938,7 +938,7 @@ export default function SettingsPage() {
                   <div className="space-y-2">
                     <Label>Year range</Label>
                     <p className="text-xs text-muted-foreground">
-                      How many years of crawl data to query. "Last 1 year" is the default — fast and
+                      How many years of crawl data to query. &quot;Last 1 year&quot; is the default — fast and
                       covers recent infrastructure. Extend for acquisitions or older assets.
                     </p>
                     <Select value={ccYears} onValueChange={setCcYears}>
@@ -1030,7 +1030,7 @@ export default function SettingsPage() {
                         <a href="/discovery" className="text-amber-400 hover:underline font-medium">
                           Discovery → Advanced Options
                         </a>{' '}
-                        → "CommonCrawl Org Name" and "CommonCrawl Keywords". Without keywords set,
+                        → &quot;CommonCrawl Org Name&quot; and &quot;CommonCrawl Keywords&quot;. Without keywords set,
                         only Mode 1 subdomain enumeration will run.
                       </p>
                     </div>

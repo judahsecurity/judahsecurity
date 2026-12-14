@@ -951,7 +951,7 @@ function DetectionCoveragePageContent() {
                     <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                       <FileCode className="h-10 w-10 mb-3 opacity-30" />
                       <p className="font-medium">No templates found</p>
-                      <p className="text-sm mt-1">Use "Generate with AI" to create your first detection template</p>
+                      <p className="text-sm mt-1">Use &quot;Generate with AI&quot; to create your first detection template</p>
                     </div>
                   ) : (
                     <Table>

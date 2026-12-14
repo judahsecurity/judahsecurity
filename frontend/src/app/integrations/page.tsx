@@ -3424,7 +3424,7 @@ export default function IntegrationsPage() {
                 <div className="rounded-lg border border-border p-3 text-xs text-muted-foreground space-y-1">
                   <p className="font-medium text-foreground">Tip: finding your transition names</p>
                   <p>In Jira, go to <strong>Project settings → Workflows</strong> and click on your workflow to see all available transitions and their names.</p>
-                  <p>After you connect an integration and have an active ticket, you can also click "Jira" on a finding and look at the available transitions displayed there.</p>
+                  <p>After you connect an integration and have an active ticket, you can also click &quot;Jira&quot; on a finding and look at the available transitions displayed there.</p>
                 </div>
               </div>
             )}

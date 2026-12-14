@@ -7713,6 +7713,8 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
+        from app.db.database import SessionLocal
+
         db = SessionLocal()
 
         try:
@@ -7798,6 +7800,8 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
+        from app.db.database import SessionLocal
+
         db = SessionLocal()
 
         try:
@@ -7870,6 +7874,8 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
+        from app.db.database import SessionLocal
+
         db = SessionLocal()
 
         try:
@@ -7950,6 +7956,8 @@ class ScannerWorker:
         scan_id = body.get("scan_id")
         organization_id = body.get("organization_id")
         config = body.get("config") or {}
+        from app.db.database import SessionLocal
+
         db = SessionLocal()
 
         try:

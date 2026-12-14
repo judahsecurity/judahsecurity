@@ -530,7 +530,7 @@ export default function AppStructureContent() {
         </CardHeader>
         <CardContent className="text-sm text-muted-foreground space-y-2">
           <p>
-            <strong>What is this?</strong> A unified view of your application's attack surface structure,
+            <strong>What is this?</strong> A unified view of your application&apos;s attack surface structure,
             aggregated from multiple scanning tools.
           </p>
           <p>

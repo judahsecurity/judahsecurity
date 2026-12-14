@@ -928,7 +928,7 @@ function DiscoveryPageContent() {
                         Common Crawl Deep Search
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
-                        Search Common Crawl's billions of URLs for organization-related domains.
+                        Search Common Crawl&apos;s billions of URLs for organization-related domains.
                         Use this to find domains like org.*, *org*, and keyword matches like *rockwell*.
                       </p>
                       <div className="p-2 bg-green-500/10 border border-green-500/30 rounded-lg mb-3">
@@ -1001,7 +1001,7 @@ function DiscoveryPageContent() {
                           <div className="space-y-0.5">
                             <Label htmlFor="sni-discovery" className="text-sm font-medium">Enable Cloud Asset Discovery</Label>
                             <p className="text-xs text-muted-foreground">
-                              Searches cloud provider IP ranges for your organization's SSL certificates
+                              Searches cloud provider IP ranges for your organization&apos;s SSL certificates
                             </p>
                           </div>
                           <Switch

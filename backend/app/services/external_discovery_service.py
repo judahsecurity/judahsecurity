@@ -18,6 +18,7 @@ Based on ASM Recon discovery methodology.
 """
 
 import asyncio
+from collections import Counter
 import logging
 import re
 import time

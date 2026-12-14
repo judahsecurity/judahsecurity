@@ -650,7 +650,7 @@ export default function NetblocksContent() {
               ) : filteredNetblocks.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
-                    No netblocks found. Click "Discover CIDR Blocks" to find IP ranges.
+                    No netblocks found. Click &quot;Discover CIDR Blocks&quot; to find IP ranges.
                   </TableCell>
                 </TableRow>
               ) : (
@@ -799,7 +799,7 @@ export default function NetblocksContent() {
                 />
                 <p className="text-xs text-muted-foreground">
                   Enter organization names to search for in WHOIS records.
-                  Variations like "Inc", "Inc." are automatically included.
+                  Variations like &quot;Inc&quot;, &quot;Inc.&quot; are automatically included.
                 </p>
               </div>
             </div>

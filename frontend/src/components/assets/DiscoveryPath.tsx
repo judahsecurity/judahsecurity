@@ -401,7 +401,7 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
               </p>
               <p className="text-sm text-muted-foreground mt-1">
                 This IP ({value}) is hosted on <span className="font-medium">{hostingProvider?.toUpperCase() || 'cloud infrastructure'}</span> and 
-                could change at any time. Scanning this IP directly may target someone else's infrastructure.
+                could change at any time. Scanning this IP directly may target someone else&apos;s infrastructure.
                 {resolvedFrom && (
                   <span className="block mt-1">
                     <span className="font-medium">Scan by hostname instead:</span> {resolvedFrom}
@@ -423,7 +423,7 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
                 Owned Infrastructure - Safe to Scan
               </p>
               <p className="text-sm text-muted-foreground mt-1">
-                This IP is within your organization's allocated CIDR blocks (from WhoisXML). 
+                This IP is within your organization&apos;s allocated CIDR blocks (from WhoisXML). 
                 It is static infrastructure that you control.
               </p>
             </div>
