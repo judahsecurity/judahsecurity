@@ -26,7 +26,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Set
 
 from app.services.agent.david import goal_gate, graph_store as gs, hostlock, ledger, planner as planner_mod, state as S
 from app.services.agent.david.budget import RunBudget
@@ -73,6 +73,9 @@ class EngineControl:
     # Capability ledger: "shadow" records gaps; "enforce" holds an intent
     # until what it consumes is held; "off" ignores capabilities.
     capability_mode: str = "shadow"
+    # Digest bodies: "llm" (a background model call writes each, as in ARTEX)
+    # or "deterministic" (the rule-based summary only).
+    digest_mode: str = "llm"
 
 
 @dataclass
@@ -88,28 +91,40 @@ class EngineResult:
 CUTOFF_POLL_SECONDS = 5.0
 
 
-async def _await_wave(gathered: "asyncio.Future[Any]", cutoff: Optional[Callable[[], Optional[float]]]) -> Any:
-    """Wait for a wave; cancel it once ``cutoff()`` seconds-left reaches zero.
+async def _await_tasks(
+    tasks: Set["asyncio.Future[Any]"],
+    cutoff: Optional[Callable[[], Optional[float]]],
+    add: Optional[Callable[[], List["asyncio.Future[Any]"]]] = None,
+) -> List[Any]:
+    """Wait for a wave of tasks; results (or exceptions) in no fixed order.
 
     ``cutoff`` is re-read while waiting, so extending the run's time limit
-    also extends a wave that is already running.
+    also extends a wave that is already running; at zero the wave is
+    cancelled and TimeoutError raised. ``add`` is polled too: work that must
+    start now (an intent the operator just answered) joins the running wave
+    instead of waiting for the next one.
     """
-    if cutoff is None:
-        return await gathered
     while True:
-        left = cutoff()
-        if left is None:
-            return await gathered
-        if left <= 0:
-            gathered.cancel()
-            try:
-                await gathered
-            except asyncio.CancelledError:
-                pass
+        pending = {t for t in tasks if not t.done()}
+        if not pending:
+            out: List[Any] = []
+            for t in tasks:
+                if t.cancelled():
+                    out.append(asyncio.CancelledError())
+                else:
+                    exc = t.exception()
+                    out.append(exc if exc is not None else t.result())
+            return out
+        left = cutoff() if cutoff is not None else None
+        if left is not None and left <= 0:
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
             raise asyncio.TimeoutError
-        done, _ = await asyncio.wait({gathered}, timeout=min(left, CUTOFF_POLL_SECONDS))
-        if done:
-            return gathered.result()
+        wait = CUTOFF_POLL_SECONDS if left is None else min(left, CUTOFF_POLL_SECONDS)
+        await asyncio.wait(pending, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+        if add is not None:
+            tasks |= set(add())
 
 
 async def _keepalive(
@@ -134,6 +149,15 @@ async def _keepalive(
 
 
 SEED_BUDGET_FRACTION = 0.2
+# An intent the operator just answered resumes at once, as in ARTEX where the
+# reply resumes the paused conversation: it takes an extra worker slot (at
+# most this many) instead of waiting for a free one.
+ANSWERED_RESUME_FLAG = "resume_now"
+ANSWER_EXTRA_SLOTS = 2
+
+
+def _answered_slots(running: int, control: EngineControl) -> int:
+    return max(0, control.max_concurrency + ANSWER_EXTRA_SLOTS - running)
 
 
 def _claim_skip(db: Any, run_id: str, control: EngineControl) -> Callable[[Dict[str, Any]], bool]:
@@ -155,17 +179,26 @@ def _claim_skip(db: Any, run_id: str, control: EngineControl) -> Callable[[Dict[
 
 def _claim(
     db_factory: DbFactory, run_id: str, control: EngineControl, run_budget: RunBudget, slots: int, start: int = 0,
+    *, answered_only: bool = False,
 ) -> List[Any]:
     claim_db = db_factory()
     claimed: List[Any] = []
     try:
-        skip = _claim_skip(claim_db, run_id, control)
+        base_skip = _claim_skip(claim_db, run_id, control)
+
+        def _answered_skip(payload: Dict[str, Any]) -> bool:
+            return not payload.get(ANSWERED_RESUME_FLAG) or base_skip(payload)
+
+        skip: Callable[[Dict[str, Any]], bool] = _answered_skip if answered_only else base_skip
         for n in range(slots):
             if not run_budget.can_start_worker():
                 break
             intent = gs.claim_next_intent(claim_db, run_id, owner=f"david-w{start + n}", skip=skip)
             if intent is None:
                 break
+            if answered_only:
+                # One immediate start per answer; a later retry queues normally.
+                gs.patch_payload(claim_db, run_id, intent.id, {ANSWERED_RESUME_FLAG: False})
             # Detach with its columns loaded: the next claim's commit would
             # otherwise expire it, and the session closes before it runs.
             claim_db.refresh(intent)
@@ -245,9 +278,17 @@ async def _run_wave(
     _one = _intent_runner(db_factory, run_id, worker_deps, run_budget, control,
                           targets=targets, constraints_block=constraints_block)
 
-    gathered = asyncio.gather(*(_one(i) for i in claimed), return_exceptions=True)
+    tasks: Set["asyncio.Future[Any]"] = {asyncio.ensure_future(_one(i)) for i in claimed}
+
+    def _answered() -> List["asyncio.Future[Any]"]:
+        live = sum(1 for t in tasks if not t.done())
+        extra = _claim(db_factory, run_id, control, run_budget, _answered_slots(live, control),
+                       start=len(tasks), answered_only=True)
+        leases.extend((i.id, i.unclaim_token) for i in extra)
+        return [asyncio.ensure_future(_one(i)) for i in extra]
+
     try:
-        outcomes = await _await_wave(gathered, cutoff)
+        outcomes = await _await_tasks(tasks, cutoff, _answered)
     except asyncio.TimeoutError:
         # Past the deadline and its grace: the cancelled workers' intents go
         # back to open (their transcripts are saved) for an extended run.
@@ -429,6 +470,13 @@ async def _plan_step(
             turns=round_budget.spent_turns,
         )
         _store_signature(db_factory, run_id, _goal_signature(db_factory, run_id))
+    if control.digest_mode == "llm":
+        from app.services.agent.david import memory
+
+        try:
+            memory.schedule_digest_bodies(db_factory, run_id, planner_llm)
+        except Exception:
+            logger.debug("david: digest scheduling failed", exc_info=True)
     await control.progress.round(
         round_no,
         open_goals=_open_goal_count(db_factory, run_id),
@@ -474,6 +522,19 @@ def _seed_intent(db_factory: DbFactory, run_id: str, control: EngineControl, rou
 
 
 async def run_engine(
+    db_factory: DbFactory,
+    run_id: str,
+    **kwargs: Any,
+) -> EngineResult:
+    from app.services.agent.david import memory
+
+    try:
+        return await _run_engine(db_factory, run_id, **kwargs)
+    finally:
+        memory.cancel_digest_bodies(run_id)
+
+
+async def _run_engine(
     db_factory: DbFactory,
     run_id: str,
     *,
@@ -614,6 +675,13 @@ async def _run_events(
                     task = asyncio.create_task(_one(intent))
                     running[task] = intent.id
                     leases.append((intent.id, intent.unclaim_token))
+            # Answered intents resume now, in an extra slot if all are busy.
+            for intent in _claim(db_factory, run_id, control, run_budget,
+                                 _answered_slots(len(running), control), start=len(running),
+                                 answered_only=True):
+                task = asyncio.create_task(_one(intent))
+                running[task] = intent.id
+                leases.append((intent.id, intent.unclaim_token))
 
             if not running:
                 # Nothing to run: only planning can change anything now.

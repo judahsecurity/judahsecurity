@@ -120,7 +120,12 @@ export function DavidControls({
           ) : null}
           {selected.kind === 'finding' ? (
             <>
-              {retest?.verdict ? <div className="text-muted-foreground">Last retest: {retest.verdict}</div> : null}
+              {retest?.verdict ? (
+                <div className="text-muted-foreground">
+                  Last retest: {String(payload.retest_status || retest.verdict)}
+                  {payload.status === 'fixed' ? ' (marked fixed)' : ''}
+                </div>
+              ) : null}
               <Textarea rows={2} className="text-xs" value={text} placeholder="Optional direction for deepening"
                 onChange={(e) => setText(e.target.value)} />
               <div className="flex gap-1.5">

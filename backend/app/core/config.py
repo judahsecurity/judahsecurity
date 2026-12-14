@@ -230,6 +230,9 @@ class Settings(BaseSettings):
     # Read-only target fingerprint (title, server, redirects, /login /signup
     # /app /docs) recorded as a fact before the first plan.
     AGENT_DAVID_FINGERPRINT: bool = True
+    # Digest bodies for folded branches: "llm" (a background model call
+    # writes a synthesis, as in ARTEX) or "deterministic" (rule-based only).
+    AGENT_DAVID_DIGESTS: str = "llm"
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

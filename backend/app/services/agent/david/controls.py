@@ -26,6 +26,7 @@ for the audit trail; the planner sees those hints as trusted notes.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -44,6 +45,8 @@ CANCEL_OPERATOR_KILL = "operator_kill"
 CANCEL_OPERATOR_CANCEL = "operator_cancel"
 
 LIVE_INTENT_STATES = (S.INTENT_OPEN, S.INTENT_RUNNING, S.INTENT_PAUSED)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -110,10 +113,14 @@ def answer_intent(db: Session, run_id: str, intent_id: str, answer: str) -> Cont
         return ControlResult(False, "the answer is empty")
     payload = dict(node.payload or {})
     payload["operator_answer"] = text
+    # Resume now (the engine gives it an extra slot), not after other work.
+    from app.services.agent.david.engine import ANSWERED_RESUME_FLAG
+
+    payload[ANSWERED_RESUME_FLAG] = True
     _set_intent(db, node, payload=payload, state=S.INTENT_OPEN, owner="", unclaim_token="", heartbeat=None)
     _audit(db, run_id, "answered", intent_id, text)
     resume = _wake(db, run_id, "operator answered a question")
-    return ControlResult(True, "answer queued; the worker resumes with it", resume, intent_id)
+    return ControlResult(True, "answer sent; the worker resumes with it now", resume, intent_id)
 
 
 def steer_intent(db: Session, run_id: str, intent_id: str, message: str) -> ControlResult:
@@ -249,7 +256,8 @@ def retest_finding(db: Session, run_id: str, finding_id: str) -> ControlResult:
     summary = (f"Retest independently: {title} at {target}. Check whether it still reproduces "
                f"using fresh requests, not earlier responses. Finish proven only if it reproduces, "
                f"killed if it does not. Also send the equivalent benign request as a negative "
-               f"control and cite it when you finish.")
+               f"control and cite it when you finish; a killed retest counts as fixed only "
+               f"with that control showing the normal request still works.")
     new = _clone_intent(
         db, run_id, p, summary=summary, origin="operator_retest",
         parent_goal=_finding_goal(db, run_id, finding_id), parent_ids=[finding_id],
@@ -259,6 +267,38 @@ def retest_finding(db: Session, run_id: str, finding_id: str) -> ControlResult:
     _audit(db, run_id, "retested", finding_id)
     resume = _wake(db, run_id, "operator asked to retest a finding")
     return ControlResult(True, f"queued {new.id} to retest the finding", resume, new.id)
+
+
+RETEST_REPRODUCED = "reproduced"
+RETEST_FIXED = "fixed"
+RETEST_INCONCLUSIVE = "inconclusive"
+
+
+def _mark_platform_fixed(db: Session, fp: Dict[str, Any], intent_id: str) -> str:
+    """Write a fixed retest back to the platform finding: status resolved.
+
+    Only an open or in-progress finding moves; a human disposition (accepted,
+    false positive, mitigated) is never overwritten. Returns what happened.
+    """
+    fid = str(fp.get("finding_id") or "")
+    if not fid.isdigit():
+        return "no platform finding"
+    try:
+        from app.models.vulnerability import Vulnerability, VulnerabilityStatus
+
+        vuln = db.query(Vulnerability).filter(Vulnerability.id == int(fid)).one_or_none()
+        if vuln is None:
+            return "platform finding not found"
+        if vuln.status not in (VulnerabilityStatus.OPEN, VulnerabilityStatus.IN_PROGRESS, None):
+            return f"left as {vuln.status.value}"
+        setattr(vuln, "status", VulnerabilityStatus.RESOLVED)
+        setattr(vuln, "resolved_at", gs.utcnow())
+        logger.info("david: retest %s marked platform finding %s resolved", intent_id, fid)
+        return "resolved"
+    except Exception:
+        logger.warning("david: fixed write-back failed for %s", fid, exc_info=True)
+        db.rollback()
+        return "write-back failed"
 
 
 def sync_retests(db: Session, run_id: str) -> int:
@@ -275,14 +315,26 @@ def sync_retests(db: Session, run_id: str) -> int:
             fp = dict(finding.payload or {})
             fp["retest"] = {"verdict": verdict, "intent_id": n.id, "at": gs.utcnow().isoformat(),
                             "negative_control": p.get("negative_control") or None}
-            # Reproduced only with a recorded negative control; a retest
-            # that ran and did not reproduce marks the finding not reproduced.
-            if verdict == S.Verdict.PROVEN.value and p.get("negative_control"):
-                fp["retest_status"] = "reproduced"
-            elif verdict == S.Verdict.KILLED.value:
-                fp["retest_status"] = "not_reproduced"
+            # Both conclusive verdicts need a recorded negative control:
+            # reproduced (the bug is there and the benign request differs),
+            # fixed (the trigger no longer works and the benign request still
+            # does). Anything else is inconclusive and changes nothing.
+            control = bool(p.get("negative_control"))
+            if verdict == S.Verdict.PROVEN.value and control:
+                fp["retest_status"] = RETEST_REPRODUCED
+            elif verdict == S.Verdict.KILLED.value and control:
+                fp["retest_status"] = RETEST_FIXED
             else:
-                fp["retest_status"] = "inconclusive"
+                fp["retest_status"] = RETEST_INCONCLUSIVE
+            if fp["retest_status"] != RETEST_INCONCLUSIVE and not fp.get("verified"):
+                # A conclusive retest is an independent proof: it upgrades an
+                # unverified finding, and never downgrades a verified one.
+                fp["verified"] = True
+                fp["proof"] = S.PROOF_BOUND_TRAFFIC
+                fp["verify_reason"] = f"retest {n.id}: {fp['retest_status']}"
+            if fp["retest_status"] == RETEST_FIXED:
+                fp["status"] = "fixed"
+                fp["platform_status"] = _mark_platform_fixed(db, fp, n.id)
             finding.payload = fp
         p["retest_synced"] = True
         n.payload = p

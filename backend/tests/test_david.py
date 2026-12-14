@@ -1152,3 +1152,68 @@ def test_verdicts_parse_to_a_closed_set():
     assert S.Verdict.parse("PROVEN") is S.Verdict.PROVEN
     assert S.Verdict.parse("weird") is S.Verdict.INCONCLUSIVE
     assert S.Verdict.parse(None) is S.Verdict.INCONCLUSIVE
+
+
+@pytest.mark.asyncio
+async def test_an_answered_intent_joins_a_busy_wave_at_once(Session, monkeypatch):
+    """As in ARTEX, the operator's reply resumes the paused work now, not after the wave."""
+    import asyncio
+
+    from app.services.agent.david import controls
+    from app.services.agent.david import engine as E
+    from app.services.agent.david.budget import Budget, RunBudget
+    from app.services.agent.david.worker import WorkerDeps
+
+    monkeypatch.setattr(E, "CUTOFF_POLL_SECONDS", 0.02)
+    db = Session()
+    run_id = gs.create_run(db, session_id="s", organization_id=1, user_id=1, objective="x").id
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, payload={"summary": "busy"})
+    paused = gs.add_node(db, run_id, kind=S.KIND_INTENT, state=S.INTENT_PAUSED,
+                         payload={"summary": "needs otp", "question": "OTP?"})
+    paused_id = paused.id
+    db.close()
+
+    started = []
+
+    async def specialist(*, profile, mission, targets, llm, tools_manager):
+        started.append(mission)
+        if "busy" in mission:
+            s = Session()
+            try:
+                assert controls.answer_intent(s, run_id, paused_id, "123456").ok
+            finally:
+                s.close()
+            for _ in range(50):  # stays busy until the answered intent has started
+                if any("needs otp" in m for m in started):
+                    break
+                await asyncio.sleep(0.02)
+        return SimpleNamespace(summary="", key_findings=[], tool_calls=[1], verdict="",
+                               stop_reason="done", error=None, rewrite_hint="", token_usage={})
+
+    async def no_verify(_tm):
+        return []
+
+    deps = WorkerDeps(llm=None, tools_manager=SimpleNamespace(),
+                      specialist_runner=specialist, verify_candidates=no_verify)
+    out = await E._run_wave(Session, run_id, deps, RunBudget(run=Budget(tokens=10**6, turns=100)),
+                            E.EngineControl(max_concurrency=1, heartbeat_seconds=0.05),
+                            targets=[], constraints_block="")
+    assert len(out) == 2 and any("needs otp" in m for m in started)
+    s = Session()
+    try:
+        assert gs.get_node(s, run_id, paused_id).payload[E.ANSWERED_RESUME_FLAG] is False
+    finally:
+        s.close()
+
+
+def test_platform_ledger_gets_the_runs_real_ending(Session, monkeypatch):
+    from app.services.agent.david import runner as R
+
+    monkeypatch.setattr(R, "SessionLocal", Session)
+    db = Session()
+    run = gs.create_run(db, session_id="led", organization_id=1, user_id=1, objective="x")
+    run.status, run.reason = "needs_attention", "waiting for the operator (1 question(s)): OTP?"
+    db.commit()
+    db.close()
+    assert R._ledger_outcome("led", 1) == ("needs_attention", "waiting for the operator (1 question(s)): OTP?")
+    assert R._ledger_outcome("none", 1) == ("completed", "")

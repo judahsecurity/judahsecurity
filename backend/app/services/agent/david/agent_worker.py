@@ -77,6 +77,8 @@ MAX_CALLS_PER_TURN = 3
 # An observed fact's quote must be at least this long: a short token such as
 # "200" or "ok" appears in almost any response and proves nothing.
 FACT_QUOTE_MIN_CHARS = 8
+# A finding is verified only at this proof-of-exploitation level or above.
+POE_MIN_VERIFIED = 3
 TRANSCRIPT_KEEP = 40
 RESULT_CHARS = 6000
 OPERATOR_QUESTION_CHARS = 1000
@@ -98,6 +100,7 @@ Actions:
  {"report_finding": {"title": "...", "severity": "low|medium|high|critical", "vuln_class": "...",
                      "target": "<affected URL>", "parameter": "<affected parameter, if any>", "description": "...",
                      "activity_ids": ["act_..."], "quotes": ["<exact text from those responses>"],
+                     "poe_level": 0-4,   // proof of exploitation, see the rules
                      "challenge": {"reachability": "...", "preconditions": "...", "downstream_controls": "...",
                                    "scope": "...", "benign_explanation": "...", "strongest_objection": "...",
                                    "disproof_test": "..."}}}
@@ -105,7 +108,7 @@ Actions:
                       "evidence": ["act_..."], "reason": "..."}}   // what you examined and the outcome
  {"ask_operator": {"question": "..."}}   // only when only a human can unblock you (login, CAPTCHA, MFA, scope)
  {"finish": {"verdict": "proven|killed|blocked|retry|inconclusive", "summary": "...",
-             "negative_control": {"activity_id": "act_...", "note": "..."}}}   // required to finish a RETEST proven
+             "negative_control": {"activity_id": "act_...", "note": "..."}}}   // RETEST: required for proven; for killed, needed to mark it fixed
 Memory (read-only, answered next turn):
  {"search_traces": {"query": "<words>"}}               // every recorded step in this run
  {"get_trace": {"intent_id": "...", "step_ids": ["act_..."]}}  // one intent's steps; full output of up to 5
@@ -123,6 +126,12 @@ Rules:
 - Make a read-only GET/HEAD request to a host before any state-changing one.
   If a state-changing call is refused because another worker holds the host,
   do read-only work or finish.
+- poe_level is how far the exploitation was proven: 1 an error, timing or
+  response difference; 2 the input demonstrably changed what the server did;
+  3 data or behaviour the attacker should not get was actually obtained;
+  4 critical impact shown. A finding is verified only at level 3 or 4, with
+  quotes of at least 8 characters from the cited responses. Report lower
+  levels honestly: they are kept as unverified leads.
 - Before report_finding, argue against your own claim in "challenge" (one or
   two sentences each, from what you observed). If the argument kills the
   claim, record a negative fact instead.
@@ -364,6 +373,9 @@ def verify_bound_finding(db: Session, run_id: str, intent_id: str, spec: Dict[st
     host = act.host_of(str(spec.get("target") or ""))
     if not ids or not quotes:
         return False, "cite at least one activity and one quote", []
+    poe = poe_level(spec)
+    if poe is None:
+        return False, "poe_level must be an integer from 0 to 4", []
     rows = [act.get(db, run_id, i) for i in ids]
     if any(r is None or r.intent_id != intent_id for r in rows):
         return False, "a cited activity is not one of this worker's recorded calls", []
@@ -372,10 +384,30 @@ def verify_bound_finding(db: Session, run_id: str, intent_id: str, spec: Dict[st
         return False, "a cited activity is not a recorded HTTP exchange", found
     if not host or any(r.host != host for r in found):
         return False, "the finding's target host does not match its cited exchanges", found
-    for q in quotes:
-        if not any(act.quote_in(r.output, q) for r in found):
+    if poe < POE_MIN_VERIFIED:
+        return False, f"POE L{poe} below L{POE_MIN_VERIFIED}: kept as an unverified lead", found
+    # Short quotes ("200", "ok") appear anywhere and prove nothing: ignored.
+    checked = [q for q in quotes if len(" ".join(q.split())) >= FACT_QUOTE_MIN_CHARS]
+    if not checked:
+        return False, f"every quote is shorter than {FACT_QUOTE_MIN_CHARS} characters", found
+    for q in checked:
+        if not any(act.quote_in(r.output, q, min_chars=FACT_QUOTE_MIN_CHARS) for r in found):
             return False, f"quote not found verbatim in the cited responses: {q[:80]!r}", found
-    return True, "bound traffic with verbatim quotes", found
+    return True, f"bound traffic with verbatim quotes, POE L{poe}", found
+
+
+def poe_level(spec: Dict[str, Any]) -> Optional[int]:
+    """The declared proof-of-exploitation level; 0 when absent, None when invalid."""
+    raw = spec.get("poe_level")
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+        return None
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 <= n <= 4 else None
 
 
 def _same_finding(db: Session, run_id: str, spec: Dict[str, Any]) -> Optional[Any]:
@@ -415,6 +447,7 @@ async def report_finding(r: _Run, spec: Dict[str, Any], cfg: GenericWorkerConfig
         quotes=[str(q)[:300] for q in spec.get("quotes") or []][:10],
         verify_reason=why,
         parameter=str(spec.get("parameter") or "")[:120],
+        poe_level=poe_level(spec) or 0,
     )
     from app.services.agent.david.vocab import finding_fingerprint
 
@@ -622,16 +655,21 @@ def _retest_control_refusal(r: _Run, fin: Dict[str, Any]) -> str:
     """
     if not (r.intent.payload or {}).get("retest_of"):
         return ""
-    if S.Verdict.parse(fin.get("verdict")) != S.Verdict.PROVEN:
+    verdict = S.Verdict.parse(fin.get("verdict"))
+    if verdict not in (S.Verdict.PROVEN, S.Verdict.KILLED):
+        return ""
+    # Killed (not reproduced) without a control is accepted but stays
+    # inconclusive: it cannot tell a fix from an outage or a changed page.
+    if verdict == S.Verdict.KILLED and not isinstance(fin.get("negative_control"), dict):
         return ""
     nc = fin.get("negative_control") if isinstance(fin.get("negative_control"), dict) else {}
     aid = str((nc or {}).get("activity_id") or "")
     note = " ".join(str((nc or {}).get("note") or "").split())[:500]
     row = act.get(r.db, r.run_id, aid) if aid else None
     if row is None or row.intent_id != r.intent.id or row.status is None or len(note) < NEGATIVE_CONTROL_NOTE_MIN:
-        return ("finish refused: a retest is proven only with a negative_control: cite one of your own "
-                "recorded requests that sends the equivalent benign input, and say in note how its "
-                "response differs from the reproducing one")
+        return ("finish refused: a retest needs a valid negative_control to be proven or marked fixed: "
+                "cite one of your own recorded requests that sends the equivalent benign input, and say "
+                "in note how its response compares with the reproducing (or no longer reproducing) one")
     gs.patch_payload(r.db, r.run_id, r.intent.id, {"negative_control": {
         "activity_id": aid, "note": note, "status": row.status, "body_sha": row.body_sha}})
     return ""

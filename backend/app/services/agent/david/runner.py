@@ -217,6 +217,8 @@ class DavidRunner:
             ledger_status, ledger_reason = "error", str(exc)
             return InvokeResponse(error=f"David run failed: {exc}")
         finally:
+            if ledger_status == "completed":
+                ledger_status, ledger_reason = _ledger_outcome(session_id, organization_id)
             finish_run(ledger_run_id, ledger_status, ledger_reason)
             unregister_run(session_id, this_task)
             try:
@@ -503,6 +505,7 @@ class DavidRunner:
             discovery_gate=not layer.map_surface,
             capability_mode=_choice(getattr(settings, "AGENT_DAVID_CAPABILITY_MODE", "shadow"),
                                     ledger.CAPABILITY_MODES, "shadow"),
+            digest_mode=_choice(getattr(settings, "AGENT_DAVID_DIGESTS", "llm"), ("llm", "deterministic"), "llm"),
         )
         worker_deps = WorkerDeps(
             llm=worker_llm,
@@ -656,6 +659,33 @@ def _coverage_lines(db: Any, run_id: str, result: EngineResult) -> List[str]:
             lines += [f"  · {c.surface} {c.risk_class}" + (" (needs follow-up)" if c.status else "")
                       for c in open_cells]
     return lines
+
+
+_LEDGER_STATUS = {"done": "completed", "needs_attention": "needs_attention", "stopped": "cancelled",
+                  "error": "error", "running": "interrupted", "settling": "interrupted"}
+
+
+def _ledger_outcome(session_id: str, organization_id: int) -> tuple[str, str]:
+    """The platform run status from how David's run actually ended.
+
+    "completed" only when the run finished on its own; a run that stopped for
+    the operator (a question, no progress) is reported as needing attention.
+    """
+    from app.models.david_exploration import DavidRun
+
+    db = SessionLocal()
+    try:
+        run = (db.query(DavidRun)
+               .filter(DavidRun.session_id == session_id, DavidRun.organization_id == organization_id)
+               .order_by(DavidRun.started_at.desc()).first())
+        if run is None:
+            return "completed", ""
+        return _LEDGER_STATUS.get(run.status, "completed"), (run.reason or "")[:500]
+    except Exception:
+        logger.debug("david: ledger outcome lookup failed", exc_info=True)
+        return "completed", ""
+    finally:
+        db.close()
 
 
 def _choice(value: Any, allowed: tuple[str, ...], default: str) -> str:

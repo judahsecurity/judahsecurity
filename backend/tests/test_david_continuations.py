@@ -4,6 +4,7 @@ and the deterministic target fingerprint."""
 import json
 
 import pytest
+from types import SimpleNamespace
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -137,7 +138,7 @@ async def test_retest_proven_needs_a_negative_control(db):
 
 
 @pytest.mark.asyncio
-async def test_killed_retest_marks_not_reproduced_and_other_intents_are_unaffected(db):
+async def test_killed_retest_needs_a_control_to_count_as_fixed(db):
     run_id, goal = _run(db)
     plain = _running(db, run_id, goal)
     r = aw._Run(db=db, run_id=run_id, intent=plain, tools_manager=None)
@@ -151,7 +152,74 @@ async def test_killed_retest_marks_not_reproduced_and_other_intents_are_unaffect
     it = gs.claim_next_intent(db, run_id, owner="w")
     gs.update_node_state(db, run_id, it.id, S.INTENT_DONE, payload_updates={"outcome": {"verdict": "killed"}})
     C.sync_retests(db, run_id)
-    assert gs.get_node(db, run_id, finding.id).payload["retest_status"] == "not_reproduced"
+    fp = gs.get_node(db, run_id, finding.id).payload
+    assert fp["retest_status"] == "inconclusive" and "status" not in fp
+
+    # With a valid control, a killed retest is "fixed".
+    C.retest_finding(db, run_id, finding.id)
+    it2 = gs.claim_next_intent(db, run_id, owner="w")
+    r2 = aw._Run(db=db, run_id=run_id, intent=it2, tools_manager=None)
+    control = _http(db, run_id, it2.id, "https://shop.test/x?id=me")
+    bad = await aw._apply_reply(r2, {"actions": [{"finish": {
+        "verdict": "killed", "summary": "gone", "negative_control": {"activity_id": "act_nope", "note": "x"}}}]},
+        [], aw.GenericWorkerConfig())
+    assert not r2.finished and "negative_control" in bad[0]
+    await aw._apply_reply(r2, {"actions": [{"finish": {
+        "verdict": "killed", "summary": "gone",
+        "negative_control": {"activity_id": control.id, "note": "my own order still loads normally"}}}]},
+        [], aw.GenericWorkerConfig())
+    assert r2.finished
+    gs.update_node_state(db, run_id, it2.id, S.INTENT_DONE, payload_updates={"outcome": {"verdict": "killed"}})
+    C.sync_retests(db, run_id)
+    fp = gs.get_node(db, run_id, finding.id).payload
+    assert fp["retest_status"] == "fixed" and fp["status"] == "fixed"
+    assert fp["platform_status"] == "no platform finding"
+
+
+def test_conclusive_retest_upgrades_an_unverified_finding(db):
+    run_id, goal = _run(db)
+    finding = gs.add_node(db, run_id, kind=S.KIND_FINDING, state="confirmed",
+                          payload={"title": "XSS", "target": "https://shop.test/q", "verified": False})
+    C.retest_finding(db, run_id, finding.id)
+    it = gs.claim_next_intent(db, run_id, owner="w")
+    gs.update_node_state(db, run_id, it.id, S.INTENT_DONE, payload_updates={
+        "outcome": {"verdict": "proven"}, "negative_control": {"activity_id": "act_x", "note": "benign"}})
+    C.sync_retests(db, run_id)
+    fp = gs.get_node(db, run_id, finding.id).payload
+    assert fp["retest_status"] == "reproduced" and fp["verified"] is True
+    assert fp["verify_reason"].startswith("retest ")
+
+
+def test_fixed_write_back_respects_human_disposition(monkeypatch):
+    from app.models.vulnerability import VulnerabilityStatus
+
+    class Q:
+        def __init__(self, vuln):
+            self.vuln = vuln
+
+        def filter(self, *a):
+            return self
+
+        def one_or_none(self):
+            return self.vuln
+
+    class DB:
+        def __init__(self, vuln):
+            self.vuln = vuln
+
+        def query(self, model):
+            return Q(self.vuln)
+
+        def rollback(self):
+            pass
+
+    open_vuln = SimpleNamespace(status=VulnerabilityStatus.OPEN, resolved_at=None)
+    assert C._mark_platform_fixed(DB(open_vuln), {"finding_id": "12"}, "i") == "resolved"
+    assert open_vuln.status == VulnerabilityStatus.RESOLVED and open_vuln.resolved_at is not None
+    accepted = SimpleNamespace(status=VulnerabilityStatus.ACCEPTED, resolved_at=None)
+    assert C._mark_platform_fixed(DB(accepted), {"finding_id": "12"}, "i") == "left as accepted"
+    assert accepted.status == VulnerabilityStatus.ACCEPTED
+    assert C._mark_platform_fixed(DB(None), {"finding_id": "12"}, "i") == "platform finding not found"
 
 
 # --- fingerprint --------------------------------------------------------------

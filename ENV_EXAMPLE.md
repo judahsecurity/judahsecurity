@@ -326,6 +326,9 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Read-only target fingerprint (title, server, redirects, /login /signup /app
 # /docs) recorded as a fact before the first plan.
 # AGENT_DAVID_FINGERPRINT=true
+# Folded-branch digests: llm (a background model call writes a synthesis)
+# or deterministic (rule-based summary only).
+# AGENT_DAVID_DIGESTS=llm
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

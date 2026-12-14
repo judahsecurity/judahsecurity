@@ -322,6 +322,7 @@ class FindingPayload:
     verify_reason: str = ""
     parameter: str = ""           # the affected parameter, when there is one
     fingerprint: str = ""         # vocab.finding_fingerprint ("" = never deduped)
+    poe_level: int = 0            # declared proof of exploitation, 0-4 (L3+ to verify)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

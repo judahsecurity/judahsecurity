@@ -193,7 +193,10 @@ def extract_run(db: Session, run_id: str) -> int:
             if verdict == S.Verdict.KILLED.value and rsrc:
                 lesson = _lesson(db, org, host, KIND_CAUTION, cls, path, cue,
                                  _cap(f"Recheck before reporting {cls or 'this'} at {path}: "
-                                      f"a later retest did not reproduce it ({title})"))
+                                      + ("a later retest found it fixed"
+                                         if p.get("retest_status") == "fixed"
+                                         else "a later retest did not reproduce it")
+                                      + f" ({title})"))
                 if lesson is None:
                     continue
                 _evidence(db, lesson, "retest", rsrc, run_id)

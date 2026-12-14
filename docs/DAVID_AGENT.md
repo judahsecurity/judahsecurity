@@ -463,17 +463,44 @@ flight at a time (a second one gets 429), and the timeout is 120 seconds
 (504). Target-derived text in the snapshot is framed as untrusted. To change
 the run, use the operator controls.
 
-### Deliberate differences from ARTEX
+### Matching ARTEX: proof level, fixed retests, answers, digest bodies
 
-- Digests of settled branches are deterministic summaries, not LLM
-  summaries: they cost nothing and cannot invent detail.
-- There is no separate proof-of-exploit level. A finding is proven against
-  bound traffic, or by the platform's independent verifier when publishing
-  is on.
-- No "fixed" status is written back to platform findings. A retest records
-  reproduced, not reproduced or inconclusive on the finding node.
-- An operator's answer to a paused intent waits for a free worker slot. It
-  does not preempt running work.
+- **Proof of exploitation (POE).** `report_finding` takes `poe_level` 0-4:
+  1 an error, timing or response difference; 2 the input changed what the
+  server did; 3 data or behaviour the attacker should not get was obtained;
+  4 critical impact shown. A finding is verified only at L3 or L4, with every
+  quote of 8 or more characters found verbatim in the cited exchanges. An
+  absent level counts as 0, and an invalid one is refused. A lower level is
+  kept as an unverified lead (`agent_worker.verify_bound_finding`).
+- **Retest verdicts: reproduced, fixed, inconclusive.** Both conclusive
+  verdicts need a recorded negative control. Reproduced means proven, with a
+  benign request that behaves differently. Fixed means the worker finished
+  killed, with a benign request that still works. A killed retest without a
+  control is inconclusive: it cannot tell a fix from an outage.
+  - A conclusive retest upgrades an unverified finding and never downgrades
+    a verified one.
+  - Fixed also marks the finding `status: fixed` and moves the platform
+    finding to resolved. This applies only from open or in progress; a human
+    disposition (accepted, false positive, mitigated) is never overwritten
+    (`controls.sync_retests`).
+- **Answers resume at once.** An answered intent is flagged `resume_now`.
+  Both schedulers start it in an extra worker slot (at most 2 beyond
+  `max_concurrency`) on their next poll, within seconds, even mid-wave. The
+  flag clears when the intent is claimed (`engine._claim`).
+- **Model-written digest bodies** (`AGENT_DAVID_DIGESTS=llm`, the default).
+  The deterministic digest is still made at once, then a background model
+  call writes a synthesis of the branch, following which fact led to which
+  intent and what came of it.
+  - It runs off the planner's path, one pass at a time per run, at most 3
+    digests per pass, with a 60 s cooldown and a 300 s cap.
+  - A body is dropped if the digest was retired or re-signed while it was
+    being written.
+  - The planner sees the body when it matches the digest, and the
+    rule-based summary otherwise. `deterministic` turns the model call off.
+
+The platform run ledger now records how the David run really ended:
+completed, needs_attention, cancelled or error. It used to say "completed"
+for every run that did not raise an exception.
 
 ## Coverage ledger and completeness
 

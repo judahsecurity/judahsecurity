@@ -296,3 +296,86 @@ def test_lesson_scope_keeps_ports_apart(db):
     assert L.select(db, 1, ["http://127.0.0.1:8766"]) == []
     assert L.scope_host("https://shop.test:443/x") == "shop.test"
     assert L.scope_host("http://shop.test:80") == "shop.test"
+
+
+# --- model-written digest bodies (ARTEX parity) --------------------------------
+
+
+class _DigestLLM:
+    def __init__(self, text="Probes 0-1 found no injection on /search; see intent ids."):
+        self.text = text
+        self.calls = []
+
+    async def ainvoke(self, messages):
+        from types import SimpleNamespace
+
+        self.calls.append(messages)
+        return SimpleNamespace(content=self.text, usage_metadata={})
+
+
+def _factory(db):
+    class _NoClose:
+        def __init__(self, s):
+            self._s = s
+
+        def __getattr__(self, k):
+            return getattr(self._s, k)
+
+        def close(self):
+            pass
+
+    return lambda: _NoClose(db)
+
+
+@pytest.mark.asyncio
+async def test_model_writes_digest_body_and_planner_sees_it(db):
+    run_id, goal = _run(db)
+    _branches(db, run_id, goal, 2)
+    assert M.compact(db, run_id, min_cold=2) == 1
+    (digest,) = M.active_digests(db, run_id)
+    llm = _DigestLLM()
+    assert await M.write_digest_bodies(_factory(db), run_id, llm) == 1
+    sent = llm.calls[0][1].content
+    assert "old fact 0" in sent and "untrusted" in sent.lower()
+    p = gs.get_node(db, run_id, digest.id).payload
+    assert p["body"].startswith("Probes 0-1") and p["body_signature"] == p["signature"]
+    assert "Probes 0-1 found no injection" in P._planner_context(db, run_id)
+    assert M.digests_needing_body(db, run_id) == []  # written once
+
+
+@pytest.mark.asyncio
+async def test_digest_body_dropped_when_branch_revived(db):
+    run_id, goal = _run(db)
+    cold = _branches(db, run_id, goal, 2)
+    M.compact(db, run_id, min_cold=2)
+    (digest,) = M.active_digests(db, run_id)
+
+    class Reviving(_DigestLLM):
+        async def ainvoke(self, messages):
+            revived = _intent(db, run_id, goal, state=S.INTENT_OPEN, summary="revisit")
+            gs.add_edge(db, run_id, revived.id, cold[0][1].id, S.EDGE_DERIVED_FROM)
+            M.maintain(db, run_id)
+            return await super().ainvoke(messages)
+
+    assert await M.write_digest_bodies(_factory(db), run_id, Reviving()) == 0
+    assert "body" not in gs.get_node(db, run_id, digest.id).payload
+
+
+@pytest.mark.asyncio
+async def test_digest_scheduling_single_flight_and_cooldown(db):
+    import asyncio
+
+    run_id, goal = _run(db)
+    _branches(db, run_id, goal, 2)
+    M.compact(db, run_id, min_cold=2)
+    now = [1000.0]
+    llm = _DigestLLM()
+    assert M.schedule_digest_bodies(_factory(db), run_id, llm, clock=lambda: now[0])
+    assert not M.schedule_digest_bodies(_factory(db), run_id, llm, clock=lambda: now[0])  # running
+    await M._digest_tasks[run_id] if run_id in M._digest_tasks else None
+    await asyncio.sleep(0)
+    assert run_id not in M._digest_running
+    assert M.digests_needing_body(db, run_id) == []
+    assert not M.schedule_digest_bodies(_factory(db), run_id, llm, clock=lambda: now[0] + 120)  # nothing due
+    assert not M.schedule_digest_bodies(_factory(db), run_id, None)
+    M.cancel_digest_bodies(run_id)

@@ -243,13 +243,21 @@ def test_bound_finding_needs_own_http_calls_host_match_and_quotes(db):
     run, _, intent = _run_and_intent(db)
     row = act.record(db, run.id, intent.id, "replay_http_request",
                      {"url": "https://shop.test/greeting"}, _http("https://shop.test/greeting", "Hello 49"))
-    spec = {"target": "https://shop.test/greeting", "activity_ids": [row.id], "quotes": ["Hello 49"]}
+    spec = {"target": "https://shop.test/greeting", "activity_ids": [row.id], "quotes": ["Hello 49"],
+            "poe_level": 3}
     ok, why, rows = aw.verify_bound_finding(db, run.id, intent.id, spec)
     assert ok and rows[0].id == row.id, why
     assert not aw.verify_bound_finding(db, run.id, intent.id, {**spec, "target": "https://evil.test/"})[0]
     assert not aw.verify_bound_finding(db, run.id, intent.id, {**spec, "quotes": ["Hello 50"]})[0]
     assert not aw.verify_bound_finding(db, run.id, "other", spec)[0]
     assert not aw.verify_bound_finding(db, run.id, intent.id, {**spec, "quotes": []})[0]
+    # Proof of exploitation: L3 minimum; absent counts as 0; invalid is refused.
+    assert "below L3" in aw.verify_bound_finding(db, run.id, intent.id, {**spec, "poe_level": 2})[1]
+    assert not aw.verify_bound_finding(db, run.id, intent.id, {k: v for k, v in spec.items() if k != "poe_level"})[0]
+    assert "0 to 4" in aw.verify_bound_finding(db, run.id, intent.id, {**spec, "poe_level": 7})[1]
+    assert aw.verify_bound_finding(db, run.id, intent.id, {**spec, "poe_level": "4"})[0]
+    # Quotes shorter than 8 characters prove nothing.
+    assert "shorter than 8" in aw.verify_bound_finding(db, run.id, intent.id, {**spec, "quotes": ["49"]})[1]
 
 
 # --- the generic worker -------------------------------------------------------
@@ -275,7 +283,8 @@ async def test_generic_worker_proves_with_cited_traffic(Session):
             {"record_fact": {"summary": "7*7 rendered as 49", "activity_id": act_id["id"],
                              "evidence_quote": "Hello 49"}},
             {"report_finding": {"title": "SSTI in message", "severity": "high", "vuln_class": "ssti",
-                                "target": url, "activity_ids": [act_id["id"]], "quotes": ["Hello 49"]}},
+                                "target": url, "activity_ids": [act_id["id"]], "quotes": ["Hello 49"],
+                                "poe_level": 3}},
             {"finish": {"verdict": "proven", "summary": "SSTI confirmed"}},
         ]}), usage_metadata={"total_tokens": 50})
 
@@ -607,7 +616,7 @@ def _proving_worker_llm(url, challenge=True):
             text = " ".join(str(m.content) for m in messages)
             act_id = text.split("[act_", 1)[1].split("]", 1)[0]
             spec = {"title": "SSTI", "severity": "high", "vuln_class": "ssti", "target": url,
-                    "activity_ids": ["act_" + act_id], "quotes": ["Hello 49"]}
+                    "activity_ids": ["act_" + act_id], "quotes": ["Hello 49"], "poe_level": 3}
             if challenge:
                 spec["challenge"] = {"reachability": "anonymous"}
             out = {"actions": [{"report_finding": spec}, {"finish": {"verdict": "proven", "summary": "x"}}]}
