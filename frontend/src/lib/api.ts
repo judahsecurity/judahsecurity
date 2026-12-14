@@ -2026,6 +2026,14 @@ class ApiClient {
     return response.data;
   }
 
+  /** Admin: probe operator-allowlisted hosts for local OpenAI-compatible model servers. */
+  async detectLocalModels(): Promise<LocalModelDetectResult> {
+    const response = await this.client.post('/integrations/local-models/detect', null, {
+      timeout: 15000,
+    });
+    return response.data;
+  }
+
   async enrichDomainsDns(options?: {
     organizationId?: number;
     domainIds?: number[];
@@ -4178,3 +4186,24 @@ class ApiClient {
 
 export const api = new ApiClient();
 export default api;
+
+export interface LocalModelPreset {
+  id: string;
+  gateway: string;
+  name: string;
+  candidates: string[];
+  provider: string;
+  base_url: string;
+  host: string;
+  port: number;
+  models: string[];
+  model_count: number;
+  auth_required: boolean;
+}
+
+export interface LocalModelDetectResult {
+  enabled: boolean;
+  presets: LocalModelPreset[];
+  hosts: string[];
+  probed: number;
+}

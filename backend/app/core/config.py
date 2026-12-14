@@ -214,6 +214,18 @@ class Settings(BaseSettings):
     # to one provider's rate limit. Off = one model per task, as before.
     # Pool: agent config task_models["rotation"], else every keyed cloud provider.
     AGENT_PROVIDER_ROTATION: bool = False
+    # Where provider breakers and rotation cursors persist across restarts:
+    # "auto" = Redis when AGENT_LLM_STATE_REDIS_URL or REDIS_URL is set, else
+    # memory; "redis"; "memory". An unreachable Redis silently means memory.
+    AGENT_LLM_STATE_STORE: str = "auto"
+    AGENT_LLM_STATE_REDIS_URL: Optional[str] = None
+    AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS: int = 86400
+    # Local model server discovery (Settings > "Detect local models"). Only
+    # these operator-set hosts are probed, on the fixed ports of known
+    # OpenAI-compatible gateways; never a host supplied by the request.
+    LOCAL_MODEL_DISCOVERY_ENABLED: bool = True
+    LOCAL_MODEL_DISCOVERY_HOSTS: str = "127.0.0.1,localhost,host.docker.internal"
+    LOCAL_MODEL_DISCOVERY_TIMEOUT_SECONDS: float = 0.7
     AGENT_PLAN_TIMEOUT_SECONDS: int = 90  # Bound a queued planning call before the provider's long timeout.
     AGENT_REST_MAX_ITERATIONS: int = 15  # Cap per REST request to avoid proxy timeouts
     AGENT_WS_MAX_ITERATIONS: int = 160  # Allow a full assessment to continue past the initial recon loop.
