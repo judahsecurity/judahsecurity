@@ -209,6 +209,64 @@ an evidence ID for valid/invalid results. The agent's
 valid credential result remains a candidate requiring impact assessment and
 independent confirmation. No bundled live provider calls are enabled here.
 
+## Operator artifacts: HAR, Android APK, Ghidra, bbot
+
+Upload a file for a conversation with `POST /api/v1/agent/sessions/{id}/artifacts`
+(multipart `file`, optional `kind=har|apk|binary`); `GET` lists, `GET .../{artifact_id}`
+downloads, `DELETE` removes. Files are stored per organization and session under
+`AGENT_ARTIFACT_DIR` (default `$AEGIS_EVIDENCE_DIR/agent_artifacts`), mode 0600, and the
+agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code lives in
+`artifact_tools.py`, `har_traffic.py`, `android_surface.py`, `ghidra_headless.py` and
+`bbot_recon.py`; the capabilities are modelled on ARTEX (independent Python code).
+
+* **HAR.** `import_har(artifact_id, identity, register_session)` records in-scope
+  entries as redacted `http_exchange` evidence (`source=har_import`, searchable),
+  keeps their non-credential request in the replay vault, maps operations and adds
+  API-shaped requests to the capability map's `api_samples`, so
+  `list_captured_requests`/`mutate_captured_request` (or `sample_ref=<evidence_id>`)
+  work on them. Out-of-scope entries are not recorded as traffic; one `har_import`
+  evidence record lists them (method, host, path) as skipped. Imported traffic does
+  not enter the execution-owned capture store directly:
+  `replay_har_entry(evidence_id, identity)` resends it through `_http_exchange`
+  (scope, write rules, request budget, identity registry; credential and routing
+  headers dropped, GET/HEAD/OPTIONS unless `allow_state_change`), and a 2xx replay as
+  a named identity becomes an ordinary capture. `export_har(host, limit)` writes the
+  run's redacted traffic as HAR 1.2 into a session artifact;
+  `GET /agent/sessions/{id}/traffic.har` does the same from persisted evidence. The
+  existing `POST /agent/sessions/{id}/har` (identity capture inbox) is unchanged.
+* **Android APK.** `analyze_apk_surface(artifact_id)` is offline: a pure-Python AXML
+  reader (manifest and `res/xml`), DEX `string_ids`, the `resources.arsc` string pool
+  and bounded text scans. It reports exported components (explicit and effective),
+  deep links, permissions, debuggable/allowBackup/cleartext, network security config
+  (cleartext, pins, user-CA trust), hosts (third-party tagged), URLs, API paths,
+  redacted secrets and native libraries. Only hosts inside the run scope (and URLs on
+  them) become observations and cards; everything else is intel. Device-only checks
+  are listed as `requires_device` leads. `register_assets=true` adds in-scope hosts to
+  the asset inventory. androguard/apktool/jadx are not required. Skill pack:
+  `android_surface`.
+* **Ghidra.** `analyze_binary_ghidra(artifact_id, member)` (member = a path inside an
+  uploaded APK such as `lib/arm64-v8a/libx.so`) runs `analyzeHeadless` with the
+  read-only `ghidra_scripts/ProwlExport.java` post-script and returns a review prior:
+  dangerous imports, ranked functions (JNI entry points, parsers, sinks), URLs and
+  redacted secrets in strings. Ghidra is not in the main image. Enable the isolated
+  runner (internal network, no egress, read-only root, caps dropped):
+  `GHIDRA_RUNNER_TOKEN=... GHIDRA_SHA256=<release sha256> docker compose -f
+  docker-compose.yml -f docker-compose.ghidra.yml up -d --build`, or set
+  `AGENT_GHIDRA_HEADLESS` to a local `analyzeHeadless` (JDK 21). Unconfigured, the
+  tool returns `installed: false` with these steps. Skill pack: `ghidra`.
+* **bbot.** `run_bbot(targets, preset)` runs bbot only with `subdomain-enum`
+  (`-rf passive`, third-party sources only) or `web-basic` (`--strict-scope`), only on
+  targets inside the run scope (the apex of a `*.domain` entry only for passive), with
+  a private `HOME`, a timeout and `--no-deps`. NDJSON events are reduced to typed
+  fields; only `scope_distance == 0` events whose host also passes the run scope feed
+  observations; FINDING text stays an inert quoted string. bbot (AGPL-3.0) is optional:
+  `pipx install bbot` where the agent runs (or `AGENT_BBOT_PATH`), then
+  `bbot --install-all-deps` at build time; for the image, add to the backend or
+  scanner Dockerfile an optional layer such as
+  `RUN pip install --no-cache-dir pipx && pipx install bbot && bbot --install-all-deps -y`.
+  Missing, the tool returns `installed: false` with these steps. Skill pack: `bbot`
+  (also given to the `web_recon` specialist).
+
 ## Validation and remaining slices
 
 Regression tests cover the pure engines and the real product tool manager through

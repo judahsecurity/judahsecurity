@@ -111,6 +111,11 @@ READONLY_TOOLS = {
     "list_tool_executions",
 }
 
+# Offline artifact analysis (HAR import/export, APK surface, Ghidra): no target traffic.
+from app.services.agent.artifact_tools import ARTIFACT_READONLY_TOOLS as _ARTIFACT_READONLY  # noqa: E402
+
+READONLY_TOOLS |= _ARTIFACT_READONLY
+
 # Passive / light recon: always auto-allow unless explicitly denied.
 # Prevents assessment kickoff from stalling on approve-every-httpx.
 SAFE_RECON_TOOLS = {
@@ -130,6 +135,7 @@ SAFE_RECON_TOOLS = {
     "execute_crt_name",
     "execute_subfinder",
     "execute_subfaster",
+    "run_bbot",  # safe presets only (bbot_recon.PRESETS), scope-checked targets
     "execute_deep_crawl",
     "execute_interceptor",
     "execute_feroxbuster",  # bounded wordlist streams (app-dirs-common)

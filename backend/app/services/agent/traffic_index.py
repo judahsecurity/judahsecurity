@@ -209,6 +209,16 @@ class TrafficIndex:
              "length": r[4], "identity": r[5], "source": r[6] or None}
             for r in rows]}
 
+    def recent_ids(self, *, limit: int = 1000, host: str = "") -> List[str]:
+        """Ids of every indexed exchange, oldest first (HAR export)."""
+        clause, args = ("WHERE host = ?", [host.lower()]) if host else ("", [])
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id FROM (SELECT id, created_at FROM exchanges {clause} "
+                "ORDER BY created_at DESC LIMIT ?) ORDER BY created_at ASC",
+                [*args, max(1, int(limit))]).fetchall()
+        return [r[0] for r in rows]
+
     def exchange_ids(self, *, host: str, path: str, method: str = "", limit: int = 400) -> List[str]:
         """Ids of exchanges to one endpoint, newest first (coverage_from_traffic)."""
         args: List[Any] = [host.lower(), path]

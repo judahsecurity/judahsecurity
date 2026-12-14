@@ -52,6 +52,8 @@ BACKGROUND_TOOLS = frozenset({
     "execute_testssl",
     "execute_sslyze",
     "execute_wpscan",
+    "run_bbot",
+    "analyze_binary_ghidra",
 })
 
 MAX_PER_RUN = 4

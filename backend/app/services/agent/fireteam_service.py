@@ -88,6 +88,7 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "execute_katana",
             "execute_gau",
             "execute_feroxbuster",
+            "run_bbot",  # optional; degrades to install instructions
         ],
         max_iterations=8,
         llm_task="recon",
