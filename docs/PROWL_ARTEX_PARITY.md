@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13). ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`). ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 59 | 16 | 42 | 0 | 0 | 1 |
-| Traffic, evidence, control | 53 | 12 | 41 | 0 | 0 | 0 |
+| Traffic, evidence, control | 55 | 12 | 43 | 0 | 0 | 0 |
 | Platform, integrations | 51 | 5 | 46 | 0 | 0 | 0 |
-| **Total** | **163** | **33** | **129** | **0** | **0** | **1** |
+| **Total** | **165** | **33** | **131** | **0** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -29,6 +29,10 @@ No rows are PARTIAL or MISSING. The container features (T37, P22, T13) were
 verified against a live Docker daemon in P14a; see `docs/parity/p14a-containers.md`
 for the commands and the limits (no Kubernetes backend, transparent capture on the
 shared runner only).
+
+A security review of the parity work (`docs/parity/sec1-review-fixes.md`) fixed nine
+findings, including a viewer-writable settings route and allow rules that could
+auto-approve never-auto tools.
 
 Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
 section of each `docs/parity/*.md`.
@@ -52,6 +56,8 @@ Each phase ships behind its own flags with tests, and updates this table.
 | **P11 Traffic shaping** (done) | Rewrite rules, tamper hooks, target-gate approval flow, scanner UA per engagement, retention/encryption controls | T9, T10, T15, T16, T34, T46 | L |
 | **P12 Sandbox hardening** (done) | Per-run containers, egress card, global kill switch, isolation self-test, egress-guard overlay | T37–T41 | L |
 | **P13 Long tail** (done: P13a engine, P13b integrations, P14a/P14b follow-ups) | Graph-aware compaction, dreamer, capability ledger, tool RAG, knowledge lookup, bbot ingest, Ghidra, search backends, proxy pool, logs view, tool stats, ScopeSentry, SOCKS5 UDP, transparent proxy, WebSocket recording, retarget, VEDAS | remaining | L |
+| **P15 Kubernetes** (done) | Helm chart, pod-per-session sandbox, admission policy, k3s e2e | T54, T55 | L |
+| **P16 Upstream delta** (done) | Fixes ARTEX merged after the audit, ported where Prowl had the same weakness | — | S |
 
 ## P1 Interception (done)
 
@@ -218,6 +224,8 @@ accepts target approvals).
 | T51 | Target fingerprint | HAVE | Kickoff |
 | T52 | Stateful guard (mutation lease) | DONE | P4: see E29 |
 | T53 | Persistence-tool approvals always human | DONE | P1: never turbo/always-allow; autonomous auto-approve still applies, see note |
+| T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
+| T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
 
 ## Inventory: platform and integrations (P)
 
