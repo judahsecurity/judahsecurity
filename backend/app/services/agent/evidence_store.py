@@ -71,6 +71,16 @@ def purge_session_evidence(organization_id: int, session_id: str) -> None:
 RETENTION_MIN_SECONDS = 3600
 RETENTION_MAX_SECONDS = 365 * 86400
 OWNER_FILE = "_owner.json"
+# d4: full response bodies stored beside their record (``<id>.body``).
+BODY_SUFFIX = ".body"
+BODY_CHUNK = 1024 * 1024
+# Above this many characters, a recorded response body is kept in the record
+# only as a prefix when its full body is stored as a blob.
+BODY_INLINE_CHARS = 1024 * 1024
+
+
+def _body_aad(namespace: str, artifact_id: str, size: int, index: int, last: bool) -> bytes:
+    return f"{namespace}:{artifact_id}:body:{size}:{index}:{1 if last else 0}".encode()
 
 
 def evidence_retention_seconds(organization_id: Any = None) -> int:
@@ -127,8 +137,11 @@ def session_namespace(organization_id: Any, session_id: str) -> str:
     return hashlib.sha256(f"{organization_id}:{session_id}".encode()).hexdigest()[:32]
 
 
-def prune_expired_evidence() -> int:
-    """Delete expired artifacts from inactive sessions on shared storage."""
+def prune_expired_evidence(organization_id: Any = None) -> int:
+    """Delete expired artifacts from inactive sessions on shared storage.
+
+    With ``organization_id`` only namespaces owned by that org are pruned
+    (``POST /agent/traffic/retention/run`` for an org admin)."""
     directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
     if not directory:
         return 0
@@ -141,11 +154,14 @@ def prune_expired_evidence() -> int:
         if namespace.is_symlink() or not namespace.is_dir():
             continue
         owner = namespace_owner(namespace)
+        if organization_id is not None and str(owner) != str(organization_id):
+            continue
         cutoff = time.time() - evidence_retention_seconds(owner)
         if owner is not None and owner not in bound_cache:
             bound_cache[owner] = _bound_evidence_ids(owner)
         bound = bound_cache.get(owner) or set()
-        for artifact in (*namespace.glob("*.json"), *namespace.glob("*.capture")):
+        for artifact in (*namespace.glob("*.json"), *namespace.glob("*.capture"),
+                         *namespace.glob(f"*{BODY_SUFFIX}")):
             if artifact.name == OWNER_FILE or artifact.stem in bound:
                 continue  # bound to a finding: kept for good
             try:
@@ -505,11 +521,136 @@ class EvidenceStore:
         if path is not None:
             try:
                 path.unlink(missing_ok=True)
+                path.with_suffix(BODY_SUFFIX).unlink(missing_ok=True)
             except OSError:
                 pass
             from app.services.agent.private_capture_store import delete_capture
 
             delete_capture(self.namespace, artifact_id)
+
+    # -- d4: deletion and full bodies ------------------------------------------
+
+    def delete_exchanges(self, ids: Any, *, keep: Any = (), keep_finding_records: bool = True) -> dict:
+        """Delete http_exchange records (memory, disk, full body, index).
+
+        ``keep``: ids that must survive (evidence bound to a finding). Returns
+        ``{"deleted": n, "kept": [...]}``."""
+        keep = {str(k) for k in keep or ()}
+        wanted = []
+        kept = []
+        for artifact_id in ids or []:
+            artifact_id = str(artifact_id or "")
+            if not re_full_artifact_id(artifact_id):
+                continue
+            (kept if artifact_id in keep else wanted).append(artifact_id)
+        from app.services.agent.traffic_index import TrafficIndex
+
+        bodies = {}
+        deleted = 0
+        with self._lock:
+            for artifact_id in wanted:
+                record = self._get_record(artifact_id)
+                if record is not None and record.get("kind") != "http_exchange":
+                    continue
+                if record is not None and keep_finding_records and record.get("finding_id"):
+                    kept.append(artifact_id)
+                    continue
+                if record is not None:
+                    bodies[artifact_id] = TrafficIndex.indexed_body(record)
+                removed = self._records.pop(artifact_id, None)
+                if removed:
+                    self.total_bytes -= int(removed.get("size_bytes") or 0)
+                self._historical_ids.discard(artifact_id)
+                self._pinned.discard(artifact_id)
+                self._delete_persisted(artifact_id)
+                deleted += 1
+        try:
+            self.index().delete([i for i in wanted if i not in set(kept)], bodies=bodies)
+        except Exception:
+            logger.debug("traffic index delete failed", exc_info=True)
+        return {"deleted": deleted, "kept": kept}
+
+    def exchange_ids(self, *, host: str = "") -> list[str]:
+        """Every indexed exchange id of this session (optionally one host)."""
+        ids = set(self.index().ids(host=host))
+        if not host:
+            ids.update(k for k, r in self._records.items() if r.get("kind") == "http_exchange")
+        return sorted(ids)
+
+    def _body_path(self, artifact_id: str) -> Path | None:
+        path = self._persisted_path(artifact_id)
+        return path.with_suffix(BODY_SUFFIX) if path is not None else None
+
+    def store_body(self, artifact_id: str, data: bytes, content_type: str = "") -> bool:
+        """Persist a full response body beside its record (chunked, sealed
+        with the org's evidence key when encryption at rest is on)."""
+        path = self._body_path(artifact_id)
+        if path is None or not re_full_artifact_id(artifact_id) or data is None:
+            return False
+        from app.services.agent import evidence_crypto
+
+        encrypted = evidence_crypto.enabled()
+        header = {"v": 1, "enc": encrypted, "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "content_type": str(content_type or "")[:200], "chunk": BODY_CHUNK}
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = path.parent / f".{artifact_id}.{uuid.uuid4().hex}.tmp"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(json.dumps(header).encode() + b"\n")
+            count = max(1, -(-len(data) // BODY_CHUNK))
+            for index in range(count):
+                chunk = data[index * BODY_CHUNK:(index + 1) * BODY_CHUNK]
+                if encrypted:
+                    chunk = evidence_crypto.seal_chunk(
+                        chunk, organization_id=self.organization_id,
+                        aad=_body_aad(self.namespace, artifact_id, len(data), index,
+                                      index == count - 1))
+                stream.write(len(chunk).to_bytes(4, "big") + chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        return True
+
+    def body_info(self, artifact_id: str) -> dict | None:
+        """The stored full body's header (size, sha256, content type), or None."""
+        path = self._body_path(artifact_id) if re_full_artifact_id(str(artifact_id or "")) else None
+        if path is None or path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with open(path, "rb") as stream:
+                header = json.loads(stream.readline(4096))
+        except (OSError, ValueError):
+            return None
+        return header if isinstance(header, dict) and header.get("v") == 1 else None
+
+    def iter_body(self, artifact_id: str):
+        """Yield the stored full body in chunks; raises ValueError if it does
+        not decrypt or is cut short (the caller has already sent headers, so
+        a broken stream ends early rather than with wrong bytes)."""
+        info = self.body_info(artifact_id)
+        if info is None:
+            raise FileNotFoundError(artifact_id)
+        from app.services.agent import evidence_crypto
+
+        size = int(info.get("size") or 0)
+        count = max(1, -(-size // int(info.get("chunk") or BODY_CHUNK)))
+        digest = hashlib.sha256()
+        with open(self._body_path(artifact_id), "rb") as stream:
+            stream.readline(4096)
+            for index in range(count):
+                raw_length = stream.read(4)
+                if len(raw_length) != 4:
+                    raise ValueError("stored body is cut short")
+                chunk = stream.read(int.from_bytes(raw_length, "big"))
+                if info.get("enc"):
+                    chunk = evidence_crypto.open_chunk(
+                        chunk, organization_id=self.organization_id,
+                        aad=_body_aad(self.namespace, artifact_id, size, index, index == count - 1))
+                digest.update(chunk)
+                yield chunk
+        if digest.hexdigest() != info.get("sha256"):
+            raise ValueError("stored body does not match its hash")
 
     def clear(self, *, memory_only: bool = False) -> None:
         """Erase session evidence from memory and configured private persistence."""
@@ -533,7 +674,8 @@ class EvidenceStore:
                         (root / self.namespace / f"{INDEX_FILE}{suffix}").unlink(missing_ok=True)
             if root and not memory_only:
                 for artifact in (*(root / self.namespace).glob("*.json"),
-                                 *(root / self.namespace).glob("*.capture")):
+                                 *(root / self.namespace).glob("*.capture"),
+                                 *(root / self.namespace).glob(f"*{BODY_SUFFIX}")):
                     artifact.unlink(missing_ok=True)
                 try:
                     (root / self.namespace).rmdir()

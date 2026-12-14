@@ -216,6 +216,76 @@ class TrafficIndex:
         except Exception:
             logger.debug("traffic index add failed", exc_info=True)
 
+    def ids(self, *, host: str = "") -> List[str]:
+        """Exchange ids, all or for one host (d4: traffic deletion)."""
+        with self._lock:
+            if host:
+                rows = self._db.execute("SELECT id FROM exchanges WHERE host=?",
+                                        (host.lower().strip().rstrip("."),)).fetchall()
+            else:
+                rows = self._db.execute("SELECT id FROM exchanges").fetchall()
+        return [r[0] for r in rows]
+
+    @staticmethod
+    def indexed_body(record: Dict[str, Any]) -> str:
+        """The response text ``add`` indexes for a record."""
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+        return _text(response.get("body") or response.get("body_preview"))[:MAX_INDEXED_TEXT]
+
+    def delete(self, ids: Iterable[str], bodies: Optional[Dict[str, str]] = None) -> int:
+        """Remove exchanges and their full-text rows from the index.
+
+        Body full-text rows are shared by hash; one is removed once no
+        remaining exchange carries that body. The body FTS table is
+        contentless, so its terms can only be deleted with the original
+        text: pass ``bodies`` (id -> ``indexed_body(record)``). Without it an
+        orphaned body row keeps its terms but maps to no exchange, so it is
+        never returned (every query joins on ``exchanges``)."""
+        wanted = [str(i) for i in ids or [] if i]
+        if not wanted:
+            return 0
+        bodies = bodies or {}
+        removed = 0
+        with self._lock:
+            hashes = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                for row_id, body_hash in self._db.execute(
+                        f"SELECT id, body_hash FROM exchanges WHERE id IN ({marks})", chunk):
+                    if body_hash:
+                        hashes[row_id] = body_hash
+            self._db.execute("BEGIN")
+            try:
+                for start in range(0, len(wanted), 500):
+                    chunk = wanted[start:start + 500]
+                    marks = ",".join("?" * len(chunk))
+                    removed += self._db.execute(
+                        f"DELETE FROM exchanges WHERE id IN ({marks})", chunk).rowcount or 0
+                    self._db.execute(f"DELETE FROM meta WHERE id IN ({marks})", chunk)
+                for row_id, body_hash in hashes.items():
+                    if self._db.execute("SELECT 1 FROM exchanges WHERE body_hash=? LIMIT 1",
+                                        (body_hash,)).fetchone():
+                        continue
+                    row = self._db.execute("SELECT rowid FROM body_rows WHERE hash=?",
+                                           (body_hash,)).fetchone()
+                    text = bodies.get(row_id)
+                    if row is None or text is None or not self.body_fts:
+                        continue
+                    if hashlib.sha256(text.encode("utf-8", "replace")).hexdigest() != body_hash:
+                        continue
+                    self._db.execute("INSERT INTO bodies (bodies, rowid, content) "
+                                     "VALUES ('delete', ?, ?)", (row[0], text))
+                    self._db.execute("DELETE FROM body_rows WHERE rowid=?", (row[0],))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+            for row_id in wanted:
+                self._fts_ids.discard(row_id)
+        return removed
+
     def count(self) -> int:
         with self._lock:
             return int(self._db.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0])

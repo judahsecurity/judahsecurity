@@ -281,9 +281,14 @@ def exchange_detail(store: Optional[EvidenceStore], evidence_id: str, *,
             "body": resp_body,
             "length": length if isinstance(length, int) else len(resp_text),
             "truncated": resp_cut or stored_partial,
+            "full_body_stored": bool(response.get("full_body_stored"))
+            and store.body_info(evidence_id) is not None,
         },
         "rewritten_by": list(payload.get("rewritten_by") or []),
         "signed_by": list(payload.get("signed_by") or []),
+        "rewrite_trace": [t for t in (payload.get("rewrite_trace") or []) if isinstance(t, dict)][:100],
+        **({"bot_checkpoint": payload["bot_checkpoint"]}
+           if isinstance(payload.get("bot_checkpoint"), dict) else {}),
         "signing_errors": list(payload.get("signing_errors") or []),
         "websocket": _websocket_view(payload.get("websocket")),
         "sse_events": _sse_events(_dict(response.get("headers")), resp_text),
@@ -570,3 +575,85 @@ async def replay_exchange(
         detail = exchange_detail(store, evidence_id)
     detail["dropped_headers"] = dropped
     return detail
+
+
+# --------------------------------------------------------------------------
+# d4: deletion, org purge by host, full bodies
+# --------------------------------------------------------------------------
+
+def bound_evidence_ids(organization_id: int) -> set:
+    """Evidence ids the org's findings cite (never deleted unless forced)."""
+    from app.services.agent.evidence_store import _bound_evidence_ids
+
+    return _bound_evidence_ids(organization_id)
+
+
+def delete_session_traffic(organization_id: int, session_id: str, *, host: str = "",
+                           force: bool = False, bound: Optional[set] = None) -> Dict[str, Any]:
+    """Delete a session's recorded exchanges (all, or one host's).
+
+    Evidence bound to a finding (cited by a finding, or recorded with a
+    finding id) is kept unless ``force``. Returns counts and the kept ids."""
+    host = (host or "").strip().lower().rstrip(".")
+    store = session_store(organization_id, session_id)
+    if store is None:
+        return {"deleted": 0, "kept": [], "matched": 0}
+    ids = store.exchange_ids(host=host)
+    keep = set() if force else (bound if bound is not None else bound_evidence_ids(organization_id))
+    result = store.delete_exchanges(ids, keep=keep, keep_finding_records=not force)
+    return {"deleted": result["deleted"], "kept": result["kept"][:200],
+            "kept_count": len(result["kept"]), "matched": len(ids)}
+
+
+def org_namespaces(organization_id: int, session_ids: List[str]) -> Dict[str, Optional[str]]:
+    """namespace -> session id (None when only known from the disk owner file)."""
+    from app.services.agent.evidence_store import namespace_owner
+
+    out: Dict[str, Optional[str]] = {session_namespace(organization_id, sid): sid
+                                     for sid in session_ids if sid}
+    directory = (os.environ.get("AEGIS_EVIDENCE_DIR") or "").strip()
+    if directory and Path(directory).is_dir():
+        for path in Path(directory).iterdir():
+            if path.is_symlink() or not path.is_dir() or path.name in out:
+                continue
+            if str(namespace_owner(path)) == str(organization_id):
+                out[path.name] = None
+    return out
+
+
+def purge_org_host(organization_id: int, host: str, session_ids: List[str], *,
+                   force: bool = False) -> Dict[str, Any]:
+    """Delete every recorded exchange with this host across the org's sessions."""
+    host = (host or "").strip().lower().rstrip(".")
+    if not host:
+        raise TrafficError(422, "host is required")
+    bound = set() if force else bound_evidence_ids(organization_id)
+    totals = {"deleted": 0, "kept_count": 0, "sessions": 0, "matched": 0}
+    for namespace, session_id in org_namespaces(organization_id, session_ids).items():
+        if session_id is not None:
+            result = delete_session_traffic(organization_id, session_id, host=host,
+                                            force=force, bound=bound)
+        else:
+            store = _disk_store(namespace, organization_id)
+            if store is None:
+                continue
+            ids = store.exchange_ids(host=host)
+            res = store.delete_exchanges(ids, keep=bound, keep_finding_records=not force)
+            result = {"deleted": res["deleted"], "kept_count": len(res["kept"]), "matched": len(ids)}
+        if result.get("matched"):
+            totals["sessions"] += 1
+        totals["deleted"] += int(result.get("deleted") or 0)
+        totals["kept_count"] += int(result.get("kept_count") or 0)
+        totals["matched"] += int(result.get("matched") or 0)
+    return totals
+
+
+def full_body(store: Optional[EvidenceStore], evidence_id: str):
+    """(header, chunk iterator) of an exchange's stored full body."""
+    record = store.records.get(evidence_id) if store is not None else None
+    if not record or record.get("kind") != "http_exchange":
+        raise TrafficError(404, "Exchange not found or expired")
+    info = store.body_info(evidence_id)
+    if info is None:
+        raise TrafficError(404, "No full body is stored for this exchange")
+    return info, store.iter_body(evidence_id)

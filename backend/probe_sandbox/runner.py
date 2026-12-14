@@ -49,6 +49,7 @@ _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 _JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 _procs: dict = {}
 _proc_sessions: dict = {}
+_proc_reap: dict = {}  # job id -> (uid, env tag): what the reaper kills for it
 _cancelled: set = set()
 _procs_lock = threading.Lock()
 
@@ -103,22 +104,196 @@ def _socks_parts(socks_url: str) -> dict:
     return {"socks_host": host, "socks_port": parts.port, "socks_token": parts.password}
 
 
+# Per-job uids (T40). On the shared runner (root, not a worker) every job
+# without a workspace runs as its own uid from this range, so "everything the
+# job started" is exactly "every process of that uid": a setsid / nohup /
+# double-forked child leaves the process group but not its uid. Same range as
+# transparent capture, whose iptables owner match covers it.
+JOB_UID_BASE, JOB_UID_RANGE = 63000, 1000
+PER_JOB_UID = os.environ.get("PROBE_PER_JOB_UID", "1") != "0"
+REAP_ROUNDS = max(1, min(int(os.environ.get("PROBE_REAP_ROUNDS", "25")), 200))
+
+
+def per_job_uids() -> bool:
+    """True when this runner gives each job its own uid."""
+    return _transparent_active or (PER_JOB_UID and not WORKER_MODE and os.getuid() == 0)
+
+
 def _claim_uid(socks_url: str, uid=None):
-    """Register the uid a job runs as (allocating one when uid is None)."""
-    if not _transparent_active:
+    """Register the uid a job runs as (allocating one when uid is None).
+
+    Returns ``uid`` unchanged when per-job uids are off. A candidate that
+    still has live processes (a leftover the reaper could not finish, or
+    another runner on the same host) is skipped.
+    """
+    if not per_job_uids():
         return uid
-    mod = _sibling("transparent")
+    if uid is not None and not _transparent_active:
+        return uid  # a workspace uid: nothing to route, nothing to allocate
+    import random as _random
+
+    busy = _uids_in_use() if uid is None else set()
     with _uid_lock:
         if uid is None:
-            for offset in range(mod.TRANSPARENT_UID_RANGE):
-                candidate = mod.TRANSPARENT_UID_BASE + offset
-                if candidate not in _uid_jobs:
+            start = _random.randrange(JOB_UID_RANGE)
+            for offset in range(JOB_UID_RANGE):
+                candidate = JOB_UID_BASE + (start + offset) % JOB_UID_RANGE
+                if candidate not in _uid_jobs and candidate not in busy:
                     uid = candidate
                     break
             else:
                 return None
-        _uid_jobs[uid] = _socks_parts(socks_url)
+        _uid_jobs[uid] = _socks_parts(socks_url) if _transparent_active else {}
     return uid
+
+
+# --- reaper -----------------------------------------------------------------
+# Killing a job's process group misses children that called setsid(), nohup'd
+# daemons re-parented to init and double forks. The reaper finds a job's
+# processes by uid (shared runner: one uid per job) or, in per-session
+# workers where every job shares the worker's uid, by a random tag in the
+# job's environment, and SIGKILLs them in rounds until none are left.
+
+
+def _read(path: str, binary: bool = False):
+    try:
+        with open(path, "rb" if binary else "r") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _status_fields(text: str) -> dict:
+    fields = {}
+    for line in (text or "").splitlines():
+        name, _, value = line.partition(":")
+        fields[name.strip()] = value.strip()
+    return fields
+
+
+def _uids_in_use(proc_root: str = "/proc") -> set:
+    """Real uids of live (non-zombie) processes, JOB_UID range only."""
+    used = set()
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return used
+    for name in names:
+        if not name.isdigit():
+            continue
+        fields = _status_fields(_read(os.path.join(proc_root, name, "status")) or "")
+        if fields.get("State", "").startswith(("Z", "X")):
+            continue
+        for value in (fields.get("Uid") or "").split():
+            if value.isdigit() and JOB_UID_BASE <= int(value) < JOB_UID_BASE + JOB_UID_RANGE:
+                used.add(int(value))
+    return used
+
+
+def job_processes(uid=None, env_tag: str = "", *, proc_root: str = "/proc",
+                  exclude=()) -> list:
+    """Live pids of a job: any of real/effective/saved uid == ``uid``, and,
+    with ``env_tag``, PROBE_JOB_TAG=<tag> in the environment. Zombies are
+    skipped (they are already dead; their parent reaps them)."""
+    if uid is None and not env_tag:
+        return []
+    needle = f"PROBE_JOB_TAG={env_tag}".encode() if env_tag else b""
+    skip = {int(p) for p in exclude}
+    found = []
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit() or int(name) in skip:
+            continue
+        status = _read(os.path.join(proc_root, name, "status"))
+        if status is None:
+            continue
+        fields = _status_fields(status)
+        if fields.get("State", "").startswith(("Z", "X")):
+            continue
+        if uid is not None:
+            uids = (fields.get("Uid") or "").split()[:3]
+            if str(int(uid)) not in uids:
+                continue
+        if needle:
+            environ = _read(os.path.join(proc_root, name, "environ"), binary=True)
+            if environ is None or needle not in environ.split(b"\0"):
+                continue
+        found.append(int(name))
+    return found
+
+
+def _kill_all_as(uid: int) -> bool:
+    """kill(-1, SIGKILL) from a child running as ``uid``: one syscall signals
+    every process of that uid, which also catches a fork loop between two
+    /proc scans. Root only; never for uid 0 or our own uid."""
+    if os.getuid() != 0 or uid in (0, os.getuid()):
+        return False
+    try:
+        pid = os.fork()
+    except OSError:
+        return False
+    if pid == 0:  # pragma: no cover - runs in the forked child
+        try:
+            os.setgroups([])
+            os.setgid(uid)
+            os.setuid(uid)
+            os.kill(-1, signal.SIGKILL)
+        finally:
+            os._exit(0)
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    return True
+
+
+def reap(uid=None, env_tag: str = "", *, proc_root: str = "/proc", kill=None,
+         rounds: int = 0, pause: float = 0.02, exclude=()) -> dict:
+    """SIGKILL a job's processes until none remain (bounded).
+
+    ``kill`` and ``proc_root`` are injectable for tests. Returns
+    ``{"killed": pids signalled, "remaining": pids still alive, "rounds": n}``.
+    """
+    rounds = rounds or REAP_ROUNDS
+    exclude = {os.getpid(), 1, *exclude}
+    kill = kill or os.kill
+    live_proc = proc_root == "/proc"
+    killed: set = set()
+    remaining: list = []
+    used = 0
+    for used in range(1, rounds + 1):
+        remaining = job_processes(uid, env_tag, proc_root=proc_root, exclude=exclude)
+        if not remaining:
+            break
+        if live_proc and uid is not None and not env_tag and _kill_all_as(int(uid)):
+            killed.update(remaining)
+        for pid in remaining:
+            try:
+                kill(pid, signal.SIGKILL)
+                killed.add(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if pause:
+            time.sleep(pause * min(used, 5))
+    else:
+        remaining = job_processes(uid, env_tag, proc_root=proc_root, exclude=exclude)
+    if remaining:
+        print(f"probe-runner: reaper left {len(remaining)} process(es) after {used} rounds",
+              file=sys.stderr, flush=True)
+    return {"killed": len(killed), "remaining": len(remaining), "rounds": used}
+
+
+def _reap_job(uid, tag: str) -> dict:
+    """Reap one job: by its uid when it has a uid of its own (shared runner),
+    else by its environment tag among our own uid's processes (workers)."""
+    if uid is not None and os.getuid() == 0 and int(uid) not in (0, os.getuid()):
+        return reap(uid=int(uid))
+    if tag:
+        return reap(uid=os.getuid(), env_tag=tag)
+    return {"killed": 0, "remaining": 0, "rounds": 0}
 
 
 def _release_uid(uid) -> None:
@@ -194,13 +369,14 @@ def containers():
     return _containers
 
 
-def _register_proc(job_id: str, session_key: str, process) -> bool:
+def _register_proc(job_id: str, session_key: str, process, reap_by=(None, "")) -> bool:
     """Track a running job; False if it was cancelled before it started."""
     if not job_id:
         return True
     with _procs_lock:
         _procs[job_id] = process
         _proc_sessions[job_id] = session_key
+        _proc_reap[job_id] = reap_by
         return job_id not in _cancelled
 
 
@@ -211,12 +387,14 @@ def _forget_proc(job_id: str) -> bool:
     with _procs_lock:
         _procs.pop(job_id, None)
         _proc_sessions.pop(job_id, None)
+        _proc_reap.pop(job_id, None)
         was = job_id in _cancelled
         _cancelled.discard(job_id)
         return was
 
 
-def _kill(process) -> None:
+def _kill(process, reap_by=(None, "")) -> None:
+    """SIGKILL the job's process group, then everything else it started."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except OSError:
@@ -224,6 +402,9 @@ def _kill(process) -> None:
             process.kill()
         except OSError:
             pass
+    uid, tag = reap_by
+    if uid is not None or tag:
+        _reap_job(uid, tag)
 
 
 def cancel_jobs(job_ids: list, session_keys: list) -> int:
@@ -235,15 +416,16 @@ def cancel_jobs(job_ids: list, session_keys: list) -> int:
         for job_id in wanted:
             if job_id not in _procs:
                 _cancelled.add(job_id)  # not started yet: refused when it starts
-        targets = [(job_id, proc) for job_id, proc in _procs.items()
+        targets = [(job_id, proc, _proc_reap.get(job_id, (None, "")))
+                   for job_id, proc in _procs.items()
                    if job_id in wanted or _proc_sessions.get(job_id) in keys]
-        for job_id, _proc in targets:
+        for job_id, _proc, _by in targets:
             _cancelled.add(job_id)
         # Bounded: forget stale ids that never started.
         if len(_cancelled) > 4096:
             _cancelled.clear()
-    for _job_id, proc in targets:
-        _kill(proc)
+    for _job_id, proc, reap_by in targets:
+        _kill(proc, reap_by)
         killed += 1
     return killed
 
@@ -570,7 +752,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
     run_uid = uid if uid is not None else PROBE_UID
     run_gid = gid if gid is not None else PROBE_GID
     claimed = None
-    if _transparent_active:
+    if per_job_uids():
         claimed = _claim_uid(socks_url, uid)
         if claimed is None:
             _remove(jobdir)  # equals workdir unless a workspace is used
@@ -578,6 +760,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                     "runner_identity": RUNNER_IDENTITY}
         if uid is None:
             run_uid = run_gid = claimed
+    job_tag = os.urandom(8).hex()
     try:
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
@@ -616,27 +799,67 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Raw TCP (nmap -sT -Pn, nc, protocol clients): prefix with proxychains4.
             **({"PROBE_SOCKS": socks_url, "PROXYCHAINS_CONF_FILE": chains_path} if chains else {}),
             "TERM": "dumb",
+            # Lets the reaper find this job's processes where they share a uid
+            # with other jobs (per-session workers). Not a secret.
+            "PROBE_JOB_TAG": job_tag,
             # Playwright's Chromium lives in the image, not in the job's HOME.
             **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
                if os.environ.get(name)},
         }
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
+        # Reap by uid when the job has one of its own (or its workspace's);
+        # else by tag (workers run every job as their own uid).
+        own_uid = run_uid if (os.getuid() == 0 and run_uid != os.getuid()) else None
+        reap_by = (own_uid, job_tag)
         process = subprocess.Popen(  # noqa: S603 - isolated container, unprivileged uid
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _drop_privileges(run_uid, run_gid, browser and not command,
                                                 cwd=workdir),
         )
-        if not _register_proc(job_id, session_key, process):
-            _kill(process)
+        if not _register_proc(job_id, session_key, process, reap_by):
+            _kill(process, reap_by)
+        # Leftovers of a finished job (nohup'd / daemonized children): a job
+        # with a uid of its own, or a worker job (by tag), is reaped once its
+        # main process exits; until then a child holding the output pipe
+        # would keep communicate() waiting for the whole timeout. A workspace
+        # uid is shared by the task's jobs and is left alone.
+        if claimed is not None and claimed != uid:
+            leftover_by = {"uid": claimed}
+        elif own_uid is None and WORKER_MODE:
+            leftover_by = {"uid": os.getuid(), "env_tag": job_tag}
+        else:
+            leftover_by = None
+        reaped = {"killed": 0}
+        finished = threading.Event()
+
+        def _reap_after_exit() -> None:
+            try:
+                process.wait()
+            except Exception:  # noqa: BLE001 - best effort
+                return
+            if not finished.wait(0.5):
+                reaped["killed"] += reap(**leftover_by)["killed"]
+
+        watcher = None
+        if leftover_by is not None:
+            watcher = threading.Thread(target=_reap_after_exit, daemon=True, name="job-reaper")
+            watcher.start()
         try:
             stdout, stderr = process.communicate(timeout=timeout + 2)
         except subprocess.TimeoutExpired:
-            _kill(process)
+            # Without the reap, a setsid'd child still holding the output
+            # pipe kept this second communicate() waiting forever.
+            _kill(process, reap_by)
+            finished.set()
             process.communicate()
             _forget_proc(job_id)
             return {"ok": False, "error": f"probe timed out after {timeout}s",
                     "runner_identity": RUNNER_IDENTITY}
+        finished.set()
+        if watcher is not None:
+            watcher.join(10)
+            reaped["killed"] += reap(**leftover_by)["killed"]
         if _forget_proc(job_id):
             return {"ok": False, "cancelled": True, "exit_code": process.returncode,
                     "error": "job cancelled by the kill switch",
@@ -649,6 +872,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
             "runner_identity": RUNNER_IDENTITY,
+            **({"reaped_processes": reaped["killed"]} if reaped["killed"] else {}),
             **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir, run_uid),
                 "workspace_snapshot": snapshot_workspace(workdir, run_uid)}
                if workspace else {}),

@@ -149,8 +149,10 @@ def identify(policy, message: Message) -> tuple[Message, bool]:
 def shape_request(policy, message: Message, **run_kwargs: Any) -> tuple[Message, dict]:
     """Rewrite, identify and sign one in-scope request. Raises SigningRefused
     when a fail-closed hook cannot sign."""
-    provenance: dict = {"rewritten_by": [], "signed_by": [], "identified": False}
-    message, applied = apply_rules(policy.rules, message, "request")
+    provenance: dict = {"rewritten_by": [], "signed_by": [], "identified": False,
+                        "rewrite_trace": []}
+    message, applied = apply_rules(policy.rules, message, "request",
+                                   trace=provenance["rewrite_trace"], url_guard=in_scope)
     provenance["rewritten_by"] = list(applied)
     message, provenance["identified"] = identify(policy, message)
     for hook in sorted(policy.hooks, key=lambda h: (h.priority, h.id)):
@@ -169,18 +171,18 @@ def shape_request(policy, message: Message, **run_kwargs: Any) -> tuple[Message,
     return message, provenance
 
 
-def shape_response(policy, message: Message) -> tuple[Message, list]:
-    return apply_rules(policy.rules, message, "response")
+def shape_response(policy, message: Message, trace: Optional[list] = None) -> tuple[Message, list]:
+    return apply_rules(policy.rules, message, "response", trace=trace)
 
 
 def response_needs_body(policy, message: Message) -> bool:
-    return any(rule.phase == "response" and rule.matches(message)
-               and any(a["type"] == "replace_body" for a in rule.actions)
-               for rule in policy.rules)
+    return any(rule.phase == "response" and rule.needs_body
+               and rule.matches(message, body_pending=True) for rule in policy.rules)
 
 
 def response_rules_match(policy, message: Message) -> bool:
-    return any(rule.phase == "response" and rule.matches(message) for rule in policy.rules)
+    return any(rule.phase == "response" and rule.matches(message, body_pending=True)
+               for rule in policy.rules)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +260,8 @@ async def httpx_request_hook(request) -> None:
     request.extensions["prowl_shaping"] = provenance
     if shaped.url != message.url:
         request.url = httpx.URL(shaped.url)
+    if shaped.method != message.method:
+        request.method = shaped.method
     headers = list(shaped.headers)
     if shaped.body is not None and shaped.body != body:
         request._content = shaped.body
@@ -284,11 +288,14 @@ async def httpx_response_hook(response) -> None:
             body = await response.aread()  # decoded by httpx
             headers = [(k, v) for k, v in headers if k.lower() != "content-encoding"]
     message = Message(request.method, str(request.url), headers, body, response.status_code)
-    shaped, applied = shape_response(policy, message)
+    trace: list = []
+    shaped, applied = shape_response(policy, message, trace)
     if not applied:
         return
     import httpx
 
+    if shaped.status is not None and shaped.status != response.status_code:
+        response.status_code = int(shaped.status)
     out = list(shaped.headers)
     if body is not None and shaped.body != body:
         response._content = shaped.body
@@ -298,6 +305,7 @@ async def httpx_response_hook(response) -> None:
     provenance = request.extensions.setdefault("prowl_shaping", {"rewritten_by": [],
                                                                   "signed_by": []})
     provenance["rewritten_by"] = list(provenance.get("rewritten_by") or []) + list(applied)
+    provenance["rewrite_trace"] = list(provenance.get("rewrite_trace") or []) + trace
 
 
 def provenance_of(request_or_response: Any) -> dict:
@@ -317,6 +325,8 @@ def provenance_of(request_or_response: Any) -> dict:
         out["signing_errors"] = list(data["signing_errors"])
     if data.get("identified"):
         out["identified"] = True
+    if data.get("rewrite_trace"):
+        out["rewrite_trace"] = list(data["rewrite_trace"])[:100]
     return out
 
 
@@ -392,6 +402,8 @@ def urllib_handler():
             request.prowl_shaping_policy = policy
             if shaped.url != url:
                 request.full_url = shaped.url
+            if shaped.method != message.method:
+                request.method = shaped.method
             headers = list(shaped.headers)
             if shaped.body is not None and shaped.body != message.body:
                 request.data = shaped.body
@@ -438,7 +450,8 @@ def urllib_handler():
                     data = response.read()
                     body = data
             message = Message(request.get_method(), request.full_url, headers, body, response.code)
-            shaped, applied = shape_response(policy, message)
+            trace: list = []
+            shaped, applied = shape_response(policy, message, trace)
             if not applied and data is None:
                 return response
             from email.message import Message as EmailMessage
@@ -454,11 +467,13 @@ def urllib_handler():
             import io
 
             replay = addinfourl(io.BytesIO(out_body if out_body is not None else response.read()),
-                                new_headers, response.url, response.code)
+                                new_headers, response.url,
+                                shaped.status if applied and shaped.status else response.code)
             replay.msg = getattr(response, "msg", "")
             if applied:
                 provenance = getattr(request, "prowl_shaping", None) or {"rewritten_by": []}
                 provenance["rewritten_by"] = list(provenance.get("rewritten_by") or []) + applied
+                provenance["rewrite_trace"] = list(provenance.get("rewrite_trace") or []) + trace
                 request.prowl_shaping = provenance
                 replay.prowl_shaping = provenance
             return replay
@@ -554,6 +569,8 @@ def sandbox_spec(allowed_hosts: list) -> Optional[dict]:
         if rule.phase != "request" or any(a["type"] not in ("set_header", "remove_header")
                                           for a in rule.actions):
             continue
+        if rule.match.get("headers") or rule.match.get("body_regex"):
+            continue  # the egress relay matches host/path/method only
         rules.append({"id": rule.id, "priority": rule.priority, "match": rule.match,
                       "actions": rule.actions})
     spec = {"rules": rules, "user_agent": policy.user_agent,

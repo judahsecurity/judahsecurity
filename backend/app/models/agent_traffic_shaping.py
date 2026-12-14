@@ -34,6 +34,13 @@ class AgentRewriteRule(Base):
     created_by = Column(String(200), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # d4: sensitive action values ({"<index>:<type>:<name>": value}), encrypted
+    # with secret_box; the actions column keeps only a fingerprint.
+    secrets_encrypted = Column(Text, nullable=True)
+    hit_count = Column(Integer, nullable=False, default=0)
+    last_hit_at = Column(DateTime, nullable=True)
+    last_error = Column(Text, nullable=True)
+    last_error_at = Column(DateTime, nullable=True)
 
 
 class AgentSigningHook(Base):
@@ -121,6 +128,11 @@ class AgentTrafficSettings(Base):
     # Egress proxy for LLM provider clients (P49); NULL = direct.
     llm_egress_proxy_id = Column(Integer, nullable=True)
     search_backend = Column(String(32), nullable=True)
+    # d4: the org's egress (noise) profile; NULL = AGENT_EGRESS_PROFILE.
+    egress_profile = Column(String(32), nullable=True)
+    # d4: largest response body stored in full for the blob endpoint (bytes);
+    # NULL = AGENT_TRAFFIC_FULL_BODY_MAX_BYTES.
+    full_body_max_bytes = Column(Integer, nullable=True)
     # {"tavily": key, "brave": key} encrypted with secret_box.
     search_keys_encrypted = Column(Text, nullable=True)
     updated_by = Column(String(200), nullable=True)

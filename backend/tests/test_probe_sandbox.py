@@ -783,7 +783,9 @@ def test_runner_works_with_only_the_compose_capabilities(tmp_path):
             capture_output=True, text=True, timeout=120, env={**os.environ, "TMPDIR": tmp})
         assert result.returncode == 0, result.stderr[-2000:]
         out = ast.literal_eval(result.stdout.strip().splitlines()[-1])
-        assert out["script"][0] and out["script"][1] == "65534", out
+        # d4: a script without a workspace runs as its own throwaway uid (so a
+        # kill switch can reap everything it left), never as root.
+        assert out["script"][0] and 63000 <= int(out["script"][1]) < 64000, out
         assert out["ws1"] == [True, None], out
         assert out["ws2"] == [True, "kept", True], out
         assert out["swept"] and out["leftovers"] == [], out

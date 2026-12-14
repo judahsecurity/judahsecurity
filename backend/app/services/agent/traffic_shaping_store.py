@@ -155,6 +155,9 @@ def _load_policy_sync(organization_id: Any, session_id: Optional[str]) -> Shapin
             except ValueError:
                 logger.warning("Skipping invalid rewrite rule %s", row.id)
                 continue
+            if getattr(row, "secrets_encrypted", None):
+                clean["actions"] = _with_sensitive_values(
+                    clean["actions"], decrypt_json(row.secrets_encrypted or ""))
             policy.rules.append(CompiledRule.from_dict(row.id, clean))
         hook_scope = [AgentSigningHook.session_id.is_(None)]
         if session_id:
@@ -237,16 +240,63 @@ def peek_org_retention(organization_id: Any) -> tuple[bool, Optional[int]]:
 # ---------------------------------------------------------------------------
 
 
+def _sensitive_key(index: int, action: dict) -> str:
+    return f"{index}:{action.get('type')}:{action.get('name') or action.get('pattern') or ''}"
+
+
+def _with_sensitive_values(actions: list, secrets: dict) -> list:
+    out = []
+    for index, action in enumerate(actions):
+        action = dict(action)
+        if action.get("sensitive"):
+            action["value"] = str(secrets.get(_sensitive_key(index, action), ""))
+        out.append(action)
+    return out
+
+
+def _public_actions(actions: list) -> list:
+    """Actions as the API shows them: sensitive values masked, fingerprint kept."""
+    from app.services.agent.rewrite_rules import SENSITIVE_MASK
+
+    out = []
+    for action in actions or []:
+        action = dict(action)
+        if action.get("sensitive"):
+            action["value"] = SENSITIVE_MASK
+        out.append(action)
+    return out
+
+
+def _stat_time(value) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.utcfromtimestamp(value).isoformat()
+    return value.isoformat()
+
+
 def rule_dict(row) -> dict:
+    from app.services.agent.rewrite_rules import peek_stats
+
+    pending = peek_stats(row.id) or {}
+    last_error_at = pending.get("last_error_at") or getattr(row, "last_error_at", None)
     return {"id": row.id, "session_id": row.session_id, "name": row.name, "enabled": row.enabled,
             "phase": row.phase, "priority": row.priority, "match": row.match or {},
-            "actions": row.actions or [], "note": row.note or "", "created_by": row.created_by,
+            "actions": _public_actions(row.actions or []), "note": row.note or "",
+            "created_by": row.created_by,
             "created_at": row.created_at.isoformat() if row.created_at else None,
-            "updated_at": row.updated_at.isoformat() if row.updated_at else None}
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            # d4: hits and the last error (this process's unflushed part included).
+            "hit_count": int(getattr(row, "hit_count", 0) or 0) + int(pending.get("hits") or 0),
+            "last_hit_at": _stat_time(pending.get("last_hit_at") or getattr(row, "last_hit_at", None)),
+            "last_error": pending.get("last_error") or getattr(row, "last_error", None),
+            "last_error_at": _stat_time(last_error_at)}
 
 
 def save_rule(db, organization_id: int, data: dict, *, by: str, row=None):
     from app.models.agent_traffic_shaping import AgentRewriteRule
+    from app.services.agent.rewrite_rules import SENSITIVE_MASK, fingerprint
+    from app.services.secret_box import decrypt_json, encrypt_json
 
     clean = validate_rule(data)
     if row is None:
@@ -257,14 +307,99 @@ def save_rule(db, organization_id: int, data: dict, *, by: str, row=None):
         row = AgentRewriteRule(organization_id=organization_id, created_by=by,
                                session_id=(str(data.get("session_id") or "") or None))
         db.add(row)
+    # Sensitive values: kept encrypted, the stored action holds a fingerprint.
+    # Sending the mask back keeps the stored value of the same action.
+    previous = decrypt_json(getattr(row, "secrets_encrypted", None) or "")
+    secrets: dict = {}
+    actions = []
+    for index, action in enumerate(clean["actions"]):
+        action = dict(action)
+        if action.get("sensitive"):
+            key = _sensitive_key(index, action)
+            value = str(action.get("value") or "")
+            if value == SENSITIVE_MASK:
+                if key not in previous:
+                    raise ValueError(f"action {index + 1}: re-enter the sensitive value")
+                value = str(previous[key])
+            secrets[key] = value
+            action["value"] = ""
+            action["value_fingerprint"] = fingerprint(value)
+        actions.append(action)
     row.name, row.phase, row.priority = clean["name"], clean["phase"], clean["priority"]
     row.enabled, row.match, row.actions, row.note = (clean["enabled"], clean["match"],
-                                                     clean["actions"], clean["note"])
+                                                     actions, clean["note"])
+    row.secrets_encrypted = encrypt_json(secrets) if secrets else None
+    row.last_error = None
+    row.last_error_at = None
     row.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(row)
     invalidate(organization_id)
     return row
+
+
+def flush_rule_stats(db=None) -> int:
+    """Write pending per-rule hit counts and last errors to the rows."""
+    from app.models.agent_traffic_shaping import AgentRewriteRule
+    from app.services.agent.rewrite_rules import _stats, _stats_lock, take_stats
+
+    pending = take_stats()
+    if not pending:
+        return 0
+    own = db is None
+    db = db or _session()
+    written = 0
+    try:
+        for rule_id, stats in pending.items():
+            row = db.get(AgentRewriteRule, rule_id)
+            if row is None:
+                continue
+            row.hit_count = int(row.hit_count or 0) + int(stats.get("hits") or 0)
+            if stats.get("last_hit_at"):
+                row.last_hit_at = datetime.utcfromtimestamp(stats["last_hit_at"])
+            if stats.get("last_error"):
+                row.last_error = stats["last_error"]
+                row.last_error_at = datetime.utcfromtimestamp(stats["last_error_at"])
+            written += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.debug("rewrite rule stats flush failed", exc_info=True)
+        # Put them back so the next flush retries.
+        with _stats_lock:
+            for rule_id, stats in pending.items():
+                entry = _stats.setdefault(rule_id, {"hits": 0, "last_hit_at": None,
+                                                    "last_error": None, "last_error_at": None})
+                entry["hits"] += int(stats.get("hits") or 0)
+                for key in ("last_hit_at", "last_error", "last_error_at"):
+                    entry[key] = entry[key] or stats.get(key)
+        return 0
+    finally:
+        if own:
+            db.close()
+    return written
+
+
+_flusher_started = False
+STATS_FLUSH_SECONDS = 30.0
+
+
+def start_stats_flusher() -> None:
+    """Daemon thread flushing rule stats every STATS_FLUSH_SECONDS (main.py startup)."""
+    global _flusher_started
+    if _flusher_started:
+        return
+    _flusher_started = True
+
+    def loop() -> None:
+        while True:
+            time.sleep(STATS_FLUSH_SECONDS)
+            try:
+                flush_rule_stats()
+            except Exception:
+                logger.debug("rewrite stats flusher error", exc_info=True)
+
+    threading.Thread(target=loop, daemon=True, name="rewrite-stats").start()
 
 
 # ---------------------------------------------------------------------------
@@ -423,8 +558,62 @@ def settings_dict(db, organization_id: int) -> dict:
         "llm_proxy_id": row.llm_proxy_id if row is not None else None,
         "llm_egress_proxy_id": row.llm_egress_proxy_id if row is not None else None,
         "search_backend": (row.search_backend if row is not None else None) or "",
+        **_egress_settings(row),
         "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS},
     }
+
+
+def _egress_settings(row) -> dict:
+    from app.core.config import settings as app_settings
+    from app.services.agent.egress_governor import PROFILES
+
+    chosen = (getattr(row, "egress_profile", None) if row is not None else None) or ""
+    env_default = str(getattr(app_settings, "AGENT_EGRESS_PROFILE", "passthrough") or "passthrough")
+    profiles = [{"name": p.name, "rate_per_second": p.rate_per_second, "burst": p.burst,
+                 "max_concurrent": p.max_concurrent, "jitter_ms": p.jitter_ms,
+                 "backoff_cap_seconds": p.backoff_cap_seconds}
+                for p in PROFILES.values()]
+    full_cap = getattr(row, "full_body_max_bytes", None) if row is not None else None
+    return {
+        "egress_profile": chosen,
+        "effective_egress_profile": chosen or env_default.strip().lower(),
+        "egress_profile_default": env_default.strip().lower(),
+        "egress_profiles": profiles,
+        "full_body_max_bytes": full_cap,
+        "effective_full_body_max_bytes": effective_full_body_max(full_cap),
+        "full_body_max_limit": FULL_BODY_HARD_MAX,
+    }
+
+
+# Full response bodies stored for the blob endpoint (d4): default from
+# AGENT_TRAFFIC_FULL_BODY_MAX_BYTES, per-org override, hard ceiling.
+FULL_BODY_HARD_MAX = 64 * 1024 * 1024
+
+
+def effective_full_body_max(org_value=None) -> int:
+    from app.core.config import settings as app_settings
+
+    if org_value not in (None, ""):
+        return max(0, min(int(org_value), FULL_BODY_HARD_MAX))
+    default = int(getattr(app_settings, "AGENT_TRAFFIC_FULL_BODY_MAX_BYTES", 0) or 0)
+    return max(0, min(default, FULL_BODY_HARD_MAX))
+
+
+def org_full_body_max(organization_id: Any) -> int:
+    """Cached; call off the event loop (or accept a DB read on a thread)."""
+    def loader():
+        db = _session()
+        try:
+            row = _settings_row(db, int(organization_id))
+            return getattr(row, "full_body_max_bytes", None) if row is not None else None
+        finally:
+            db.close()
+
+    try:
+        value = _cached(("full_body", int(organization_id)), loader)
+    except Exception:
+        value = None
+    return effective_full_body_max(value)
 
 
 def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
@@ -480,6 +669,22 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
         if backend and backend not in SEARCH_BACKENDS:
             raise ValueError(f"search backend must be one of {', '.join(SEARCH_BACKENDS)}")
         row.search_backend = backend or None
+    if "egress_profile" in data:
+        from app.services.agent.egress_governor import PROFILES
+
+        name = str(data.get("egress_profile") or "").strip().lower()
+        if name and name not in PROFILES:
+            raise ValueError(f"egress profile must be one of {', '.join(PROFILES)}")
+        row.egress_profile = name or None
+    if "full_body_max_bytes" in data:
+        value = data.get("full_body_max_bytes")
+        if value in (None, ""):
+            row.full_body_max_bytes = None
+        else:
+            cap = int(value)
+            if not 0 <= cap <= FULL_BODY_HARD_MAX:
+                raise ValueError(f"full body cap must be between 0 and {FULL_BODY_HARD_MAX} bytes")
+            row.full_body_max_bytes = cap
     if isinstance(data.get("search_keys"), dict):
         keys = decrypt_json(row.search_keys_encrypted or "")
         for name, value in data["search_keys"].items():
@@ -499,6 +704,11 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
     invalidate(organization_id)
     with _lock:
         _cache.pop(("retention", organization_id), None)
+        _cache.pop(("full_body", organization_id), None)
+    if "egress_profile" in data:
+        from app.services.agent.egress_governor import set_org_profile
+
+        set_org_profile(organization_id, row.egress_profile)
     return settings_dict(db, organization_id)
 
 

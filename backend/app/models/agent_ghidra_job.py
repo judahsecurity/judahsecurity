@@ -20,3 +20,7 @@ class AgentGhidraJob(Base):
     organization_id = Column(Integer, primary_key=True, index=True)
     session_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # d4 (async analysis): what was analyzed and the last status seen.
+    file_name = Column(String(255), nullable=True)
+    status = Column(String(32), nullable=True)
+    updated_at = Column(DateTime, nullable=True)

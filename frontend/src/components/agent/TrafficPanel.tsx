@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, GitCompare, History, Loader2, PenLine, Radio, RefreshCw, Repeat, Search, Trash2 } from "lucide-react";
+import { Download, GitCompare, History, Loader2, PenLine, Radio, RefreshCw, Repeat, Search, ShieldAlert, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -125,6 +125,46 @@ function SseEvents({ detail }: { detail: AgentTrafficDetail }) {
   );
 }
 
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function shortHash(value: string | null): string {
+  if (!value) return "none";
+  return value.startsWith("hmac:") ? value : value.slice(0, 12);
+}
+
+function RewriteTrace({ detail }: { detail: AgentTrafficDetail }) {
+  const trace = detail.rewrite_trace || [];
+  if (!trace.length) return null;
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">Rewrite trace</p>
+      <table className="w-full font-mono text-[11px]">
+        <thead className="text-muted-foreground">
+          <tr><th className="text-left">Rule</th><th className="text-left">Phase</th><th className="text-left">Part</th>
+            <th className="text-left">Before</th><th className="text-left">After</th></tr>
+        </thead>
+        <tbody>
+          {trace.map((t, i) => (
+            <tr key={i}>
+              <td>{String(t.rule)}</td><td>{t.phase}</td><td className="break-all">{t.part}{t.sensitive ? " (sensitive)" : ""}</td>
+              <td title={t.before_sha256 || ""}>{shortHash(t.before_sha256)}</td>
+              <td title={t.after_sha256 || ""}>{shortHash(t.after_sha256)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-muted-foreground">SHA-256 of the touched part before and after each rule (keyed fingerprint for sensitive values).</p>
+    </div>
+  );
+}
+
 function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
   const ws = Boolean(detail.websocket);
   const sse = Boolean(detail.sse_events);
@@ -192,6 +232,28 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       setLoading(false);
     }
   }, [sessionId, filters]);
+
+  const [deleting, setDeleting] = useState(false);
+  const deleteTraffic = async () => {
+    const host = filters.host || "";
+    const what = host ? `all recorded traffic with ${host}` : "all recorded traffic of this session";
+    if (!window.confirm(`Delete ${what}? Evidence bound to findings is kept.`)) return;
+    setDeleting(true);
+    try {
+      const result = await api.deleteAgentTraffic(sessionId, host ? { host } : {});
+      toast({
+        title: `Deleted ${result.deleted} exchange${result.deleted === 1 ? "" : "s"}`,
+        description: result.kept_count ? `${result.kept_count} bound to findings kept` : undefined,
+      });
+      setSelected(null);
+      load(0);
+      loadHosts();
+    } catch (err) {
+      toast({ title: "Delete failed", description: errorText(err), variant: "destructive" });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const loadHosts = useCallback(() => {
     api.getAgentTrafficHosts(sessionId)
@@ -294,12 +356,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
     setExporting(true);
     try {
       const blob = await api.downloadAgentTrafficHar(sessionId, filters);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `prowl-${sessionId.slice(0, 12)}.har`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `prowl-${sessionId.slice(0, 12)}.har`);
     } catch (err) {
       toast({ title: "HAR export failed", description: errorText(err), variant: "destructive" });
     } finally {
@@ -336,6 +393,11 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <Button size="sm" variant="outline" className="h-8" onClick={exportHar} disabled={exporting}>
             {exporting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1 h-3.5 w-3.5" />}
             HAR
+          </Button>
+          <Button size="sm" variant="outline" className="h-8" onClick={deleteTraffic} disabled={deleting}
+            title={filters.host ? `Delete the recorded traffic with ${filters.host}` : "Delete all recorded traffic of this session"}>
+            {deleting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Trash2 className="mr-1 h-3.5 w-3.5" />}
+            {filters.host ? "Delete host" : "Delete all"}
           </Button>
         </div>
       </div>
@@ -591,6 +653,25 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                 {" "}The request shown is what was sent; the response is what the agent saw.
               </p>
             )}
+            {detail.bot_checkpoint && (
+              <p className="text-xs text-amber-600">
+                <ShieldAlert className="mr-1 inline h-3 w-3" />
+                Bot checkpoint ({detail.bot_checkpoint.vendor}, {detail.bot_checkpoint.marker}): the host was slowed down.
+                {detail.bot_checkpoint.note ? ` ${detail.bot_checkpoint.note}` : ""}
+              </p>
+            )}
+            {detail.response.full_body_stored && (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={async () => {
+                try {
+                  downloadBlob(await api.downloadAgentTrafficBody(sessionId, detail.evidence_id), `${detail.evidence_id}.body`);
+                } catch (err) {
+                  toast({ title: "Download failed", description: errorText(err), variant: "destructive" });
+                }
+              }}>
+                <Download className="mr-1 h-3.5 w-3.5" />Full response body ({detail.response.length} bytes)
+              </Button>
+            )}
+            <RewriteTrace detail={detail} />
             {detail.bound_findings && detail.bound_findings.length > 0 && (
               <p className="text-xs">
                 Bound to finding{detail.bound_findings.length > 1 ? "s" : ""}:{" "}

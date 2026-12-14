@@ -893,6 +893,8 @@ TOOL_PHASE_MAP = {
     "ghidra_decompile": ["informational", "exploitation", "post_exploitation"],
     "ghidra_strings": ["informational", "exploitation", "post_exploitation"],
     "ghidra_attack_surface": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_job_status": ["informational", "exploitation", "post_exploitation"],
+    "ghidra_jobs": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_list": ["informational", "exploitation", "post_exploitation"],
     "mcp_registry_call": ["informational", "exploitation", "post_exploitation"],
     "custom_tool_list": ["informational", "exploitation", "post_exploitation"],

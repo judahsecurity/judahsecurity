@@ -178,9 +178,10 @@ def test_rule(payload: RuleTest, current_user: User = Depends(require_analyst)):
         raise HTTPException(status_code=422, detail=str(exc))
     rule = CompiledRule.from_dict("draft", clean)
     message = _sample(payload.sample, response=clean["phase"] == "response")
-    shaped, applied = apply_rules([rule], message, clean["phase"])
+    trace: list = []
+    shaped, applied = apply_rules([rule], message, clean["phase"], trace=trace)
     return {"matched": rule.matches(message), "applied": bool(applied),
-            "before": _message_out(message), "after": _message_out(shaped)}
+            "before": _message_out(message), "after": _message_out(shaped), "trace": trace}
 
 
 # ---------------------------------------------------------------------------
@@ -348,11 +349,16 @@ def get_settings(current_user: User = Depends(require_viewer), db: Session = Dep
 def put_settings(payload: dict[str, Any], current_user: User = Depends(require_admin),
                  db: Session = Depends(get_db)):
     org = _org(current_user)
+    before = store.settings_dict(db, org).get("egress_profile") if "egress_profile" in payload else None
     try:
         out = store.save_settings(db, org, payload, by=_actor(current_user))
     except (ValueError, TypeError) as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
+    if "egress_profile" in payload and before != out.get("egress_profile"):
+        _audit(current_user, "agent.egress_profile.change", str(org),
+               {"from": before or None, "to": out.get("egress_profile") or None,
+                "effective": out.get("effective_egress_profile")})
     detail = {k: v for k, v in payload.items() if k != "search_keys"}
     if isinstance(payload.get("search_keys"), dict):
         detail["search_keys_changed"] = sorted(payload["search_keys"])

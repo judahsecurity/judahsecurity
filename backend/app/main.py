@@ -501,6 +501,10 @@ async def startup_event():
 
         global _sandbox_selftest_task
         _sandbox_selftest_task = asyncio.create_task(run_on_startup())
+    # d4: per-rule rewrite hit counts / last errors are flushed to the rows.
+    from app.services.agent.traffic_shaping_store import start_stats_flusher
+
+    start_stats_flusher()
     if settings.AGENT_RUN_TRIGGERS_ENABLED:
         from app.services.agent.run_triggers import trigger_loop
 
@@ -936,6 +940,16 @@ def apply_oracle_migrations():
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMP",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS llm_egress_proxy_id INTEGER",
+        "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS egress_profile VARCHAR(32)",
+        "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS full_body_max_bytes INTEGER",
+        "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS secrets_encrypted TEXT",
+        "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS hit_count INTEGER DEFAULT 0",
+        "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS last_hit_at TIMESTAMP",
+        "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS last_error TEXT",
+        "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMP",
+        "ALTER TABLE agent_ghidra_jobs ADD COLUMN IF NOT EXISTS file_name VARCHAR(255)",
+        "ALTER TABLE agent_ghidra_jobs ADD COLUMN IF NOT EXISTS status VARCHAR(32)",
+        "ALTER TABLE agent_ghidra_jobs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",

@@ -1849,7 +1849,9 @@ export interface AgentTrafficDetail {
   success: boolean;
   timing: { elapsed_s: number | null; created_at: number };
   request: AgentTrafficMessage & { method: string; url: string; body_length: number };
-  response: AgentTrafficMessage & { status: number | null; url: string; length: number };
+  response: AgentTrafficMessage & { status: number | null; url: string; length: number; full_body_stored?: boolean };
+  rewrite_trace?: RewriteTraceStep[];
+  bot_checkpoint?: BotCheckpoint;
   bound_findings?: { id: number; title: string }[];
   bound_to_finding?: boolean;
   dropped_headers?: string[];
@@ -1885,13 +1887,52 @@ export interface TrafficRuleMatch {
   path_regex?: string;
   methods?: string[];
   status?: string[];
+  headers?: { name: string; regex?: string }[];
+  body_regex?: string;
 }
 
 export interface TrafficRuleAction {
-  type: 'set_header' | 'remove_header' | 'replace_body' | 'set_query_param' | 'remove_query_param';
+  type:
+    | 'set_header'
+    | 'remove_header'
+    | 'replace_body'
+    | 'set_query_param'
+    | 'remove_query_param'
+    | 'set_method'
+    | 'rewrite_path'
+    | 'set_status';
   name?: string;
   value?: string;
   pattern?: string;
+  method?: string;
+  status?: number;
+  sensitive?: boolean;
+  value_fingerprint?: string;
+}
+
+export interface RewriteTraceStep {
+  rule: number | string;
+  phase: 'request' | 'response';
+  part: string;
+  before_sha256: string | null;
+  after_sha256: string | null;
+  sensitive?: boolean;
+}
+
+export interface BotCheckpoint {
+  vendor: string;
+  marker: string;
+  status: number;
+  note?: string;
+  cooldown_seconds?: number;
+  host?: string;
+}
+
+export interface EgressProfileInfo {
+  name: string;
+  rate_per_second: number;
+  burst: number;
+  max_concurrent: number;
 }
 
 export interface TrafficRule {
@@ -1906,6 +1947,10 @@ export interface TrafficRule {
   note?: string;
   created_by?: string | null;
   updated_at?: string | null;
+  hit_count?: number;
+  last_hit_at?: string | null;
+  last_error?: string | null;
+  last_error_at?: string | null;
 }
 
 export interface SigningHookVersion {
@@ -1972,6 +2017,13 @@ export interface AgentTrafficSettings {
   llm_egress_proxy_id?: number | null;
   search_backend: string;
   search_keys: Record<string, string>;
+  egress_profile?: string | null;
+  effective_egress_profile?: string;
+  egress_profile_default?: string;
+  egress_profiles?: EgressProfileInfo[];
+  full_body_max_bytes?: number | null;
+  effective_full_body_max_bytes?: number;
+  full_body_max_limit?: number;
 }
 
 export interface UpstreamProxy {
@@ -5196,6 +5248,35 @@ class ApiClient {
     await this.client.delete(`/agent/sessions/${sessionId}/traffic-replays/${entryId}`);
   }
 
+  /** Delete a session's captured traffic (one host, or all). Evidence bound to
+   * findings is kept unless `force` (superuser only). */
+  async deleteAgentTraffic(sessionId: string, opts: { host?: string; force?: boolean } = {}) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/traffic`, {
+      params: { ...(opts.host ? { host: opts.host } : {}), ...(opts.force ? { force: true } : {}) },
+    });
+    return response.data as { deleted: number; kept: string[]; kept_count: number; matched: number; host: string | null };
+  }
+
+  /** Admin: purge one host's traffic across every session of the organization. */
+  async purgeOrgTrafficHost(host: string, force = false) {
+    const response = await this.client.delete('/agent/traffic', { params: { host, ...(force ? { force: true } : {}) } });
+    return response.data as { deleted: number; kept_count: number; sessions: number; matched: number; host: string };
+  }
+
+  /** Admin: run traffic retention for the organization now. */
+  async runTrafficRetention() {
+    const response = await this.client.post('/agent/traffic/retention/run');
+    return response.data as { removed: number; organization_id: number | null; retention_seconds: number | null };
+  }
+
+  /** Full stored response body of one exchange (may be larger than the inline preview). */
+  async downloadAgentTrafficBody(sessionId: string, evidenceId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/body`, {
+      responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
   async diffAgentTraffic(sessionId: string, a: string, b: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/traffic-diff`, { params: { a, b } });
     return response.data as AgentTrafficDiff;
@@ -5224,7 +5305,13 @@ class ApiClient {
 
   async testTrafficRule(rule: TrafficRule, sample: TrafficSample) {
     const response = await this.client.post('/agent/traffic-rules/test', { rule, sample });
-    return response.data as { matched: boolean; applied: boolean; before: ShapedMessage; after: ShapedMessage };
+    return response.data as {
+      matched: boolean;
+      applied: boolean;
+      before: ShapedMessage;
+      after: ShapedMessage;
+      trace?: RewriteTraceStep[];
+    };
   }
 
   async listSigningHooks() {
