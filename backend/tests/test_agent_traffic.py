@@ -78,6 +78,7 @@ def _client(role=UserRole.ANALYST):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     AgentConversation.__table__.create(engine)
+    _create_run_owner_tables(engine)  # sec2: session owner lookup
     factory = sessionmaker(bind=engine)
     with factory() as db:
         db.add(AgentConversation(session_id=SID, user_id=7, organization_id=ORG,
@@ -361,3 +362,11 @@ def test_retention_is_admin_only(env, monkeypatch):
     assert _client(role=UserRole.ANALYST).get("/agent/traffic/retention").status_code == 403
     body = _client(role=UserRole.ADMIN).get("/agent/traffic/retention").json()
     assert body["retention_seconds"] == 3600 and body["persisted"] is True
+
+
+def _create_run_owner_tables(engine):
+    from app.models.agent_autonomy_work import AgentRunSnapshot
+    from app.models.agent_run_ledger import AgentRunLedger
+
+    AgentRunLedger.__table__.create(engine)
+    AgentRunSnapshot.__table__.create(engine)

@@ -28,6 +28,7 @@ def env(monkeypatch, tmp_path):
                            poolclass=StaticPool)
     AgentConversation.__table__.create(engine)
     AgentCandidateInbox.__table__.create(engine)
+    _create_run_owner_tables(engine)  # sec2: session owner lookup
     factory = sessionmaker(bind=engine)
     from app.services.agent import run_control
 
@@ -62,7 +63,7 @@ def env(monkeypatch, tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_user] = lambda: _analyst(7, 12)
     return SimpleNamespace(app=app, client=TestClient(app), get_current_user=get_current_user,
                            factory=factory)
 
@@ -153,10 +154,10 @@ def test_intake_session_state_checks(env, monkeypatch):
 
 
 def test_other_user_cannot_read_or_write(env):
-    env.app.dependency_overrides[env.get_current_user] = lambda: SimpleNamespace(id=8, organization_id=12)
+    env.app.dependency_overrides[env.get_current_user] = lambda: _analyst(8, 12)
     assert env.client.get("/agent/sessions/s1/candidates").status_code == 404
     assert env.client.post("/agent/sessions/s1/candidates", json=BODY).status_code == 404
-    env.app.dependency_overrides[env.get_current_user] = lambda: SimpleNamespace(id=7, organization_id=99)
+    env.app.dependency_overrides[env.get_current_user] = lambda: _analyst(7, 99)
     assert env.client.get("/agent/sessions/s1/candidates").status_code == 404
 
 
@@ -707,3 +708,18 @@ def test_ledger_migration_creates_candidate_inbox(monkeypatch):
                for u in inspector.get_unique_constraints("agent_candidate_inbox"))
     assert any(i["column_names"] == ["organization_id", "session_id"]
                for i in inspector.get_indexes("agent_candidate_inbox"))
+
+
+def _create_run_owner_tables(engine):
+    from app.models.agent_autonomy_work import AgentRunSnapshot
+    from app.models.agent_run_ledger import AgentRunLedger
+
+    AgentRunLedger.__table__.create(engine)
+    AgentRunSnapshot.__table__.create(engine)
+
+
+def _analyst(user_id, organization_id):
+    from app.models.user import UserRole
+
+    return SimpleNamespace(id=user_id, organization_id=organization_id, role=UserRole.ANALYST,
+                           is_active=True, is_superuser=False, must_change_password=False)

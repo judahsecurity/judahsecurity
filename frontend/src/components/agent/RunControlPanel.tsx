@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/store/auth";
 import { NoiseTab, ScopeRequestsTab } from "@/components/agent/NetworkControlTabs";
 import {
   api,
@@ -40,6 +41,9 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
   onTakeOverBrowser?: () => void;
 }) {
   const { toast } = useToast();
+  const { user } = useAuth();
+  // Steering specialists, constraints, deepen and side questions need analyst+.
+  const readOnly = !!user && !user.is_superuser && user.role !== "admin" && user.role !== "analyst";
   const [view, setView] = useState<AgentRunControlView | null>(null);
   const [loading, setLoading] = useState(false);
   const [pendingNetwork, setPendingNetwork] = useState(0);
@@ -85,6 +89,11 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
         </Button>
       </CardHeader>
       <CardContent className="text-xs">
+        {readOnly && (
+          <p className="mb-2 text-muted-foreground">
+            Read-only: controlling a run needs the analyst role.
+          </p>
+        )}
         <Tabs defaultValue="specialists">
           <TabsList className="mb-3 h-8 flex-wrap">
             <TabsTrigger value="specialists" className="text-xs">Specialists</TabsTrigger>

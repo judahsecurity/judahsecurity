@@ -55,6 +55,7 @@ import {
 import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type WorkspaceUpload } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/store/auth';
 import { cn } from '@/lib/utils';
 
 type PendingToolConfirmation = {
@@ -824,6 +825,23 @@ function AgentPageContent() {
   const [cveLookupStatus, setCveLookupStatus] = useState<string | null>(null);
 
   const { toast } = useToast();
+  // Starting or controlling runs needs analyst or higher; viewers keep read
+  // access (the backend enforces the same rule). An unknown user is not
+  // treated as a viewer, so the page works while auth loads.
+  const { user: authUser } = useAuth();
+  const viewerOnly = !!authUser && !authUser.is_superuser
+    && authUser.role !== 'admin' && authUser.role !== 'analyst';
+  const viewerOnlyRef = useRef(viewerOnly);
+  viewerOnlyRef.current = viewerOnly;
+  const refuseViewer = (): boolean => {
+    if (!viewerOnlyRef.current) return false;
+    toast({
+      title: 'Read-only access',
+      description: 'Starting or controlling agent runs needs the analyst role.',
+      variant: 'destructive',
+    });
+    return true;
+  };
 
   // ── URL prefill ────────────────────────────────────────────────
   useEffect(() => {
@@ -1028,6 +1046,8 @@ function AgentPageContent() {
         return;
       }
       if (wsFailCountRef.current >= 5) { setConnectionMode('rest'); return; }
+      // The run socket starts and steers runs; viewers read through REST.
+      if (viewerOnlyRef.current) { setConnectionMode('rest'); return; }
 
       setConnectionMode('connecting');
       const token = await api.ensureFreshToken();
@@ -1387,6 +1407,7 @@ function AgentPageContent() {
   };
 
   const draftWorkflowPlan = async (goal: string) => {
+    if (refuseViewer()) return;
     goal = goal.trim();
     if (!goal || planning) return;
     const sid = sessionId || crypto.randomUUID();
@@ -1448,6 +1469,7 @@ function AgentPageContent() {
   const mentionQuery = !loading && mode !== 'pilot' ? mentionQueryOf(question) : null;
 
   const handleSend = async () => {
+    if (refuseViewer()) return;
     const q = question.trim();
     const planGoal = q.match(/^\/workflow\b\s*([\s\S]*)$/i);
     if (planGoal && !loading) {
@@ -1649,6 +1671,7 @@ function AgentPageContent() {
   };
 
   const handleCompact = async () => {
+    if (refuseViewer()) return;
     const sid = sessionId;
     if (!sid) return;
     const sent = sendViaWs({ type: 'compact' });
@@ -1695,6 +1718,7 @@ function AgentPageContent() {
   }, [sessionId]);
 
   const handleTurbo = async () => {
+    if (refuseViewer()) return;
     if (!sessionId || turboBusy) return;
     const next = !turbo;
     setTurboBusy(true);
@@ -1736,6 +1760,7 @@ function AgentPageContent() {
 
   const handleStop = async () => {
     if (!loading) return;
+    if (refuseViewer()) return;
     stopRequestedRef.current = true;
     const sid = sessionId;
     const sent = sendViaWs({ type: 'stop' });
@@ -1775,6 +1800,7 @@ function AgentPageContent() {
   }, [pendingAutostart, agentAvailable, loading, connectionMode, selectedPlaybookId, question, mode]);
 
   const handleApprove = async (decision: 'approve' | 'modify' | 'abort', modification?: string) => {
+    if (refuseViewer()) return;
     if (!sessionId || loading) return;
     activeRunIdRef.current = null; setLoading(true); setLiveSteps([]); setShowModifyInput(false); setModifyInput('');
     const sent = sendViaWs({ type: 'approval', decision, modification });
@@ -2038,7 +2064,7 @@ function AgentPageContent() {
             type="button"
             size="sm"
             variant="outline"
-            disabled={!sessionId || turboBusy}
+            disabled={!sessionId || turboBusy || viewerOnly}
             className={`h-6 px-2 text-[11px] ml-auto shrink-0 ${turbo
               ? 'border-amber-500/60 text-amber-300 bg-amber-500/10 hover:bg-amber-500/20'
               : ''}`}
@@ -2056,6 +2082,7 @@ function AgentPageContent() {
             variant="outline"
             className="h-6 px-2 text-[11px] shrink-0"
             onClick={handleCompact}
+            disabled={viewerOnly}
             title="Compact older steps"
           >
             <Minimize2 className="h-3 w-3 mr-1" />
@@ -2067,6 +2094,7 @@ function AgentPageContent() {
             variant="outline"
             className="h-6 px-2 text-[11px] shrink-0 border-red-500/40 text-red-400 hover:bg-red-500/10 hover:text-red-300"
             onClick={handleStop}
+            disabled={viewerOnly}
           >
             <Square className="h-3 w-3 fill-current mr-1" />
             Stop
@@ -2639,7 +2667,7 @@ function AgentPageContent() {
                         onKeyDown={e => { if (e.key === 'Enter') handleApprove('modify', modifyInput); }}
                         autoFocus
                       />
-                      <Button size="sm" onClick={() => handleApprove('modify', modifyInput)} disabled={!modifyInput.trim() || loading}
+                      <Button size="sm" onClick={() => handleApprove('modify', modifyInput)} disabled={!modifyInput.trim() || loading || viewerOnly}
                         className="h-8 shrink-0">
                         Submit
                       </Button>
@@ -2647,7 +2675,7 @@ function AgentPageContent() {
                   </div>
                 )}
                 <div className="flex gap-2 flex-wrap">
-                  <Button size="sm" onClick={() => handleApprove('approve')} disabled={loading}
+                  <Button size="sm" onClick={() => handleApprove('approve')} disabled={loading || viewerOnly}
                     className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0">
                     <CheckCircle className="h-3.5 w-3.5" /> Approve &amp; continue
                   </Button>
@@ -2656,7 +2684,7 @@ function AgentPageContent() {
                     className="h-8 gap-1.5 border-amber-500/40 text-amber-400 hover:bg-amber-500/10">
                     Modify
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => handleApprove('abort')} disabled={loading}
+                  <Button size="sm" variant="outline" onClick={() => handleApprove('abort')} disabled={loading || viewerOnly}
                     className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10 ml-auto">
                     <XCircle className="h-3.5 w-3.5" /> Abort
                   </Button>
@@ -2698,7 +2726,12 @@ function AgentPageContent() {
           </button>
         </p>
       )}
-      {loading && (
+      {viewerOnly && (
+        <p className="text-xs text-muted-foreground">
+          Read-only access: you can review runs and findings. Starting or controlling agent runs needs the analyst role.
+        </p>
+      )}
+      {loading && !viewerOnly && (
         <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
       )}
                     {mentionQuery !== null && <MentionSuggestions query={mentionQuery} onPick={pickMention} />}
@@ -2725,9 +2758,9 @@ function AgentPageContent() {
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
         rows={2}
         className="min-h-[44px] resize-none border-0 bg-transparent text-sm shadow-none focus-visible:ring-0"
-        disabled={agentAvailable === false}
+        disabled={agentAvailable === false || viewerOnly}
       />
-      {mode !== 'pilot' && !loading && (
+      {mode !== 'pilot' && !loading && !viewerOnly && (
         <>
           <input ref={uploadInputRef} type="file" multiple className="hidden"
             onChange={(e) => handleUpload(e.target.files)} />
@@ -2744,7 +2777,7 @@ function AgentPageContent() {
           </Button>
         </>
       )}
-      {loading && (
+      {loading && !viewerOnly && (
         <Button
           onClick={handleStop}
           size="icon"
@@ -2759,6 +2792,7 @@ function AgentPageContent() {
         onClick={handleSend}
         disabled={
           agentAvailable === false
+          || viewerOnly
           || (mode === 'pilot' && pilotStatus?.ready !== true)
           || (loading ? !question.trim() : (mode === 'pilot' ? (!question.trim() || !target.trim()) : (selectedPlaybookId === 'custom' ? !question.trim() : false)))
         }
@@ -2800,7 +2834,7 @@ function AgentPageContent() {
           variant="outline"
           size="sm"
           className="h-7 text-xs border-dashed bg-transparent"
-          disabled={loading || planning || !question.trim()}
+          disabled={loading || planning || !question.trim() || viewerOnly}
           onClick={() => draftWorkflowPlan(question.replace(/^\/workflow\b\s*/i, ''))}
           title="Have the agent plan this as a reusable workflow (step cards you can save). Or type /workflow <goal>."
         >

@@ -37,7 +37,9 @@ _ALL = frozenset(PERMISSIONS)
 BUILTIN: Dict[str, FrozenSet[str]] = {
     "admin": _ALL,
     "analyst": _ALL - {"users.manage", "audit.read"},
-    "viewer": frozenset({"agent.run", "agent.active_testing", "reports.export", "settings.edit"}),
+    # Starting or controlling agent runs needs analyst or higher (sec2); viewers
+    # keep read access to runs through the GET routes.
+    "viewer": frozenset({"reports.export", "settings.edit"}),
 }
 
 # (methods, path regex below the API prefix) -> permission. First match wins.
@@ -45,7 +47,10 @@ ROUTE_PERMISSIONS: Tuple[Tuple[FrozenSet[str], "re.Pattern[str]", str], ...] = t
     (frozenset(methods), re.compile(pattern), perm) for methods, pattern, perm in (
         ({"POST"}, r"^/agent/confirmations/[^/]+/decide$", "agent.approve_tools"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/agent/(query|approve|answer|scoped-assessments"
-         r"|sessions/[^/]+/(steer|load|compact|stop|candidates))$", "agent.run"),
+         r"|sessions/batch-stop"
+         r"|sessions/[^/]+/(steer|load|compact|stop|candidates|capture-token|har|retarget"
+         r"|side-questions|findings/deepen|specialists/[^/]+/(steer|kill|answer)))$", "agent.run"),
+        ({"POST", "DELETE"}, r"^/pentest/sessions(/|$)", "agent.run"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(scans|scan-schedules|schedules|scan-profiles)(/|$)",
          "scans.run"),
         ({"POST", "PUT", "PATCH", "DELETE"}, r"^/(assets|asset-inventory)(/|$)", "assets.edit"),

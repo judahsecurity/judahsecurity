@@ -276,6 +276,12 @@ def store_drawer(
     target: Optional[str] = None,
 ) -> list[int]:
     """Persist one or more verbatim drawers. Dedupes by content hash. Returns ids."""
+    if not organization_id and (source not in ("knowledge", "manual") or session_id):
+        # sec2: a drawer without an organization is read by every tenant. Only
+        # admin-curated global knowledge (and direct platform calls) may be
+        # stored that way; run output with a lost context is dropped.
+        logger.warning("palace drawer without organization refused (source=%s)", source)
+        return []
     text = redact_for_palace((content or "").strip())
     if not text:
         return []

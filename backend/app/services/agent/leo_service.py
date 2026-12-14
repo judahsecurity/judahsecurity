@@ -30,8 +30,11 @@ async def run_leo_for_finding(
 
     db = SessionLocal()
     try:
-        vuln = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-        if not vuln:
+        # sec2: the finding must belong to the run's organization.
+        vuln = (db.query(Vulnerability).join(Asset, Asset.id == Vulnerability.asset_id)
+                .filter(Vulnerability.id == finding_id,
+                        Asset.organization_id == organization_id).first())
+        if not vuln or not organization_id:
             return {"ok": False, "error": "finding not found"}
         asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
         host = asset.value if asset else None
@@ -57,7 +60,9 @@ async def run_leo_for_finding(
 
     db = SessionLocal()
     try:
-        vuln = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
+        vuln = (db.query(Vulnerability).join(Asset, Asset.id == Vulnerability.asset_id)
+                .filter(Vulnerability.id == finding_id,
+                        Asset.organization_id == organization_id).first())
         if not vuln:
             return {"ok": False, "error": "finding disappeared"}
         ra = (vuln.metadata_ or {}).get("risk_assessment") or {}

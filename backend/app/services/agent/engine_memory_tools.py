@@ -430,7 +430,9 @@ class EngineMemoryTools:
                 text = payload
             return str(text or ""), f"evidence:{evidence_id[:12]}"
         if path:
-            return await asyncio.to_thread(scan_ingest.read_path, path), f"file:{path[-80:]}"
+            org_id, _session = self._memory_context()
+            return (await asyncio.to_thread(scan_ingest.read_path, path, org_id),
+                    f"file:{path[-80:]}")
         raise scan_ingest.IngestError("give execution_id, evidence_id or path")
 
     # -------------------------------------------------------- digest expand

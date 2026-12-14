@@ -155,6 +155,7 @@ def client(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     AgentConversation.__table__.create(engine)
+    _create_run_owner_tables(engine)  # sec2: session owner lookup
     factory = sessionmaker(bind=engine)
     with factory() as db:
         db.add(AgentConversation(session_id="s1", user_id=7, organization_id=12,
@@ -170,7 +171,7 @@ def client(monkeypatch, tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = test_db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, organization_id=12)
+    app.dependency_overrides[get_current_user] = lambda: _analyst(7, 12)
     return TestClient(app)
 
 
@@ -205,3 +206,18 @@ def test_har_upload(client):
     assert resp.json()["accepted"] == 1
     bad = client.post("/agent/sessions/s1/har", json={"identity": "anonymous", "har": har})
     assert bad.status_code == 422
+
+
+def _create_run_owner_tables(engine):
+    from app.models.agent_autonomy_work import AgentRunSnapshot
+    from app.models.agent_run_ledger import AgentRunLedger
+
+    AgentRunLedger.__table__.create(engine)
+    AgentRunSnapshot.__table__.create(engine)
+
+
+def _analyst(user_id, organization_id):
+    from app.models.user import UserRole
+
+    return SimpleNamespace(id=user_id, organization_id=organization_id, role=UserRole.ANALYST,
+                           is_active=True, is_superuser=False, must_change_password=False)

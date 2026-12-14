@@ -720,6 +720,8 @@ def get_schedule_autonomy_work(
     items = []
     for row in rows:
         snapshot = db.get(AgentRunSnapshot, row.session_id)
+        if snapshot is not None and snapshot.organization_id != row.organization_id:
+            snapshot = None  # sec2: another organization's snapshot under the same id
         brain = ((snapshot.payload or {}).get("engagement_brain") or {}) if snapshot else {}
         hypotheses = brain.get("hypotheses") or []
         receipts = {

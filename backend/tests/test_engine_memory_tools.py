@@ -296,14 +296,24 @@ def test_scan_ingest_path_is_confined(tmp_path, monkeypatch):
 
     monkeypatch.setattr(settings, "AGENT_SCAN_INGEST_DIR", "")
     with pytest.raises(scan_ingest.IngestError):
-        scan_ingest.read_path("x.xml")
+        scan_ingest.read_path("x.xml", 7)
     monkeypatch.setattr(settings, "AGENT_SCAN_INGEST_DIR", str(tmp_path))
-    (tmp_path / "scan.xml").write_text(NMAP)
-    assert "nmaprun" in scan_ingest.read_path("scan.xml")
+    (tmp_path / "7").mkdir()
+    (tmp_path / "7" / "scan.xml").write_text(NMAP)
+    assert "nmaprun" in scan_ingest.read_path("scan.xml", 7)
     with pytest.raises(scan_ingest.IngestError):
-        scan_ingest.read_path("/etc/passwd")
+        scan_ingest.read_path("/etc/passwd", 7)
     with pytest.raises(scan_ingest.IngestError):
-        scan_ingest.read_path("../outside.xml")
+        scan_ingest.read_path("../outside.xml", 7)
+    # sec2: the ingest directory is per organization; no org reads nothing.
+    (tmp_path / "8").mkdir()
+    (tmp_path / "8" / "theirs.xml").write_text(NMAP)
+    with pytest.raises(scan_ingest.IngestError):
+        scan_ingest.read_path("../8/theirs.xml", 7)
+    with pytest.raises(scan_ingest.IngestError):
+        scan_ingest.read_path(str(tmp_path / "8" / "theirs.xml"), 7)
+    with pytest.raises(scan_ingest.IngestError):
+        scan_ingest.read_path("scan.xml", None)
 
 
 # ------------------------------------------------------------------ tool RAG

@@ -17,6 +17,7 @@ from app.db.database import Base
 from app.models.agent_conversation import AgentConversation
 from app.models.agent_run_ledger import AgentActionReceipt, AgentRunLedger
 from app.models.agent_run_objects import AgentRunGoal
+from app.models.agent_autonomy_work import AgentRunSnapshot
 from app.models.asset import Asset, AssetType
 from app.models.organization import Organization
 from app.models.user import User, UserRole
@@ -30,7 +31,7 @@ def env(monkeypatch):
     Base.metadata.create_all(engine, tables=[
         Organization.__table__, User.__table__, Asset.__table__, Vulnerability.__table__,
         AgentConversation.__table__, AgentRunLedger.__table__, AgentActionReceipt.__table__,
-        AgentRunGoal.__table__])
+        AgentRunGoal.__table__, AgentRunSnapshot.__table__])
     factory = sessionmaker(bind=engine)
     import app.db.database as database
 
@@ -180,7 +181,8 @@ def _client(env, monkeypatch, role=UserRole.ANALYST):
     from app.api.routes import agent as agent_routes
     from app.api.routes import agent_runs
 
-    user = SimpleNamespace(id=1, organization_id=7, is_superuser=False, role=role, email="a@x.test")
+    user = SimpleNamespace(id=1, organization_id=7, is_superuser=False, role=role, email="a@x.test",
+                           is_active=True, must_change_password=False)
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda u, db: 7)
     app = FastAPI()
     app.include_router(agent_runs.router)
@@ -246,7 +248,8 @@ def test_query_route_returns_helpful_422(env, monkeypatch):
 
     monkeypatch.setattr(agent_routes, "_agent_runtime_available", lambda: True)
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda u, db: 7)
-    user = SimpleNamespace(id=1, organization_id=7, is_superuser=False, role=UserRole.ANALYST)
+    user = SimpleNamespace(id=1, organization_id=7, is_superuser=False, role=UserRole.ANALYST,
+                           is_active=True, must_change_password=False)
     app = FastAPI()
     app.include_router(agent_routes.router)
 
@@ -273,3 +276,4 @@ def test_query_route_returns_helpful_422(env, monkeypatch):
         # assist mode (chat) is not gated
         request = agent_routes.AgentQueryRequest(question="what is xss", mode="assist")
         agent_routes._launch_gate_and_template(db, 7, "new-session", request)
+

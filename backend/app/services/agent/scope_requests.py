@@ -246,13 +246,18 @@ def file_request(organization_id: Optional[int], session_id: str, host: str,
     from app.services import platform_audit
 
     host = normalize_host(host)
+    if not organization_id:
+        # sec2: without the run's organization neither the Rules of Engagement
+        # nor the request's owner are known.
+        raise ScopeRequestRefused("no organization context for this run")
     db = _db()
     try:
         excluded = roe_exclusion(db, organization_id, host)
         if excluded:
             raise ScopeRequestRefused(excluded)
         existing = (db.query(AgentScopeRequest)
-                    .filter(AgentScopeRequest.session_id == session_id,
+                    .filter(AgentScopeRequest.organization_id == organization_id,
+                            AgentScopeRequest.session_id == session_id,
                             AgentScopeRequest.host == host,
                             AgentScopeRequest.status.in_(("pending", "approved", "denied")))
                     .order_by(AgentScopeRequest.id.desc()).first())
@@ -262,6 +267,7 @@ def file_request(organization_id: Optional[int], session_id: str, host: str,
                                          and existing.decided_by == SYSTEM_DECIDER):
             return to_dict(existing)
         pending = db.query(AgentScopeRequest).filter(
+            AgentScopeRequest.organization_id == organization_id,
             AgentScopeRequest.session_id == session_id,
             AgentScopeRequest.status == "pending").count()
         if pending >= MAX_PENDING_PER_SESSION:

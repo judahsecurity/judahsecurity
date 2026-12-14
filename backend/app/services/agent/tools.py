@@ -605,6 +605,7 @@ def _format_vulnx_search_output(raw_json: str, query: str) -> str:
 
 
 from app.services.agent.session_runtime import SessionValue
+from app.services.agent.tenant_guard import NO_ORG_MESSAGE as _NO_ORG_REFUSAL  # noqa: E402
 
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
@@ -682,6 +683,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
     _source_dir = SessionValue(lambda: "")
     _credential_testing_allowed = SessionValue(lambda: False)
     _oob_callbacks_allowed = SessionValue(lambda: False)
+    # sec2: per-run state that used to live on the process-wide singleton and
+    # so was shared by concurrent runs of different organizations.
+    _retest_context_loaded = SessionValue(set)
+    _retest_recorded = SessionValue(set)
+    _retest_replays = SessionValue(dict)
+    _sample_refs = SessionValue(lambda: None)
+    _packet_refusals = SessionValue(lambda: None)
+    _scoped_general_get_count = SessionValue(lambda: 0)
+    _early_verdict_observer = SessionValue(lambda: None)
 
     def __init__(self):
         self.tools = self._register_tools()
@@ -1811,9 +1821,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         session_id = str(current_session_id.get() or "")
         organization_id = current_organization_id.get()
-        if not session_id:
+        if not session_id or not organization_id:
             return {"success": False, "error": "no_session",
-                    "output": "Network access requests need an agent session."}
+                    "output": "Network access requests need an agent session of an organization."}
         try:
             clean = scope_requests.normalize_host(host)
         except scope_requests.ScopeRequestRefused as exc:
@@ -4696,14 +4706,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             JSON string with asset information
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             query = db.query(Asset)
             
             # Apply organization filter
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             
             # Apply type filter
             if asset_type:
@@ -4762,14 +4773,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             JSON string with vulnerability information
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             query = db.query(Vulnerability).join(Asset)
             
             # Apply organization filter
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             
             # Apply severity filter (handles both string "critical" and list ["critical","high"])
             if severity:
@@ -4850,14 +4862,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             String with port/service information
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             query = db.query(PortService).join(Asset)
             
             # Apply organization filter
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             
             # Apply port filter
             if port:
@@ -4921,14 +4934,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             String with technology information
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             query = db.query(Technology).join(Asset)
             
             # Apply organization filter
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             
             # Apply category filter
             if category:
@@ -5008,6 +5022,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             String with attack surface analysis
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
@@ -5015,28 +5031,24 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             asset_counts = {}
             for asset_type in AssetType:
                 query = db.query(Asset).filter(Asset.asset_type == asset_type)
-                if org_id:
-                    query = query.filter(Asset.organization_id == org_id)
+                query = query.filter(Asset.organization_id == org_id)
                 asset_counts[asset_type.value] = query.count()
             
             # Count vulnerabilities by severity
             vuln_counts = {}
             for severity in Severity:
                 query = db.query(Vulnerability).join(Asset).filter(Vulnerability.severity == severity)
-                if org_id:
-                    query = query.filter(Asset.organization_id == org_id)
+                query = query.filter(Asset.organization_id == org_id)
                 vuln_counts[severity.value] = query.count()
             
             # Count risky ports
             query = db.query(PortService).join(Asset).filter(PortService.is_risky == True)
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             risky_ports = query.count()
             
             # Total ports
             query = db.query(PortService).join(Asset)
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             total_ports = query.count()
             
             report = "# Attack Surface Summary\n\n"
@@ -5250,13 +5262,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         lookup_by_name = hostname or (resolved_id if isinstance(resolved_id, str) and not str(resolved_id).isdigit() else None)
 
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             if lookup_by_name:
                 query = db.query(Asset).filter(Asset.value.ilike(f"%{lookup_by_name}%"))
-                if org_id:
-                    query = query.filter(Asset.organization_id == org_id)
+                query = query.filter(Asset.organization_id == org_id)
                 asset_obj = query.first()
             else:
                 try:
@@ -5264,8 +5277,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 except (TypeError, ValueError):
                     return f"Invalid asset_id: {resolved_id}. Use query_assets to find integer asset IDs."
                 query = db.query(Asset).filter(Asset.id == resolved_id)
-                if org_id:
-                    query = query.filter(Asset.organization_id == org_id)
+                query = query.filter(Asset.organization_id == org_id)
                 asset_obj = query.first()
             
             if not asset_obj:
@@ -5325,14 +5337,15 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             String with CVE information and affected assets
         """
         user_id, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL  # sec2: never read every organization
         
         db = SessionLocal()
         try:
             query = db.query(Vulnerability).join(Asset).filter(
                 Vulnerability.cve_id.ilike(f"%{cve_id}%")
             )
-            if org_id:
-                query = query.filter(Asset.organization_id == org_id)
+            query = query.filter(Asset.organization_id == org_id)
             
             vulns = query.all()
             
@@ -7206,18 +7219,18 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             }, indent=2)[:8000]
 
         _, org_id = get_tenant_context()
+        if not org_id:
+            return _NO_ORG_REFUSAL
         db = SessionLocal()
         try:
             from app.models.vulnerability import Vulnerability
             from app.models.asset import Asset
 
-            vuln = db.query(Vulnerability).filter(Vulnerability.id == fid).first()
+            # sec2: one answer for "missing" and "another organization's".
+            vuln = (db.query(Vulnerability).join(Asset, Asset.id == Vulnerability.asset_id)
+                    .filter(Vulnerability.id == fid, Asset.organization_id == org_id).first())
             if not vuln:
-                return f"Error: finding id={fid} not found."
-            if org_id:
-                asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
-                if asset and asset.organization_id != org_id:
-                    return f"Error: finding id={fid} is out of organization scope."
+                return f"Error: finding id={fid} not found in this organization."
             payload = attach_to_vulnerability(
                 vuln, complete_payload(parsed, finding_id=fid)
             )

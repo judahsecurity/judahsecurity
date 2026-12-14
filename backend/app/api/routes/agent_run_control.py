@@ -298,7 +298,7 @@ async def list_side_questions(session_id: str, current_user: User = Depends(requ
 
 @router.post("/{session_id}/side-questions")
 async def ask_side_question(session_id: str, payload: SideQuestionIn,
-                            current_user: User = Depends(require_viewer),
+                            current_user: User = Depends(require_analyst),
                             db: Session = Depends(get_db)):
     if not side_questions.enabled():
         raise HTTPException(status_code=404, detail="side questions are disabled")

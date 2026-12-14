@@ -64,7 +64,7 @@ def _client(monkeypatch, driver, org):
     app = FastAPI()
     app.include_router(agent_routes.router)
     app.dependency_overrides[get_db] = lambda: SimpleNamespace()
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, organization_id=org["id"])
+    app.dependency_overrides[get_current_user] = lambda: _analyst(1, org["id"])
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda user, db: user.organization_id)
     return TestClient(app), agent_routes.router.prefix or ""
 
@@ -126,7 +126,7 @@ def test_run_control_refuses_other_org_session(monkeypatch):
     app = FastAPI()
     app.include_router(agent_routes.router)
     app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=9, organization_id=org["id"])
+    app.dependency_overrides[get_current_user] = lambda: _analyst(9, org["id"])
     monkeypatch.setattr(agent_routes, "_resolve_agent_organization_id", lambda user, db: user.organization_id)
     stopped, steered, compacted = [], [], []
     monkeypatch.setattr(agent_routes, "_stop_agent_session", lambda sid: stopped.append(sid) or False)
@@ -147,3 +147,10 @@ def test_run_control_refuses_other_org_session(monkeypatch):
     assert client.post(f"{prefix}/sessions/s1/stop").status_code == 200
     assert client.post(f"{prefix}/sessions/s1/compact").status_code == 200
     assert stopped == ["s1"] and compacted == ["s1"]
+
+
+def _analyst(user_id, organization_id):
+    from app.models.user import UserRole
+
+    return SimpleNamespace(id=user_id, organization_id=organization_id, role=UserRole.ANALYST,
+                           is_active=True, is_superuser=False, must_change_password=False)

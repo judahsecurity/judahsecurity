@@ -2,6 +2,8 @@
 
 import asyncio
 from types import SimpleNamespace
+
+from app.models.user import UserRole
 from uuid import uuid4
 
 import pytest
@@ -51,6 +53,15 @@ async def test_websocket_disconnect_keeps_run_and_persists_result(monkeypatch):
         def filter_by(self, **_kwargs):
             return self
 
+        def filter(self, *_args):
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def get(self, *_args):
+            return None
+
         def first(self):
             return None
 
@@ -69,7 +80,8 @@ async def test_websocket_disconnect_keeps_run_and_persists_result(monkeypatch):
     monkeypatch.setattr(agent_routes, "SessionLocal", FakeSession)
     monkeypatch.setattr(
         agent_routes, "_authenticate_ws_token",
-        lambda _token: (SimpleNamespace(id=1), 1),
+        lambda _token: (SimpleNamespace(id=1, role=UserRole.ANALYST, is_active=True,
+                                        is_superuser=False), 1),
     )
     monkeypatch.setattr(agent_routes, "_check_pilot_session", lambda *_args: None)
     monkeypatch.setattr(agent_routes, "_save_conversation", lambda *args, **_kwargs: saved.append(args))

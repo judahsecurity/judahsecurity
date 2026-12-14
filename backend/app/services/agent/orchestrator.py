@@ -409,6 +409,31 @@ async def _emergency_stop_refusal(organization_id: Optional[int]) -> str:
         return ""
 
 
+async def _session_tenant_refusal(organization_id: Optional[int], session_id: str) -> str:
+    """Refusal text when this run may not use ``session_id`` (sec2).
+
+    The checkpoint (``thread_id``), run control and several stores are keyed
+    by the session id alone, so a session id that already belongs to another
+    organization must never be started or resumed under this one. A missing
+    organization is refused too (fail closed).
+    """
+    if not organization_id:
+        return "Agent run refused: no organization context."
+    try:
+        from app.services.agent.tenant_guard import session_owned_elsewhere
+
+        elsewhere = await asyncio.to_thread(session_owned_elsewhere, organization_id, session_id)
+    except Exception:
+        logger.warning("session ownership check failed for session %s; refusing", session_id,
+                       exc_info=True)
+        return "Agent run refused: the session's owner could not be checked."
+    if elsewhere:
+        logger.warning("Refused agent run: session %s belongs to another organization (caller org %s)",
+                       session_id, organization_id)
+        return "Agent session belongs to another organization."
+    return ""
+
+
 async def _cancel_background_executions(run_id: str) -> None:
     """Stop background tool executions that outlive their agent run."""
     try:
@@ -4856,6 +4881,9 @@ class AgentOrchestrator:
         halted = await _emergency_stop_refusal(organization_id)
         if halted:
             return InvokeResponse(error=halted)
+        refused = await _session_tenant_refusal(organization_id, session_id)
+        if refused:
+            return InvokeResponse(error=refused)
         clear_stop(session_id)
         from app.services.agent.action_ledger import active_run_id, finish_run, start_run
 
@@ -5142,6 +5170,9 @@ class AgentOrchestrator:
         halted = await _emergency_stop_refusal(organization_id)
         if halted:
             return InvokeResponse(error=halted)
+        refused = await _session_tenant_refusal(organization_id, session_id)
+        if refused:
+            return InvokeResponse(error=refused)
         self._start_turn_deadline()
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
@@ -5230,6 +5261,9 @@ class AgentOrchestrator:
         halted = await _emergency_stop_refusal(organization_id)
         if halted:
             return InvokeResponse(error=halted)
+        refused = await _session_tenant_refusal(organization_id, session_id)
+        if refused:
+            return InvokeResponse(error=refused)
         self._start_turn_deadline()
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run

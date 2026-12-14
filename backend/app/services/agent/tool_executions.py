@@ -224,10 +224,13 @@ def get(execution_id: str, *, run_id: str = "", session_id: str = "") -> Optiona
     if execution is None:
         return None
     # Executions are visible only to the run (or session) that started them.
-    if run_id and execution.run_id != run_id:
-        if not (session_id and execution.session_id == session_id):
-            return None
-    return execution
+    # No run and no session means no caller to match: refuse (sec2), rather
+    # than hand out any execution by id.
+    if run_id and execution.run_id == run_id:
+        return execution
+    if session_id and execution.session_id == session_id:
+        return execution
+    return None
 
 
 async def wait(execution: ToolExecution, timeout: float) -> bool:

@@ -9,7 +9,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst
 from app.models.user import User
 from app.services.mcp.server import get_mcp_server
 
@@ -74,7 +74,7 @@ async def list_tools(
 @router.post("/call", response_model=ToolCallResponse)
 async def call_tool(
     request: ToolCallRequest,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Call an MCP tool.
@@ -141,7 +141,7 @@ async def get_tool_details(
 async def execute_tool(
     tool_name: str,
     args: str = "",
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_analyst)
 ):
     """
     Convenience endpoint to execute a tool with CLI-style arguments.

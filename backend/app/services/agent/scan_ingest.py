@@ -228,14 +228,26 @@ def summarize(fmt: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def read_path(path: str) -> str:
+def read_path(path: str, organization_id: Any) -> str:
+    """Read a scan file from the organization's folder of the ingest directory.
+
+    Files live under ``AGENT_SCAN_INGEST_DIR/<organization_id>/`` (sec2): the
+    directory is shared by every tenant on the host, so a run reads only its
+    own organization's folder.
+    """
     from app.core.config import settings
 
     root = str(getattr(settings, "AGENT_SCAN_INGEST_DIR", "") or "").strip()
     if not root:
         raise IngestError("path input is disabled (AGENT_SCAN_INGEST_DIR is not set); "
                           "use execution_id or evidence_id")
-    base = Path(root).resolve()
+    try:
+        org = int(organization_id)
+    except (TypeError, ValueError):
+        org = 0
+    if org <= 0:
+        raise IngestError("path input needs the run's organization")
+    base = (Path(root) / str(org)).resolve()
     target = (base / path).resolve() if not os.path.isabs(path) else Path(path).resolve()
     if base != target and base not in target.parents:
         raise IngestError("path is outside the scan ingest directory")

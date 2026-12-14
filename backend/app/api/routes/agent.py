@@ -19,7 +19,7 @@ from pydantic import BaseModel, field_validator, model_validator, Field
 
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_analyst
 from app.core.security import decode_token
 from app.db.database import get_db, SessionLocal
 from app.models.user import User
@@ -540,6 +540,10 @@ def _save_conversation(
     session = SessionLocal()
     try:
         conv = session.query(AgentConversation).filter(AgentConversation.session_id == session_id).first()
+        if conv is not None and conv.organization_id != org_id:
+            logger.warning("Refused to write conversation session=%s: it belongs to another organization",
+                           session_id)
+            return False
         if not conv:
             title = content[:80] if role == "user" else None
             conv = AgentConversation(
@@ -643,7 +647,7 @@ def _build_agent_response(result, session_id: str) -> AgentResponse:
 @router.post("/scoped-assessments", status_code=201)
 async def start_scoped_assessment(
     request: ScopedAssessmentStartRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Operator provisions an exact-origin executor for an Aegis agent session."""
@@ -688,7 +692,7 @@ async def start_scoped_assessment(
 @router.post("/query", response_model=AgentResponse)
 async def query_agent(
     request: AgentQueryRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Send a query to the AI security agent."""
@@ -708,6 +712,10 @@ async def query_agent(
         raise HTTPException(status_code=400, detail="User must belong to an organization to use the agent.")
     existing = db.query(AgentConversation).filter_by(session_id=session_id).first()
     if existing is not None and (existing.user_id != current_user.id or existing.organization_id != org_id):
+        raise HTTPException(status_code=403, detail="Agent session belongs to another user or organization")
+    from app.services.agent.tenant_guard import session_owned_elsewhere
+
+    if session_owned_elsewhere(org_id, session_id, db=db):
         raise HTTPException(status_code=403, detail="Agent session belongs to another user or organization")
     try:
         request, run_template = _launch_gate_and_template(db, org_id, session_id, request)
@@ -795,7 +803,7 @@ async def query_agent(
                     source_dir=source_dir,
                 )
             )
-            register_run(session_id, invoke_task)
+            register_run(session_id, invoke_task, org_id)
             result = await asyncio.wait_for(invoke_task, timeout=timeout_s)
         except asyncio.TimeoutError:
             logger.warning(
@@ -845,7 +853,7 @@ async def query_agent(
 @router.post("/approve", response_model=AgentResponse)
 async def approve_phase_transition(
     request: AgentApprovalRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Respond to a phase transition approval request."""
@@ -861,11 +869,11 @@ async def approve_phase_transition(
     if request.decision not in ["approve", "modify", "abort"]:
         raise HTTPException(status_code=400, detail="Decision must be 'approve', 'modify', or 'abort'")
     
+    # Resuming reads the session's checkpoint (keyed by session id): refuse
+    # another organization's session before touching it (sec2).
+    org_id = _require_session_org(db, current_user, request.session_id)
     orchestrator = await get_agent_orchestrator()
-    org_id = _resolve_agent_organization_id(current_user, db)
-    if not org_id:
-        raise HTTPException(status_code=400, detail="User must belong to an organization to use the agent.")
-    
+
     try:
         invoke_task = asyncio.create_task(
             orchestrator.resume_after_approval(
@@ -896,7 +904,7 @@ async def approve_phase_transition(
 @router.post("/answer", response_model=AgentResponse)
 async def answer_agent_question(
     request: AgentAnswerRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Answer a question from the AI agent."""
@@ -909,11 +917,9 @@ async def answer_agent_question(
             ),
         )
     
+    org_id = _require_session_org(db, current_user, request.session_id)
     orchestrator = await get_agent_orchestrator()
-    org_id = _resolve_agent_organization_id(current_user, db)
-    if not org_id:
-        raise HTTPException(status_code=400, detail="User must belong to an organization to use the agent.")
-    
+
     _save_conversation(db, request.session_id, current_user.id, org_id, "user", request.answer)
 
     try:
@@ -953,8 +959,12 @@ def _require_session_org(db: Session, current_user: User, session_id: str) -> in
     org_id = _resolve_agent_organization_id(current_user, db)
     if not org_id:
         raise HTTPException(status_code=400, detail="User must belong to an organization to use the agent.")
-    conv = db.query(AgentConversation).filter(AgentConversation.session_id == session_id).first()
-    if conv is not None and conv.organization_id != org_id:
+    # The owner is the conversation row, else a live run, the run ledger or the
+    # run snapshot (sec2): a run without a conversation row (scheduled, durable,
+    # or a WebSocket run in its first seconds) is still another tenant's.
+    from app.services.agent.tenant_guard import session_owned_elsewhere
+
+    if session_owned_elsewhere(org_id, session_id, db=db):
         raise HTTPException(status_code=404, detail="Conversation not found")
     return org_id
 
@@ -962,7 +972,7 @@ def _require_session_org(db: Session, current_user: User, session_id: str) -> in
 @router.post("/sessions/{session_id}/stop")
 async def stop_agent_run(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Cancel an in-flight agent run so it stops spending LLM tokens."""
@@ -997,7 +1007,7 @@ async def stop_agent_run(
 async def steer_agent_run(
     session_id: str,
     request: AgentSteerRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Inject an operator instruction into a live hunt without cancelling it."""
@@ -1024,7 +1034,7 @@ async def steer_agent_run(
 @router.post("/sessions/{session_id}/compact")
 async def compact_agent_run(
     session_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Queue a CAI-style context compact for the next think turn."""
@@ -1039,7 +1049,7 @@ async def compact_agent_run(
 async def load_prior_hunt(
     session_id: str,
     request: AgentLoadRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Queue a prior conversation brief into this session (CAI /load)."""
@@ -1097,7 +1107,7 @@ async def submit_session_candidate(
     session_id: str,
     request: ExternalCandidateRequest,
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Add an external candidate as *pending* to a session's engagement brain.
@@ -1155,7 +1165,7 @@ def _capture_http_error(exc) -> HTTPException:
 async def issue_capture_token(
     session_id: str,
     payload: CaptureTokenRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Short-lived token the Judah capture extension uses to stream one
@@ -1198,7 +1208,7 @@ async def ingest_extension_capture(
 async def upload_har_capture(
     session_id: str,
     payload: HarUpload,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: Session = Depends(get_db),
 ):
     """Upload a DevTools HAR of a logged-in session as a named test identity."""
@@ -1618,6 +1628,15 @@ async def delete_conversation(
     from app.services.agent.shared_browser import schedule_close
 
     schedule_close(session_id, reason="session deleted")
+    # sec2: the LangGraph checkpoint is keyed by the session id alone. Once the
+    # conversation row is gone the id may be claimed again, so its saved
+    # graph state (messages, brain) must not outlive the conversation.
+    try:
+        from app.services.agent.checkpointer import get_checkpointer
+
+        await get_checkpointer().adelete_thread(session_id)
+    except Exception:
+        logger.warning("checkpoint thread delete failed for session %s", session_id, exc_info=True)
     return {"ok": True}
 
 
@@ -1778,7 +1797,7 @@ def _authenticate_ws_token(token: str):
     db = SessionLocal()
     try:
         user = db.query(User).filter((User.username == subject) | (User.email == subject)).first()
-        if not user:
+        if not user or not getattr(user, "is_active", True):
             return None, None
         org_id = _resolve_agent_organization_id(user, db)
         return user, org_id
@@ -1878,7 +1897,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             task = asyncio.create_task(_guarded())
             run_holder["task"] = task
             run_holder["cancelled_sent"] = False
-            register_run(session_id, task)
+            register_run(session_id, task, org_id)
             return task
 
         def run_in_progress() -> bool:
@@ -1906,18 +1925,24 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
             await websocket.send_json({"type": "error", "message": "Authentication failed"})
             await websocket.close(code=4003)
             return
-        from app.core.permissions import user_can
+        from app.services.agent.tenant_guard import can_drive_agent, session_owned_elsewhere
 
-        if not user_can(user, "agent.run"):
-            await websocket.send_json({"type": "error", "message": "Your role does not include 'agent.run'"})
+        # Viewers keep read access through the REST routes; this socket starts,
+        # resumes, steers and stops runs, which needs analyst or higher (sec2).
+        if not can_drive_agent(user):
+            await websocket.send_json({
+                "type": "error",
+                "message": "Starting or controlling agent runs needs the analyst role.",
+                "code": "role_required",
+            })
             await websocket.close(code=4003)
             return
         db = SessionLocal()
         try:
             existing = db.query(AgentConversation).filter_by(session_id=session_id).first()
-            session_owned = existing is None or (
+            session_owned = (existing is None or (
                 existing.user_id == user.id and existing.organization_id == org_id
-            )
+            )) and not session_owned_elsewhere(org_id, session_id, db=db)
         finally:
             db.close()
         if not session_owned:
