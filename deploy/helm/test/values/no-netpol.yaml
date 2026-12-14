@@ -1,0 +1,14 @@
+# A cluster whose CNI does not enforce NetworkPolicy, or policies managed
+# elsewhere: platform policies off. The sandbox Pod and probe-runner policies
+# stay (they are harmless without enforcement and protect once it exists).
+# The shared runner, as in compose.
+secrets:
+  existingSecret: prowl-secrets
+networkPolicy:
+  enabled: false
+sandbox:
+  backend: shared
+postgres:
+  enabled: false
+redis:
+  enabled: false

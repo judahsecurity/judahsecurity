@@ -1,0 +1,46 @@
+# Everything on: all workers, ingress with TLS, a separate sandbox namespace
+# under Pod Security "restricted", MCP Pods, SOCKS UDP, pinned digests from a
+# private registry, a gVisor RuntimeClass for sandbox Pods, API server CIDRs.
+imageRegistry: registry.example.com/prowl
+imagePullSecrets: [{name: regcred}]
+images:
+  probeRunner: {repository: asm-probe-runner, tag: "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0", pullPolicy: IfNotPresent}
+secrets:
+  existingSecret: prowl-secrets
+config:
+  AGENT_MCP_CONTAINERS: "true"
+persistence:
+  storageClass: fast-rwx
+  accessModes: [ReadWriteMany]
+backend:
+  replicas: 2
+probeEgress:
+  env:
+    PROBE_SOCKS_UDP: "true"
+    PROBE_TCP_PREVIEW_BYTES: "512"
+sandbox:
+  backend: kubernetes
+  namespace: prowl-sandbox
+  createNamespace: true
+  owner: prowl-prod
+  worker:
+    runtimeClassName: gvisor
+    nodeSelector: {prowl.io/pool: sandbox}
+    tolerations: [{key: prowl.io/sandbox, operator: Exists, effect: NoSchedule}]
+    maxWorkers: 32
+  mcp:
+    enabled: true
+    allowedImages: [registry.example.com/mcp/semgrep:1.2.3]
+networkPolicy:
+  clusterCIDRs: [10.244.0.0/16, 10.96.0.0/12, fd00:10:244::/56]
+  apiServerCIDRs: [172.18.0.2/32]
+  ingressFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  platformEgressTo:
+    - ipBlock: {cidr: 10.20.0.0/16}
+ingress:
+  enabled: true
+  className: nginx
+  host: prowl.example.com
+  annotations: {nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"}
+  tls: [{hosts: [prowl.example.com], secretName: prowl-tls}]

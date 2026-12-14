@@ -1,0 +1,67 @@
+{{- if .Values.frontend.enabled }}
+{{- $full := include "prowl.fullname" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-frontend
+  labels:
+    {{- include "prowl.labels" (list . "frontend") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-frontend
+  labels:
+    {{- include "prowl.labels" (list . "frontend") | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "frontend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "prowl.labels" (list . "frontend") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $full }}-frontend
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml (merge (deepCopy .Values.frontend.podSecurityContext) .Values.podSecurityContext) | nindent 8 }}
+      containers:
+        - name: frontend
+          image: {{ include "prowl.image" (list . "frontend") }}
+          imagePullPolicy: {{ .Values.images.frontend.pullPolicy }}
+          env:
+            - {name: PORT, value: {{ .Values.frontend.port | quote }}}
+            - {name: HOSTNAME, value: "0.0.0.0"}
+          ports:
+            - {name: http, containerPort: {{ .Values.frontend.port }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-frontend
+  labels:
+    {{- include "prowl.labels" (list . "frontend") | nindent 4 }}
+spec:
+  selector:
+    {{- include "prowl.selector" (list . "frontend") | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.frontend.port }}, targetPort: http}
+{{- end }}

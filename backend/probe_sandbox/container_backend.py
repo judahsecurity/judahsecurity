@@ -158,6 +158,12 @@ class DockerEngine:
         return sock
 
 
+def token_sha256(token: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def worker_spec(settings: Settings, session_key: str, token: str) -> Dict[str, Any]:
     """The container create body for one session worker (pure, tested)."""
     memory = max(128, settings.memory_mb) * 1024 * 1024
@@ -165,7 +171,9 @@ def worker_spec(settings: Settings, session_key: str, token: str) -> Dict[str, A
         "Image": settings.image,
         "Cmd": ["python", "-I", "/app/runner.py"],
         "User": settings.uid,
-        "Env": [f"PROBE_RUNNER_TOKEN={token}", "PROBE_WORKER_MODE=1",
+        # Only the token's hash: jobs share the worker's uid and can read
+        # every same-uid process environment (docker-init's included).
+        "Env": [f"PROBE_RUNNER_TOKEN_SHA256={token_sha256(token)}", "PROBE_WORKER_MODE=1",
                 f"PROBE_IMAGE_REF={settings.image}", "PROBE_MAX_CONCURRENT=2",
                 "PROBE_WORKSPACE_ROOT=/tmp/ws", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers"],
         "Labels": {LABEL: "worker", LABEL_SESSION: session_key, LABEL_OWNER: settings.owner},
@@ -232,7 +240,15 @@ class Worker:
 
 
 class SessionContainers:
-    """One worker container per session key; reaped on end or idle."""
+    """One worker container per session key; reaped on end or idle.
+
+    The pool logic (one worker per session, start serialisation, limits, idle
+    and orphan reaping) is shared with the Kubernetes backend
+    (kube_backend.SessionPods), which overrides ``_create``, ``_remove``,
+    ``_labelled`` and ``start_mcp``.
+    """
+
+    backend_name = "docker"
 
     def __init__(self, engine: Any, settings: Optional[Settings] = None,
                  http_post: Optional[Callable[..., Dict[str, Any]]] = None,
@@ -327,7 +343,7 @@ class SessionContainers:
                 worker.busy -= 1
                 worker.last_used = self._clock()
         if isinstance(result, dict):
-            result.setdefault("sandbox_backend", "docker")
+            result.setdefault("sandbox_backend", self.backend_name)
         return result
 
     def cancel(self, job_ids: List[str], session_keys: List[str]) -> int:
@@ -346,16 +362,19 @@ class SessionContainers:
             worker = self._workers.pop(session_key, None)
         removed = False
         if worker is not None:
-            self.engine.request("DELETE", f"/containers/{worker.container_id}?force=1")
+            self._remove(worker.container_id)
             removed = True
         # Task-scoped MCP containers of the session go with it.
         with self._lock:
             for key in [k for k in self._mcp if k[0] == session_key]:
                 self._mcp.pop(key, None)
         for container in self._labelled(session_key=session_key, kind="mcp"):
-            self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
+            self._remove(container["Id"])
             removed = True
         return removed
+
+    def _remove(self, container_id: str) -> None:
+        self.engine.request("DELETE", f"/containers/{container_id}?force=1")
 
     def touch_mcp(self, session_key: str, name: str) -> None:
         with self._lock:
@@ -410,7 +429,7 @@ class SessionContainers:
             for key, _cid in idle_mcp:
                 self._mcp.pop(key, None)
         for (key, name), container_id in idle_mcp:
-            self.engine.request("DELETE", f"/containers/{container_id}?force=1")
+            self._remove(container_id)
             removed.append(f"{key}/{name}")
         with self._lock:
             known = {w.container_id for w in self._workers.values()}
@@ -419,20 +438,20 @@ class SessionContainers:
         for container in self._labelled(kind="worker"):
             key = (container.get("Labels") or {}).get(LABEL_SESSION, "")
             if container.get("Id") not in known and key not in starting:
-                self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
+                self._remove(container["Id"])
                 removed.append(key or container.get("Id", "")[:12])
         # An MCP container whose stdio bridge this dispatcher does not hold (it
         # restarted) can never be reached again.
         for container in self._labelled(kind="mcp"):
             if container.get("Id") not in known_mcp:
-                self.engine.request("DELETE", f"/containers/{container['Id']}?force=1")
+                self._remove(container["Id"])
                 removed.append((container.get("Labels") or {}).get(LABEL_SESSION, "")
                                or container.get("Id", "")[:12])
         return removed
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
-            return {"backend": "docker", "workers": [
+            return {"backend": self.backend_name, "workers": [
                 {"session_key": w.session_key, "container": w.container_id[:12], "busy": w.busy,
                  "idle_seconds": round(self._clock() - w.last_used, 1)}
                 for w in self._workers.values()], "max_workers": self.settings.max_workers,

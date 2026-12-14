@@ -1,0 +1,12 @@
+# probe-egress may reach only the listed public ranges (the approved scope,
+# e.g. exported from /api/v1/admin/sandbox/egress-guard?format=json), plus
+# cluster DNS. GKE-style cluster ranges.
+secrets:
+  existingSecret: prowl-secrets
+networkPolicy:
+  clusterCIDRs: [10.8.0.0/14, 34.118.224.0/20]
+  apiServerCIDRs: [34.118.224.1/32, 172.16.0.2/32]
+  probeEgressAllowCIDRs: [93.184.215.0/24, 203.0.113.10/32, "2606:2800:21f:cb07::/64"]
+  platformInternet: false
+  platformEgressTo:
+    - ipBlock: {cidr: 35.190.0.0/16}

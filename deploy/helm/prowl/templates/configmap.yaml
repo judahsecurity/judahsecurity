@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "prowl.fullname" . }}-config
+  labels:
+    {{- include "prowl.labels" (list . "config") | nindent 4 }}
+data:
+  {{- $cfg := deepCopy .Values.config }}
+  {{- $_ := set $cfg "AGENT_PROBE_RUNNER_URL" (printf "http://%s-probe-egress:9000" (include "prowl.fullname" .)) }}
+  {{- $p := .Values.persistence.volumes }}
+  {{- if $p.evidence.enabled }}{{- $_ := set $cfg "AEGIS_EVIDENCE_DIR" $p.evidence.mountPath }}{{- end }}
+  {{- if $p.workspaces.enabled }}{{- $_ := set $cfg "AGENT_WORKSPACE_DIR" $p.workspaces.mountPath }}{{- end }}
+  {{- if $p.archives.enabled }}{{- $_ := set $cfg "AGENT_RUN_ARCHIVE_DIR" $p.archives.mountPath }}{{- end }}
+  {{- if $p.cache.enabled }}{{- $_ := set $cfg "DELPHI_CACHE_DIR" $p.cache.mountPath }}{{- end }}
+  {{- range $k := keys $cfg | sortAlpha }}
+  {{ $k }}: {{ index $cfg $k | toString | quote }}
+  {{- end }}

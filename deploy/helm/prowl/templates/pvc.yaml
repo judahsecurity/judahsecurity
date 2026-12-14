@@ -1,0 +1,25 @@
+{{- if include "prowl.platformEnabled" . }}
+{{- range $name := keys .Values.persistence.volumes | sortAlpha }}
+{{- $vol := index $.Values.persistence.volumes $name }}
+{{- if $vol.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "prowl.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "prowl.labels" (list $ "data") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml $.Values.persistence.accessModes | nindent 4 }}
+  {{- with $.Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $vol.size }}
+{{- end }}
+{{- end }}
+{{- end }}

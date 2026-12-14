@@ -1,0 +1,15 @@
+Prowl {{ .Chart.AppVersion }} installed as {{ include "prowl.fullname" . }} in {{ .Release.Namespace }}.
+
+Sandbox backend: {{ .Values.sandbox.backend }}{{ if include "prowl.kubeSandbox" . }} (one worker Pod per agent session in namespace {{ include "prowl.sandboxNamespace" . }}){{ end }}.
+{{- if include "prowl.kubeSandbox" . }}
+Sandbox Pod NetworkPolicies are installed; they only isolate anything on a CNI
+that enforces NetworkPolicy (Calico, Cilium, kube-router/k3s, ...).
+List sandbox Pods:
+  kubectl -n {{ include "prowl.sandboxNamespace" . }} get pods -l sandbox.prowl.io/owner={{ include "prowl.sandboxOwner" . }}
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+WARNING: networkPolicy.enabled=false: platform pods, the database and probe-egress are not fenced.
+{{- end }}
+{{- if .Values.backend.enabled }}
+Backend: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "prowl.fullname" . }}-backend 8000:{{ .Values.backend.port }}
+{{- end }}

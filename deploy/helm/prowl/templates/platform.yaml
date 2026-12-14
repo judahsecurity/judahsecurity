@@ -1,0 +1,131 @@
+{{- /* Backend API and background workers: one Deployment each. */}}
+{{- $full := include "prowl.fullname" . }}
+{{- $components := dict }}
+{{- if .Values.backend.enabled }}
+{{- $_ := set $components "backend" (dict "image" "backend" "replicas" .Values.backend.replicas "resources" .Values.backend.resources "env" .Values.backend.env "volumes" (list "evidence" "workspaces" "archives" "cache" "screenshots" "outputs") "relayClient" true "port" .Values.backend.port) }}
+{{- end }}
+{{- range $name, $w := .Values.workers }}
+{{- if $w.enabled }}
+{{- $_ := set $components $name $w }}
+{{- end }}
+{{- end }}
+{{- range $name := keys $components | sortAlpha }}
+{{- $c := index $components $name }}
+{{- $component := ternary "backend" (printf "worker-%s" (kebabcase $name)) (eq $name "backend") }}
+{{- $img := index $.Values.images $c.image }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-{{ $component }}
+  labels:
+    {{- include "prowl.labels" (list $ $component) | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-{{ $component }}
+  labels:
+    {{- include "prowl.labels" (list $ $component) | nindent 4 }}
+spec:
+  replicas: {{ default 1 $c.replicas }}
+  {{- if not $c.port }}
+  strategy: {type: Recreate}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "prowl.selector" (list $ $component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "prowl.labels" (list $ $component) | nindent 8 }}
+        prowl.io/platform: "true"
+        {{- if $c.relayClient }}
+        prowl.io/relay-client: "true"
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ $full }}-{{ $component }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- if $c.root }}
+        runAsNonRoot: false
+        runAsUser: 0
+        runAsGroup: 0
+        fsGroup: {{ $.Values.podSecurityContext.fsGroup }}
+        seccompProfile: {type: RuntimeDefault}
+        {{- else }}
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "prowl.image" (list $ $c.image) }}
+          imagePullPolicy: {{ $img.pullPolicy }}
+          {{- with $c.command }}
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          envFrom:
+            - configMapRef: {name: {{ $full }}-config}
+          env:
+            {{- include "prowl.platformEnv" $ | nindent 12 }}
+            {{- range $k := keys (default dict $c.env) | sortAlpha }}
+            - {name: {{ $k }}, value: {{ index $c.env $k | toString | quote }}}
+            {{- end }}
+          {{- if $c.port }}
+          ports:
+            - {name: http, containerPort: {{ $c.port }}}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 10
+          {{- end }}
+          securityContext:
+            {{- $sc := deepCopy $.Values.containerSecurityContext }}
+            {{- if $c.addCapabilities }}
+            {{- $_ := set $sc "capabilities" (dict "drop" (list "ALL") "add" $c.addCapabilities) }}
+            {{- end }}
+            {{- toYaml $sc | nindent 12 }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- range $c.volumes }}
+            {{- $vol := index $.Values.persistence.volumes . }}
+            {{- if $vol.enabled }}
+            - {name: {{ . }}, mountPath: {{ $vol.mountPath }}}
+            {{- end }}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- range $c.volumes }}
+        {{- if (index $.Values.persistence.volumes .).enabled }}
+        - name: {{ . }}
+          persistentVolumeClaim: {claimName: {{ $full }}-{{ . }}}
+        {{- end }}
+        {{- end }}
+{{- if $c.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-{{ $component }}
+  labels:
+    {{- include "prowl.labels" (list $ $component) | nindent 4 }}
+spec:
+  selector:
+    {{- include "prowl.selector" (list $ $component) | nindent 4 }}
+  ports:
+    - {name: http, port: {{ $c.port }}, targetPort: http}
+{{- end }}
+{{- end }}

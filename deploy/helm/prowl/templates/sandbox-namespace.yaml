@@ -1,0 +1,12 @@
+{{- if and (include "prowl.kubeSandbox" .) .Values.sandbox.createNamespace .Values.sandbox.namespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.sandbox.namespace }}
+  labels:
+    {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+    {{- with .Values.sandbox.podSecurityStandard }}
+    pod-security.kubernetes.io/enforce: {{ . }}
+    pod-security.kubernetes.io/warn: {{ . }}
+    {{- end }}
+{{- end }}

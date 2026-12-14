@@ -1,0 +1,74 @@
+{{- if .Values.redis.enabled }}
+{{- $full := include "prowl.fullname" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "prowl.redisHost" . }}
+  labels:
+    {{- include "prowl.labels" (list . "redis") | nindent 4 }}
+spec:
+  selector:
+    {{- include "prowl.selector" (list . "redis") | nindent 4 }}
+  ports:
+    - {name: redis, port: 6379, targetPort: 6379}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $full }}-redis
+  labels:
+    {{- include "prowl.labels" (list . "redis") | nindent 4 }}
+spec:
+  serviceName: {{ include "prowl.redisHost" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "redis") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "prowl.labels" (list . "redis") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        # The alpine image's redis user.
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: {{ include "prowl.image" (list . "redis") }}
+          imagePullPolicy: {{ .Values.images.redis.pullPolicy }}
+          args: [--appendonly, "yes", --protected-mode, "no"]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.redis.storage }}
+{{- end }}

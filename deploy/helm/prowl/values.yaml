@@ -1,0 +1,304 @@
+# Prowl / Judah Security ASM on Kubernetes. See DEPLOYMENT.md ("Kubernetes")
+# and docs/parity/p15-kubernetes.md. Every component maps to a docker-compose
+# service of the same role.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Prefixed to every image repository below that has no registry of its own.
+imageRegistry: ""
+imagePullSecrets: []
+
+images:
+  backend: {repository: asm-backend, tag: latest, pullPolicy: IfNotPresent}
+  scanner: {repository: asm-scanner, tag: latest, pullPolicy: IfNotPresent}
+  frontend: {repository: asm-frontend, tag: latest, pullPolicy: IfNotPresent}
+  probeEgress: {repository: asm-probe-egress, tag: latest, pullPolicy: IfNotPresent}
+  probeRunner: {repository: asm-probe-runner, tag: latest, pullPolicy: IfNotPresent}
+  postgres: {repository: postgres, tag: 15-alpine, pullPolicy: IfNotPresent}
+  redis: {repository: redis, tag: 7-alpine, pullPolicy: IfNotPresent}
+
+# Secrets. Either name an existing Secret (existingSecret) holding the keys
+# below, or let the chart create one from secrets.values. Required keys:
+# SECRET_KEY, POSTGRES_PASSWORD (bundled postgres), AGENT_PROBE_RUNNER_TOKEN
+# (backend -> probe-egress relay) and PROBE_RUNNER_TOKEN (probe-egress ->
+# probe-runner), the last two at least 24 characters. Optional keys (LLM and
+# integration API keys, e.g. ANTHROPIC_API_KEY) are listed in
+# secrets.optionalKeys and handed to the backend and workers only.
+secrets:
+  existingSecret: ""
+  values: {}
+  optionalKeys:
+    - ANTHROPIC_API_KEY
+    - OPENAI_API_KEY
+    - DEEPSEEK_API_KEY
+    - MOONSHOT_API_KEY
+    - GROQ_API_KEY
+    - TAVILY_API_KEY
+    - PDCP_API_KEY
+    - VULNCHECK_API_TOKEN
+    - NVD_API_KEY
+    - IPINFO_TOKEN
+    - GITHUB_TOKEN
+    - WPSCAN_API_TOKEN
+    - NEO4J_PASSWORD
+    - PROWL_ADMIN_TOKEN
+    - PROWL_INGEST_KEY
+    - INTERCEPTOR_WORKER_TOKEN
+    - TARGET_USER
+    - TARGET_PASS
+    # External database / redis URLs with credentials (postgres/redis disabled).
+    - DATABASE_URL
+    - REDIS_URL
+
+# Non-secret settings for the backend and workers (a ConfigMap, envFrom).
+# Same names and meaning as in docker-compose.yml / backend/app/core/config.py.
+config:
+  AI_PROVIDER: anthropic
+  ANTHROPIC_MODEL: claude-sonnet-4-6
+  AGENT_CUSTOM_PROBE_MODE: isolated
+  AGENT_SANDBOX_SHELL: "true"
+  AGENT_SANDBOX_BROWSER: "true"
+  AGENT_SANDBOX_SELFTEST_ON_STARTUP: "true"
+  AGENT_SANDBOX_REQUIRE_SELFTEST: "false"
+  AGENT_MCP_CONTAINERS: "false"
+  AGENT_CHECKPOINTER: postgres
+  RATE_LIMIT_ENABLED: "true"
+  ALLOW_PUBLIC_REGISTRATION: "false"
+  OLLAMA_FALLBACK_ENABLED: "false"
+  # No Docker socket on Kubernetes: replay findings natively.
+  AEGIS_VALIDATOR_MODE: subprocess
+
+# Persistent data (PersistentVolumeClaims). The backend and the autonomy
+# worker share evidence/workspaces/archives: on more than one node use a
+# ReadWriteMany storage class (accessModes: [ReadWriteMany]).
+persistence:
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  volumes:
+    evidence: {enabled: true, size: 20Gi, mountPath: /app/data/evidence}
+    workspaces: {enabled: true, size: 20Gi, mountPath: /app/data/agent_workspaces}
+    archives: {enabled: true, size: 20Gi, mountPath: /app/data/archives}
+    cache: {enabled: true, size: 5Gi, mountPath: /app/data/delphi_cache}
+    screenshots: {enabled: true, size: 5Gi, mountPath: /app/data/screenshots}
+    outputs: {enabled: true, size: 10Gi, mountPath: /app/outputs}
+    interactsh: {enabled: true, size: 1Gi, mountPath: /app/data/interactsh}
+
+# Bundled PostgreSQL (a StatefulSet). Set enabled: false and put DATABASE_URL
+# into the Secret to use an external database.
+postgres:
+  enabled: true
+  user: asm_user
+  database: asm_db
+  storage: 20Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 2Gi}
+
+# Bundled Redis (a StatefulSet). enabled: false + REDIS_URL in the Secret for
+# an external one.
+redis:
+  enabled: true
+  storage: 2Gi
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 512Mi}
+
+# Defaults for platform pods (backend, workers, frontend).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  capabilities: {drop: [ALL]}
+  # The backend and scanner images write below / (tool caches, nuclei
+  # templates); flip per component once your images run read-only.
+  readOnlyRootFilesystem: false
+
+backend:
+  enabled: true
+  replicas: 1
+  port: 8000
+  resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  env: {}
+
+frontend:
+  enabled: true
+  replicas: 1
+  port: 3000
+  podSecurityContext: {runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}
+
+# Background workers (the compose services of the same role). image is a key
+# of images; volumes are keys of persistence.volumes.
+workers:
+  scanner:
+    enabled: true
+    image: scanner
+    command: [python, -m, app.workers.scanner_worker]
+    volumes: [outputs, screenshots]
+    # masscan/nmap raw sockets: root with NET_RAW/NET_ADMIN, as in compose.
+    # Set root: false to run unprivileged without those scans.
+    root: true
+    addCapabilities: [NET_RAW, NET_ADMIN]
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "4", memory: 4Gi}
+  scheduler:
+    enabled: true
+    image: scanner
+    command: [python, -m, app.workers.schedule_worker]
+    volumes: []
+    resources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+  autonomy:
+    enabled: true
+    image: scanner
+    command: [python, -m, app.workers.autonomy_worker]
+    volumes: [evidence, workspaces, archives, outputs, screenshots]
+    relayClient: true
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "2", memory: 4Gi}
+  oast:
+    enabled: true
+    image: backend
+    command: [python, -m, app.workers.interactsh_worker]
+    volumes: [interactsh]
+    env: {AEGIS_INTERACTSH_LOCAL: "true", AEGIS_INTERACTSH_STATE_DIR: /app/data/interactsh}
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: "1", memory: 512Mi}
+  intelRefresher:
+    enabled: true
+    image: backend
+    command: [python, -m, app.workers.vuln_intel_worker]
+    volumes: [cache]
+    resources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+  severity:
+    enabled: true
+    image: backend
+    command: [python, -m, app.workers.severity_worker]
+    volumes: [cache]
+    resources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+
+# probe-egress: the scope-checking recording proxy and the relay the backend
+# calls. The only sandbox component with a route out. One replica (it holds
+# per-job state).
+probeEgress:
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  env:
+    PROBE_SOCKS_UDP: "false"
+    PROBE_TCP_PREVIEW_BYTES: "256"
+
+# probe-runner: runs model-written jobs (shared) or dispatches them to one
+# sandbox Pod per agent session (kubernetes).
+probeRunner:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 2Gi}
+  env: {}
+
+sandbox:
+  # shared: jobs run inside probe-runner (root dropping each job to its own
+  #   uid; needs SETUID/SETGID/CHOWN/KILL), like the compose default.
+  # kubernetes: probe-runner (non-root, no capabilities) creates one worker
+  #   Pod per agent session through the Kubernetes API.
+  backend: kubernetes
+  # Namespace for the sandbox Pods; empty = the release namespace. A separate
+  # namespace can enforce Pod Security "restricted" on everything in it.
+  namespace: ""
+  createNamespace: false
+  podSecurityStandard: restricted
+  # Distinguishes this release's sandbox Pods (label sandbox.prowl.io/owner).
+  owner: ""
+  worker:
+    uid: 65534
+    memoryMB: 1024
+    memoryRequestMB: 256
+    cpu: "1.0"
+    cpuRequest: 100m
+    tmpMB: 256
+    ephemeralMB: 512
+    idleSeconds: 900
+    reapSeconds: 30
+    maxWorkers: 16
+    startSeconds: 120
+    maxLifetimeSeconds: 86400
+    runtimeClassName: ""
+    nodeSelector: {}
+    tolerations: []
+  # Task-scoped stdio MCP Pods (backend AGENT_MCP_CONTAINERS=true). Grants
+  # the runner pods/attach. allowedImages: MCP images the admission policy
+  # accepts (empty: any image).
+  mcp:
+    enabled: false
+    allowedImages: []
+  # ValidatingAdmissionPolicy (Kubernetes 1.30+): Pods the runner's
+  # ServiceAccount creates must carry the sandbox labels and the hardening
+  # (non-root, no privilege escalation, ALL capabilities dropped, read-only
+  # root, emptyDir volumes only, no token, no host namespaces, the runner
+  # image for workers). Limits what a compromised runner could start.
+  admissionPolicy:
+    enabled: true
+
+serviceAccount:
+  annotations: {}
+
+networkPolicy:
+  # Policies for the platform pods (default deny + the flows below). The
+  # sandbox Pod policies (workers reach only probe-egress; MCP Pods nothing)
+  # are rendered whenever sandbox.backend is kubernetes, whatever this says:
+  # without them a worker would have the namespace's network.
+  enabled: true
+  # Pod and Service CIDRs of the cluster: never reachable from probe-egress
+  # and the platform's internet egress rule (k3s defaults below).
+  clusterCIDRs: [10.42.0.0/16, 10.43.0.0/16]
+  # Where the API server endpoints live (the runner talks to it in the
+  # kubernetes backend). Empty: any address on apiServerPorts.
+  apiServerCIDRs: []
+  apiServerPorts: [443, 6443]
+  # Cluster DNS pods.
+  dns:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    podSelector: {matchLabels: {k8s-app: kube-dns}}
+  # Who may reach the frontend and backend (the ingress controller); empty =
+  # any source.
+  ingressFrom: []
+  # Never reachable from anything (cloud metadata endpoints).
+  metadataCIDRs: [169.254.0.0/16, 100.100.100.200/32, 168.63.129.16/32, fd00:ec2::254/128]
+  # Private ranges probe-egress may not reach (in addition to the cluster
+  # and metadata ranges) unless probeEgressAllowPrivate is true.
+  privateCIDRs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8, 0.0.0.0/8, 224.0.0.0/4, 240.0.0.0/4]
+  privateCIDRsV6: ["fc00::/7", "fe80::/10", "ff00::/8", "::1/128"]
+  probeEgressAllowPrivate: false
+  # Public-ranges mode: when non-empty probe-egress reaches ONLY these CIDRs
+  # (e.g. exported from /admin/sandbox/egress-guard?format=json) and DNS.
+  probeEgressAllowCIDRs: []
+  # Internet egress of the backend and workers (LLM APIs, recon). false =
+  # DNS + in-release flows only (air-gapped clusters with an LLM proxy in
+  # platformEgressTo).
+  platformInternet: true
+  platformEgressTo: []
+
+ingress:
+  enabled: false
+  className: ""
+  host: prowl.example.com
+  annotations: {}
+  tls: []

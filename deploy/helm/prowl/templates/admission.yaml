@@ -1,0 +1,99 @@
+{{- if and (include "prowl.kubeSandbox" .) .Values.sandbox.admissionPolicy.enabled }}
+{{- $full := include "prowl.fullname" . }}
+{{- $sbx := include "prowl.sandboxNamespace" . }}
+{{- $runnerImage := include "prowl.image" (list . "probeRunner") }}
+# What the probe-runner's ServiceAccount may create: only sandbox Pods with
+# the hardening kube_backend.py writes. A compromised runner holds pods/create
+# in this namespace; this keeps it from starting a privileged Pod, mounting a
+# host path or a Secret, or running an arbitrary image as a worker.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $full }}-sandbox-pods
+  labels:
+    {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  matchConditions:
+    - name: created-by-the-runner
+      expression: >-
+        request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ $full }}-probe-runner"
+  variables:
+    - name: labels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: kind
+      expression: "'sandbox.prowl.io/kind' in variables.labels ? variables.labels['sandbox.prowl.io/kind'] : ''"
+    - name: containers
+      expression: "object.spec.containers"
+  validations:
+    - expression: "request.operation == 'CREATE' && (!has(request.subResource) || request.subResource == '')"
+      message: the runner may only create sandbox Pods, not change them
+    - expression: >-
+        variables.kind in ['worker', 'mcp'] &&
+        'sandbox.prowl.io/owner' in variables.labels &&
+        variables.labels['sandbox.prowl.io/owner'] == '{{ include "prowl.sandboxOwner" . }}'
+      message: sandbox Pods carry this release's kind/owner labels
+    - expression: >-
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC)
+      message: no host namespaces
+    - expression: >-
+        has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken &&
+        (!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default')
+      message: no ServiceAccount token
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir))
+      message: emptyDir volumes only
+    - expression: "!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && size(variables.containers) == 1"
+      message: one container, no init or ephemeral containers
+    - expression: >-
+        has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot &&
+        has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser > 0
+      message: Pod runs as a non-root uid
+    - expression: >-
+        variables.containers.all(c, has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem &&
+          (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser > 0) &&
+          has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) &&
+          'ALL' in c.securityContext.capabilities.drop && !has(c.securityContext.capabilities.add))
+      message: containers drop ALL capabilities, no privilege escalation, read-only root
+    - expression: >-
+        variables.containers.all(c, !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits && 'cpu' in c.resources.limits)
+      message: no Secret/ConfigMap references, no host ports, CPU and memory limits
+    - expression: "variables.kind != 'worker' || variables.containers.all(c, c.image == '{{ $runnerImage }}')"
+      message: workers run the probe-runner image
+    {{- with .Values.sandbox.mcp.allowedImages }}
+    {{- $quoted := list }}
+    {{- range . }}{{- $quoted = append $quoted (printf "'%s'" .) }}{{- end }}
+    - expression: "variables.kind != 'mcp' || variables.containers.all(c, c.image in [{{ join ", " $quoted }}])"
+      message: MCP Pods run an allowed image
+    {{- end }}
+    - expression: "variables.kind != 'mcp' || {{ ternary "true" "false" .Values.sandbox.mcp.enabled }}"
+      message: MCP Pods are disabled (sandbox.mcp.enabled)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $full }}-sandbox-pods
+  labels:
+    {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+spec:
+  policyName: {{ $full }}-sandbox-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $sbx }}
+{{- end }}

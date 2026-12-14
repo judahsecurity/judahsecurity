@@ -1,0 +1,27 @@
+# Live e2e (e2e-k3s.sh), layered on minimal.yaml: only the sandbox (the
+# platform images need apt mirrors this environment cannot reach), locally
+# built images imported into the node, MCP Pods on, k3s CIDRs.
+images:
+  probeEgress: {repository: asm-probe-egress, tag: p15, pullPolicy: Never}
+  probeRunner: {repository: asm-probe-runner, tag: p15, pullPolicy: Never}
+backend: {enabled: false}
+frontend: {enabled: false}
+postgres: {enabled: false}
+redis: {enabled: false}
+config:
+  AGENT_MCP_CONTAINERS: "true"
+probeEgress:
+  env:
+    PROBE_SOCKS_UDP: "false"
+    PROBE_TCP_PREVIEW_BYTES: "256"
+    # The lab target runs in the cluster.
+    PROBE_ALLOW_PRIVATE_TARGETS: "true"
+sandbox:
+  worker:
+    idleSeconds: 20
+    reapSeconds: 5
+    startSeconds: 60
+  mcp:
+    enabled: true
+networkPolicy:
+  probeEgressAllowPrivate: true

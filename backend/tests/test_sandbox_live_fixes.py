@@ -139,6 +139,10 @@ def test_sessionless_jobs_never_run_in_the_dispatcher(monkeypatch):
         def touch_mcp(self, key, name):
             calls.append(("touch", key, name))
 
+        def end(self, key):
+            calls.append(("end", key))
+            return True
+
     monkeypatch.setattr(runner, "_containers", FakeManager())
     monkeypatch.setattr(runner, "run_script", lambda *a, **k: pytest.fail("ran in the dispatcher"))
     from http.server import ThreadingHTTPServer
@@ -153,7 +157,13 @@ def test_sessionless_jobs_never_run_in_the_dispatcher(monkeypatch):
                                               "Content-Type": "application/json"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         assert json.loads(opener.open(req, timeout=10).read())["ok"] is True
-        assert calls == [runner.UNSCOPED_SESSION_KEY]
+        assert json.loads(opener.open(req, timeout=10).read())["ok"] is True
+        # Each sessionless job: its own one-shot worker, removed afterwards
+        # (sessionless jobs of different organizations never share one).
+        first, end1, second, end2 = calls
+        assert first.startswith(runner.UNSCOPED_SESSION_KEY + "-") and end1 == ("end", first)
+        assert second.startswith(runner.UNSCOPED_SESSION_KEY + "-") and end2 == ("end", second)
+        assert first != second
     finally:
         server.shutdown()
 
