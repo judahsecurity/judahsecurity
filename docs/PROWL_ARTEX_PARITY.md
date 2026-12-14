@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 70 | 18 | 42 | 0 | 9 | 1 |
-| Traffic, evidence, control | 65 | 15 | 43 | 0 | 7 | 0 |
-| Platform, integrations | 66 | 11 | 47 | 0 | 8 | 0 |
-| **Total** | **201** | **44** | **132** | **0** | **24** | **1** |
+| Agent engine | 70 | 18 | 45 | 1 | 5 | 1 |
+| Traffic, evidence, control | 65 | 15 | 45 | 0 | 5 | 0 |
+| Platform, integrations | 66 | 11 | 48 | 0 | 7 | 0 |
+| **Total** | **201** | **44** | **138** | **1** | **17** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -172,12 +172,12 @@ accepts target approvals).
 | E57 | Durable state, lease recovery | HAVE | Postgres checkpointer, snapshots |
 | E58 | RSI Loop C contract | DONE | P13a: `docs/RSI_CONTRACT.md` + `AGENT_RSI_GUARD` |
 | E59 | Field methodology lessons | DONE | P13a: `field_discipline` skill pack (`AGENT_FIELD_DISCIPLINE_PACK`) |
-| E60 | APK static surface extractor (`android_surface.v1`) | MISSING | In progress (N2): pure-Python AXML/manifest/deep-link/NSC/host extractor |
-| E61 | `ingest_android_surface` tool | MISSING | In progress (N2): in-scope hosts → assets, others → facts, coverage seeds |
-| E62 | Coverage entry vector + `requires_device` cells | MISSING | In progress (N2): `coverage_cells.py` gains a vector dimension |
+| E60 | APK static surface extractor (`android_surface.v1`) | DONE | N2: pure-Python AXML/ARSC/manifest/deep-link/NSC/host/secret extractor, zip-bomb caps; tool `android_surface` |
+| E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated |
+| E62 | Coverage entry vector + `requires_device` cells | DONE | N2: web/android_static/device vectors; device cells don't block completion |
 | E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | MISSING | Nearest: MCP platform `start_run`, Telegram `/run` |
 | E64 | Interactive PTY shell sessions in the sandbox | MISSING | Only one-shot `sandbox_shell` |
-| E65 | Re-run blocked/exhausted work items | MISSING | In progress (N1, if no fireteam change is needed) |
+| E65 | Re-run blocked/exhausted work items | PARTIAL | N1: rerun for blocked scheduled-assessment work; live in-run intents are in-memory only |
 | E66 | Delayed intents (`not_before`) | MISSING | E31 waits have no due time |
 | E67 | Bot-checkpoint detection in HTTP tools | MISSING | In progress (D4); shared browser already detects interstitials |
 | E68 | Task deadline extension | MISSING | Needs a run wall clock first |
@@ -243,11 +243,11 @@ accepts target approvals).
 | T53 | Persistence-tool approvals always human | DONE | P1: never turbo/always-allow; autonomous auto-approve still applies, see note |
 | T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
 | T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
-| T56 | App scope kind + mobile app asset type | MISSING | In progress (N2) |
+| T56 | App scope kind + mobile app asset type | DONE | N2: `AssetType.APP` (bundle_id/app_name/platform); value never parses as a host, grants no egress |
 | T57 | Controlled ADB device access (broker, protocol filter) | MISSING | Large; only for mobile pentest deployments |
 | T58 | KVM passthrough for workers (emulators) | MISSING | Small; depends on T57 |
 | T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | MISSING | Next after D1 lands; P16 had deferred #1150 |
-| T60 | Approved-target pins: list and revoke | MISSING | In progress (N1) |
+| T60 | Approved-target pins: list and revoke | DONE | N1: `/agent/scope-pins` + revoke (analyst, audited); refused on the next call, broadcast via coordination |
 | T61 | Target-gate exemptions + posture | MISSING | RoE (T35) covers the exemptions half |
 | T62 | WAF-event corroboration of a run | MISSING | Akamai/Cloudflare connectors exist, no correlation |
 | T63 | Global asset blocklist | HAVE | RoE exclusions |
@@ -309,8 +309,8 @@ accepts target approvals).
 | P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
 | P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
-| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | MISSING | P42 Ghidra covers native binaries; N2 writes the design |
-| P53 | Asset query DSL | MISSING | In progress (N1) |
+| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | MISSING | P42 Ghidra covers native binaries; design note in `docs/parity/n2-android-surface.md` |
+| P53 | Asset query DSL | DONE | N1: `asset_dsl.py` (bound params, limits, error positions), `?dsl=` on assets + export, saved views, UI input |
 | P54 | Per-profile extra request arguments (`extra_body`) | MISSING | Next after D3 lands |
 | P55 | LLM refusal-posture probe before binding a profile | MISSING | P5 connection test only |
 | P56 | Pre-submission bounty report review | MISSING | E40 `report_state`, HackerOne integration |
