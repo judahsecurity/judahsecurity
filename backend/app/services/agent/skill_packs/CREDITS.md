@@ -40,3 +40,11 @@ capability-primitive idea from **CyberStrikeAI**
 licensed under the Apache License 2.0. Rewritten in English for Prowl's tools
 and proof rules: the goal is demonstrated impact rather than code execution,
 and persistence, webshell, credential-relay and destructive steps were removed.
+
+## ARTEX
+
+`android_surface/SKILL.md`, `ghidra/SKILL.md` and `bbot/SKILL.md` adapt the
+workflow of ARTEX's `skills/android-surface`, `skills/ghidra` and
+`skills/bbot-recon` (AGPL-3.0). They were rewritten for Prowl's tools
+(`analyze_apk_surface`, `analyze_binary_ghidra`, `run_bbot`) and scope rules;
+no ARTEX code was copied (the Python implementations are independent).

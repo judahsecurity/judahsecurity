@@ -579,6 +579,7 @@ from app.services.agent.session_runtime import SessionValue
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
+from app.services.agent.artifact_tools import ARTIFACT_TOOLS, ArtifactTools
 
 
 
@@ -596,7 +597,7 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -934,6 +935,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         tools["search_vulnx"] = self.search_vulnx       # single CVE deep-dive by ID
         tools["vulnx_query"] = self.vulnx_query         # search CVEs by technology/query
         tools.update({name: getattr(self, name) for name in CAPABILITY_TOOLS})
+        tools.update({name: getattr(self, name) for name in ARTIFACT_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
