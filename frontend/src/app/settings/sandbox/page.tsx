@@ -54,6 +54,10 @@ export default function SandboxSafetyPage() {
     }
     try {
       setHealth(await api.getSandboxHealth());
+    } catch {
+      /* platform superusers only: it reports deployment-wide runner state */
+    }
+    try {
       setProfiles(await api.listMcpContainerProfiles());
     } catch {
       /* admin only; the emergency-stop card still shows */
@@ -234,7 +238,7 @@ export default function SandboxSafetyPage() {
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             {!health ? (
-              <p className="text-muted-foreground">Admin access required.</p>
+              <p className="text-muted-foreground">Platform superuser access required.</p>
             ) : (
               <>
                 <p>

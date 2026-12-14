@@ -683,3 +683,29 @@ def test_openai_prompt_cache_key_and_sticky_header():
     assert llm_profiles.affinity_for(SimpleNamespace(
         provider_format="anthropic", base_url="", prompt_cache_key_mode="session",
         session_header_mode="auto", session_header_name="")) == {}
+
+
+def test_model_preview_reuses_saved_key_only_for_the_same_host(client, monkeypatch):
+    created = client.post("/llm/profiles", json={
+        "name": "gw", "provider_format": "openai_compatible", "base_url": "https://gw.example.com/v1",
+        "model": "m", "api_key": "sk-saved-key-1234", "extra_headers": {"X-Team": "hdr-secret"}}).json()
+    seen = []
+
+    def fake_get(url, headers, timeout=15.0, **kw):
+        seen.append((url, dict(headers)))
+        return {"data": [{"id": "m"}]}
+    monkeypatch.setattr(llm_profiles, "_http_get_json", fake_get)
+    same = client.post("/llm/models/preview", json={
+        "provider_format": "openai_compatible", "base_url": "https://gw.example.com/v2",
+        "profile_id": created["id"]})
+    assert same.status_code == 200 and seen[-1][1]["Authorization"] == "Bearer sk-saved-key-1234"
+    moved = client.post("/llm/models/preview", json={
+        "provider_format": "openai_compatible", "base_url": "https://attacker.example.net/v1",
+        "profile_id": created["id"]})
+    assert moved.status_code == 400 and "API key" in moved.json()["detail"]
+    assert len(seen) == 1
+    fresh = client.post("/llm/models/preview", json={
+        "provider_format": "openai_compatible", "base_url": "https://attacker.example.net/v1",
+        "profile_id": created["id"], "api_key": "sk-new-key"})
+    assert fresh.status_code == 200
+    assert seen[-1][1]["Authorization"] == "Bearer sk-new-key" and "X-Team" not in seen[-1][1]

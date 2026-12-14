@@ -112,6 +112,34 @@ def _check_url(url: str) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
+def _guard_key_destination(row: ScopeSentryIntegration, data: Dict[str, Any], user: User) -> None:
+    """The stored key never follows the connection to a new destination.
+
+    Pointing a connection at another host, or putting the key in another
+    header, would let /test or /sync send the stored key somewhere the
+    person who entered it never chose. So such a change needs an admin and
+    the key typed again ("" to drop it)."""
+    from app.services.agent.llm_profiles import same_origin
+
+    host_changed = data.get("base_url") is not None and not same_origin(data["base_url"], row.base_url)
+    header_changed = (data.get("auth_header") is not None
+                      and data["auth_header"].lower() != (row.auth_header or "Authorization").lower())
+    if not (host_changed or header_changed):
+        return
+    from app.models.user import UserRole
+
+    what = "host" if host_changed else "auth header"
+    if not (user.is_superuser or user.role == UserRole.ADMIN):
+        audit("integration.scopesentry.update", user=user, target=row.name, outcome="denied",
+              detail={"reason": f"{what} change needs admin"})
+        raise HTTPException(status_code=403,
+                            detail=f"Only organization admins can change a connection's {what}.")
+    if data.get("api_key") is None and row.get_api_key():
+        raise HTTPException(status_code=400, detail=(
+            f"Changing the {what} requires entering the API key again "
+            "(send an empty api_key to remove it)."))
+
+
 @router.get("")
 def list_connections(db: Session = Depends(get_db), user: User = Depends(require_viewer)):
     rows = db.query(ScopeSentryIntegration).filter(
@@ -153,6 +181,7 @@ async def update_connection(integration_id: int, payload: ScopeSentryUpdate, req
     data = payload.model_dump(exclude_unset=True)
     if "base_url" in data and data["base_url"] is not None:
         data["base_url"] = await asyncio.to_thread(_check_url, data["base_url"])
+    _guard_key_destination(row, data, user)
     if "api_key" in data:
         key = data.pop("api_key")
         if key is not None:

@@ -23,6 +23,8 @@ email-validator==2.4.0
 
 # Security
 python-dotenv==1.2.4
+# Operator regexes run with a timeout (app/services/agent/safe_regex.py).
+regex>=2024.11.6
 
 # HTTP client for scanning
 httpx==0.25.2

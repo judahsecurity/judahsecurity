@@ -443,6 +443,9 @@ def _is_login_crawl(tool_name: str, tool_args: dict) -> bool:
     return isinstance(options, dict) and bool(options.get("login"))
 
 
+RULE_EVAL_BUDGET_S = 2.0
+
+
 async def gate(
     tool_name: str,
     tool_args: dict,
@@ -480,12 +483,29 @@ async def gate(
     # refuses the call before any fast path; a confirm rule keeps a call that
     # would otherwise run unattended in front of an operator.
     from app.services.agent.interception_rules import evaluate as _evaluate_rules
-    from app.services.agent.interception_rules import never_auto
-    from app.services.agent.interception_store import rules_for, session_controls
+    from app.services.agent.interception_rules import needs_person
+    from app.services.agent.interception_store import controls_apply, rules_for, session_controls
 
     controls = await session_controls(session_id)
-    matched_rule = _evaluate_rules(rules_for(policy_cfg, controls, session_id),
-                                   tool_name, tool_args)
+    if not controls_apply(controls, organization_id):
+        logger.warning("Session controls of %s belong to another organization; ignoring them",
+                       session_id)
+        controls = {"turbo": False, "rules": []}
+    # Operator regexes run off the event loop with a time budget (each search
+    # is also bounded by safe_regex). If the budget runs out, the call waits
+    # for a person rather than running on an unevaluated rule set.
+    rule_set = rules_for(policy_cfg, controls, session_id)
+    rules_timed_out = False
+    matched_rule = None
+    if rule_set:
+        try:
+            matched_rule = await asyncio.wait_for(
+                asyncio.to_thread(_evaluate_rules, rule_set, tool_name, tool_args),
+                timeout=RULE_EVAL_BUDGET_S)
+        except asyncio.TimeoutError:
+            logger.warning("Interception rules for %s did not finish in %.1fs; asking a person",
+                           tool_name, RULE_EVAL_BUDGET_S)
+            rules_timed_out = True
     if matched_rule is not None and matched_rule.action == "deny":
         return {
             "decision": "deny",
@@ -493,13 +513,17 @@ async def gate(
                        f"'{matched_rule.name or matched_rule.id}'."),
             "rule_id": matched_rule.id,
         }
-    rule_confirm = matched_rule is not None and matched_rule.action == "confirm"
+    rule_confirm = rules_timed_out or (matched_rule is not None and matched_rule.action == "confirm")
 
     # Admin-registered custom tools (custom_tools.py) are governed per tool
     # under "custom:<name>" and default to confirm, whatever the global switch.
     from app.services.agent.custom_tools import split_policy_name
 
     policy_name, custom_call = split_policy_name(tool_name, tool_args)
+    # Never-auto and custom tools need a person (or an explicit admin policy
+    # entry for custom:<name>): no allow rule and no turbo answers for them,
+    # even a rule stored before validate_rule refused such patterns.
+    person_only = needs_person(tool_name) or custom_call
 
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
             and not login_crawl and not delete_request and not rule_confirm
@@ -531,7 +555,8 @@ async def gate(
     # An allow rule lifts a policy "confirm" (never a policy "deny"); RoE,
     # login-crawl, pilot and DELETE confirmations below still apply.
     rule_allowed = False
-    if matched_rule is not None and matched_rule.action == "allow" and decision == "confirm":
+    if (matched_rule is not None and matched_rule.action == "allow" and decision == "confirm"
+            and not person_only):
         decision = "auto"
         rule_allowed = True
     if rule_confirm and decision != "deny":
@@ -597,7 +622,7 @@ async def gate(
         decision == "confirm"
         and not existing_token
         and not roe_escalated
-        and not never_auto(tool_name)
+        and not person_only
         and controls.get("turbo")
         # An RoE that requires agent confirmation is a compliance control:
         # turbo never answers for it, whichever rule raised the request.
@@ -662,7 +687,7 @@ async def gate(
         organization_id=organization_id,
         session_id=session_id,
         timeout_seconds=timeout_seconds,
-        rule_id=matched_rule.id if rule_confirm else None,
+        rule_id=matched_rule.id if rule_confirm and matched_rule is not None else None,
     )
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",

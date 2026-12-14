@@ -30,7 +30,12 @@ def client(monkeypatch):
             session.close()
 
     app.dependency_overrides[get_db] = db
-    app.dependency_overrides[get_current_active_user] = lambda: object()
+    from types import SimpleNamespace
+
+    from app.models.user import UserRole
+
+    analyst = SimpleNamespace(role=UserRole.ANALYST, is_superuser=False, id=7, organization_id=1)
+    app.dependency_overrides[get_current_active_user] = lambda: analyst
     monkeypatch.setattr(organizations, "_check_org_access", lambda *_a, **_k: None)
     return TestClient(app)
 
@@ -122,8 +127,62 @@ def test_approval_policy_keys_are_admin_only(client):
     url = "/organizations/1/settings/agent"
     assert client.put(url, json={"config": {"tool_confirmation_reviewer": "ai"}}).status_code == 403
     assert client.put(url, json={"config": {"agent_autonomous_auto_approve": True}}).status_code == 403
-    assert client.put(url, json={"config": {"llm_model": "x"}}).status_code == 200
+    assert client.put(url, json={"config": {"llm_model": "x"}}).status_code == 403
     _as(client, "ADMIN")
+    assert client.put(url, json={"config": {"llm_model": "x"}}).status_code == 200
     assert client.put(url, json={"config": {"tool_confirmation_reviewer": "robot"}}).status_code == 422
     ok = client.put(url, json={"config": {"tool_confirmation_reviewer": "ai"}})
     assert ok.status_code == 200 and ok.json()["tool_confirmation_reviewer"] == "ai"
+
+
+def test_viewer_cannot_write_any_settings_module(client):
+    from app.models.project_settings import ALL_MODULES
+
+    _as(client, "VIEWER")
+    for module in ALL_MODULES:
+        response = client.put(f"/organizations/1/settings/{module}", json={"config": {"x": 1}})
+        assert response.status_code in (403, 422), module
+    assert client.post("/organizations/1/settings/ensure-defaults").status_code == 403
+
+
+def test_policy_modules_are_admin_only_and_analyst_keeps_scanner_tuning(client):
+    _as(client, "ANALYST")
+    for module in ("agent", "security_checks", "cve_enrichment", "target", "notifications"):
+        assert client.put(f"/organizations/1/settings/{module}",
+                          json={"config": {"x": 1}}).status_code == 403, module
+    # The settings page's CommonCrawl card (analyst flow) keeps working.
+    assert client.put(URL, json={"config": {"timeout": 31}}).status_code == 200
+    assert client.put("/organizations/1/settings/nuclei",
+                      json={"config": {"rate_limit": 50}}).status_code == 200
+
+
+def test_rules_of_engagement_cannot_be_written_through_generic_merge(client):
+    _as(client, "ADMIN")
+    response = client.put("/organizations/1/settings/rules_of_engagement",
+                          json={"config": {"enabled": False, "scope_out": []}})
+    assert response.status_code == 422 and "/roe/" in response.json()["detail"]
+    _as(client, "VIEWER")
+    assert client.put("/organizations/1/settings/rules_of_engagement",
+                      json={"config": {"enabled": False}}).status_code == 422
+
+
+def test_dedicated_agent_keys_are_refused_with_pointer(client, monkeypatch):
+    from app.services import platform_audit
+
+    events = []
+    monkeypatch.setattr(platform_audit, "record", lambda action, **kw: events.append((action, kw)))
+    _as(client, "VIEWER")
+    url = "/organizations/1/settings/agent"
+    viewer = client.put(url, json={"config": {"custom_system_prompts": {"orchestrator": "pwn"}}})
+    assert viewer.status_code == 403
+    assert events and events[-1][1]["outcome"] == "denied"
+    _as(client, "ADMIN")
+    for key, route in (("custom_system_prompts", "/agent/prompts"), ("llm_records", "/llm/policy"),
+                       ("llm_retry", "/llm/policy"), ("interception_rules", "/agent/interception/rules"),
+                       ("tool_confirmation_policy", "/agent/tool-catalog/policy")):
+        response = client.put(url, json={"config": {key: {}}})
+        assert response.status_code == 422 and route in response.json()["detail"], key
+    assert client.get(url).json().get("custom_system_prompts") in ({}, None)
+    ok = client.put(url, json={"config": {"max_iterations": 50}})
+    assert ok.status_code == 200
+    assert events[-1][0] == "settings.update" and events[-1][1]["target"] == "agent"

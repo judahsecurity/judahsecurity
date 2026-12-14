@@ -45,6 +45,8 @@ from fnmatch import fnmatchcase
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from app.services.agent import safe_regex
+
 PHASES = ("request", "response")
 REQUEST_ACTIONS = ("set_header", "remove_header", "replace_body", "set_query_param",
                    "remove_query_param")
@@ -76,13 +78,8 @@ def _clean_value(value: Any, what: str) -> str:
     return text
 
 
-def _compile(pattern: Any, what: str) -> re.Pattern:
-    if not isinstance(pattern, str) or not pattern or len(pattern) > 500:
-        raise ValueError(f"{what} must be a regex of 1 to 500 characters")
-    try:
-        return re.compile(pattern)
-    except re.error as exc:
-        raise ValueError(f"invalid {what}: {exc}") from exc
+def _compile(pattern: Any, what: str):
+    return safe_regex.compile_pattern(pattern, what)
 
 
 def validate_match(match: Any, phase: str) -> dict:
@@ -218,7 +215,7 @@ class CompiledRule:
     match: dict
     actions: list
     name: str = ""
-    _path: Optional[re.Pattern] = None
+    _path: Any = None
 
     @classmethod
     def from_dict(cls, rule_id: Any, data: dict) -> "CompiledRule":
@@ -226,15 +223,19 @@ class CompiledRule:
         return cls(id=rule_id, phase=data.get("phase", "request"),
                    priority=int(data.get("priority") or 0), match=match,
                    actions=list(data.get("actions") or []), name=str(data.get("name") or ""),
-                   _path=re.compile(match["path_regex"]) if match.get("path_regex") else None)
+                   _path=_compile(match["path_regex"], "path_regex") if match.get("path_regex") else None)
 
     def matches(self, message: Message) -> bool:
         parts = urlsplit(message.url)
         host = (parts.hostname or "").lower()
         if self.match.get("host") and not fnmatchcase(host, self.match["host"]):
             return False
-        if self._path is not None and not self._path.search(parts.path or "/"):
-            return False
+        if self._path is not None:
+            try:
+                if not safe_regex.search(self._path, parts.path or "/", max_subject=8192):
+                    return False
+            except safe_regex.RegexTimeout:
+                return False
         methods = self.match.get("methods")
         if methods and message.method.upper() not in methods:
             return False
@@ -282,8 +283,9 @@ def _apply_one(rule: CompiledRule, message: Message) -> Message:
         elif kind == "replace_body":
             text = _body_text(Message(message.method, url, headers, body, message.status))
             try:
-                text = re.sub(action["pattern"], action["value"], text)
-            except (re.error, IndexError) as exc:
+                text = safe_regex.sub(_compile(action["pattern"], "body pattern"),
+                                      action["value"], text)
+            except (re.error, IndexError, ValueError, safe_regex.RegexTimeout) as exc:
                 raise RuleSkipped(f"substitution failed: {exc}") from exc
             body = text.encode("utf-8")
         elif kind in ("set_query_param", "remove_query_param"):

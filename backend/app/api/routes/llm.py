@@ -291,12 +291,22 @@ def preview_models(
     from app.services.agent.llm_profiles import ProfileRef
 
     org = _org(current_user, organization_id)
+    from app.services.agent.llm_profiles import effective_base_url, same_origin
+
     key, headers = (body.api_key or "").strip() or None, {}
+    base_url = _validate_url(body.provider_format, body.base_url)
     if body.profile_id:
         saved = _get_profile(db, org, body.profile_id)
-        key = key or saved.get_api_key()
-        headers = saved.get_extra_headers()
-    base_url = _validate_url(body.provider_format, body.base_url)
+        # The saved key and headers only go where the profile already sends
+        # them: a new host must come with its own key.
+        if same_origin(effective_base_url(body.provider_format, base_url),
+                       effective_base_url(saved.provider_format, saved.base_url)):
+            key = key or saved.get_api_key()
+            headers = saved.get_extra_headers()
+        elif key is None and saved.get_api_key():
+            raise HTTPException(status_code=400, detail=(
+                "The base URL points at a different host than the saved profile: "
+                "enter the API key to list models there."))
     draft = ProfileRef(
         id=0, organization_id=org, name="draft", provider_format=body.provider_format,
         base_url=base_url, model="", api_key=key, headers=headers, context_window=None,

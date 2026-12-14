@@ -235,3 +235,46 @@ def test_routes_crud_masking_and_tenant_isolation(maker, monkeypatch):
     assert client.delete(f"/integrations/scopesentry/{iid}").status_code == 404
     current["user"] = SimpleNamespace(id=1, organization_id=1, is_superuser=False, email="a@x")
     assert client.delete(f"/integrations/scopesentry/{iid}").status_code == 204
+
+
+def test_changing_destination_needs_admin_and_the_key_again(maker, monkeypatch):
+    from app.api.deps import require_analyst, require_viewer
+    from app.api.routes import scopesentry
+    from app.db.database import get_db
+    from app.models.user import UserRole
+
+    monkeypatch.setattr(scopesentry, "_check_url", lambda url: url.rstrip("/"))
+    monkeypatch.setattr(scopesentry, "audit", lambda *a, **k: None)
+    with maker() as db:
+        iid = _integration(db).id
+    analyst = SimpleNamespace(id=1, organization_id=1, is_superuser=False, role=UserRole.ANALYST)
+    admin = SimpleNamespace(id=2, organization_id=1, is_superuser=False, role=UserRole.ADMIN)
+    current = {"user": analyst}
+    app = FastAPI()
+    app.include_router(scopesentry.router)
+
+    def db():
+        session = maker()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = db
+    app.dependency_overrides[require_analyst] = lambda: current["user"]
+    app.dependency_overrides[require_viewer] = lambda: current["user"]
+    client = TestClient(app)
+    url = f"/integrations/scopesentry/{iid}"
+    # Same origin (the UI always sends base_url back): fine for an analyst.
+    assert client.put(url, json={"base_url": "https://ss.example.com/", "name": "SS2"}).status_code == 200
+    assert client.put(url, json={"base_url": "https://evil.example.net"}).status_code == 403
+    assert client.put(url, json={"auth_header": "X-Leak"}).status_code == 403
+    current["user"] = admin
+    assert client.put(url, json={"base_url": "https://evil.example.net"}).status_code == 400
+    assert client.put(url, json={"base_url": "http://ss.example.com"}).status_code == 400  # downgrade
+    assert client.put(url, json={"auth_header": "X-Leak"}).status_code == 400
+    with maker() as session:
+        row = session.get(ScopeSentryIntegration, iid)
+        assert row.base_url == "https://ss.example.com" and row.get_api_key() == "tok-123"
+    moved = client.put(url, json={"base_url": "https://new.example.net", "api_key": "fresh-key-5555"})
+    assert moved.status_code == 200 and moved.json()["api_key_masked"].endswith("5555")

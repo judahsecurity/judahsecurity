@@ -65,6 +65,19 @@ class FakeGhidra(BaseHTTPRequestHandler):
         return self._send(404, {})
 
 
+def _job_store(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.models.agent_ghidra_job import AgentGhidraJob
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    AgentGhidraJob.__table__.create(engine)
+    monkeypatch.setattr(ghidra_tools, "_session_factory", sessionmaker(bind=engine))
+
+
 @pytest.fixture
 def server(monkeypatch, tmp_path):
     FakeGhidra.requests = []
@@ -79,6 +92,7 @@ def server(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "AGENT_WORKSPACE_DIR", str(tmp_path / "ws"))
     monkeypatch.setattr(ghidra_tools, "client_factory", ghidra_client.GhidraClient.from_settings)
     monkeypatch.setattr(ghidra_tools, "POLL_SECONDS", 0.05)
+    _job_store(monkeypatch)
     yield url
     httpd.shutdown()
 
@@ -215,3 +229,47 @@ def test_workspace_routes_are_tenant_scoped(tmp_path, monkeypatch):
     assert client.post("/agent/sessions/foreign/files",
                        files={"file": ("a.bin", io.BytesIO(b"1"))}).status_code == 404
     assert client.delete("/agent/sessions/s1/files/a.bin").status_code == 204
+
+
+def test_job_ids_are_bound_to_the_creating_organization(server, session_ctx):
+    from app.services.agent.tools import current_organization_id
+
+    # Another tenant cannot read or poll a job it did not create, even with the id.
+    token = current_organization_id.set(99)
+    try:
+        for out in (ghidra_tools.ghidra_functions("job-1"), ghidra_tools.ghidra_analyze(job_id="job-1"),
+                    ghidra_tools.ghidra_decompile("job-1", "0x401000"),
+                    ghidra_tools.ghidra_strings("job-1"), ghidra_tools.ghidra_attack_surface("job-1")):
+            assert "unknown job_id" in json.loads(asyncio.run(out))["error"]
+    finally:
+        current_organization_id.reset(token)
+    assert not any(r[1].startswith("/v1/results") or r[1].startswith("/v1/jobs/") for r in FakeGhidra.requests)
+
+    workspace.save(7, "sess-1", "sample.bin", b"\x7fELF fake")
+    out = json.loads(asyncio.run(ghidra_tools.ghidra_analyze(path="sample.bin", wait_seconds=0)))
+    assert out["job_id"] == "job-1"
+    assert "error" not in json.loads(asyncio.run(ghidra_tools.ghidra_functions("job-1")))
+
+
+def test_cross_tenant_cache_hit_is_reported_as_a_new_job(server, session_ctx, monkeypatch):
+    from app.services.agent.tools import current_organization_id
+
+    real_upload = ghidra_client.GhidraClient.upload
+
+    def cached_upload(self, filename, content):
+        return {**real_upload(self, filename, content), "cache_hit": True}
+
+    monkeypatch.setattr(ghidra_client.GhidraClient, "upload", cached_upload)
+    workspace.save(7, "sess-1", "sample.bin", b"\x7fELF fake")
+    first = json.loads(asyncio.run(ghidra_tools.ghidra_analyze(path="sample.bin", wait_seconds=0)))
+    assert first["cache_hit"] is False  # someone else's analysis, not ours
+    again = json.loads(asyncio.run(ghidra_tools.ghidra_analyze(path="sample.bin", wait_seconds=0)))
+    assert again["cache_hit"] is True  # our own earlier job
+    token = current_organization_id.set(8)
+    try:
+        workspace.save(8, "sess-1", "sample.bin", b"\x7fELF fake")
+        other = json.loads(asyncio.run(ghidra_tools.ghidra_analyze(path="sample.bin", wait_seconds=0)))
+        assert other["cache_hit"] is False
+        assert "error" not in json.loads(asyncio.run(ghidra_tools.ghidra_functions("job-1")))
+    finally:
+        current_organization_id.reset(token)

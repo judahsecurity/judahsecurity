@@ -273,6 +273,30 @@ def _clean_ids(values: List[str], what: str) -> List[str]:
     return out
 
 
+def _bot_id(token: str) -> str:
+    """Telegram bot id (the part before ':'), which survives token rotation."""
+    return (token or "").split(":", 1)[0].strip()
+
+
+def _chat_owned_elsewhere(db: Session, org: int, row: ChatBridgeConfig) -> Optional[str]:
+    """A chat id this row allowlists that another org allowlists on the same bot."""
+    from app.services.chat_bridge import _row_token
+
+    mine = set(row.allowed_chat_ids or [])
+    bot = _bot_id(_row_token(row))
+    if not mine or not bot:
+        return None
+    others = db.query(ChatBridgeConfig).filter(ChatBridgeConfig.organization_id != org,
+                                               ChatBridgeConfig.kind == "telegram").all()
+    for other in others:
+        if _bot_id(_row_token(other)) != bot:
+            continue
+        shared = sorted(mine & set(other.allowed_chat_ids or []))
+        if shared:
+            return shared[0]
+    return None
+
+
 @router.get("/chat-bridge")
 def get_chat_bridge(organization_id: Optional[int] = None, db: Session = Depends(get_db),
                     current_user: User = Depends(require_admin)):
@@ -310,6 +334,15 @@ def put_chat_bridge(body: ChatBridgePayload, organization_id: Optional[int] = No
         changed["enabled"] = body.enabled
         if not body.enabled:
             row.status = "off"
+    clash = _chat_owned_elsewhere(db, org, row)
+    if clash:
+        db.rollback()
+        _audit("chatbridge.update", current_user, org, "telegram",
+               {"refused": "chat already allowlisted by another organization on this bot"})
+        raise HTTPException(status_code=409, detail=(
+            f"Chat {clash} is already allowlisted by another organization on the same bot. "
+            "A chat can belong to one organization per bot: use a separate bot token, or ask "
+            "a platform admin to remove it there first."))
     db.commit()
     db.refresh(row)
     _audit("chatbridge.update", current_user, org, "telegram", changed)

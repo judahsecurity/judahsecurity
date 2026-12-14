@@ -88,8 +88,8 @@ def put_org_rules(payload: RulesPayload, current_user: User = Depends(require_ad
 @router.get("/sessions/{session_id}/interception-rules")
 def get_session_rules(session_id: str, current_user: User = Depends(require_analyst),
                       db: Session = Depends(get_db)):
-    _session_org(db, current_user, session_id)
-    return {"rules": interception_store.list_session_rules(db, session_id)}
+    org_id = _session_org(db, current_user, session_id)
+    return {"rules": interception_store.list_session_rules(db, session_id, org_id)}
 
 
 @router.put("/sessions/{session_id}/interception-rules")
@@ -100,6 +100,9 @@ def put_session_rules(session_id: str, payload: RulesPayload, request: Request,
     try:
         saved = interception_store.save_session_rules(db, session_id, org_id, rules,
                                                       by=_actor(current_user), client=_client(request))
+    except interception_store.ControlOwnedElsewhere:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Session not found") from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _audit(current_user, "agent.interception_rules_set", org_id, session_id, {"count": len(saved)})
@@ -121,16 +124,20 @@ def _turbo_view(row, session_id: str) -> dict:
 @router.get("/sessions/{session_id}/turbo")
 def get_turbo(session_id: str, current_user: User = Depends(require_analyst),
               db: Session = Depends(get_db)):
-    _session_org(db, current_user, session_id)
-    return _turbo_view(interception_store.get_control(db, session_id), session_id)
+    org_id = _session_org(db, current_user, session_id)
+    return _turbo_view(interception_store.get_control(db, session_id, org_id), session_id)
 
 
 @router.put("/sessions/{session_id}/turbo")
 def put_turbo(session_id: str, payload: TurboPayload, request: Request,
               current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
     org_id = _session_org(db, current_user, session_id)
-    row = interception_store.set_turbo(db, session_id, org_id, payload.enabled,
-                                       by=_actor(current_user), client=_client(request))
+    try:
+        row = interception_store.set_turbo(db, session_id, org_id, payload.enabled,
+                                           by=_actor(current_user), client=_client(request))
+    except interception_store.ControlOwnedElsewhere:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Session not found") from None
     _audit(current_user, "agent.turbo_" + ("on" if payload.enabled else "off"), org_id, session_id,
            {"client": _client(request)})
     return _turbo_view(row, session_id)
@@ -144,9 +151,9 @@ def test_rules(payload: TestPayload, current_user: User = Depends(require_analys
     rules = interception_store.parse_rules(
         [r for r in interception_store.list_org_rules(db, org_id)])
     if payload.session_id:
-        _session_org(db, current_user, payload.session_id)
+        session_org = _session_org(db, current_user, payload.session_id)
         rules += interception_store.parse_rules(
-            interception_store.list_session_rules(db, payload.session_id),
+            interception_store.list_session_rules(db, payload.session_id, session_org),
             session_id=payload.session_id)
     matched = evaluate(rules, payload.tool_name, payload.tool_args)
     return {

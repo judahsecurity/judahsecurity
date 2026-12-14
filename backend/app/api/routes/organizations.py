@@ -17,7 +17,9 @@ from app.models.scan import Scan, ScanType, ScanStatus
 from app.models.vulnerability import Vulnerability, Severity
 from app.models.user import User, UserRole
 from app.models.project_settings import (
-    ProjectSettings, ALL_MODULES, get_default_config, MODULE_COMMONCRAWL, MODULE_NOTIFICATIONS,
+    ProjectSettings, ALL_MODULES, MODULE_AGENT, MODULE_COMMONCRAWL,
+    MODULE_CVE_ENRICHMENT, MODULE_NOTIFICATIONS, MODULE_RULES_OF_ENGAGEMENT,
+    MODULE_SECURITY_CHECKS, MODULE_TARGET,
 )
 from app.schemas.organization import (
     OrganizationCreate,
@@ -574,27 +576,13 @@ def update_project_settings_module(
     _check_org_access(db, org_id, current_user)
     if module not in ALL_MODULES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown module: {module}")
+    _authorize_settings_write(current_user, org_id, module, body.config)
     if module == MODULE_NOTIFICATIONS:
-        _require_org_admin(current_user, target=module)
         _validate_notifications_config(body.config)
-    if module == "agent" and any(key.startswith(_APPROVAL_POLICY_PREFIXES) for key in body.config):
-        # Approval policy decides what the agent may run without a person.
-        _require_org_admin(current_user, target="agent.approval_policy")
+    if module == MODULE_AGENT:
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
-        if "interception_rules" in body.config:
-            from app.services.agent.interception_rules import validate_rule
-
-            raw_rules = body.config.get("interception_rules")
-            if not isinstance(raw_rules, list) or len(raw_rules) > 200:
-                raise HTTPException(status_code=422, detail="interception_rules must be a list of at most 200 rules")
-            try:
-                body.config["interception_rules"] = [
-                    validate_rule({**r, "session_id": None}).to_dict() for r in raw_rules
-                ]
-            except (ValueError, TypeError) as exc:
-                raise HTTPException(status_code=422, detail=f"invalid interception rule: {exc}") from exc
     if if_match and if_match.strip() != "*":
         current = ProjectSettings.config_version(db, org_id, module, lock=True)
         expected = {tag.strip() for tag in if_match.split(",")}
@@ -612,23 +600,79 @@ def update_project_settings_module(
     from app.services.platform_audit import record as audit
 
     audit("settings.update", user=current_user, organization_id=org_id, target=module,
-          detail={"changed": body.config})
+          detail={"changed": body.config, "keys": sorted(body.config),
+                  "policy_module": module in ADMIN_WRITE_MODULES})
     response.headers["ETag"] = ProjectSettings.config_version(db, org_id, module)
     return ProjectSettings.get_config(db, org_id, module)
 
 
-_APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve",
-                             "interception_rules")
+# Modules whose settings are security policy: who the agent may act against
+# (RoE scope, target ownership checks), what it may run unattended and with
+# which prompts (agent), credentials and raw CLI arguments handed to scanners
+# (security_checks: hermes_env/*_cli_args, cve_enrichment: api_keys), and
+# where alerts go (notifications). Only org admins (or superusers) may write
+# them; everything else needs at least the analyst role. Viewers never write.
+ADMIN_WRITE_MODULES = frozenset({
+    MODULE_AGENT, MODULE_RULES_OF_ENGAGEMENT, MODULE_NOTIFICATIONS,
+    MODULE_SECURITY_CHECKS, MODULE_CVE_ENRICHMENT, MODULE_TARGET,
+})
+
+# Modules that may not be written through the generic merge at all because a
+# dedicated route validates and records them.
+ROUTED_MODULES = {
+    MODULE_RULES_OF_ENGAGEMENT: "PUT /roe/{organization_id}",
+}
+
+# Keys of the agent module that have their own validated, audited routes.
+DEDICATED_AGENT_KEYS = {
+    "custom_system_prompts": "PUT /agent/prompts/{role}",
+    "tool_confirmation_policy": "PUT /agent/tool-catalog/policy",
+    "interception_rules": "PUT /agent/interception/rules",
+    "llm_retry": "PUT /llm/policy",
+    "llm_records": "PUT /llm/policy",
+}
+
+
+def _is_org_admin(user: User) -> bool:
+    return bool(getattr(user, "is_superuser", False) or getattr(user, "role", None) == UserRole.ADMIN)
+
+
+def _deny(user: User, org_id: int, target: str, reason: str, code: int, detail: str) -> None:
+    from app.services.platform_audit import record as audit
+
+    audit("settings.update", user=user, organization_id=org_id, target=target, outcome="denied",
+          detail={"reason": reason})
+    raise HTTPException(status_code=code, detail=detail)
+
+
+def _authorize_settings_write(user: User, org_id: int, module: str, config: Dict[str, Any]) -> None:
+    """Default-deny role gate for the generic settings merge."""
+    if module in ROUTED_MODULES:
+        _deny(user, org_id, module, "dedicated route", 422,
+              f"{module} settings are saved through {ROUTED_MODULES[module]}")
+    if module in ADMIN_WRITE_MODULES:
+        if not _is_org_admin(user):
+            _deny(user, org_id, module, "admin role required", status.HTTP_403_FORBIDDEN,
+                  f"Only organization admins can change {module} settings")
+    elif not (_is_org_admin(user) or getattr(user, "role", None) == UserRole.ANALYST):
+        _deny(user, org_id, module, "analyst role required", status.HTTP_403_FORBIDDEN,
+              "Operation not permitted for your role")
+    if module == MODULE_AGENT:
+        routed = sorted(k for k in config if k in DEDICATED_AGENT_KEYS)
+        if routed:
+            where = ", ".join(f"{k} via {DEDICATED_AGENT_KEYS[k]}" for k in routed)
+            _deny(user, org_id, f"{module}.{routed[0]}", "dedicated route", 422,
+                  f"These keys have their own validated routes: {where}")
 
 
 def _require_org_admin(user: User, target: str = MODULE_NOTIFICATIONS) -> None:
-    if not (getattr(user, "is_superuser", False) or getattr(user, "role", None) == UserRole.ADMIN):
+    if not _is_org_admin(user):
         from app.services.platform_audit import record as audit
 
         audit("settings.update", user=user, target=target, outcome="denied",
               detail={"reason": "admin role required"})
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only organization admins can change notification settings")
+                            detail="Only organization admins can do this")
 
 
 def _validate_notifications_config(config: Dict[str, Any]) -> None:
@@ -681,6 +725,8 @@ def ensure_project_settings_defaults(
 ):
     """Ensure all module rows exist for this org with defaults."""
     _check_org_access(db, org_id, current_user)
+    if not (_is_org_admin(current_user) or getattr(current_user, "role", None) == UserRole.ANALYST):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operation not permitted for your role")
     ProjectSettings.ensure_defaults(db, org_id)
     return {"status": "ok", "message": "Defaults ensured for all modules"}
 

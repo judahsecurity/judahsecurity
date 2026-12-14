@@ -34,6 +34,53 @@ def _context() -> tuple:
     return org_id, current_session_id.get()
 
 
+def _session_factory():
+    from app.db.database import SessionLocal
+
+    return SessionLocal()
+
+
+def _claim_sync(org_id: int, session_id: Optional[str], job_id: str) -> bool:
+    """Record that ``org_id`` owns ``job_id``; True if it already did."""
+    from app.models.agent_ghidra_job import AgentGhidraJob
+
+    db = _session_factory()
+    try:
+        if db.get(AgentGhidraJob, (job_id, int(org_id))) is not None:
+            return True
+        db.add(AgentGhidraJob(job_id=job_id, organization_id=int(org_id), session_id=session_id))
+        try:
+            db.commit()
+        except Exception:  # a concurrent claim by the same org won the insert
+            db.rollback()
+            return db.get(AgentGhidraJob, (job_id, int(org_id))) is not None
+        return False
+    finally:
+        db.close()
+
+
+def _owns_sync(org_id: int, job_id: str) -> bool:
+    from app.models.agent_ghidra_job import AgentGhidraJob
+
+    db = _session_factory()
+    try:
+        return db.get(AgentGhidraJob, (job_id, int(org_id))) is not None
+    finally:
+        db.close()
+
+
+async def _require_owned(job_id: str) -> str:
+    """The validated job id if the caller's organization owns it, else GhidraError.
+
+    Unknown and foreign job ids get the same answer, so a tenant cannot
+    probe which binaries another tenant analyzed."""
+    job_id = ghidra_client.valid_job_id(job_id)
+    org_id, _session_id = _context()
+    if not org_id or not await asyncio.to_thread(_owns_sync, org_id, job_id):
+        raise ghidra_client.GhidraError("unknown job_id for this organization; run ghidra_analyze first")
+    return job_id
+
+
 def _out(payload: Dict[str, Any]) -> str:
     text = json.dumps(payload, default=str, ensure_ascii=False)
     if len(text) <= MAX_OUTPUT_CHARS:
@@ -60,14 +107,20 @@ async def ghidra_analyze(path: str = "", job_id: str = "", wait_seconds: int = 6
         client = client_factory()
         wait = max(0, min(int(wait_seconds or 0), 300))
         if job_id:
+            job_id = await _require_owned(job_id)
             job = await _call(lambda: client.job(job_id))
-            return _out({"job_id": ghidra_client.valid_job_id(job_id), "job": job})
+            return _out({"job_id": job_id, "job": job})
         org_id, session_id = _context()
         if not org_id or not session_id:
             return _err("ghidra_analyze needs an agent session")
         file_path = workspace.resolve(org_id, session_id, path)
         content = await asyncio.to_thread(file_path.read_bytes)
         upload = await _call(lambda: client.upload(file_path.name, content))
+        upload["job_id"] = ghidra_client.valid_job_id(upload["job_id"])
+        # The sidecar dedupes across tenants: report a cache hit only when this
+        # organization had the job already, never another tenant's analysis.
+        already_ours = await asyncio.to_thread(_claim_sync, org_id, session_id, upload["job_id"])
+        upload["cache_hit"] = bool(upload.get("cache_hit")) and already_ours
         deadline = time.monotonic() + wait
         job: Dict[str, Any] = {"status": upload["status"]}
         while time.monotonic() < deadline:
@@ -89,6 +142,7 @@ async def ghidra_functions(job_id: str, search: str = "", offset: int = 0, limit
     """List functions of an analyzed binary (filter by name or address)."""
     try:
         client = client_factory()
+        job_id = await _require_owned(job_id)
         result = await _call(lambda: client.functions(job_id, search, offset, limit))
         return _out({"job_id": job_id, "note": UNTRUSTED_NOTE, "result": result})
     except ghidra_client.GhidraError as exc:
@@ -99,6 +153,7 @@ async def ghidra_decompile(job_id: str, address: str) -> str:
     """C-like pseudocode of the function at ``address`` (hex)."""
     try:
         client = client_factory()
+        job_id = await _require_owned(job_id)
         result = await _call(lambda: client.decompile(job_id, address))
         return _out({"job_id": job_id, "address": address, "note": UNTRUSTED_NOTE, "result": result})
     except ghidra_client.GhidraError as exc:
@@ -109,6 +164,7 @@ async def ghidra_strings(job_id: str, min_length: int = 6, offset: int = 0, limi
     """Printable strings of an analyzed binary."""
     try:
         client = client_factory()
+        job_id = await _require_owned(job_id)
         result = await _call(lambda: client.strings(job_id, min_length, offset, limit))
         return _out({"job_id": job_id, "note": UNTRUSTED_NOTE, "result": result})
     except ghidra_client.GhidraError as exc:
@@ -121,6 +177,7 @@ async def ghidra_attack_surface(job_id: str, band: str = "", category: str = "",
     """Functions ranked by the sidecar's security score (a review order, not a verdict)."""
     try:
         client = client_factory()
+        job_id = await _require_owned(job_id)
         result = await _call(lambda: client.security_functions(job_id, band, category, min_score,
                                                                offset, limit))
         return _out({"job_id": job_id, "note": UNTRUSTED_NOTE, "result": result})

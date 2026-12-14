@@ -88,6 +88,7 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl  # noqa: F401 — approval history, turbo, session rules
+from app.models.agent_ghidra_job import AgentGhidraJob  # noqa: F401 — Ghidra job ownership per org
 from app.models.agent_skill_library import AgentOrgSkill, AgentSkillEvent  # noqa: F401 — org skills, skill usage/gaps
 from app.models.agent_custom_tool import AgentCustomTool  # noqa: F401 — admin-registered agent tools
 from app.models.scopesentry_integration import ScopeSentryIntegration  # noqa: F401 — ScopeSentry connector (P13b)

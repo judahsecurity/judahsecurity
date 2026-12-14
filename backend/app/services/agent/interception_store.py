@@ -94,7 +94,8 @@ def _controls_sync(session_id: str) -> dict:
         row = db.get(AgentSessionControl, session_id)
         if row is None:
             return {"turbo": False, "rules": []}
-        return {"turbo": bool(row.turbo), "rules": list(row.rules or [])}
+        return {"turbo": bool(row.turbo), "rules": list(row.rules or []),
+                "organization_id": row.organization_id}
     finally:
         db.close()
 
@@ -127,16 +128,38 @@ def _drop_cached_controls(session_id: str) -> None:
         _cache.pop(("controls", None, session_id), None)
 
 
-def get_control(db, session_id: str):
+class ControlOwnedElsewhere(PermissionError):
+    """The session's controls row belongs to another organization."""
+
+
+def controls_apply(controls: dict, organization_id: Optional[int]) -> bool:
+    """Whether a session's stored controls may steer a run of this org.
+
+    Session ids are not secrets and a controls row can be written before the
+    run's conversation row exists, so the gate uses turbo and session rules
+    only when the row was written for the run's own organization."""
+    if "organization_id" not in controls:  # no stored row
+        return True
+    return controls.get("organization_id") == organization_id
+
+
+def get_control(db, session_id: str, organization_id: Optional[int] = None):
     from app.models.agent_interception import AgentSessionControl
 
-    return db.get(AgentSessionControl, session_id)
+    row = db.get(AgentSessionControl, session_id)
+    if row is not None and organization_id is not None and row.organization_id != organization_id:
+        return None
+    return row
 
 
 def _ensure_control(db, session_id: str, organization_id: Optional[int]):
     from app.models.agent_interception import AgentSessionControl
 
     row = db.get(AgentSessionControl, session_id)
+    if row is not None and row.organization_id != organization_id:
+        if row.organization_id is not None:
+            raise ControlOwnedElsewhere(session_id)
+        row.organization_id = organization_id  # legacy unbound row: bind to the writer
     if row is None:
         row = AgentSessionControl(session_id=session_id, organization_id=organization_id,
                                   turbo=False, rules=[], history=[])
@@ -186,8 +209,8 @@ def save_org_rules(db, organization_id: int, rules: list[dict]) -> list[dict]:
     return clean
 
 
-def list_session_rules(db, session_id: str) -> list[dict]:
-    row = get_control(db, session_id)
+def list_session_rules(db, session_id: str, organization_id: Optional[int] = None) -> list[dict]:
+    row = get_control(db, session_id, organization_id)
     return [r.to_dict() for r in parse_rules(row.rules if row else [], session_id=session_id)]
 
 

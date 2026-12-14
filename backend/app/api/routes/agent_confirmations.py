@@ -49,8 +49,27 @@ def _actor(user: User) -> str:
     return user.email or user.username or ""
 
 
+def _caller_org(current_user: User) -> Optional[int]:
+    """None (every organization) for superusers; otherwise the caller's org.
+
+    A non-superuser without an organization sees and decides nothing: passing
+    None on to the store would mean "all organizations"."""
+    if current_user.is_superuser:
+        return None
+    if not current_user.organization_id:
+        raise HTTPException(status_code=403, detail="User must belong to an organization")
+    return current_user.organization_id
+
+
+def _may_access(pc, current_user: User) -> bool:
+    if current_user.is_superuser:
+        return True
+    # Requests without an organization (system runs) are superuser-only.
+    return bool(pc.organization_id) and pc.organization_id == current_user.organization_id
+
+
 def _check_access(pc, current_user: User) -> None:
-    if not current_user.is_superuser and pc.organization_id and pc.organization_id != current_user.organization_id:
+    if not _may_access(pc, current_user):
         raise HTTPException(status_code=403, detail="Access denied to this confirmation")
 
 
@@ -88,10 +107,11 @@ def list_confirmations(
     current_user: User = Depends(require_analyst),
 ):
     org_id = organization_id
-    if not current_user.is_superuser and organization_id and current_user.organization_id != organization_id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if not current_user.is_superuser and org_id is None:
-        org_id = current_user.organization_id
+    if not current_user.is_superuser:
+        own = _caller_org(current_user)
+        if organization_id and organization_id != own:
+            raise HTTPException(status_code=403, detail="Access denied")
+        org_id = own
     pending = get_store().list_pending(organization_id=org_id, session_id=session_id)
     return [_pending_dict(pc) for pc in pending]
 
@@ -99,7 +119,7 @@ def list_confirmations(
 @router.get("/summary")
 def pending_summary(current_user: User = Depends(require_analyst)):
     """Pending approvals per session for the caller's organization."""
-    org_id = None if current_user.is_superuser else current_user.organization_id
+    org_id = _caller_org(current_user)
     sessions: dict[str, dict] = {}
     for pc in get_store().list_pending(organization_id=org_id):
         entry = sessions.setdefault(pc.session_id or "", {
@@ -127,8 +147,9 @@ def approval_history(
     from app.services.agent.interception_store import decision_row_dict
 
     query = db.query(AgentApprovalDecision)
-    if not current_user.is_superuser:
-        query = query.filter(AgentApprovalDecision.organization_id == current_user.organization_id)
+    org_id = _caller_org(current_user)
+    if org_id is not None:
+        query = query.filter(AgentApprovalDecision.organization_id == org_id)
     if session_id:
         query = query.filter(AgentApprovalDecision.session_id == session_id)
     if kind:
@@ -141,10 +162,10 @@ def approval_history(
 def batch_decide(payload: BatchDecidePayload, current_user: User = Depends(require_analyst)):
     """Approve or deny many pending requests at once (each is audited)."""
     store = get_store()
+    org_id = _caller_org(current_user)
     if payload.tokens:
         candidates = [store.get(t) for t in payload.tokens]
     elif payload.session_id:
-        org_id = None if current_user.is_superuser else current_user.organization_id
         candidates = store.list_pending(organization_id=org_id, session_id=payload.session_id)
     else:
         raise HTTPException(status_code=400, detail="Give tokens or a session_id")
@@ -152,7 +173,7 @@ def batch_decide(payload: BatchDecidePayload, current_user: User = Depends(requi
     for pc in candidates:
         if pc is None:
             continue
-        if not current_user.is_superuser and pc.organization_id and pc.organization_id != current_user.organization_id:
+        if not _may_access(pc, current_user):
             skipped.append(pc.token)
             continue
         result = store.decide(pc.token, approved=payload.approved, decided_by=_actor(current_user),
@@ -205,10 +226,15 @@ def always_allow(
     else:
         if not pc.session_id:
             raise HTTPException(status_code=400, detail="This request has no session")
-        rules = interception_store.list_session_rules(db, pc.session_id)
+        rules = interception_store.list_session_rules(db, pc.session_id, pc.organization_id)
         rule = {**derived, "created_by": actor}
-        saved = interception_store.save_session_rules(db, pc.session_id, pc.organization_id,
-                                                      [*rules, rule], by=actor)[-1]
+        try:
+            saved = interception_store.save_session_rules(db, pc.session_id, pc.organization_id,
+                                                          [*rules, rule], by=actor)[-1]
+        except interception_store.ControlOwnedElsewhere:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=(
+                "This session's controls belong to another organization")) from None
     interception_store.invalidate()
     decided = store.decide(token, approved=True, decided_by=actor,
                            reason=payload.reason or f"Always allow ({payload.scope})")

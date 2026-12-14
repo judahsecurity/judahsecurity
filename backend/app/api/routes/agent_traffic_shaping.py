@@ -167,8 +167,11 @@ class RuleTest(BaseModel):
 
 
 @router.post("/traffic-rules/test")
-def test_rule(payload: RuleTest, current_user: User = Depends(require_viewer)):
-    """Apply one (unsaved) rule to a sample request or response."""
+def test_rule(payload: RuleTest, current_user: User = Depends(require_analyst)):
+    """Apply one (unsaved) rule to a sample request or response.
+
+    Analyst, like saving a rule: the draft's regexes run on the server
+    (bounded by ``safe_regex``), so viewers do not get to submit them."""
     try:
         clean = validate_rule({**payload.rule, "enabled": True})
     except ValueError as exc:
@@ -441,10 +444,30 @@ async def check_proxy(url: str) -> dict:
                 "latency_ms": int((time.monotonic() - started) * 1000), "error": "",
                 "checked_at": datetime.utcnow().isoformat() + "Z"}
     except Exception as exc:
+        # Only the exception class: the message can echo what an internal
+        # host answered, which would turn the check into a probe.
         return {"ok": False, "status": None,
                 "latency_ms": int((time.monotonic() - started) * 1000),
-                "error": f"{type(exc).__name__}: {exc}"[:300],
+                "error": type(exc).__name__,
                 "checked_at": datetime.utcnow().isoformat() + "Z"}
+
+
+def guard_proxy_host(host: str, port: int) -> Optional[str]:
+    """Why the backend must not connect to this proxy host, or None.
+
+    Cloud metadata and link-local are always refused; loopback and private
+    addresses only when AGENT_PROXY_CHECK_ALLOW_PRIVATE is on (a proxy on
+    the deployment's own network)."""
+    from app.core.config import settings
+    from app.services.net_guard import UnsafeURL, check_url
+
+    literal = f"[{host}]" if ":" in str(host) else str(host)
+    try:
+        check_url(f"http://{literal}:{int(port)}",
+                  allow_private=bool(getattr(settings, "AGENT_PROXY_CHECK_ALLOW_PRIVATE", False)))
+    except UnsafeURL as exc:
+        return str(exc)
+    return None
 
 
 @router.post("/proxies/{proxy_id}/check")
@@ -452,8 +475,14 @@ async def health_check_proxy(proxy_id: int, current_user: User = Depends(require
                              db: Session = Depends(get_db)):
     org = _org(current_user)
     row = await asyncio.to_thread(_proxy_row, db, org, proxy_id)
-    url = await asyncio.to_thread(store.proxy_url, row)
-    result = await check_proxy(url)
+    refused = await asyncio.to_thread(guard_proxy_host, row.host, row.port)
+    if refused:
+        result = {"ok": False, "status": None, "latency_ms": 0,
+                  "error": f"proxy host refused: {refused}",
+                  "checked_at": datetime.utcnow().isoformat() + "Z"}
+    else:
+        url = await asyncio.to_thread(store.proxy_url, row)
+        result = await check_proxy(url)
 
     def save():
         row.last_health = result

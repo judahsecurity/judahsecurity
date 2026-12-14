@@ -166,3 +166,55 @@ def test_org_rules_validate_and_test_endpoint(env):
     miss = env.client.post("/agent/interception/test",
                            json={"tool_name": "sandbox_shell", "tool_args": {"command": "ls"}})
     assert miss.json()["rule"] is None
+
+
+# -- sec1: tenant binding of confirmations and session controls ---------------
+
+
+def _as(env, **kw):
+    user = SimpleNamespace(**{**vars(env.user), **kw})
+    env.client.app.dependency_overrides[require_analyst] = lambda: user
+    env.client.app.dependency_overrides[require_admin] = lambda: user
+    return user
+
+
+def test_org_less_user_cannot_see_or_decide_other_orgs_requests(env):
+    theirs = env.store.create(tool_name="execute_nmap", tool_args={}, organization_id=8, session_id="sx")
+    system = env.store.create(tool_name="execute_nmap", tool_args={}, organization_id=None, session_id="sy")
+    _as(env, organization_id=None)
+    assert env.client.get("/agent/confirmations/summary").status_code == 403
+    assert env.client.get("/agent/confirmations").status_code == 403
+    assert env.client.get("/agent/confirmations/history").status_code == 403
+    assert env.client.post("/agent/confirmations/batch-decide",
+                           json={"approved": True, "session_id": "sx"}).status_code == 403
+    assert env.store.get(theirs.token).status == "pending"
+
+    # An org user cannot touch an org-less (system) request; a superuser can.
+    _as(env, organization_id=7)
+    assert env.client.post(f"/agent/confirmations/{system.token}/decide",
+                           json={"approved": True}).status_code == 403
+    batch = env.client.post("/agent/confirmations/batch-decide",
+                            json={"approved": True, "tokens": [system.token, theirs.token]}).json()
+    assert batch["decided"] == [] and set(batch["skipped"]) == {system.token, theirs.token}
+    assert all(p.organization_id == 7 for p in env.store.list_pending(organization_id=7))
+    _as(env, organization_id=None, is_superuser=True)
+    assert env.client.post(f"/agent/confirmations/{system.token}/decide",
+                           json={"approved": True}).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_session_controls_are_bound_to_the_writing_org(env, monkeypatch):
+    # Org 7 switches turbo on for a session id that has no conversation yet.
+    assert env.client.put("/agent/sessions/shared-id/turbo", json={"enabled": True}).status_code == 200
+    # Org 8 cannot read or overwrite those controls ...
+    _as(env, organization_id=8)
+    assert env.client.get("/agent/sessions/shared-id/turbo").json()["enabled"] is False
+    assert env.client.put("/agent/sessions/shared-id/turbo", json={"enabled": False}).status_code == 404
+    assert env.client.put("/agent/sessions/shared-id/interception-rules",
+                          json={"rules": [{"action": "deny", "tool": "execute_nmap"}]}).status_code == 404
+    # ... and a run of org 8 under that session id does not inherit org 7's turbo.
+    interception_store.invalidate()
+    result = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 8, "shared-id")
+    assert result["decision"] == "confirm"
+    own = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "shared-id")
+    assert own["decision"] == "auto" and own["decided_by_kind"] == "turbo"

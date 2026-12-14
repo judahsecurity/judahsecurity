@@ -8,8 +8,8 @@
   in-flight sandbox job of the organization, refuse new ones (admin, audited).
 * ``POST /agent/emergency-stop/clear``: clear it (admin, audited).
 * ``GET  /admin/sandbox/health``: probe mode, runner backend, isolation
-  self-test result (admin).
-* ``POST /admin/sandbox/selftest``: rerun the isolation self-test (admin).
+  self-test result (platform superuser: deployment-wide state).
+* ``POST /admin/sandbox/selftest``: rerun the isolation self-test (superuser).
 * ``GET  /admin/sandbox/egress-guard``: approved scope as a firewall allowlist
   (json | nft | ipset) for a host-level egress guard; nothing is applied (admin).
 * ``/admin/sandbox/mcp-profiles``: task-scoped stdio MCP container profiles (admin).
@@ -26,7 +26,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_admin, require_viewer
+from app.api.deps import get_current_superuser, get_db, require_admin, require_viewer
 from app.models.sandbox_control import McpContainerProfile
 from app.models.user import User
 from app.services.agent import egress_ledger, kill_switch, sandbox_jobs, sandbox_selftest
@@ -138,7 +138,8 @@ async def _runner_status() -> Dict[str, Any]:
 
 
 @router.get("/admin/sandbox/health")
-async def sandbox_health(current_user: User = Depends(require_admin)) -> Dict[str, Any]:
+async def sandbox_health(current_user: User = Depends(get_current_superuser)) -> Dict[str, Any]:
+    """Deployment-wide runner and isolation state: platform superusers only."""
     from app.core.config import settings
     from app.services.agent.custom_probe import custom_probe_mode
 
@@ -159,9 +160,10 @@ async def sandbox_health(current_user: User = Depends(require_admin)) -> Dict[st
 
 
 @router.post("/admin/sandbox/selftest")
-async def rerun_selftest(request: Request, current_user: User = Depends(require_admin)) -> Dict[str, Any]:
+async def rerun_selftest(request: Request,
+                         current_user: User = Depends(get_current_superuser)) -> Dict[str, Any]:
     result = await sandbox_selftest.run_selftest(trigger=f"admin:{_actor(current_user)}")
-    _audit("sandbox.selftest", current_user, _org(current_user), "sandbox",
+    _audit("sandbox.selftest", current_user, current_user.organization_id, "sandbox",
            {"status": result["status"], "failures": result.get("failures", [])[:10]}, request)
     return result
 

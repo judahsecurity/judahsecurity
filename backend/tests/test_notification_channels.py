@@ -359,3 +359,30 @@ def test_chat_bridge_settings_mask_token(client, factory):
     again = client.put("/notifications/chat-bridge", json={"bot_token": out["bot_token"], "share_text": True}).json()
     assert again["uses_platform_token"] is False and again["share_text"] is True
     assert client.put("/notifications/chat-bridge", json={"allowed_chat_ids": ["@chan"]}).status_code == 422
+
+
+def test_chat_bridge_chat_belongs_to_one_org_per_bot(client, factory, monkeypatch):
+    from app.core.config import settings
+    from app.services.secret_box import encrypt_text
+
+    token = "123456789:" + "B" * 35
+    with factory() as db:
+        db.add(ChatBridgeConfig(organization_id=8, kind="telegram", enabled=True,
+                                token_encrypted=encrypt_text(token), allowed_chat_ids=["-1001"],
+                                allowed_user_ids=[]))
+        db.commit()
+    # Same bot (also after a token rotation: same bot id) and same chat: refused.
+    clash = client.put("/notifications/chat-bridge", json={
+        "bot_token": "123456789:" + "C" * 35, "allowed_chat_ids": ["-1001"]})
+    assert clash.status_code == 409 and "-1001" in clash.json()["detail"]
+    with factory() as db:
+        assert db.query(ChatBridgeConfig).filter(ChatBridgeConfig.organization_id == 7).first() is None
+    # Platform token shared by both orgs is the same bot too.
+    monkeypatch.setattr(settings, "TELEGRAM_BOT_TOKEN", token, raising=False)
+    assert client.put("/notifications/chat-bridge",
+                      json={"allowed_chat_ids": ["-1001"]}).status_code == 409
+    # Another chat, or the same chat on a different bot, is fine.
+    assert client.put("/notifications/chat-bridge", json={"allowed_chat_ids": ["-2002"]}).status_code == 200
+    ok = client.put("/notifications/chat-bridge", json={"bot_token": "987654321:" + "D" * 35,
+                                                       "allowed_chat_ids": ["-1001"]})
+    assert ok.status_code == 200

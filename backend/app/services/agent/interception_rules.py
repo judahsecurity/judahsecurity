@@ -33,8 +33,10 @@ import re
 import shlex
 import uuid
 from dataclasses import dataclass, field
-from fnmatch import fnmatch
+from fnmatch import fnmatch, fnmatchcase
 from typing import Any, Iterable, Optional
+
+from app.services.agent import safe_regex
 
 ACTIONS = ("allow", "confirm", "deny")
 MATCH_TYPES = ("tool", "string", "regex", "argv")
@@ -66,8 +68,46 @@ WRAPPER_PROGRAMS = frozenset({
 })
 
 
+# Admin-registered custom tools all run through this one dispatcher; their
+# policy key is ``custom:<name>`` (P8). Only an explicit admin policy entry
+# may let one run unattended, never an allow rule or turbo.
+CUSTOM_TOOL_DISPATCH = "custom_tool_call"
+
+
 def never_auto(tool_name: str) -> bool:
     return tool_name in NEVER_AUTO_TOOLS or tool_name.startswith(NEVER_AUTO_PREFIXES)
+
+
+def needs_person(tool_name: str) -> bool:
+    """True if no allow rule or turbo may approve this tool."""
+    name = str(tool_name or "")
+    return never_auto(name) or name == CUSTOM_TOOL_DISPATCH or name.startswith("custom:")
+
+
+_GLOB_META = re.compile(r"[*?\[]")
+
+
+def _glob_may_match_prefix(pattern: str, prefix: str) -> bool:
+    """Conservative: could fnmatch ``pattern`` match some name starting with ``prefix``?"""
+    meta = _GLOB_META.search(pattern)
+    if meta is None:
+        return pattern.startswith(prefix)
+    literal = pattern[:meta.start()]
+    return literal.startswith(prefix) or prefix.startswith(literal)
+
+
+def allow_pattern_hits_protected(tool_pattern: str) -> Optional[str]:
+    """The protected tool an allow rule's tool pattern could match, or None."""
+    pattern = str(tool_pattern or "")
+    if not pattern or set(pattern) <= {"*", "?"}:
+        return "*"
+    for name in sorted(NEVER_AUTO_TOOLS | {CUSTOM_TOOL_DISPATCH}):
+        if fnmatchcase(name, pattern):
+            return name
+    for prefix in (*NEVER_AUTO_PREFIXES, "custom:"):
+        if _glob_may_match_prefix(pattern, prefix):
+            return prefix + "*"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +129,7 @@ class InterceptionRule:
     session_id: Optional[str] = None
     created_by: str = ""
     origin: str = "manual"  # manual | always_allow
-    _regex: Optional[re.Pattern] = field(default=None, repr=False, compare=False)
+    _regex: Any = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         return {
@@ -123,10 +163,7 @@ def validate_rule(data: dict) -> InterceptionRule:
         if len(pattern) > MAX_PATTERN_LEN:
             raise ValueError(f"pattern is longer than {MAX_PATTERN_LEN} characters")
         if match_type == "regex":
-            try:
-                compiled = re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(f"invalid regex: {exc}") from exc
+            compiled = safe_regex.compile_pattern(pattern, "regex")
     else:  # argv
         if isinstance(pattern, str):
             try:
@@ -140,8 +177,14 @@ def validate_rule(data: dict) -> InterceptionRule:
         priority = int(data.get("priority") or 0)
     except (TypeError, ValueError) as exc:
         raise ValueError("priority must be an integer") from exc
-    if action == "allow" and match_type == "tool" and tool == "*":
-        raise ValueError("an allow rule must name a tool or match its arguments")
+    if action == "allow":
+        if match_type == "tool" and tool == "*":
+            raise ValueError("an allow rule must name a tool or match its arguments")
+        hit = allow_pattern_hits_protected(tool)
+        if hit == "*":
+            raise ValueError("an allow rule must name a tool, not a bare wildcard")
+        if hit is not None:
+            raise ValueError(f"an allow rule cannot cover '{hit}': it always needs a person's approval")
     return InterceptionRule(
         id=str(data.get("id") or uuid.uuid4().hex[:12]),
         action=action, match_type=match_type, tool=tool, pattern=pattern,
@@ -207,8 +250,13 @@ def rule_matches(rule: InterceptionRule, tool_name: str, tool_args: Optional[dic
     if rule.match_type == "string":
         return str(rule.pattern) in canonical_args(tool_args)
     if rule.match_type == "regex":
-        regex = rule._regex or re.compile(str(rule.pattern))
-        return regex.search(canonical_args(tool_args)) is not None
+        compiled = rule._regex or safe_regex.compile_pattern(str(rule.pattern), "regex")
+        try:
+            return safe_regex.search(compiled, canonical_args(tool_args)) is not None
+        except safe_regex.RegexTimeout:
+            # Fail closed: a deny/confirm rule that cannot finish holds the
+            # call; an allow rule that cannot finish allows nothing.
+            return rule.action != "allow"
     argv = simple_argv(command_text(tool_name, tool_args))
     if argv is None:
         return False
@@ -230,7 +278,7 @@ def evaluate(rules: Iterable[InterceptionRule], tool_name: str,
         try:
             if not rule_matches(rule, tool_name, tool_args):
                 continue
-        except re.error:
+        except (re.error, ValueError):
             continue
         if rule.action == "deny":
             return rule
@@ -246,7 +294,7 @@ def derive_always_allow(tool_name: str, tool_args: Optional[dict]) -> dict:
     non-flag words (at most two), so "always allow ``git status``" does not
     allow ``git push``. Any other tool becomes a tool-only rule.
     """
-    if never_auto(tool_name):
+    if needs_person(tool_name):
         raise ValueError(f"'{tool_name}' always needs a person's approval")
     argv = simple_argv(command_text(tool_name, tool_args))
     if argv is not None:

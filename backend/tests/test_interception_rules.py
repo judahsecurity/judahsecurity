@@ -263,3 +263,96 @@ def test_invalid_stored_rules_are_skipped_not_fatal():
     rules = interception_store.parse_rules([{"action": "bogus"}, {"id": "ok", "action": "deny",
                                                                    "tool": "execute_nmap"}, "junk"])
     assert [r.id for r in rules] == ["ok"]
+
+
+# -- sec1: allow rules and turbo never cover never-auto or custom tools --------
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp_call", "run_*", "execute_m*", "execute_*", "execute_metasploit_x", "exec*", "*",
+    "?*", "custom_tool_call", "custom_*", "custom:scanner", "[e]xecute_masscan", "*masscan",
+])
+def test_allow_rules_cannot_cover_protected_tools(tool):
+    for match_type, pattern in (("tool", None), ("string", "x"), ("argv", ["a"])):
+        with pytest.raises(ValueError, match="allow rule"):
+            validate_rule({"action": "allow", "match_type": match_type, "tool": tool,
+                           "pattern": pattern})
+    # deny/confirm rules on the same patterns stay allowed.
+    assert validate_rule({"action": "confirm", "tool": tool}).tool == tool
+
+
+def test_narrow_allow_rules_still_validate():
+    for tool in ("execute_nmap", "execute_n*", "sandbox_shell", "query_graph"):
+        assert validate_rule({"action": "allow", "tool": tool}).action == "allow"
+
+
+def test_always_allow_refuses_custom_tools():
+    with pytest.raises(ValueError, match="person"):
+        derive_always_allow("custom_tool_call", {"tool": "x"})
+
+
+@pytest.mark.asyncio
+async def test_gate_ignores_legacy_allow_rules_and_turbo_for_protected_tools(gate_env, monkeypatch):
+    from app.services.agent.interception_rules import InterceptionRule
+
+    policy, controls, _ = gate_env
+    policy["tool_confirmation_policy"] = {**policy["tool_confirmation_policy"],
+                                          "mcp_call": "confirm"}
+    legacy = [InterceptionRule(id="old", action="allow", tool="*")]  # stored before validation
+    monkeypatch.setattr(interception_store, "rules_for", lambda *_a: list(legacy))
+    assert (await confirmation.gate("mcp_call", {}, 7, "s1"))["decision"] == "confirm"
+    custom = await confirmation.gate("custom_tool_call", {"tool": "scanner", "params": {}}, 7, "s1")
+    assert custom["decision"] == "confirm"
+    controls["turbo"] = True
+    monkeypatch.setattr(interception_store, "rules_for", lambda *_a: [])
+    custom = await confirmation.gate("custom_tool_call", {"tool": "scanner", "params": {}}, 7, "s1")
+    assert custom["decision"] == "confirm"
+    # An explicit admin policy entry for the custom tool still lets it run.
+    policy["tool_confirmation_policy"]["custom:scanner"] = "auto"
+    assert (await confirmation.gate("custom_tool_call", {"tool": "scanner"}, 7, "s1"))["decision"] == "auto"
+
+
+# -- sec1: operator regexes are time-bounded -----------------------------------
+
+
+def test_catastrophic_regex_rule_returns_quickly():
+    import time
+
+    deny = validate_rule({"action": "deny", "match_type": "regex", "pattern": "(a+)+$"})
+    evil = validate_rule({"action": "allow", "match_type": "regex", "tool": "execute_nmap",
+                          "pattern": "(a|aa)+$"})
+    args = {"args": "a" * 5000 + "!"}
+    started = time.monotonic()
+    assert rule_matches(evil, "execute_nmap", args) is False  # timed out: allows nothing
+    rule_matches(deny, "execute_nmap", args)
+    assert time.monotonic() - started < 3
+
+
+def test_static_nested_quantifier_check_when_regex_module_is_missing(monkeypatch):
+    from app.services.agent import safe_regex
+
+    monkeypatch.setattr(safe_regex, "_engine", lambda: None)
+    for pattern in ("(a+)+$", "(a|aa)+", "(x+x+)+y", "(\\w+\\s?)*$"):
+        with pytest.raises(ValueError, match="nested quantifiers"):
+            validate_rule({"action": "deny", "match_type": "regex", "pattern": pattern})
+    assert validate_rule({"action": "deny", "match_type": "regex", "pattern": "^/api/v[0-9]+/"})
+
+
+@pytest.mark.asyncio
+async def test_gate_rule_evaluation_has_a_time_budget(gate_env, monkeypatch):
+    import time
+
+    from app.services.agent import interception_rules
+
+    policy, _, _ = gate_env
+    policy["interception_rules"] = [{"id": "slow", "action": "deny", "tool": "query_graph"}]
+
+    def slow_evaluate(*_a, **_k):
+        time.sleep(1.0)
+
+    monkeypatch.setattr(interception_rules, "evaluate", slow_evaluate)
+    monkeypatch.setattr(confirmation, "RULE_EVAL_BUDGET_S", 0.1)
+    started = time.monotonic()
+    result = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "s1")
+    assert result["decision"] == "confirm"  # fails closed: a person decides
+    assert time.monotonic() - started < 0.9

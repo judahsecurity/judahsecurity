@@ -342,6 +342,10 @@ class Settings(BaseSettings):
     AGENT_DEFAULT_USER_AGENT: str = "Mozilla/5.0 (compatible; JudahSecurity-Prowl/1.0; authorized assessment)"
     # URL fetched through an upstream proxy by its health check.
     AGENT_PROXY_HEALTH_URL: str = "https://www.google.com/generate_204"
+    # POST /agent/proxies/{id}/check connects to the proxy from the backend:
+    # loopback/private proxy hosts are refused unless this is on (metadata
+    # and link-local addresses are refused always).
+    AGENT_PROXY_CHECK_ALLOW_PRIVATE: bool = False
     # Loop guard (loop_guard.py): a tool call with the same arguments that
     # fails with the same error AGENT_LOOP_GUARD_THRESHOLD times in a row, or
     # returns the identical result that often, is not sent again. Applies to

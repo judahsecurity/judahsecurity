@@ -334,3 +334,66 @@ def test_tool_flow_pending_approved_denied_and_excluded(env, tool_manager):
     set_roe(env, enabled=False, scope_out=["*.blocked.test"])
     refused = run("x.blocked.test")
     assert refused["status"] == "refused" and refused["success"] is False
+
+
+# -- sec1 ---------------------------------------------------------------------
+
+
+def _deny_role():
+    from fastapi import HTTPException
+
+    raise HTTPException(status_code=403, detail="Operation not permitted for your role")
+
+
+def test_rule_test_endpoint_needs_analyst_and_bounds_regex_time(env):
+    import time
+
+    body = {"name": "evil", "phase": "request",
+            "match": {"path_regex": "^/(a|aa)+$"},
+            "actions": [{"type": "replace_body", "pattern": "(a|aa)+$", "value": "x"}]}
+    sample = {"url": "https://a.test/" + "a" * 3000 + "!", "method": "POST", "body": "a" * 5000 + "!"}
+    env.client.app.dependency_overrides[require_analyst] = _deny_role
+    assert env.client.post("/agent/traffic-rules/test",
+                           json={"rule": body, "sample": sample}).status_code == 403
+    env.client.app.dependency_overrides.pop(require_analyst)
+    for dep in (require_analyst,):
+        env.client.app.dependency_overrides[dep] = env.client.app.dependency_overrides[require_viewer]
+    started = time.monotonic()
+    response = env.client.post("/agent/traffic-rules/test", json={"rule": body, "sample": sample})
+    assert response.status_code == 200
+    assert response.json()["applied"] is False
+    assert time.monotonic() - started < 3
+
+
+def test_proxy_check_refuses_internal_hosts_and_hides_error_text(env, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_PROXY_CHECK_ALLOW_PRIVATE", False, raising=False)
+    created = env.client.post("/agent/proxies", json={
+        "name": "internal", "scheme": "http", "host": "169.254.169.254", "port": 80}).json()
+    called = []
+
+    async def fake_check(url):
+        called.append(url)
+        return {"ok": True}
+
+    monkeypatch.setattr(routes, "check_proxy", fake_check)
+    out = env.client.post(f"/agent/proxies/{created['id']}/check").json()
+    assert out["last_health"]["ok"] is False and "refused" in out["last_health"]["error"]
+    local = env.client.post("/agent/proxies", json={
+        "name": "local", "scheme": "http", "host": "127.0.0.1", "port": 3128}).json()
+    out = env.client.post(f"/agent/proxies/{local['id']}/check").json()
+    assert "refused" in out["last_health"]["error"] and called == []
+    monkeypatch.setattr(settings, "AGENT_PROXY_CHECK_ALLOW_PRIVATE", True, raising=False)
+    env.client.post(f"/agent/proxies/{local['id']}/check")
+    assert called  # private allowed by the operator switch
+    # Metadata stays refused even then.
+    out = env.client.post(f"/agent/proxies/{created['id']}/check").json()
+    assert "refused" in out["last_health"]["error"] and len(called) == 1
+
+
+def test_check_proxy_reports_only_the_exception_class():
+    import asyncio
+
+    result = asyncio.run(routes.check_proxy("http://127.0.0.1:9"))
+    assert result["ok"] is False and ":" not in result["error"] and " " not in result["error"]

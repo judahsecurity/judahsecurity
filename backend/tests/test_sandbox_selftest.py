@@ -140,8 +140,16 @@ def test_admin_health_and_rerun_routes(monkeypatch):
     monkeypatch.setattr(sandbox_control, "_runner_status", fake_runner)
     app = FastAPI()
     app.include_router(sandbox_control.router)
-    app.dependency_overrides[require_admin] = lambda: admin
+    from app.api.deps import get_current_active_user
+
+    current = {"user": admin}
+    app.dependency_overrides[require_admin] = lambda: current["user"]
+    app.dependency_overrides[get_current_active_user] = lambda: current["user"]
     client = TestClient(app)
+    # Deployment-wide runner state and the self-test: platform superusers only.
+    assert client.get("/admin/sandbox/health").status_code == 403
+    assert client.post("/admin/sandbox/selftest").status_code == 403
+    current["user"] = admin = SimpleNamespace(**{**vars(admin), "is_superuser": True})
     assert client.get("/admin/sandbox/health").json()["selftest"]["status"] == "not_run"
     rerun = client.post("/admin/sandbox/selftest").json()
     assert rerun["status"] == "passed" and rerun["trigger"] == "admin:a@example.test"

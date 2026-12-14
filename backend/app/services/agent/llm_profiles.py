@@ -209,6 +209,27 @@ def validate_extra_headers(headers: Optional[dict]) -> dict:
     return out
 
 
+def same_origin(a: Optional[str], b: Optional[str]) -> bool:
+    """True if two URLs send to the same scheme, host and port.
+
+    Used before reusing a stored credential for an edited URL: a saved key
+    is only sent where it was originally configured to go."""
+    from urllib.parse import urlsplit
+
+    def key(url: Optional[str]):
+        parts = urlsplit(str(url or "").strip())
+        scheme = (parts.scheme or "").lower()
+        try:
+            port = parts.port or {"http": 80, "https": 443}.get(scheme)
+        except ValueError:
+            port = None
+        return scheme, (parts.hostname or "").lower().rstrip("."), port
+
+    if not a or not b:
+        return False
+    return key(a) == key(b)
+
+
 def effective_base_url(provider_format: str, base_url: Optional[str]) -> Optional[str]:
     base_url = (base_url or "").strip().rstrip("/")
     if base_url:
