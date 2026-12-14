@@ -75,6 +75,15 @@ class Word:
 @dataclass
 class SimpleCommand:
     words: list[Word]
+    # n3 (T59): where the command sits. Commands of one pipeline share a
+    # ``pipeline`` id; ``stage`` counts from 0 and ``piped_in`` is true when
+    # its stdin is the previous stage's output. A wrapped command (``sudo
+    # sh``) keeps the position of its wrapper. ``redirects`` lists literal
+    # output redirections as (operator, target), e.g. (">", "out.sh").
+    pipeline: int = 0
+    stage: int = 0
+    piped_in: bool = False
+    redirects: list = field(default_factory=list)
 
     @property
     def argv(self) -> list[str]:
@@ -92,11 +101,11 @@ class Analysis:
         if reason not in self.reasons and len(self.reasons) < 10:
             self.reasons.append(reason)
 
-    def add(self, words: list[Word]) -> None:
+    def add(self, words: list[Word], position: Optional[dict] = None) -> None:
         if len(self.commands) >= MAX_COMMANDS:
             self.unsure("too many commands")
             return
-        self.commands.append(SimpleCommand(list(words)))
+        self.commands.append(SimpleCommand(list(words), **(position or {})))
 
 
 def program_name(token: str) -> str:
@@ -582,6 +591,15 @@ def _strip_assignments(words: list[Word]) -> list[Word]:
 class _Walker:
     def __init__(self, analysis: Analysis):
         self.a = analysis
+        self._pipelines = 0
+        self._position: Optional[dict] = None
+
+    def _new_pipeline(self) -> int:
+        self._pipelines += 1
+        return self._pipelines
+
+    def _add(self, words: list[Word]) -> None:
+        self.a.add(words, self._position)
 
     def script(self, text: str, depth: int, stdin: Optional[tuple[str, bool]] = None) -> None:
         if depth > MAX_DEPTH:
@@ -597,6 +615,7 @@ class _Walker:
         redirs: list[_Token] = []
         piped_in = False
         next_piped = False
+        pipeline, stage = self._new_pipeline(), 0
         for tok in tokens + [_Token("op", "\n")]:
             if tok.kind == "word":
                 current.append(tok.word)  # type: ignore[arg-type]
@@ -609,15 +628,35 @@ class _Walker:
                 next_piped = True
             if current or redirs:
                 self.command(current, redirs, depth, piped_in=piped_in,
-                             outer_stdin=None if piped_in else stdin)
+                             outer_stdin=None if piped_in else stdin,
+                             position=(pipeline, stage))
             current, redirs = [], []
             piped_in = next_piped
             next_piped = False
+            if piped_in:
+                stage += 1
+            elif tok.value not in ("(", ")"):
+                pipeline, stage = self._new_pipeline(), 0
             if tok.value == ";;":
                 self.a.unsure("case statement")
 
     def command(self, words: list[Word], redirs: list[_Token], depth: int, *,
-                piped_in: bool, outer_stdin: Optional[tuple[str, bool]]) -> None:
+                piped_in: bool, outer_stdin: Optional[tuple[str, bool]],
+                position: tuple[int, int] = (0, 0)) -> None:
+        outer = self._position
+        self._position = {
+            "pipeline": position[0], "stage": position[1], "piped_in": piped_in,
+            "redirects": [(r.value, r.word.text) for r in redirs
+                          if r.word is not None and r.word.literal and ">" in r.value
+                          and "&" not in r.value],
+        }
+        try:
+            self._command(words, redirs, depth, piped_in=piped_in, outer_stdin=outer_stdin)
+        finally:
+            self._position = outer
+
+    def _command(self, words: list[Word], redirs: list[_Token], depth: int, *,
+                 piped_in: bool, outer_stdin: Optional[tuple[str, bool]]) -> None:
         # Reserved words that open or close compound commands.
         while words and words[0].literal and words[0].text in _RESERVED_PREFIX:
             words = words[1:]
@@ -657,9 +696,9 @@ class _Walker:
         first = words[0]
         if not first.literal:
             self.a.unsure("program name is only known at run time")
-            self.a.add(words)
+            self._add(words)
             return
-        self.a.add(words)
+        self._add(words)
         name = program_name(first.text)
         if name in _WRAPPERS:
             if depth > MAX_DEPTH:

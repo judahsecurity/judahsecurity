@@ -28,6 +28,31 @@ export interface ApprovalRisk {
   factors: string[];
 }
 
+/** n3 (T59): why a request needs a person: it runs or loads target-supplied code. */
+export interface UntrustedCodeOrigin {
+  kind: string;
+  label: string;
+  /** The exact remote, package, URL, file or loader call. */
+  origin: string;
+  command?: string;
+  detail?: string;
+}
+
+export interface UntrustedCodeSummary {
+  class: 'target_supplied_code';
+  label: string;
+  origins: UntrustedCodeOrigin[];
+}
+
+/** Org allowlist for target-supplied code (backend: services/agent/untrusted_code.py). */
+export interface TrustedSources {
+  remotes: string[];
+  registries: string[];
+  images: string[];
+  invalid_stored_list?: boolean;
+  note?: string;
+}
+
 /** Per-org notification channel (backend: services/notification_service.py). */
 export interface NotificationChannel {
   id: number;
@@ -5785,7 +5810,23 @@ class ApiClient {
     const response = await this.client.post('/agent/interception/test', {
       tool_name: toolName, tool_args: toolArgs,
     });
-    return response.data as { rule: AgentInterceptionRule | null; action: string | null; risk: ApprovalRisk };
+    return response.data as {
+      rule: AgentInterceptionRule | null;
+      action: string | null;
+      risk: ApprovalRisk;
+      rendered_request?: Record<string, unknown> | null;
+      untrusted?: UntrustedCodeSummary | null;
+    };
+  }
+
+  async getAgentTrustedSources() {
+    const response = await this.client.get('/agent/interception/trusted-sources');
+    return response.data as TrustedSources;
+  }
+
+  async setAgentTrustedSources(sources: Pick<TrustedSources, 'remotes' | 'registries' | 'images'>) {
+    const response = await this.client.put('/agent/interception/trusted-sources', sources);
+    return response.data as TrustedSources;
   }
 
   // ---------------------------------------------------------------------------

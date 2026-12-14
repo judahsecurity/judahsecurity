@@ -47,3 +47,24 @@ class AgentSessionControl(Base):
     # Each flip: {"field", "from", "to", "by", "at", "client"}.
     history = Column(JSON, nullable=False, default=list)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AgentUntrustedArtifact(Base):
+    """A file or directory a session stored from a target or a third party (n3, T59).
+
+    The confirmation gate reads these per session: running, sourcing,
+    ``chmod +x``-ing or loading one of them is "target-supplied code" and
+    always goes to a person. ``source`` says what recorded it (``gate`` for a
+    download seen in an approved command line, or the tool that stored it).
+    """
+
+    __tablename__ = "agent_untrusted_artifacts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organization_id = Column(Integer, nullable=True, index=True)
+    session_id = Column(String(64), nullable=False, index=True)
+    path = Column(String(512), nullable=False)
+    origin = Column(Text, nullable=False, default="")
+    source = Column(String(64), nullable=False, default="")
+    is_dir = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

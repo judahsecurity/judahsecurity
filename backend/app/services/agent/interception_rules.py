@@ -520,6 +520,13 @@ def derive_always_allow(tool_name: str, tool_args: Optional[dict]) -> dict:
     if tool_name.startswith("execute_") and always_allow_denied(tool_name[len("execute_"):]):
         raise ValueError(f"'{tool_name[len('execute_'):]}' cannot be always allowed: whatever its "
                          "arguments, it can run code, move data or attack a target")
+    from app.services.agent.untrusted_code import KIND_LABELS, classify
+
+    untrusted = classify(tool_name, tool_args)
+    if untrusted:
+        raise ValueError(f"this call {KIND_LABELS.get(untrusted[0].kind, untrusted[0].kind)} "
+                         f"({untrusted[0].origin}): target-supplied code is approved one call "
+                         "at a time")
     analysis = shell_analysis(tool_name, tool_args)
     for cmd in (analysis.commands if analysis is not None else []):
         if cmd.words and cmd.words[0].literal and always_allow_denied(cmd.words[0].text):

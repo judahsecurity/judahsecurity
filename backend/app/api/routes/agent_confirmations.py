@@ -89,6 +89,10 @@ def _pending_dict(pc) -> dict:
         "risk": pc.risk,
         # Set when an interception rule asked for this confirmation.
         "rule_id": pc.rule_id,
+        # n3 (T59): "target_supplied_code" with the exact origins; only a
+        # person may approve such a request.
+        "reason_class": getattr(pc, "reason_class", None),
+        "untrusted": getattr(pc, "untrusted", None),
     }
 
 
@@ -209,6 +213,10 @@ def always_allow(
     if not pc or pc.status != "pending":
         raise HTTPException(status_code=404, detail="Unknown or no longer pending confirmation")
     _check_access(pc, current_user)
+    if getattr(pc, "reason_class", None) == "target_supplied_code":
+        raise HTTPException(status_code=422, detail=(
+            "This call runs or loads target-supplied code: it is approved one call at a time "
+            "and no rule can cover it."))
     try:
         derived = derive_always_allow(pc.tool_name, pc.tool_args)
     except ValueError as exc:

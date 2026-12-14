@@ -200,6 +200,11 @@ class PendingConfirmation:
     # G1: False for approvals decided on the spot (rule, turbo, autonomous):
     # nobody elsewhere needs to see them, so they never leave the process.
     shared: bool = True
+    # n3 (T59): set to "target_supplied_code" when the call fetches and runs,
+    # or loads, code from the target or a third party. Only a person may
+    # approve such a request; ``untrusted`` holds the exact origins shown.
+    reason_class: Optional[str] = None
+    untrusted: Optional[dict] = None
 
 
 def preview_tool_args(tool_args: dict) -> dict:
@@ -209,6 +214,7 @@ def preview_tool_args(tool_args: dict) -> dict:
     return redact_tool_args(tool_args or {})
 
 
+UNTRUSTED_CODE_CLASS = "target_supplied_code"
 SHARED_POLL_SECONDS = 2.0
 _SHARED_KEEP_SECONDS = 3600
 _share_pool = None
@@ -233,7 +239,8 @@ def _share_record(pc: PendingConfirmation) -> dict:
             "created_at": pc.created_at, "status": pc.status, "decided_by": pc.decided_by,
             "decided_at": pc.decided_at, "reason": pc.reason,
             "timeout_seconds": pc.timeout_seconds, "ai_review": pc.ai_review,
-            "decided_by_kind": pc.decided_by_kind, "rule_id": pc.rule_id, "risk": pc.risk}
+            "decided_by_kind": pc.decided_by_kind, "rule_id": pc.rule_id, "risk": pc.risk,
+            "reason_class": pc.reason_class, "untrusted": pc.untrusted}
 
 
 def _from_record(rec: dict) -> PendingConfirmation:
@@ -245,7 +252,8 @@ def _from_record(rec: dict) -> PendingConfirmation:
         decided_at=rec.get("decided_at"), reason=rec.get("reason"),
         timeout_seconds=int(rec.get("timeout_seconds") or 300), ai_review=rec.get("ai_review"),
         decided_by_kind=rec.get("decided_by_kind"), rule_id=rec.get("rule_id"),
-        risk=rec.get("risk"))
+        risk=rec.get("risk"), reason_class=rec.get("reason_class"),
+        untrusted=rec.get("untrusted"))
 
 
 class ConfirmationStore:
@@ -417,6 +425,8 @@ class ConfirmationStore:
         rule_id: Optional[str] = None,
         shared: bool = True,
         risk: Optional[dict] = None,
+        reason_class: Optional[str] = None,
+        untrusted: Optional[dict] = None,
     ) -> PendingConfirmation:
         token = uuid.uuid4().hex
         if risk is None:
@@ -437,6 +447,8 @@ class ConfirmationStore:
             rule_id=rule_id,
             risk=risk,
             shared=shared,
+            reason_class=reason_class,
+            untrusted=untrusted,
         )
         with self._lock:
             self._prune()
@@ -470,6 +482,14 @@ class ConfirmationStore:
         with self._lock:
             pc = self._items.get(token)
             if not pc:
+                return None
+            if (approved and kind != "human" and pc.status == "pending"
+                    and pc.reason_class == UNTRUSTED_CODE_CLASS):
+                # n3 (T59): target-supplied code is approved by a person only;
+                # a rule, turbo, the system or a model may not, whatever path
+                # reaches this store.
+                logger.warning("Refused a %s approval of target-supplied code (%s)", kind,
+                               pc.tool_name)
                 return None
             if pc.status != "pending" or time.time() >= pc.created_at + pc.timeout_seconds:
                 if pc.status != "pending":
@@ -756,6 +776,43 @@ def _custom_preview(organization_id: Optional[int], tool_args: dict) -> Optional
         return None
 
 
+def _untrusted_code_check(tool_name: str, tool_args: dict, organization_id: Optional[int],
+                          session_id: Optional[str], allowlist: Any) -> list:
+    """n3 (T59): the target-supplied code this call would run or load, and
+    record what it downloads in the session ledger. Blocking."""
+    from app.services.agent import interception_store, untrusted_code
+
+    entries = interception_store.untrusted_artifacts_sync(session_id, organization_id)
+    findings = untrusted_code.classify(
+        tool_name, tool_args, ledger=untrusted_code.Ledger(entries),
+        trusted=untrusted_code.TrustedSources.from_config(allowlist))
+    for item in untrusted_code.downloads_in(tool_name, tool_args):
+        interception_store.mark_untrusted(session_id, organization_id, item.path, item.origin,
+                                          source="gate:" + tool_name[:58], is_dir=item.is_dir)
+    return findings
+
+
+def _runs_code(tool_name: str, tool_args: Any) -> bool:
+    from app.services.agent.interception_rules import _script_text, command_text
+
+    return (command_text(tool_name, tool_args) is not None
+            or bool(_script_text(tool_name, tool_args)))
+
+
+def _with_untrusted_risk(risk: Optional[dict], summary: dict) -> Optional[dict]:
+    """The risk shown and stored with the request also names the class, so the
+    approval history keeps it."""
+    risk = dict(risk or {"score": 10, "level": "low", "factors": []})
+    first = (summary.get("origins") or [{}])[0]
+    factor = f"target-supplied code: {first.get('label', '')} ({first.get('origin', '')})"
+    risk["factors"] = list(risk.get("factors") or []) + [factor[:300]]
+    risk["score"] = max(int(risk.get("score") or 0), 60)
+    risk["level"] = "high"
+    risk["reason_class"] = summary.get("class")
+    risk["origins"] = [o.get("origin") for o in summary.get("origins") or []][:12]
+    return risk
+
+
 async def gate(
     tool_name: str,
     tool_args: dict,
@@ -861,6 +918,33 @@ async def gate(
                        f"'{matched_rule.name or matched_rule.id}'."),
             "rule_id": matched_rule.id,
         }
+
+    # n3 (T59): a call that fetches and runs, or loads, code from the target
+    # or a third party always goes to a person. Built in and not removable:
+    # no policy, allow rule, turbo, autonomous mode or AI reviewer approves
+    # it (the reviewer may only recommend). The org's trusted list exempts
+    # git remotes, registries and images; an unreadable policy trusts none.
+    from app.services.agent import untrusted_code as _untrusted
+
+    untrusted_findings: list = []
+    try:
+        runs_code = _runs_code(tool_name, eval_args)
+    except Exception:
+        runs_code = True
+    if runs_code:
+        try:
+            untrusted_findings = await asyncio.wait_for(
+                asyncio.to_thread(_untrusted_code_check, tool_name, eval_args, organization_id,
+                                  session_id, None if policy_unavailable
+                                  else policy_cfg.get(_untrusted.ALLOWLIST_KEY)),
+                timeout=RULE_EVAL_BUDGET_S)
+        except Exception as exc:
+            logger.warning("Target-supplied code check of %s failed (%s); asking a person",
+                           tool_name, type(exc).__name__)
+            untrusted_findings = [_untrusted.Finding(
+                "unreadable", f"unknown (the check did not finish: {type(exc).__name__})")]
+    untrusted_summary = _untrusted.summary(untrusted_findings)
+    untrusted = untrusted_summary is not None
     # Unknown session rules (controls unreadable, nothing cached) or an
     # unreadable org policy: a deny rule may exist, so ask a person.
     fail_closed = policy_unavailable or (controls_unknown and tool_name not in READONLY_TOOLS)
@@ -872,17 +956,18 @@ async def gate(
     # Never-auto and custom tools need a person (or an explicit admin policy
     # entry for custom:<name>): no allow rule and no turbo answers for them,
     # even a rule stored before validate_rule refused such patterns.
-    person_only = needs_person(tool_name) or custom_call
+    person_only = needs_person(tool_name) or custom_call or untrusted
 
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
             and not login_crawl and not delete_request and not rule_confirm
-            and not custom_call):
+            and not custom_call and not untrusted):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
-    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action and not rule_confirm:
+    if (readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action and not rule_confirm
+            and not untrusted):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -911,6 +996,8 @@ async def gate(
         decision = "auto"
         rule_allowed = True
     if rule_confirm and decision != "deny":
+        decision = "confirm"
+    if untrusted and decision != "deny":
         decision = "confirm"
 
     # RoE escalates "auto" -> "confirm" for non-readonly tools when enabled,
@@ -998,6 +1085,7 @@ async def gate(
         and _autonomous_mode.get()
         and not roe_escalated
         and not fail_closed
+        and not untrusted
         and not (person_only and _autonomous_never_auto_human())
         and tool_name not in {"run_intruder_batch"}
         and policy_cfg.get("agent_autonomous_auto_approve", False)
@@ -1047,6 +1135,9 @@ async def gate(
         # the latest time an outstanding request may remain actionable.
         remaining_seconds = max(1, int(pilot.expires_at_ms / 1000 - time.time()))
         timeout_seconds = min(max(timeout_seconds, 900), remaining_seconds)
+    risk = _risk_of(tool_name, eval_args)
+    if untrusted:
+        risk = _with_untrusted_risk(risk, untrusted_summary)
     pc = store.create(
         tool_name=tool_name,
         tool_args=sanitized,
@@ -1054,7 +1145,9 @@ async def gate(
         session_id=session_id,
         timeout_seconds=timeout_seconds,
         rule_id=matched_rule.id if rule_confirm and matched_rule is not None else None,
-        risk=_risk_of(tool_name, eval_args),
+        risk=risk,
+        reason_class=UNTRUSTED_CODE_CLASS if untrusted else None,
+        untrusted=untrusted_summary,
     )
     logger.info(
         "Agent confirmation requested: tool=%s org=%s session=%s token=%s",
@@ -1071,7 +1164,7 @@ async def gate(
         logger.debug("approval notification skipped", exc_info=True)
     from app.services.agent.approval_reviewer import eligible as ai_eligible
 
-    return {
+    out = {
         "decision": "confirm",
         "token": pc.token,
         "tool_name": tool_name,
@@ -1081,9 +1174,20 @@ async def gate(
         "rule_id": pc.rule_id,
         # RoE-mandated, login-crawl and pilot approvals always go to a human,
         # and so does a request raised because policy or rules were unreadable.
+        # For target-supplied code the reviewer only recommends (advisory).
         "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
                       and not fail_closed and ai_eligible(tool_name, policy_cfg)),
     }
+    if untrusted:
+        out.update({
+            "reason_class": UNTRUSTED_CODE_CLASS,
+            "untrusted": untrusted_summary,
+            "ai_review_mode": "advisory",
+            "message": _untrusted.needs_person_text(untrusted_findings),
+            "skill_hint": ("Before asking again, follow the third_party_code_review skill "
+                           "(load_skill third_party_code_review)."),
+        })
+    return out
 
 
 async def wait_for_decision(token: str, timeout: Optional[float] = None) -> bool:
