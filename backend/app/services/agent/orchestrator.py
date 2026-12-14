@@ -2263,8 +2263,15 @@ class AgentOrchestrator:
             capability_map_formatted = format_capability_map_for_prompt(
                 recon_map_update or state.get("capability_map")
             )
+            cold_view = None
+            try:
+                # Cold-node digests (AGENT_COLD_GRAPH_COMPACTION); never blocks.
+                from app.services.agent.cold_graph import cold_view_for_state
+                cold_view = cold_view_for_state(state)
+            except Exception:
+                logger.debug("cold graph round skipped", exc_info=True)
             engagement_brain_formatted = format_engagement_brain_for_prompt(
-                state.get("engagement_brain")
+                state.get("engagement_brain"), cold_view=cold_view
             )
 
             if pipeline_suggestion:

@@ -232,6 +232,8 @@ independent Python implementation.
 | Nonce-framed untrusted-output boundary (`data_envelope.go`) | `content_shield.frame_untrusted`, applied to every non-JSON target-content tool output | on (`AGENT_UNTRUSTED_BOUNDARY`) |
 | Deterministic finding fingerprint (`finding_fingerprint.go`) | `finding_fingerprint.py`, checked in `create_finding` | on (`AGENT_FINDING_DEDUP`) |
 | Evidence-gated lessons from closed tasks (RSI shadow mode) | `finding_lessons.py`, read at run start | shadow (`AGENT_FINDING_LESSONS`) |
+| Cold-node digests (`coldgraph.go`, `compaction.go`) | `cold_graph.py`, in Joshua's brain rendering | autonomy runs (`AGENT_COLD_GRAPH_COMPACTION`) |
+| Decision-model triage (`triage.go`) | `decision_triage.py`, second duplicate opinion in `create_finding` | shadow (`AGENT_DECISION_TRIAGE`) |
 
 **Loop guard.** A call with the same tool and (redacted) arguments that fails
 with the same error three times in a row is not sent a fourth time; the agent
@@ -391,6 +393,65 @@ the agent to `ask_user` for that login when it is not registered.
 candidates satisfy it automatically; otherwise the agent passes
 `evidence_refs`. Static `source_verified` findings and version-only CVE leads
 are exempt.
+
+**Cold-node digests** (`cold_graph.py`, after ARTEX `coldgraph.go` /
+`compaction.go`; `AGENT_COLD_GRAPH_COMPACTION`, default `autonomy`). On long
+runs the brain's settled cards and approaches outgrow the planner prompt, and
+older ones simply fell off the rendering. Each planner round (Joshua's plan
+step) marks nodes hot or cold:
+
+- hot, never folded: open / in-progress cards; task-graph nodes that are
+  pending, ready, running, retrying, blocked, leased or awaiting recovery;
+  proven cards; cards a pending candidate or risk assessment points at; every
+  ancestor and direct child of a live card; the newest 8 approaches;
+- a node whose content changed restarts its cold clock;
+- after `AGENT_COLD_GRAPH_COLD_ROUNDS` (6) cold rounds a node is eligible.
+  Eligible nodes are grouped along lineage (parent card, task dependency),
+  then leftover singletons by host; groups below `AGENT_COLD_GRAPH_MIN_BLOCK`
+  (2) are left alone, larger ones split at `AGENT_COLD_GRAPH_MAX_BLOCK` (24).
+
+When `AGENT_COLD_GRAPH_MIN_UNCOVERED` (8) eligible nodes have no digest, an
+`asyncio` task (one per session, `AGENT_COLD_GRAPH_COOLDOWN_S` 60 s apart, 90 s
+cap) asks the org's `recon`-tier model for a short digest per group. The
+planner never waits. A digest is keyed by a signature over its members' and
+parents' ids and content, reused while it is unchanged, and dropped as soon as
+any member changes (the members then render as before until a new digest is
+ready). The prompt shows each digest with its covered ids and their evidence
+ids (from the data, not the model); covered killed titles and approaches are
+left out of their lists, and the counts stay. The brain data is not changed
+and `get_engagement_brain` still returns every card. State is process memory;
+a restart only restarts the cold clocks. Specialist openings
+(`fireteam_service._specialist_opening`) do not use digests yet.
+
+`autonomy` turns it on only for scheduled autonomy turns
+(`current_autonomy_limits` set); `on` for every run, `off` to disable. It is
+additive and fails open, so `autonomy` is the default.
+
+**Closed-list decision triage** (`decision_triage.py`, after ARTEX
+`triage.go`; `AGENT_DECISION_TRIAGE`, default `shadow`). A tiny prompt to the
+cheapest model (the org's `recon` tier, or an OpenAI-compatible endpoint set by
+`AGENT_TRIAGE_BASE_URL` + `AGENT_TRIAGE_MODEL`, e.g. llama.cpp or Ollama
+`/v1`) answers a closed-list question: options become letters, `max_tokens` is
+5, and the reply must be exactly one listed letter. Confidence is the chosen
+letter's probability when the provider returns logprobs (the local endpoint,
+OpenAI-family models), otherwise unknown. Any error, timeout (15 s),
+refusal or unparseable reply returns nothing and the caller carries on as
+before. Helpers: `duplicate_of`, `is_in_scope` (advisory only, never a
+substitute for the scope gate) and `choose_label`.
+
+Wired into `create_finding` after the fingerprint check, when it found no
+duplicate and the finding is not a regression: the asset's open agent findings
+that did not share the fingerprint (up to 10, same class and overlapping path
+first; the `variant_of` parent excluded) are offered as options.
+
+- `shadow`: the question runs in the background and its answer is logged
+  (`decision triage [shadow] duplicate: ...`); filing is unchanged.
+- `enforce`: an answer naming an existing finding with confidence of at least
+  `AGENT_TRIAGE_MIN_CONFIDENCE` (0.7) stops the filing once, with a message
+  naming it. Filing the same title again in the session goes through. Answers
+  without logprobs never act.
+
+Move to `enforce` once the shadow logs show the duplicate answers are right.
 
 **Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
 space may be called exhausted (wordlist run, nested paths, parameters, method
