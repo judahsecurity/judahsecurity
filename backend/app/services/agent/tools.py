@@ -12381,7 +12381,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         interesting = bool(signals) and mut_ex["response"]["status"] < 400
         verdict = "NEEDS_INTERPRETATION"
-        if elapsed_delta >= 1.5 and mut_ex["response"]["status"] < 500:
+        # A timing verdict needs a payload difference: when only the identity
+        # differs (same method, URL and body), a slow response is load, not an
+        # injected delay.
+        payload_differs = (
+            b["method"] != m["method"] or b["url"] != m["url"] or b["body"] != m["body"]
+        )
+        if elapsed_delta >= 1.5 and mut_ex["response"]["status"] < 500 and payload_differs:
             verdict = "TIME_BASED_INJECTION_CANDIDATE"
         elif interesting and field_deltas:
             verdict = "LIKELY_IMPACT"

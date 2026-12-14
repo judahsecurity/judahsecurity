@@ -177,3 +177,42 @@ async def _run_two_user_boundary(monkeypatch, patched, full_assertions=True):
     finally:
         current_session_id.reset(session_token)
         current_organization_id.reset(org_token)
+
+
+@pytest.mark.asyncio
+async def test_identity_only_compare_never_reports_time_based_injection(monkeypatch):
+    """A slow response for the second identity is load, not an injected delay."""
+    import time as _time
+
+    original = httpx.AsyncClient
+
+    def handler(request):
+        if request.headers.get("x-test-user") == "B":
+            _time.sleep(1.6)
+            return httpx.Response(403, json={"error": "denied"})
+        return httpx.Response(200, json={"order_id": "order-a", "owner_id": "A"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    org_token = current_organization_id.set(91002)
+    session_token = current_session_id.set("multi-user-slow")
+    try:
+        manager = ASMToolsManager()
+        register_scope(manager, "app.test")
+        result = json.loads(
+            await manager.compare_requests(
+                {"method": "GET", "url": "https://app.test/orders/order-a",
+                 "headers": {"x-test-user": "A"}},
+                {"method": "GET", "url": "https://app.test/orders/order-a",
+                 "headers": {"x-test-user": "B"}},
+                use_auth_session=False,
+            )
+        )
+    finally:
+        current_session_id.reset(session_token)
+        current_organization_id.reset(org_token)
+    assert result["verdict"] == "MUTANT_DENIED"
+    assert any(str(s).startswith("elapsed_delta_s=") for s in result["signals"])
