@@ -156,15 +156,19 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
     # database under load) leaves the cache empty and the next call retries.
     import time as _time
 
-    deadline = _time.monotonic() + 20  # generous: shared DB under -n 8 load
+    deadline = _time.monotonic() + 10
     while True:
+        # The call above (or the previous round) scheduled a refresh; wait for
+        # the single-worker executor to finish it, then read the cache. Never
+        # reset between scheduling and reading: a fast refresh would be wiped.
         kill_switch._executor().submit(lambda: None).result(timeout=5)
         if kill_switch.org_halted_cached(12):
             break
         assert _time.monotonic() < deadline, "cache never refreshed to halted"
-        # A checkpoint from another test may have cached a fresh "not halted"
-        # for this org id; drop it so the next call schedules a real refresh.
+        # A refresh that failed (shared test DB under load) or a stale "not
+        # halted" cached by another test: drop it and schedule a fresh one.
         kill_switch.reset_cache()
+        kill_switch.org_halted_cached(12)
         _time.sleep(0.02)
 
 
