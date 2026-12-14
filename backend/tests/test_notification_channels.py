@@ -145,7 +145,7 @@ def test_template_escapes_values():
 def test_webhook_send_uses_method_headers_and_no_redirects(monkeypatch):
     calls = []
 
-    def fake_send(method, url, *, json_body, headers=None, timeout=10.0):
+    def fake_send(method, url, *, json_body, headers=None, timeout=10.0, pinner=None):
         calls.append((method, url, json_body, headers))
         return SimpleNamespace(status_code=204)
 

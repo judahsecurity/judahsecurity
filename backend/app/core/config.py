@@ -34,6 +34,27 @@ class Settings(BaseSettings):
     # No default: SECRET_KEY must be supplied via the environment. A missing or
     # placeholder value makes HS256 tokens forgeable, so we fail closed at startup.
     SECRET_KEY: str
+    # Key rotation (app/core/key_ring.py, DEPLOYMENT.md "Key rotation"):
+    # comma-separated keys SECRET_KEY replaced, newest first. They are only
+    # used to decrypt and verify; everything new is encrypted and signed with
+    # SECRET_KEY. Remove a key once scripts/rekey.py reports nothing left on it.
+    SECRET_KEY_PREVIOUS: str = ""
+    # The same for API_KEY_ENCRYPTION_KEY, when that dedicated Fernet key is set.
+    API_KEY_ENCRYPTION_KEY_PREVIOUS: str = ""
+    # Accept login tokens signed with a SECRET_KEY_PREVIOUS key until they
+    # expire (planned rotation without logging everyone out). Leave off when
+    # rotating because a key leaked.
+    SECRET_KEY_PREVIOUS_ACCEPT_TOKENS: bool = False
+    # Connect-time DNS pinning (app/services/pinned_transport.py): outbound
+    # requests to configured or agent-chosen hosts connect to the address the
+    # SSRF / scope check judged, so a DNS answer that changes after the check
+    # (rebinding) is never used. Off = the pre-check only (emergency switch).
+    EGRESS_PINNING: bool = True
+    # Assessment traffic (pinned transport): refuse a host *name* other than
+    # localhost that resolves to a loopback address. Off by default because
+    # local labs map names to 127.0.0.1; metadata addresses, RoE exclusions and
+    # scope-request pins are always enforced at connect time.
+    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = False
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7

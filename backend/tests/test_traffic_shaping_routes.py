@@ -373,7 +373,7 @@ def test_proxy_check_refuses_internal_hosts_and_hides_error_text(env, monkeypatc
         "name": "internal", "scheme": "http", "host": "169.254.169.254", "port": 80}).json()
     called = []
 
-    async def fake_check(url):
+    async def fake_check(url, pinner=None):
         called.append(url)
         return {"ok": True}
 

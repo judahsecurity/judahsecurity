@@ -119,12 +119,12 @@ async def preflight(target: str, *, client=None) -> None:
     """Send one GET through the proxy; fail if the proxy answers instead of the target."""
     import httpx
 
-    from app.services.agent.assessment_proxy import assessment_httpx_options
+    from app.services.agent.assessment_proxy import assessment_httpx_options, pin_assessment_options
     from app.services.agent.scoped_assessment.browser import proxy_error_message, proxy_error_page
 
     own = client is None
     client = client or httpx.AsyncClient(timeout=20, follow_redirects=False,
-                                         **assessment_httpx_options())
+                                         **pin_assessment_options(assessment_httpx_options()))
     try:
         from app.services.agent.assessment_proxy import AssessmentProxyAnswered
 

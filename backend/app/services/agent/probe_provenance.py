@@ -36,10 +36,10 @@ logger = logging.getLogger(__name__)
 RECEIPT_VERSION = 1
 
 
-def _sign(material: bytes) -> str:
-    from app.core.config import settings
+def _sign(material: bytes, secret: str | None = None) -> str:
+    from app.core.key_ring import current_secret
 
-    key = str(getattr(settings, "SECRET_KEY", "") or "").encode()
+    key = str(current_secret() if secret is None else secret).encode()
     return hmac.new(key, material, hashlib.sha256).hexdigest()
 
 
@@ -113,8 +113,13 @@ def verify_receipt(receipt: Dict[str, Any]) -> bool:
     if not isinstance(receipt, dict) or "signature" not in receipt:
         return False
     body = {k: v for k, v in receipt.items() if k != "signature"}
-    expected = _sign(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
-    return hmac.compare_digest(str(receipt.get("signature") or ""), expected)
+    from app.core.key_ring import secret_keys
+
+    material = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    signature = str(receipt.get("signature") or "")
+    # Receipts signed before a key rotation verify with SECRET_KEY_PREVIOUS.
+    return any(hmac.compare_digest(signature, _sign(material, secret))
+               for secret in secret_keys() or [""])
 
 
 def record_sandbox_exec(

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -129,6 +129,16 @@ def _proxied_sdk_clients(sdk: str, proxy: str) -> tuple:
 def _apply_proxy(kwargs: dict, sdk: str, proxy: Optional[str]) -> None:
     if proxy:
         kwargs["http_client"], kwargs["http_async_client"] = _proxied_sdk_clients(sdk, proxy)
+
+
+def _apply_pin(kwargs: dict, sdk: str, proxy: Optional[str], pinner: Any) -> None:
+    """SDK clients on a pinned transport (no proxy: with one, the proxy resolves)."""
+    if pinner is None or proxy:
+        return
+    from app.services.pinned_transport import enabled, pinned_sdk_clients
+
+    if enabled():
+        kwargs["http_client"], kwargs["http_async_client"] = pinned_sdk_clients(sdk, pinner)
 
 
 def _ollama_base_url() -> str:
@@ -271,11 +281,14 @@ def build_profile_model(
     use_cache: bool = True,
     cache_tag: str = "",
     proxy: Optional[str] = None,
+    pinner: Any = None,
 ) -> BaseChatModel:
     """Chat model for an org LLM profile (``llm_profiles`` row).
 
     ``base_url`` has already passed the SSRF guard (``llm_profiles``). Same
-    key-handling invariant as :func:`build_chat_model`.
+    key-handling invariant as :func:`build_chat_model`. With ``pinner`` (and
+    no ``proxy``) the SDK's HTTP clients connect only to addresses the pinner
+    validates (``pinned_transport``), closing the DNS-rebinding window.
     """
     headers = dict(headers or {})
     if provider_format == "ollama":
@@ -284,6 +297,7 @@ def build_profile_model(
         "profile", cache_tag, provider_format, model, base_url, _key_fingerprint(api_key),
         hashlib.sha256(repr(sorted(headers.items())).encode()).hexdigest()[:8],
         temperature, max_tokens, timeout, max_retries, _proxy_fingerprint(proxy),
+        "pinned" if pinner is not None else "",
     )
     if use_cache and cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
@@ -306,6 +320,7 @@ def build_profile_model(
         if headers:
             kwargs["default_headers"] = headers
         _apply_proxy(kwargs, "anthropic", proxy)
+        _apply_pin(kwargs, "anthropic", proxy, pinner)
         llm: BaseChatModel = ChatAnthropic(model=model, **kwargs)
     elif provider_format in ("openai", "openai_compatible", "ollama"):
         from langchain_openai import ChatOpenAI
@@ -316,13 +331,14 @@ def build_profile_model(
         if headers:
             kwargs["default_headers"] = headers
         _apply_proxy(kwargs, "openai", proxy)
+        _apply_pin(kwargs, "openai", proxy, pinner)
         llm = ChatOpenAI(model=model, **kwargs)
     elif provider_format == "bedrock_gateway":
         from app.services.agent.bedrock_gateway import BedrockGatewayChatModel
         llm = BedrockGatewayChatModel(
             model=model, base_url=base_url or "", api_key=api_key or None, headers=headers,
             temperature=temperature, max_tokens=max_tokens, timeout=timeout,
-            max_retries=max_retries, proxy=proxy or None,
+            max_retries=max_retries, proxy=proxy or None, pinner=pinner,
         )
     else:
         raise UnsupportedProviderError(f"Unsupported profile format: {provider_format!r}")

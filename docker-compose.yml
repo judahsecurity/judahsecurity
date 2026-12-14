@@ -50,6 +50,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - DEBUG=${DEBUG:-false}
       - CORS_ORIGINS=${CORS_ORIGINS:-["https://aegis.theforcesecurity.io","https://aegis.judahsecurity.io","http://localhost","http://localhost:80","http://localhost:3000","http://localhost:8000","http://frontend:3000"]}
       - REDIS_URL=redis://redis:6379/0
@@ -424,6 +426,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - REDIS_URL=redis://redis:6379/0
       - NEO4J_URI=${NEO4J_URI:-}
       - NEO4J_USER=${NEO4J_USER:-neo4j}
@@ -540,6 +544,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - REDIS_URL=redis://redis:6379/0
       - SCHEDULE_CHECK_INTERVAL=${SCHEDULE_CHECK_INTERVAL:-60}
       - NEO4J_URI=${NEO4J_URI:-}
@@ -567,6 +573,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - REDIS_URL=redis://redis:6379/0
       - NEO4J_URI=${NEO4J_URI:-}
       - NEO4J_USER=${NEO4J_USER:-neo4j}
@@ -659,6 +667,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - NEO4J_URI=${NEO4J_URI:-}
       - NEO4J_USER=${NEO4J_USER:-neo4j}
       - NEO4J_PASSWORD=${NEO4J_PASSWORD:-}
@@ -695,6 +705,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-asm_user}:${POSTGRES_PASSWORD:-asm_password}@db:5432/${POSTGRES_DB:-asm_db}
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_PREVIOUS_ACCEPT_TOKENS=${SECRET_KEY_PREVIOUS_ACCEPT_TOKENS:-false}
       - NEO4J_URI=${NEO4J_URI:-}
       - NEO4J_USER=${NEO4J_USER:-neo4j}
       - NEO4J_PASSWORD=${NEO4J_PASSWORD:-}

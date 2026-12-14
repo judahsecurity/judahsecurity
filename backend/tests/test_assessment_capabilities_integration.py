@@ -59,7 +59,7 @@ def manager(monkeypatch):
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
+        lambda **kw: original(**{**kw, "transport": httpx.MockTransport(handle)}),
     )
     manager = ASMToolsManager()
     register_scope(manager, "app.test", "other.test")

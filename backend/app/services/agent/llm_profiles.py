@@ -12,6 +12,11 @@ Security
   The check runs on save, on model-list / connection-test requests and when a
   runtime model is built (cached briefly per host).
 * Outbound helper requests never follow redirects.
+* Connect-time pinning (g2): SDK clients, model-list calls and the Bedrock
+  gateway connect through ``pinned_transport`` with :func:`base_url_validator`,
+  so every address actually connected to passes the same rule as the check
+  (no DNS rebinding between check and connect). Without an egress proxy only;
+  with one, the proxy resolves the name.
 * Keys are decrypted only to hand to the SDK client or an auth header.
 """
 
@@ -68,11 +73,62 @@ def _allowlist() -> tuple[set[str], list]:
 
 
 def _is_public(ip: ipaddress._BaseAddress) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if isinstance(ip, ipaddress.IPv6Address) and ip.sixtofour is not None:
-        ip = ip.sixtofour
-    return bool(ip.is_global) and not ip.is_multicast and not ip.is_unspecified
+    # IPv4-mapped, NAT64 and 6to4 addresses are judged by the IPv4 they reach.
+    from app.services.pinned_transport import is_public
+
+    return is_public(ip)
+
+
+def base_url_validator():
+    """Connect-time rule for profile base URLs (same as :func:`check_base_url`).
+
+    The allowlist is read at each connection, so an operator change applies
+    to cached models too."""
+    from app.services.pinned_transport import effective_ips
+
+    def validate(host: str, ip) -> Optional[str]:
+        if _is_public(ip):
+            return None
+        allow_hosts, allow_nets = _allowlist()
+        if host in allow_hosts or any(c in net for net in allow_nets for c in effective_ips(ip)):
+            return None
+        return ("private, loopback or link-local address; an operator must add it to "
+                "LLM_PRIVATE_BASE_URL_ALLOWLIST")
+
+    return validate
+
+
+def base_url_pinner(*, resolver=None):
+    """A ``Pinner`` for profile endpoints (every address judged by
+    :func:`base_url_validator`). ``resolver`` (host -> list of ip objects) is
+    the injectable resolver :func:`check_base_url` takes."""
+    from app.services.pinned_transport import Pinner
+
+    pin_resolver = None
+    if resolver is not None:
+        def pin_resolver(host: str, port: int):
+            return [str(a) for a in resolver(host)]
+    return Pinner(base_url_validator(), resolver=pin_resolver, label="LLM base URL")
+
+
+def check_base_url_pinned(url: str, *, resolver=None) -> tuple:
+    """(normalized URL, Pinner seeded with the addresses this check judged).
+
+    Raises :class:`BaseUrlRejected` like :func:`check_base_url`. A request
+    sent through the pinner goes to exactly the judged addresses: there is no
+    second DNS lookup to rebind."""
+    seen: dict = {}
+
+    def capture(host: str):
+        found = (resolver or _resolve)(host)
+        seen[host] = [str(a) for a in found]
+        return found
+
+    url = check_base_url(url, resolver=capture)
+    pinner = base_url_pinner(resolver=resolver)
+    for host, addresses in seen.items():
+        pinner.seed(host, addresses)
+    return url, pinner
 
 
 def _resolve(host: str) -> list[ipaddress._BaseAddress]:
@@ -326,8 +382,12 @@ def build_profile_chat_model(
     if fmt not in PROVIDER_FORMATS:
         raise ValueError(f"Unsupported provider format {fmt!r}")
     base_url = effective_base_url(fmt, profile.base_url)
+    pinner = None
     if needs_guard(fmt, profile.base_url):
         base_url = check_base_url_cached(base_url)
+        # Long-lived client: no seeded pin; every connection resolves (60 s
+        # cache) and each address must pass the base-URL rule.
+        pinner = base_url_pinner()
     if profile.max_output_tokens:
         if prefer_profile_cap:
             max_tokens = max(max_tokens or 0, profile.max_output_tokens)
@@ -347,6 +407,7 @@ def build_profile_chat_model(
         use_cache=use_cache,
         cache_tag=f"profile:{profile.id}:{getattr(profile, 'updated_at', '')}",
         proxy=egress_proxy_for(profile) or None,
+        pinner=pinner,
     )
 
 
@@ -434,13 +495,20 @@ def parse_profile_spec(spec: str) -> Optional[int]:
 
 # ── Model list + connection test ──────────────────────────────────────────
 
-def _http_get_json(url: str, headers: dict, timeout: float = 15.0, proxy: str = "") -> Any:
+def _http_get_json(url: str, headers: dict, timeout: float = 15.0, proxy: str = "",
+                   pinner: Any = None) -> Any:
     import httpx
 
     from app.services.agent.llm_factory import httpx_proxy_kwargs
 
-    extra = httpx_proxy_kwargs(proxy) if proxy else {}
-    with httpx.Client(timeout=timeout, follow_redirects=False, **extra) as client:
+    if pinner is not None and not proxy:
+        from app.services.pinned_transport import pinned_client
+
+        client = pinned_client(pinner, timeout=timeout, follow_redirects=False)
+    else:
+        extra = httpx_proxy_kwargs(proxy) if proxy else {}
+        client = httpx.Client(timeout=timeout, follow_redirects=False, **extra)
+    with client:
         resp = client.get(url, headers=headers)
     if resp.status_code >= 400:
         err = RuntimeError(f"HTTP {resp.status_code} from model list endpoint")
@@ -451,17 +519,24 @@ def _http_get_json(url: str, headers: dict, timeout: float = 15.0, proxy: str = 
 
 def list_models(profile: Any, *, http_get=None) -> list[str]:
     """Model ids the endpoint advertises (provider-specific list call)."""
+    fmt = profile.provider_format
+    base = effective_base_url(fmt, profile.base_url) or ""
+    pinner = None
+    if needs_guard(fmt, profile.base_url):
+        if http_get is None:
+            # Connect to the addresses this check judged (no second lookup).
+            base, pinner = check_base_url_pinned(base)
+        else:
+            base = check_base_url(base)
     if http_get is None:
         proxy = egress_proxy_for(profile)
 
         def http_get(url: str, headers: dict) -> Any:
             if proxy:
                 return _http_get_json(url, headers, proxy=proxy)
+            if pinner is not None:
+                return _http_get_json(url, headers, pinner=pinner)
             return _http_get_json(url, headers)
-    fmt = profile.provider_format
-    base = effective_base_url(fmt, profile.base_url) or ""
-    if needs_guard(fmt, profile.base_url):
-        base = check_base_url(base)
     key = profile.get_api_key()
     headers = dict(profile.get_extra_headers())
     if fmt == "anthropic":

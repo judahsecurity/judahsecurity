@@ -128,6 +128,24 @@ def _global_semaphore() -> threading.BoundedSemaphore:
         return _global_slots
 
 
+def _pinned_http_client(url: str, timeout: float, follow_redirects: bool) -> httpx.Client:
+    """An httpx client whose connections go to checked addresses (g2 pinning).
+
+    MCP servers are often local (Burp, Caido), so private addresses are
+    allowed; cloud metadata / link-local are not, for the first host and for
+    every redirect hop or SSE endpoint host."""
+    from app.services.net_guard import UnsafeURL, pinner_for
+    from app.services.pinned_transport import enabled, pinned_client
+
+    if not enabled():
+        return httpx.Client(timeout=timeout, follow_redirects=follow_redirects)
+    try:
+        pinner = pinner_for(url, allow_private=True)
+    except UnsafeURL as exc:
+        raise McpError(f"url refused: {exc}") from None
+    return pinned_client(pinner, timeout=timeout, follow_redirects=follow_redirects)
+
+
 class McpSession:
     def __init__(self, name: str, url: str, transport: str,
                  headers: Optional[Dict[str, str]] = None, follow_redirects: bool = True):
@@ -148,10 +166,9 @@ class McpSession:
             int(_setting("AGENT_MCP_BREAKER_FAILURES", 5)),
             _setting("AGENT_MCP_BREAKER_COOLDOWN_SECONDS", 60),
         )
-        self._client = httpx.Client(
-            timeout=float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8),
-            follow_redirects=follow_redirects,
-        )
+        self._client = _pinned_http_client(
+            url, float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8),
+            follow_redirects)
 
     def close(self) -> None:
         try:
@@ -270,12 +287,10 @@ def _handshake_sse(url: str, name: str, headers: Optional[Dict[str, str]] = None
                    follow_redirects: bool = True) -> McpSession:
     """Classic MCP SSE: GET /sse yields an endpoint event, then POST JSON-RPC there."""
     timeout = float(getattr(settings, "AGENT_MCP_CONNECT_TIMEOUT_SECONDS", 8) or 8)
-    with httpx.stream(
+    with _pinned_http_client(url, timeout, follow_redirects) as sse_client, sse_client.stream(
         "GET",
         url,
         headers={**(headers or {}), "Accept": "text/event-stream"},
-        timeout=timeout,
-        follow_redirects=follow_redirects,
     ) as resp:
         if resp.status_code >= 400:
             raise McpError(f"SSE handshake HTTP {resp.status_code}")

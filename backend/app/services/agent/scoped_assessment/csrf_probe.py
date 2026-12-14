@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import httpx
 
-from app.services.agent.assessment_proxy import assessment_httpx_options
+from app.services.agent.assessment_proxy import assessment_httpx_options, pin_assessment_options
 
 from .browser import assert_in_scope
 from .http_observe import _cookie_header
@@ -113,7 +113,7 @@ async def probe_csrf(action_url: str, readback_url: str, cleanup_template: str, 
         raise ValueError("CSRF proof requires an authenticated test identity")
     eligible = cross_site_cookie_eligible(state, action_url)
     probe_canary, control_canary = _probe_canary(nonce), _control_canary(nonce)
-    options = assessment_httpx_options()
+    options = pin_assessment_options(assessment_httpx_options())
     async with httpx.AsyncClient(timeout=30, follow_redirects=False, **options) as client:
         before = await _readback(client, readback_url, canary=probe_canary, cookie=cookie)
         control_status = await _post(client, action_url, field=field, canary=control_canary,

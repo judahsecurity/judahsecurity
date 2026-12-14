@@ -11965,7 +11965,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # Follow redirects manually: retain RFC cookie scope and never forward an
         # explicit Cookie/Authorization header to a different origin.
         from app.services.agent.assessment_proxy import (
-            AssessmentProxyAnswered, assessment_httpx_options,
+            AssessmentProxyAnswered, assessment_httpx_options, pin_assessment_options,
         )
         from app.services.agent.assessment_proxy_bootstrap import ensure_assessment_proxy_ready
 
@@ -11975,7 +11975,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         try:
             async with httpx.AsyncClient(
                 cookies=jar, follow_redirects=False, timeout=timeout,
-                **assessment_httpx_options(),
+                **pin_assessment_options(assessment_httpx_options()),
             ) as client:
                 req = client.build_request(method, url, headers=hdrs, content=raw_body)
                 # Recorded below with its body and evidence id; the generic
