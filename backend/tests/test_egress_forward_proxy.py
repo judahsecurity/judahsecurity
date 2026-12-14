@@ -551,3 +551,24 @@ def test_relay_backoffs_flow_back_into_the_run_governor(run_context):
                                      {"host": "https://a.test:443", "status": 200}])
     assert governor.cooldowns()["https://a.test:443"] > 1.5
     assert governor.events[-1]["source"] == "relay:retry-after"
+
+
+def test_drop_run_releases_only_that_runs_governors():
+    from app.services.agent import egress_governor as eg
+
+    eg.reset()
+    seen = []
+    eg._drop_listeners.append(lambda key, governor: seen.append(key))
+    try:
+        with eg._registry_lock:
+            eg._registry[("balanced", 1, "s1", "run-a")] = object()
+            eg._registry[("quiet", 1, "s1", "run-a")] = object()
+            eg._registry[("balanced", 1, "s2", "run-b")] = object()
+        assert eg.drop_run("run-a") == 2
+        assert eg.drop_run("run-a") == 0
+        assert eg.drop_run(None) == 0
+        assert sorted(k[0] for k in seen) == ["balanced", "quiet"]
+        assert list(eg._registry) == [("balanced", 1, "s2", "run-b")]
+    finally:
+        eg._drop_listeners.pop()
+        eg.reset()

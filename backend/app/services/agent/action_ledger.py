@@ -157,6 +157,12 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         notify = (row.organization_id, row.objective, row.session_id)
         ended = {"organization_id": row.organization_id, "user_id": row.user_id,
                  "session_id": row.session_id}
+    try:
+        from app.services.agent.egress_governor import drop_run
+
+        drop_run(run_id)  # closes the run's local forward proxy now
+    except Exception:
+        logger.debug("egress governor drop skipped", exc_info=True)
     from app.services.agent.governance import audit_event
     audit_event("agent.run_finished", run_id=run_id, outcome=status[:16],
                 detail={"status": status, "reason": reason[:300]}, **ended)

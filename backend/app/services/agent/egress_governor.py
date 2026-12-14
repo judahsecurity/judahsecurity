@@ -448,6 +448,24 @@ def drop_governor(key: tuple | None = None) -> bool:
     return True
 
 
+def drop_run(run_id: str | None) -> int:
+    """Forget every governor of one finished run and notify listeners.
+
+    Called when the run's ledger row is closed, so the run's local forward
+    proxy shuts down at once instead of waiting for idle eviction. Keys end
+    with the run id (see ``current_scope``); matching on it alone works from
+    any task, without the run's context variables.
+    """
+    if not run_id:
+        return 0
+    with _registry_lock:
+        keys = [key for key in _registry if key and key[-1] == run_id]
+        dropped = [(key, _registry.pop(key)) for key in keys]
+    if dropped:
+        _notify_dropped(dropped)
+    return len(dropped)
+
+
 def reset() -> None:
     with _registry_lock:
         dropped = list(_registry.items())
