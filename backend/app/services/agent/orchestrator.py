@@ -710,6 +710,30 @@ class AgentOrchestrator:
             return f"Cost budget reached (${cost_cap:.2f}); reporting partial coverage"
         return None
 
+    @staticmethod
+    def _run_budget_wrapup_reason(state: AgentState) -> str:
+        """A fireteam found the run unable to afford another specialist.
+
+        The run then goes straight to its final report, paid from the wrap-up
+        reserve (layered_budget.py), instead of planning until the hard cap.
+        """
+        from app.services.agent.layered_budget import wrapup_reason
+        return wrapup_reason(state.get("session_id"))
+
+    @staticmethod
+    def _set_parent_budget(state: AgentState) -> None:
+        """Publish the run's remaining spend for a fireteam started by this tool."""
+        try:
+            from app.services.agent.layered_budget import current_parent_budget, parent_budget
+            from app.services.agent.run_control import get_price_limit
+            from app.services.agent.session_ops import price_limit_usd
+
+            session_id = state.get("session_id")
+            limit = price_limit_usd(get_price_limit(session_id) or state.get("price_limit_usd"))
+            current_parent_budget.set(parent_budget(state.get("token_usage"), price_limit_usd=limit))
+        except Exception:
+            logger.debug("parent budget skipped", exc_info=True)
+
     def _unavailable_tools_note(self) -> str:
         """Prompt block listing execute_* tools whose binary isn't installed here.
 
@@ -759,6 +783,10 @@ class AgentOrchestrator:
             )
         
         logger.info(f"[{user_id}/{session_id}] Initializing state...")
+        # A wrap-up asked for by the previous turn's fireteam does not carry
+        # over: this turn's budget checks decide again.
+        from app.services.agent.layered_budget import clear_wrapup
+        clear_wrapup(session_id)
         
         # Migrate legacy state if needed
         state = migrate_legacy_objective(state)
@@ -3208,6 +3236,10 @@ class AgentOrchestrator:
                         user_id, tool_name, forced,
                     )
 
+        # A fireteam dispatched by this tool sizes its specialists against
+        # what the run has left (layered_budget.py).
+        self._set_parent_budget(state)
+
         # Bound a single tool call so a hung/blocking tool can never stall the
         # turn. Cap = min(configured per-tool ceiling, remaining turn budget) so
         # we always exit before the outer request timeout. `result` is assigned
@@ -4129,6 +4161,10 @@ class AgentOrchestrator:
             )
         if not completion_reason:
             completion_reason = self._spend_budget_reason(state)
+        if not completion_reason:
+            completion_reason = self._run_budget_wrapup_reason(state) or None
+        from app.services.agent.layered_budget import clear_wrapup
+        clear_wrapup(state.get("session_id"))
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
         completion_reason = completion_reason or "Session ended"
@@ -4339,6 +4375,8 @@ class AgentOrchestrator:
             return "generate_response"
         if self._spend_budget_reason(state):
             return "generate_response"
+        if self._run_budget_wrapup_reason(state):
+            return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"
         if state.get("task_complete"):
@@ -4373,6 +4411,8 @@ class AgentOrchestrator:
         if self._turn_budget_exceeded():
             return "generate_response"
         if self._spend_budget_reason(state):
+            return "generate_response"
+        if self._run_budget_wrapup_reason(state):
             return "generate_response"
         if state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             return "generate_response"

@@ -263,6 +263,41 @@ class Settings(BaseSettings):
     # as blocked).
     AGENT_LOOP_GUARD: bool = True
     AGENT_LOOP_GUARD_THRESHOLD: int = 3
+    # Sweep guard (loop_guard.py, after ARTEX's constant gate): once a tool
+    # has sent AGENT_SWEEP_GUARD_THRESHOLD calls to one route (method + host
+    # + path) with different query/body values and every normalized response
+    # was identical, further value-sweeps of that route are refused. Polling
+    # tools are exempt.
+    AGENT_SWEEP_GUARD: bool = True
+    AGENT_SWEEP_GUARD_THRESHOLD: int = 5
+    # Specialist transcript compaction (specialist_compaction.py): once a
+    # specialist's transcript passes AGENT_SPECIALIST_COMPACTION_CHARS, tool
+    # results older than the last AGENT_SPECIALIST_COMPACTION_KEEP_TURNS turns
+    # become short digests (tool, success, first ..._DIGEST_CHARS chars,
+    # evidence ids, a recall pointer). Compacts in batches so the cached
+    # prompt prefix stays stable between compactions.
+    AGENT_SPECIALIST_COMPACTION: bool = True
+    AGENT_SPECIALIST_COMPACTION_CHARS: int = 80000
+    AGENT_SPECIALIST_COMPACTION_KEEP_TURNS: int = 4
+    AGENT_SPECIALIST_COMPACTION_DIGEST_CHARS: int = 300
+    # Layered budgets (layered_budget.py, after ARTEX's budget.go): with a run
+    # cost cap (AGENT_RUN_COST_BUDGET_USD and/or AGENT_PRICE_LIMIT_USD) each
+    # specialist may spend at most min(its own cap, run remaining - wrap-up
+    # reserve). The worker pool stops claiming once the next specialist
+    # (at least AGENT_MIN_WORKER_BUDGET_USD, or the wave's average) is not
+    # affordable, and the run ends with one report round paid from the
+    # reserve = max(AGENT_BUDGET_WRAPUP_RESERVE_PCT of the cap, ..._MIN_USD).
+    # No run cap: unchanged.
+    AGENT_LAYERED_BUDGET: bool = True
+    AGENT_BUDGET_WRAPUP_RESERVE_PCT: float = 0.05
+    AGENT_BUDGET_WRAPUP_RESERVE_MIN_USD: float = 0.25
+    AGENT_MIN_WORKER_BUDGET_USD: float = 0.10
+    # Scoped worker context (worker_projection.py, after ARTEX's worker
+    # projection): a specialist's opening carries only the engagement-brain
+    # hosts and hypothesis lineage its directive touches, plus a local
+    # brain_overview tool to pull more on demand, instead of the first 6000
+    # characters of the whole brain.
+    AGENT_WORKER_PROJECTION: bool = True
     # Frame every target-content tool output (non-JSON) between nonce-tagged
     # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
     # Marker text inside the data is neutralised so it cannot close the frame.

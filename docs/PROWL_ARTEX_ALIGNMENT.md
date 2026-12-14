@@ -399,6 +399,96 @@ matrix, static/JS review) are already enforced by Prowl's completion gate
 only successful runs, JS surface, parameter mining, fireteam, first-pass class
 coverage). Adding a second checklist would duplicate it.
 
+### Phase 6: worker efficiency (sweep guard, compaction, layered budgets, projection)
+
+Four more ideas from ARTEX's `agent/` package, again as independent Python
+implementations. All four are on by default; each has its own flag.
+
+| ARTEX idea | Prowl | Flag (default) |
+|---|---|---|
+| Constant-gate / sweep-loop detector (`gate_constant.go`) | `loop_guard.check_sweep`, inside `check_before_call` (Joshua's tool node and the specialist loop) | `AGENT_SWEEP_GUARD` (on), `AGENT_SWEEP_GUARD_THRESHOLD` (5) |
+| Worker compaction and tool-output spill (`compaction.go`) | `specialist_compaction.py`, in `_run_specialist` | `AGENT_SPECIALIST_COMPACTION` (on), `_CHARS` (80000), `_KEEP_TURNS` (4), `_DIGEST_CHARS` (300) |
+| Hierarchical budgets with wrap-up reserve (`budget.go`, `wrapup.go`) | `layered_budget.py`, in `run_fireteam`, `_run_specialist` and the orchestrator's tool node and routes | `AGENT_LAYERED_BUDGET` (on), `AGENT_BUDGET_WRAPUP_RESERVE_PCT` (0.05), `AGENT_BUDGET_WRAPUP_RESERVE_MIN_USD` (0.25), `AGENT_MIN_WORKER_BUDGET_USD` (0.10) |
+| Worker intent projection (`worker_projection.go`) | `worker_projection.py`, in `_specialist_opening` plus a local `brain_overview` tool | `AGENT_WORKER_PROJECTION` (on) |
+
+**Sweep guard.** The loop guard only catches exact repeats. A worker that
+keeps changing the value it sends to one route (ids, passwords, payloads)
+and gets the same answer every time makes a new call each time, so the
+repeat check never fires. The sweep guard groups calls by tool and route
+(method + scheme/host/path from `url`, `endpoint`, `target` and similar
+arguments, with the query string and body left out). Once the last 5 calls
+of a tool to a route carried at least two different argument sets and gave
+one normalized response, further calls of that tool to that route are refused
+with verdict `sweep_loop`. Normalization removes the call's own input values
+(so an echoed id doesn't count as a different answer), untrusted-frame
+nonces, UUIDs, long hex ids, timestamps and timing fields. The refusal tells
+the agent to change something structural (method, content type, parameter
+location, identity, route), record the gate as a negative, or ask the
+operator. Polling tools are exempt. A different tool or route is not
+affected. Refusals are not counted as attempts. A specialist refused for two
+turns stops as `blocked` with a `sweep guard: …` rewrite hint.
+
+**Specialist compaction.** A specialist's transcript is append-only, and
+each tool result can be up to 6000 characters. Once the transcript passes
+80000 characters, tool results older than the last 4 turns are replaced by
+digests: tool, success, the first 300 characters, evidence ids, and a `ref`.
+The full text stays in memory. The specialist can get it back with the local
+`recall_tool_output(ref)` tool (at most 6 times, not counted against its tool
+budget), or with `read_evidence` when the result has evidence ids. Compaction
+only runs once at least 4 old turns are uncompacted, and then compacts all of
+them at once. Between compactions the transcript stays append-only, so the
+cached prefix (`conversation_breakpoints`) keeps hitting. The system prompt
+and the opening are never changed.
+
+**Layered budgets.** Before each tool call the orchestrator publishes the
+run's tightest cost cap and what is left of it: `AGENT_RUN_COST_BUDGET_USD`,
+and the session price limit minus the `AGENT_FINAL_VERIFY_SPEND_SHARE` that
+planning already holds back. It goes in a context variable, so
+`run_fireteam`'s call site in `tools.py` did not change. `run_fireteam` (or
+an explicit `parent_budget=`) builds one shared `RunBudget` for the wave.
+
+- Every specialist model call, wrap-up turns included, is charged to the
+  shared budget as it happens.
+- A specialist may spend min(its directive's `max_spend_usd`, run remaining
+  − reserve). The reserve is max(5% of the cap, $0.25), never more than half
+  the cap.
+- If its own cap is the one it hits, it stops with `spend` and gets no
+  wrap-up, as before. If the run's share runs out, it stops with
+  `run spend budget exhausted` and gets the usual write-back wrap-up, paid
+  from the reserve. A specialist that never made a model call skips the
+  wrap-up.
+- The worker pool stops claiming (leasing) task-graph work once the next
+  specialist can't be afforded. "Afforded" means the larger of
+  `AGENT_MIN_WORKER_BUDGET_USD` and the average spend of the specialists that
+  finished in this wave.
+- When the pool stops, the fireteam result carries a `budget_note`, the
+  merged debrief says "do not dispatch again", and the fireteam asks the
+  commander to wrap up. The orchestrator's routes then go straight to
+  `generate_response`, which runs the usual pre-stop verification (the reason
+  says "spend cap") and one final report call. The run is not cut off at the
+  hard cap mid-plan.
+
+With no run cap, or with `AGENT_LAYERED_BUDGET=false`, nothing changes. The
+default `AGENT_PRICE_LIMIT_USD` is $20, so the budget is normally active.
+
+**Worker projection.** In deep mode a specialist used to open with the first
+6000 characters of the whole engagement brain. It now gets a view scoped to
+its directive:
+
+- hosts: the directive's target, its allowed hosts, and the hosts of its
+  hypotheses;
+- its hypotheses and their lineage: cards that share an observation, a parent
+  finding, or a methodology card on the same host;
+- other hypotheses on those hosts, proven and killed first;
+- approaches already tried there;
+- credentials valid there (redacted);
+- candidates, confirmed findings and next steps that mention those hosts.
+
+A footer says how many hypotheses are shown. The local `brain_overview(scope=
+host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
+budget) returns more on demand. Standard mode still opens with a bare
+"Begin.". Bounded pilots don't get `brain_overview`.
+
 ### Later: Go, only where it measurably helps
 
 Prowl's heavy scanning already runs Go binaries (nuclei, katana, httpx, naabu,
