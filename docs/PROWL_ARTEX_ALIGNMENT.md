@@ -149,30 +149,119 @@ How it behaves:
   `asyncio.to_thread` workers and sleep there; a governed urllib call made on
   the event loop thread is not paced (and logs a warning) instead of blocking it.
 
-What it covers (in-process traffic built from `assessment_proxy.py`):
+What it covers:
 
-- httpx clients from `assessment_httpx_options()`: `_http_exchange` (and the
-  request tools built on it), the CSRF probe and the assessment-proxy preflight.
-- urllib openers wrapped by `assessment_governed_opener()`: `observe_get`
+- **In-process httpx clients** from `assessment_httpx_options()`:
+  `_http_exchange` (and the request tools built on it), the CSRF probe, the
+  assessment-proxy preflight, and the ad-hoc agent tools that used to build
+  their own clients: `bypass_403`, `test_cache_poisoning`, `test_saml_sso`,
+  `test_credential_spray`, `discover_parameters`, the kickoff homepage fetch,
+  `js_endpoints`, `js_sinks`, `lazy_chunks` and `assessment_kickoff`. Each
+  keeps its redirect handling and timeouts; tools that used `verify=False`
+  pass `verify_target=False`, which keeps that without an assessment proxy
+  (with one, the client verifies the proxy's CA bundle as before). Moving
+  them onto the helper also routes them through the assessment proxy when one
+  is configured and counts them against the run's request ceiling
+  (`discovery` share for the kickoff, homepage, parameter discovery and JS
+  inspection; testing share for the probes).
+- **urllib openers** wrapped by `assessment_governed_opener()`: `observe_get`
   (`scoped_http_get`, `scoped_http_compare`, query/authz probes), body,
   injection, response/CORS and JWT probes.
+- **External CLI scanners and the assessment browser**, through the run's
+  local governed forward proxy (below).
+- **`custom_probe` / `sandbox_shell` jobs**, through per-job pacing in
+  probe-egress (below).
+
+##### Per-run forward proxy (`egress_forward_proxy.py`)
+
+Modeled on ARTEX's per-task egress proxy. When `AGENT_EGRESS_PROFILE` is not
+`passthrough` and the caller is inside an agent run, the first scanner or
+browser launch of a run starts an asyncio HTTP/HTTPS forward proxy on
+`127.0.0.1:<ephemeral port>` for that run's governor key (profile,
+organization, session, run). All proxies run on one background thread with
+its own event loop.
+
+- **Credential.** Each proxy requires its own random `Proxy-Authorization`
+  (basic) credential, carried in the proxy URL handed to scanners and in the
+  Playwright `proxy` option, so other runs and other local processes cannot
+  use it (407 otherwise).
+- **Scope.** Every destination must pass the session's assessment scope rule
+  (`assessment_scope.host_in_scope`, the host rule of `assert_url_in_scope`:
+  exact or `*.` wildcard entry, IP literals need an exact entry). The proxy
+  reads the hosts `register_scope` publishes for the session, plus the seed
+  target; a scheduled autonomous turn's `allowed_hosts` replace them. OAST
+  hosts (interactsh, collaborator) are allowed so OOB templates can register.
+  When connecting directly, a hostname that resolves to a loopback,
+  link-local, unspecified, multicast or cloud-metadata address is refused
+  unless that exact host is in scope, and the connection is pinned to the
+  address that was checked. Refusals are 403 with `X-Prowl-Egress: refused`;
+  nothing is sent. If the session has no registered scope, scanners and the
+  browser run without the proxy, as before.
+- **Governor.** The proxy uses the run's own `EgressGovernor`, so scanner,
+  browser and in-process traffic share one per-host budget.
+  - Plain HTTP is governed per request: token bucket, a concurrency slot
+    until the response headers arrive, and a 429/503 cooldown from the status
+    and `Retry-After` (recorded as a `backoff` ledger receipt, as in-process).
+    One request per client connection (`Connection: close`).
+  - `CONNECT` tunnels are governed per connection: opening a tunnel takes a
+    token and a concurrency slot for `https://host:port`, held until the
+    tunnel closes. Idle tunnels are closed after 15 s so a keep-alive
+    connection cannot sit on a slot. Status codes inside TLS are invisible,
+    so a tunnel never starts a cooldown, but new tunnels wait out a cooldown
+    started by any other traffic to that host.
+- **Upstream.** With `AEGIS_ASSESSMENT_PROXY_URL` set, plain requests and
+  tunnels are chained to it (CONNECT through it); otherwise they go direct.
+  Scanners then also get `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
+  `CURL_CA_BUNDLE` pointing at `AEGIS_ASSESSMENT_CA_BUNDLE`.
+- **Scanners.** `MCPServer._run_command` passes target-HTTP scanners through
+  `govern_scanner_command`: `HTTP_PROXY`/`HTTPS_PROXY` (both cases) point at
+  the proxy, `NO_PROXY`/`ALL_PROXY` are removed, and tool flags are added
+  unless the agent already gave one: nuclei `-proxy`, katana `-proxy`,
+  ProjectDiscovery httpx `-http-proxy`, ffuf `-x`, sqlmap `--proxy=`, dalfox
+  `--proxy`, feroxbuster `--proxy`, wpscan `--proxy`. curl, whatweb, nikto,
+  wafw00f, arjun, xsstrike, commix, cmseek, kiterunner, schemathesis and
+  jwt_tool get the environment only (tools that ignore proxy variables are
+  then not governed). Help invocations are left alone.
+- **Browser.** `browser_runtime.launch_options()` (the scoped assessment
+  browser, previously on the assessment proxy only) launches Chromium with
+  the run's proxy as `proxy.server`. The shared-browser pool closes a browser
+  whose forward proxy has shut down.
+- **Lifetime.** The proxy shuts down (listener and open connections) when its
+  run's governor leaves the registry: idle eviction after an hour,
+  `egress_governor.drop_governor()` or `reset()`.
+
+##### Probe relay pacing (`custom_probe` → probe-egress)
+
+Sandbox jobs leave from the probe-egress container, which cannot reach a
+backend loopback proxy. Under a non-passthrough profile, each job request to
+the relay carries `egress_pacing`: the run's profile (rate, burst,
+concurrency, backoff) and the governor's current host cooldowns. probe-egress
+paces that job's requests per host with them (it already sees each decrypted
+exchange, so 429/503 and `Retry-After` start cooldowns there), refuses with
+429 a request that would wait more than 30 s, and returns the cooldowns it
+started as `egress_backoffs`, which the backend applies to the run's
+governor (`backoff` receipts with source `relay:...`). Pacing is per job:
+concurrent sandbox jobs and in-process traffic share cooldowns, not one
+token bucket.
 
 What it does not cover:
 
-- **Race probe**: its bounded burst (at most 20) must leave together, so it
-  uses `assessment_httpx_options(governed=False)`.
-- **External CLIs** (nuclei, katana, httpx, naabu, ffuf, ...) open their own
-  connections. Their own rate flags and the specialist contracts still apply.
-  Routing them through the assessment proxy does not put them under the
-  governor, because the governor is in-process.
-- **The Playwright browser**: it uses the assessment proxy but not the
-  governor.
-- **Agent HTTP not built from the assessment helpers**: `bypass_403`,
-  `test_cache_poisoning`, `test_race_condition`, `test_saml_sso`,
-  `test_credential_spray`, `discover_parameters`, homepage fetch,
-  `js_endpoints`, `js_sinks`, `lazy_chunks`, `assessment_kickoff` and
-  `custom_probe`'s relay. Moving these onto `assessment_httpx_options()` would
-  bring them under the governor (and the proxy). That is follow-up work.
+- **Race probes**: `test_race_condition` and the scoped race probe send a
+  bounded burst that must leave together, so they use
+  `assessment_httpx_options(governed=False)` (assessment proxy, request
+  ceiling and write recording still apply).
+- **Raw-TCP scanners**: naabu, masscan, nmap, testssl, sslyze and hydra
+  cannot use an HTTP proxy. Their own rate flags (`-rate`, `--rate`,
+  `--max-rate`) and the specialist contracts still apply.
+- **Passive/OSINT tools** (subfinder, subfaster, dnsx, tldfinder,
+  waybackurls, gau, amass, knockpy, crt.sh, trufflehog): they query third
+  parties, not the target, so they are not routed through the scoped proxy.
+- **The other Chromium launches**: `execute_browser`
+  (`browser_automation_service.py`) and `execute_deep_crawl`
+  (`deep_crawl_service.py`) launch their own browsers without a proxy; the
+  deep crawl records third-party hosts, which a scoped proxy would refuse.
+- **Scanners that ignore proxy settings** (no proxy flag added and no
+  environment support) are not governed.
 - Model-provider, search and CVE-database calls, which are not target traffic.
 
 #### 4b: provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)

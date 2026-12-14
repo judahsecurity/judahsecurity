@@ -105,6 +105,7 @@ class _BrowserPool:
             browser = self.browsers.get(key)
             if browser is not None and browser.is_connected():
                 return browser
+            await self._close_orphaned()
             if self.playwright is None:
                 from playwright.async_api import async_playwright
 
@@ -112,6 +113,23 @@ class _BrowserPool:
             browser = await self.playwright.chromium.launch(**options)
             self.browsers[key] = browser
             return browser
+
+    async def _close_orphaned(self) -> None:
+        """Close browsers bound to a run's egress forward proxy that has shut down
+        (the launch options, and so the pool key, carry that proxy's address)."""
+        from app.services.agent.egress_forward_proxy import is_live_address
+
+        for key in list(self.browsers):
+            try:
+                server = ((json.loads(key).get("proxy") or {}).get("server") or "")
+            except (ValueError, AttributeError):
+                continue
+            if server.startswith("http://127.0.0.1:") and not is_live_address(server):
+                browser = self.browsers.pop(key)
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
 
     async def close(self) -> None:
         async with self.lock:
