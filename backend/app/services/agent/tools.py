@@ -3865,6 +3865,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if denied:
             return denied
 
+        # Explainable risk score + taint (governance/); the gate below reads it.
+        from app.services.agent.governance import pre_tool_call
+        await pre_tool_call(self, tool_name, tool_args)
+
         # -- Per-tool confirmation gate ---------------------------------------
         # Consult the org's agent confirmation policy. Dangerous tools
         # (execute_*, create_scan, ...) either pause for a human ``approve`` or
@@ -6245,6 +6249,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
+            from app.services.agent.governance import audit_event
+            audit_event("finding.published", organization_id=org_id, target=f"vulnerability:{vuln.id}",
+                        detail={"title": title[:200], "severity": str(severity)})
             ra_msg = ""
             try:
                 from app.services.agent.risk_assessment import (

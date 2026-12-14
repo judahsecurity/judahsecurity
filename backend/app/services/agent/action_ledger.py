@@ -52,6 +52,9 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
             started_at=now, deadline_at=now + timedelta(seconds=budget_seconds),
         ))
         db.commit()
+    from app.services.agent.governance import audit_event
+    audit_event("agent.run_started", organization_id=organization_id, user_id=user_id, run_id=run_id,
+                session_id=session_id, target=safe_target(objective)[:200], detail={"mode": mode})
     return run_id
 
 
@@ -152,6 +155,11 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         row.ended_at = datetime.utcnow()
         db.commit()
         notify = (row.organization_id, row.objective, row.session_id)
+        ended = {"organization_id": row.organization_id, "user_id": row.user_id,
+                 "session_id": row.session_id}
+    from app.services.agent.governance import audit_event
+    audit_event("agent.run_finished", run_id=run_id, outcome=status[:16],
+                detail={"status": status, "reason": reason[:300]}, **ended)
     try:
         from app.services.chat_notifier import notify_run_finished
 

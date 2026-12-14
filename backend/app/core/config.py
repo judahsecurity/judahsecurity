@@ -541,6 +541,32 @@ class Settings(BaseSettings):
     # Platform audit log (platform_audit.py): who did what. 0 keeps rows forever.
     AUDIT_ENABLED: bool = True
     AUDIT_RETENTION_DAYS: int = 365
+    # ---- Prowl governance (services/agent/governance, docs/PROWL_GOVERNANCE.md) ----
+    # Append-only, SHA-256 hash-chained audit records per organization
+    # (governance_audit_chain). Never pruned by AUDIT_RETENTION_DAYS.
+    AUDIT_HASH_CHAIN: bool = True
+    # Explainable pre-tool risk score with prompt-injection taint: off | shadow | enforce.
+    # shadow records verdicts; enforce sends calls at/above the threshold to a human.
+    AGENT_RISK_SCORER: str = "shadow"
+    AGENT_RISK_APPROVAL_THRESHOLD: float = 0.65
+    # How long a prompt-injection taint escalates a run's later tool calls.
+    AGENT_RISK_TAINT_TTL_SECONDS: int = 1800
+    # Comma-separated indicator substrings/hosts (IOC list) that add a risk signal.
+    AGENT_RISK_INDICATORS: str = ""
+    # Risky action classes needing one human approval: off | shadow | enforce.
+    AGENT_RISKY_ACTION_APPROVAL: str = "shadow"
+    AGENT_APPROVAL_CLASSES: str = (
+        "state_change_production,credential_testing,destructive,oob_callback,high_risk_score"
+    )
+    # Hostname globs treated as non-production (staging/dev/lab hosts are
+    # recognised by name already), e.g. "*.qa.example.com,10.*".
+    AGENT_NONPRODUCTION_HOST_PATTERNS: str = ""
+    # When on, the approver of a governed action must be a different user than
+    # the run's initiator. Off: one approval from any Judah user with
+    # agent.approve_tools is enough.
+    AGENT_APPROVAL_SEPARATE_APPROVER: bool = False
+    # Governed approvals must say why.
+    AGENT_APPROVAL_REQUIRE_REASON: bool = True
     TELEGRAM_BOT_TOKEN: str = ""
     # Base URL of the web app, used for links in notifications (optional).
     PUBLIC_APP_URL: str = ""

@@ -317,6 +317,9 @@ def shield_tool_output(tool_name: str, output: str) -> Tuple[str, ShieldReport]:
     if tool_name not in TARGET_CONTENT_TOOLS:
         return output, ShieldReport()
     shielded, report = sanitize_for_model(output)
+    if report.injection:  # taint the run: its next calls are escalated (governance/)
+        from app.services.agent.governance import note_shield_report
+        note_shield_report(tool_name, report)
     if (untrusted_boundary_enabled() and isinstance(shielded, str) and shielded
             and not is_framed(shielded) and not _is_json_object(shielded)):
         # JSON objects stay parseable for downstream readers; their injected
