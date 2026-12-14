@@ -1035,6 +1035,12 @@ class ResilientFallbackChatModel(BaseChatModel):
         affinity = meta.get("affinity") or {}
         if not affinity or not _is_openai_wire(llm):
             return out
+        # P54: per-profile extra top-level request arguments. Caller-set keys in
+        # this call win over the profile's, so affinity (prompt_cache_key) and
+        # core fields are never clobbered by a stored extra_body.
+        profile_extra = affinity.get("extra_body")
+        if profile_extra:
+            out["extra_body"] = {**dict(profile_extra), **(out.get("extra_body") or {})}
         from app.services.agent.llm_usage import current_session_id
 
         session_id = self.usage_tags.get("session_id") or current_session_id()
@@ -1604,6 +1610,8 @@ def describe_task_resolution(db, organization_id: Optional[int], task: str, *,
             "chain": [{"label": p.label, "profile_id": p.id, "name": p.name,
                        "provider_format": p.provider_format, "model": p.model,
                        "priority": p.priority, "context_window": p.context_window,
+                       "extra_body": p.get_extra_body(),
+                       "posture_status": getattr(p, "posture_status", "unknown"),
                        "breaker_open": _PROVIDER_BREAKERS.is_open(_profile_breaker_key(p))}
                       for p in profiles],
         }

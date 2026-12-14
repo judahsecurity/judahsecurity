@@ -175,6 +175,11 @@ class Settings(BaseSettings):
     # Ceiling for the per-org llm_records body size and retention settings.
     LLM_RECORDS_MAX_BYTES: int = 262144
     LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
+    # P55: require a passing refusal-posture check (POST /llm/profiles/{id}/
+    # posture-check) before a profile may be bound to an autonomous (agent /
+    # pilot) run. Off by default — the probe is informational until an operator
+    # turns the gate on.
+    LLM_REQUIRE_POSTURE_CHECK: bool = False
 
     # ── G1: cross-process coordination of control-plane state ────────────
     # memory | redis | postgres(not implemented: falls back to memory). Empty

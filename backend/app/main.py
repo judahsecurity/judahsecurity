@@ -35,6 +35,7 @@ from app.models.custom_nuclei_template import CustomNucleiTemplate  # noqa: F401
 from app.api.routes import auth, users, organizations, assets, vulnerabilities, scans, discovery, nuclei, ports, screenshots, external_discovery, waybackurls, netblocks, labels, scan_schedules, scan_profiles, tools, sni_discovery, scan_config, acquisitions, oracle, agent
 from app.api.routes import integrations
 from app.api.routes import finding_evidence as finding_evidence_router
+from app.api.routes import report_review as report_review_router
 from app.api.routes import business_apps as business_apps_router
 from app.api.routes import scoring as scoring_router
 from app.api.routes import posture as posture_router
@@ -250,6 +251,7 @@ app.include_router(organizations.router, prefix=settings.API_PREFIX)
 app.include_router(assets.router, prefix=settings.API_PREFIX)
 app.include_router(vulnerabilities.router, prefix=settings.API_PREFIX)
 app.include_router(finding_evidence_router.router, prefix=settings.API_PREFIX)
+app.include_router(report_review_router.router, prefix=settings.API_PREFIX)
 app.include_router(business_apps_router.router, prefix=settings.API_PREFIX)
 app.include_router(scans.router, prefix=settings.API_PREFIX)
 app.include_router(discovery.router, prefix=settings.API_PREFIX)
@@ -934,6 +936,12 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS llm_chain JSONB",
+        # n4-llm-profile-extras: per-profile extra request body (P54) and the
+        # refusal-posture probe result (P55).
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS extra_body TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_status VARCHAR(16) NOT NULL DEFAULT 'unknown'",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_checked_at TIMESTAMP",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_result JSON",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",

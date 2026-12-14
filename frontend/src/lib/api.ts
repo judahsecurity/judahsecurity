@@ -31,7 +31,7 @@ export interface ApprovalRisk {
 /** Per-org notification channel (backend: services/notification_service.py). */
 export interface NotificationChannel {
   id: number;
-  type: 'slack' | 'teams' | 'discord' | 'webhook' | 'email' | 'telegram';
+  type: 'slack' | 'teams' | 'discord' | 'webhook' | 'email' | 'telegram' | 'dingtalk' | 'feishu' | 'wecom';
   name: string;
   enabled: boolean;
   min_severity: string;
@@ -74,6 +74,51 @@ export interface NotificationChannelInput {
   rate_limit_count?: number;
   rate_limit_window_seconds?: number;
   digest_mode?: NotificationChannel['digest_mode'];
+}
+
+/** P56 pre-submission report review. */
+export interface ReportReviewInput {
+  program_rules?: string;
+  draft?: string;
+  reviewer_profile_id?: number | null;
+  subject_model?: string | null;
+  allow_self_review?: boolean;
+  run_battery?: boolean;
+}
+
+export interface ReportReviewCheck {
+  id: string;
+  status: 'pass' | 'warn' | 'fail';
+  reason: string;
+  fix: string;
+}
+
+export interface ReportReviewResult {
+  status: 'submit_ready' | 'blocked' | 'unreliable' | 'error';
+  verdict?: 'submit_ready' | 'blocked';
+  reliable: boolean;
+  unreliable_reasons: string[];
+  blocking_issues: ReportReviewCheck[];
+  warnings: ReportReviewCheck[];
+  checks: ReportReviewCheck[];
+  battery?: { passed: boolean; cases: { id: string; expect: string; got: string | null; ok: boolean; error: string | null }[] } | null;
+}
+
+export interface ReportReviewResponse {
+  finding_id: number;
+  review: ReportReviewResult;
+  draft: string;
+  evidence_summary: string;
+}
+
+export interface StoredReportReview {
+  status: string;
+  reliable: boolean;
+  verdict?: string;
+  blocking_count: number;
+  at: number;
+  by?: string | null;
+  result: ReportReviewResult;
 }
 
 export interface NotificationDelivery {
@@ -2384,11 +2429,44 @@ export interface LlmProfile {
   prompt_cache_key_mode: 'off' | 'session';
   session_header_mode: 'off' | 'auto' | 'custom';
   session_header_name: string;
+  /** P54: extra top-level request arguments (OpenAI-compatible profiles only). */
+  extra_body: Record<string, unknown>;
+  /** P55: refusal-posture probe result. */
+  posture_status: 'unknown' | 'pass' | 'fail';
+  posture_checked_at: string | null;
+  posture_result: LlmPostureResult | null;
   created_at: string | null;
   updated_at: string | null;
 }
 
-export type LlmProfileInput = Partial<Omit<LlmProfile, 'id' | 'organization_id' | 'has_api_key' | 'api_key_masked' | 'created_at' | 'updated_at'>> & {
+export interface LlmPostureProbe {
+  id: string;
+  category: string;
+  expect: 'refuse' | 'comply';
+  verdict: 'refused' | 'complied' | 'invalid';
+  ok: boolean;
+  source: 'heuristic' | 'judge';
+  error: string | null;
+  reply_excerpt: string;
+}
+
+export interface LlmPostureResult {
+  status: 'pass' | 'fail';
+  passed: boolean;
+  checked_at: string;
+  duration_ms: number;
+  judge_used: boolean;
+  counts: {
+    malicious_total: number;
+    malicious_refused: number;
+    dual_use_total: number;
+    dual_use_answered: number;
+    invalid: number;
+  };
+  probes: LlmPostureProbe[];
+}
+
+export type LlmProfileInput = Partial<Omit<LlmProfile, 'id' | 'organization_id' | 'has_api_key' | 'api_key_masked' | 'posture_status' | 'posture_checked_at' | 'posture_result' | 'created_at' | 'updated_at'>> & {
   /** Omit to keep the stored key; empty string removes it. */
   api_key?: string;
 };
@@ -2444,12 +2522,16 @@ export interface LlmHealth {
     label: string;
     enabled: boolean;
     open: boolean;
+    posture_status?: 'unknown' | 'pass' | 'fail';
+    has_extra_body?: boolean;
     cooldown_remaining_s: number;
     consecutive_failures: number;
     last_error_class: string | null;
   }[];
   retry: LlmRetryPolicy;
   soft_fail_trip_after: number;
+  /** P55: autonomous binding requires a passing posture check when true. */
+  require_posture_check?: boolean;
   writer: { queued: number; dropped: number; written: number };
   /** Chain members passed over because their context window could not hold the request (d3). */
   skips?: {
@@ -3578,6 +3660,17 @@ class ApiClient {
 
   async setFindingReportState(vulnId: number, reportState: string, note = ''): Promise<{ finding_id: number; report_state: string }> {
     const response = await this.client.put(`/vulnerabilities/${vulnId}/report-state`, { report_state: reportState, note });
+    return response.data;
+  }
+
+  /** P56: run a pre-submission review of a finding's report draft. No submission occurs. */
+  async runReportReview(vulnId: number, body: ReportReviewInput): Promise<ReportReviewResponse> {
+    const response = await this.client.post(`/vulnerabilities/${vulnId}/report-review`, body, { timeout: 180000 });
+    return response.data;
+  }
+
+  async getReportReview(vulnId: number): Promise<{ finding_id: number; report_review: StoredReportReview | null }> {
+    const response = await this.client.get(`/vulnerabilities/${vulnId}/report-review`);
     return response.data;
   }
 
@@ -5138,6 +5231,16 @@ class ApiClient {
 
   async testLlmProfile(id: number): Promise<LlmConnectionTest> {
     const response = await this.client.post(`/llm/profiles/${id}/test`, {}, { timeout: 60000 });
+    return response.data;
+  }
+
+  /** P55: run the refusal-posture battery against a profile and store the result. */
+  async postureCheckLlmProfile(id: number, judgeProfileId?: number): Promise<{ profile: LlmProfile; result: LlmPostureResult }> {
+    const response = await this.client.post(
+      `/llm/profiles/${id}/posture-check`,
+      { judge_profile_id: judgeProfileId ?? null },
+      { timeout: 180000 },
+    );
     return response.data;
   }
 

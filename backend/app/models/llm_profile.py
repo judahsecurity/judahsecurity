@@ -70,6 +70,13 @@ class LLMProfile(Base):
     prompt_cache_key_mode = Column(String(16), nullable=False, default="off")   # off | session
     session_header_mode = Column(String(16), nullable=False, default="off")     # off | auto | custom
     session_header_name = Column(String(64), nullable=True)
+    # P54: extra top-level request arguments merged into OpenAI-wire requests
+    # (JSON object, validated in llm_profiles.validate_extra_body). "{}" = none.
+    extra_body = Column(Text, nullable=False, default="{}")
+    # P55: refusal-posture probe result. status: unknown | pass | fail.
+    posture_status = Column(String(16), nullable=False, default="unknown")
+    posture_checked_at = Column(DateTime, nullable=True)
+    posture_result = Column(JSON, nullable=True)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -97,6 +104,16 @@ class LLMProfile(Base):
         try:
             data = json.loads(get_cipher().decrypt(self.extra_headers_encrypted.encode()).decode())
         except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def get_extra_body(self) -> dict:
+        """Parsed ``extra_body`` object (empty dict when unset or invalid)."""
+        if not self.extra_body:
+            return {}
+        try:
+            data = json.loads(self.extra_body)
+        except (ValueError, TypeError):
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -139,6 +156,10 @@ class LLMProfile(Base):
             "prompt_cache_key_mode": self.prompt_cache_key_mode or "off",
             "session_header_mode": self.session_header_mode or "off",
             "session_header_name": self.session_header_name or "",
+            "extra_body": self.get_extra_body(),
+            "posture_status": self.posture_status or "unknown",
+            "posture_checked_at": self.posture_checked_at.isoformat() if self.posture_checked_at else None,
+            "posture_result": self.posture_result or None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

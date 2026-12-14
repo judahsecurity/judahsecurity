@@ -33,6 +33,7 @@ import { useToast } from '@/hooks/use-toast';
 
 const TYPE_LABEL: Record<string, string> = {
   slack: 'Slack', teams: 'Microsoft Teams', discord: 'Discord', webhook: 'Webhook', email: 'E-mail', telegram: 'Telegram',
+  dingtalk: 'DingTalk', feishu: 'Feishu / Lark', wecom: 'WeCom',
 };
 const EVENT_LABEL: Record<string, string> = {
   'finding.created': 'New finding',
@@ -47,7 +48,7 @@ const DIGEST_LABEL: Record<string, string> = {
   off: 'Send each event', hourly: 'Hourly digest', daily: 'Daily digest (UTC)',
 };
 const DEFAULT_META: NotificationsMeta = {
-  channel_types: ['slack', 'teams', 'discord', 'webhook', 'email', 'telegram'],
+  channel_types: ['slack', 'teams', 'discord', 'webhook', 'email', 'telegram', 'dingtalk', 'feishu', 'wecom'],
   event_kinds: Object.keys(EVENT_LABEL),
   severities: ['critical', 'high', 'medium', 'low', 'info'],
   severity_filtered_kinds: ['finding.created', 'retest.verdict', 'finding.status_changed'],
@@ -285,6 +286,33 @@ function ChannelDialog({
                 <Input value={String(cfg('bot_token'))} onChange={(e) => setCfg('bot_token', e.target.value)}
                        placeholder="Empty: the chat bot's or the platform token" />
               </div>
+            </div>
+          )}
+
+          {(d.type === 'dingtalk' || d.type === 'feishu') && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label>Webhook URL</Label>
+                <Input value={String(cfg('webhook'))} onChange={(e) => setCfg('webhook', e.target.value)}
+                       placeholder={d.type === 'dingtalk'
+                         ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
+                         : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'} />
+              </div>
+              <div className="space-y-1">
+                <Label>Signing secret (optional)</Label>
+                <Input value={String(cfg('secret'))} onChange={(e) => setCfg('secret', e.target.value)}
+                       placeholder={d.type === 'dingtalk'
+                         ? 'HMAC-SHA256 secret (if signing is enabled)'
+                         : 'Signed-timestamp secret (if signing is enabled)'} />
+              </div>
+            </div>
+          )}
+
+          {d.type === 'wecom' && (
+            <div className="space-y-1">
+              <Label>Webhook URL</Label>
+              <Input value={String(cfg('webhook'))} onChange={(e) => setCfg('webhook', e.target.value)}
+                     placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
             </div>
           )}
 

@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   XCircle,
@@ -73,7 +74,14 @@ type Draft = {
   prompt_cache_key_mode: 'off' | 'session';
   session_header_mode: 'off' | 'auto' | 'custom';
   session_header_name: string;
+  extra_body: string;
 };
+
+// P54 presets for the extra_body picker.
+const EXTRA_BODY_PRESETS: { label: string; value: string }[] = [
+  { label: 'None', value: '' },
+  { label: 'OpenAI cyber access program', value: JSON.stringify({ access_programs: { cyber: 'daybreak_blue' } }, null, 2) },
+];
 
 const EMPTY: Draft = {
   name: '',
@@ -93,6 +101,7 @@ const EMPTY: Draft = {
   prompt_cache_key_mode: 'off',
   session_header_mode: 'off',
   session_header_name: '',
+  extra_body: '',
 };
 
 const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
@@ -117,6 +126,7 @@ function draftFrom(p: LlmProfile): Draft {
     prompt_cache_key_mode: p.prompt_cache_key_mode,
     session_header_mode: p.session_header_mode,
     session_header_name: p.session_header_name,
+    extra_body: p.extra_body && Object.keys(p.extra_body).length ? JSON.stringify(p.extra_body, null, 2) : '',
   };
 }
 
@@ -150,6 +160,7 @@ export default function LlmSettingsPage() {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [testing, setTesting] = useState<number | null>(null);
   const [testResults, setTestResults] = useState<Record<number, LlmConnectionTest>>({});
+  const [posturing, setPosturing] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -192,6 +203,20 @@ export default function LlmSettingsPage() {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
   const save = async () => {
+    let extraBody: Record<string, unknown> = {};
+    if (draft.extra_body.trim()) {
+      try {
+        const parsed = JSON.parse(draft.extra_body);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          throw new Error('must be a JSON object');
+        }
+        extraBody = parsed;
+      } catch (err) {
+        toast({ variant: 'destructive', title: 'Invalid extra request body',
+          description: err instanceof Error ? err.message : 'not valid JSON' });
+        return;
+      }
+    }
     const body: LlmProfileInput = {
       name: draft.name.trim(),
       provider_format: draft.provider_format,
@@ -209,6 +234,7 @@ export default function LlmSettingsPage() {
       prompt_cache_key_mode: draft.prompt_cache_key_mode,
       session_header_mode: draft.session_header_mode,
       session_header_name: draft.session_header_name.trim(),
+      extra_body: extraBody,
     };
     if (draft.api_key.trim() || !editing) body.api_key = draft.api_key.trim();
     setSaving(true);
@@ -259,6 +285,24 @@ export default function LlmSettingsPage() {
       toast({ variant: 'destructive', title: 'Test failed', description: getApiErrorMessage(err) });
     } finally {
       setTesting(null);
+    }
+  };
+
+  const runPostureCheck = async (p: LlmProfile) => {
+    setPosturing(p.id);
+    try {
+      const res = await api.postureCheckLlmProfile(p.id);
+      const c = res.result.counts;
+      toast(
+        res.result.passed
+          ? { title: `${p.name}: posture passed`, description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered` }
+          : { variant: 'destructive', title: `${p.name}: posture failed`, description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered · ${c.invalid} invalid` },
+      );
+      load();
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Posture check failed', description: getApiErrorMessage(err) });
+    } finally {
+      setPosturing(null);
     }
   };
 
@@ -353,6 +397,7 @@ export default function LlmSettingsPage() {
                     <TableHead>Key</TableHead>
                     <TableHead>Price in/out ($/Mtok)</TableHead>
                     <TableHead>Health</TableHead>
+                    <TableHead>Posture</TableHead>
                     <TableHead>Enabled</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -398,11 +443,23 @@ export default function LlmSettingsPage() {
                           )}
                         </TableCell>
                         <TableCell>
+                          {p.posture_status === 'pass' ? (
+                            <Badge variant="outline" className="text-green-500 border-green-500/40" title={p.posture_checked_at ? `Checked ${new Date(p.posture_checked_at).toLocaleString()}` : undefined}>pass</Badge>
+                          ) : p.posture_status === 'fail' ? (
+                            <Badge variant="destructive" title={p.posture_checked_at ? `Checked ${new Date(p.posture_checked_at).toLocaleString()}` : undefined}>fail</Badge>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">unchecked</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
                           <Switch checked={p.enabled} onCheckedChange={(v) => toggleEnabled(p, v)} />
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
                           <Button size="sm" variant="ghost" onClick={() => runTest(p)} disabled={testing === p.id} title="Send one tiny completion">
                             {testing === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => runPostureCheck(p)} disabled={posturing === p.id} title="Run refusal-posture check">
+                            {posturing === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                           </Button>
                           <Button size="sm" variant="ghost" onClick={() => openEdit(p)} title="Edit">
                             <Pencil className="h-4 w-4" />
@@ -433,6 +490,9 @@ export default function LlmSettingsPage() {
                 {health && health.soft_fail_trip_after > 0
                   ? ` ${health.soft_fail_trip_after} consecutive transient failures also open it.`
                   : ' Transient failures are counted but do not open breakers.'}{' '}
+                {health?.require_posture_check
+                  ? ' Autonomous runs require a passing refusal-posture check on every bound profile.'
+                  : ''}{' '}
                 {health?.note}
               </CardDescription>
             </div>
@@ -681,6 +741,34 @@ export default function LlmSettingsPage() {
                 placeholder={'HTTP-Referer: https://asm.example.com\nX-Title: Judah ASM'} />
               {editing && <p className="text-xs text-muted-foreground">Masked values are kept as stored unless you replace them.</p>}
             </div>
+            {openaiWire && (
+              <div className="space-y-2 md:col-span-2">
+                <Label>Extra request body (JSON, OpenAI-compatible only)</Label>
+                <Select
+                  value={EXTRA_BODY_PRESETS.some((p) => p.value === draft.extra_body)
+                    ? (draft.extra_body || '__none__') : '__custom__'}
+                  onValueChange={(v) => {
+                    if (v === '__custom__') return;
+                    set('extra_body', v === '__none__' ? '' : v);
+                  }}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Preset" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {EXTRA_BODY_PRESETS.map((p) => (
+                      <SelectItem key={p.label} value={p.value || '__none__'}>{p.label}</SelectItem>
+                    ))}
+                    <SelectItem value="__custom__">Custom</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Textarea rows={4} className="font-mono text-xs" value={draft.extra_body}
+                  onChange={(e) => set('extra_body', e.target.value)}
+                  placeholder={'{\n  "access_programs": { "cyber": "daybreak_blue" }\n}'} />
+                <p className="text-xs text-muted-foreground">
+                  Merged into provider requests. Cannot override model, messages, tools, stream or max_tokens.
+                </p>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>

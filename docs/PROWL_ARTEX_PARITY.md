@@ -17,8 +17,8 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 45 | 1 | 5 | 1 |
 | Traffic, evidence, control | 65 | 15 | 45 | 0 | 5 | 0 |
-| Platform, integrations | 66 | 11 | 48 | 0 | 7 | 0 |
-| **Total** | **201** | **44** | **138** | **1** | **17** | **1** |
+| Platform, integrations | 66 | 11 | 52 | 0 | 3 | 0 |
+| **Total** | **201** | **44** | **142** | **1** | **13** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -311,11 +311,11 @@ accepts target approvals).
 | P51 | Turbo mode | DONE | P1 |
 | P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | MISSING | P42 Ghidra covers native binaries; design note in `docs/parity/n2-android-surface.md` |
 | P53 | Asset query DSL | DONE | N1: `asset_dsl.py` (bound params, limits, error positions), `?dsl=` on assets + export, saved views, UI input |
-| P54 | Per-profile extra request arguments (`extra_body`) | MISSING | Next after D3 lands |
-| P55 | LLM refusal-posture probe before binding a profile | MISSING | P5 connection test only |
-| P56 | Pre-submission bounty report review | MISSING | E40 `report_state`, HackerOne integration |
+| P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md` |
+| P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |
+| P56 | Pre-submission bounty report review | DONE | N4: `POST /vulnerabilities/{id}/report-review` with falsification battery; no auto-submission |
 | P57 | UI localisation | MISSING | English only |
-| P58 | DingTalk / Feishu / WeCom channels | MISSING | Low value for current users |
+| P58 | DingTalk / Feishu / WeCom channels | DONE | N4: three channel types with DingTalk HMAC-SHA256 and Feishu signed-timestamp signing, net_guard-checked, secrets encrypted |
 | P59 | Notification rate limit + digest mode | MISSING | In progress (D3) |
 | P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |
 | P61 | Asset inventory + agent asset tools | HAVE | `asset_inventory`, `assets.py` |
