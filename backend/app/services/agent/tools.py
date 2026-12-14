@@ -6193,6 +6193,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                              "status": decision.existing_status}
             except Exception:
                 logger.debug("create_finding fingerprint check failed", exc_info=True)
+            if not regression_of:
+                # Cheap closed-list second opinion (decision_triage.py): shadow
+                # logs only; enforce may stop a confident near-duplicate once.
+                triage_msg = None
+                try:
+                    from app.services.agent.decision_triage import duplicate_second_opinion
+                    triage_msg = await duplicate_second_opinion(
+                        db, asset_id=asset.id, title=title or "", description=description or "",
+                        vulnerability_class=str(kwargs.get("vulnerability_class")
+                                                or getattr(verified, "vulnerability_class", "") or ""),
+                        target=target or "", parameter=str(kwargs.get("parameter") or ""),
+                        severity=str(severity or ""), fingerprint=fingerprint,
+                        skip_ids=[variant_of["finding_id"]] if variant_of else [],
+                        organization_id=org_id, session_id=str(current_session_id.get() or ""),
+                    )
+                except Exception:
+                    logger.debug("create_finding decision triage skipped", exc_info=True)
+                if triage_msg:
+                    db.rollback()
+                    return triage_msg
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,

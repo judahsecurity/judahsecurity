@@ -282,6 +282,36 @@ class Settings(BaseSettings):
     # create_finding refuses a web finding of medium severity or higher with no
     # bound proof snapshot (finding_evidence.missing_required_proof).
     AGENT_REQUIRE_FINDING_PROOF: bool = True
+    # Cold-node digests for the engagement brain (cold_graph.py, ARTEX
+    # coldgraph/compaction): settled cards and old approaches that stay cold
+    # for AGENT_COLD_GRAPH_COLD_ROUNDS planner rounds are grouped (lineage,
+    # then host) and compressed by the cheap recon-tier model in a background
+    # task; the prompt shows the digest (with source and evidence ids)
+    # instead of their bodies. Open, proven and candidate-linked cards are
+    # never folded and the brain data is unchanged.
+    # off | autonomy (scheduled autonomy runs only) | on (every run).
+    AGENT_COLD_GRAPH_COMPACTION: str = "autonomy"
+    AGENT_COLD_GRAPH_COLD_ROUNDS: int = 6
+    AGENT_COLD_GRAPH_MIN_BLOCK: int = 2
+    AGENT_COLD_GRAPH_MAX_BLOCK: int = 24
+    AGENT_COLD_GRAPH_MIN_UNCOVERED: int = 8
+    AGENT_COLD_GRAPH_COOLDOWN_S: float = 60.0
+    # Cheap closed-list decisions (decision_triage.py, ARTEX triage.go): a
+    # tiny prompt to the cheapest model answers "which listed finding is this
+    # a duplicate of, if any?". Used as a second opinion in create_finding
+    # when the deterministic fingerprint finds no match.
+    # off | shadow (log the answer, change nothing) | enforce (a confident
+    # duplicate answer stops the filing, like a fingerprint duplicate).
+    AGENT_DECISION_TRIAGE: str = "shadow"
+    # Minimum confidence (label probability from logprobs) for enforce mode
+    # to act. Answers without logprobs never act.
+    AGENT_TRIAGE_MIN_CONFIDENCE: float = 0.7
+    AGENT_TRIAGE_TIMEOUT_S: float = 15.0
+    # Optional OpenAI-compatible endpoint (llama.cpp server, Ollama /v1) for
+    # triage, e.g. http://localhost:11434/v1. Empty = the org's recon-tier model.
+    AGENT_TRIAGE_BASE_URL: str = ""
+    AGENT_TRIAGE_MODEL: str = ""
+    AGENT_TRIAGE_API_KEY: str = ""
     # How the deterministic assessment pipeline (tester_loop.forced_next_step)
     # drives Joshua once the app is mapped. "strict" forces every pipeline step.
     # "advisory" shows the pipeline step as a suggestion and gives the model
