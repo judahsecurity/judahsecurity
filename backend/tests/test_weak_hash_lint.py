@@ -25,9 +25,7 @@ WEAK = {"md5", "sha1"}
 
 # Files another work stream owns right now; each still has a bare call that
 # that stream will fix. Do not add to this list: pass usedforsecurity=False.
-PENDING = {
-    "backend/app/services/agent/digest_compaction.py",
-}
+PENDING: set[str] = set()
 
 
 def _flagged(node: ast.Call, hashlib_names: set, direct: dict) -> str:

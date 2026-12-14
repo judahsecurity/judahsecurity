@@ -274,7 +274,7 @@ async def digest_compact(trace: List[Dict[str, Any]], *, organization_id: Option
     text = await model_digest(cold, organization_id, llm=llm)
     digest_id = "dg-" + hashlib.sha1(
         json.dumps([s.get("tool_name") for s in cold] + [len(cold)], default=str).encode()
-        + str(cold[0].get("iteration")).encode()).hexdigest()[:12]
+        + str(cold[0].get("iteration")).encode(), usedforsecurity=False).hexdigest()[:12]
     summary = text or brief
     note = (f"[digest {digest_id}] {summary}\n(expand_digest(\"{digest_id}\") restores the "
             f"{len(cold)} original steps.)")
@@ -311,7 +311,7 @@ def step_fingerprint(step: Dict[str, Any]) -> str:
     blob = json.dumps([step.get("iteration"), step.get("tool_name"), step.get("tool_args"),
                        str(step.get("tool_output") or "")[:400], step.get("digest_id")],
                       default=str, sort_keys=True)
-    return hashlib.sha1(blob.encode()).hexdigest()
+    return hashlib.sha1(blob.encode(), usedforsecurity=False).hexdigest()
 
 
 def start_background(organization_id: Any, session_id: str, trace: List[Dict[str, Any]], *,
