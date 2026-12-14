@@ -308,7 +308,8 @@ def _ensure_handlers() -> None:
     for module in ("app.services.agent.run_control", "app.services.agent.specialist_control",
                    "app.services.agent.kill_switch", "app.services.agent.shared_browser",
                    "app.services.agent.confirmation_service", "app.services.agent.egress_ledger",
-                   "app.services.agent.egress_governor", "app.services.agent.model_router"):
+                   "app.services.agent.egress_governor", "app.services.agent.model_router",
+                   "app.services.agent.scope_requests"):
         try:
             __import__(module)
         except Exception:

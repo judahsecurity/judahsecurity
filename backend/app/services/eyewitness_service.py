@@ -467,7 +467,7 @@ class EyeWitnessService:
             name = name.replace(char, "_")
         # Truncate if too long
         if len(name) > 200:
-            name = name[:200] + "_" + hashlib.md5(url.encode()).hexdigest()[:8]
+            name = name[:200] + "_" + hashlib.md5(url.encode(), usedforsecurity=False).hexdigest()[:8]
         return name
     
     def _calculate_file_hash(self, file_path: str) -> str:

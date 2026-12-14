@@ -18,7 +18,7 @@ import {
 import { api, getApiErrorMessage, type AssetImportResult, type SavedListView } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
-export type AssetViewFilters = { search?: string; asset_type?: string; status?: string; organization?: string };
+export type AssetViewFilters = { search?: string; asset_type?: string; status?: string; organization?: string; dsl?: string };
 
 function download(data: BlobPart, filename: string, type: string) {
   const url = window.URL.createObjectURL(new Blob([data], { type }));
@@ -62,6 +62,7 @@ export function AssetInventoryToolbar({
         organization_id: organizationId,
         asset_type: filters.asset_type,
         search: filters.search,
+        dsl: filters.dsl,
       });
       download(data, `assets.${format}`, format === 'csv' ? 'text/csv'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

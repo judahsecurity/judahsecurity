@@ -163,34 +163,42 @@ def _content_encoding(headers: Any) -> str:
     return ""
 
 
-def _inflate(raw: bytes, coding: str) -> Optional[bytes]:
-    """One layer of gzip or deflate (zlib or bare), capped; None when it does not decode."""
+def _inflate_bounded(raw: bytes, coding: str,
+                     max_bytes: int = MAX_DECODED_BYTES) -> Tuple[Optional[bytes], bool]:
+    """One layer of gzip or deflate (zlib-wrapped or raw), capped at ``max_bytes``.
+
+    Returns ``(bytes, complete)``; ``(None, False)`` when it does not decode.
+    ``complete`` is False when the output was cut at the cap.
+    """
     attempts = (16 + zlib.MAX_WBITS,) if coding == "gzip" else (zlib.MAX_WBITS, -zlib.MAX_WBITS)
     for wbits in attempts:
         try:
             decoder = zlib.decompressobj(wbits)
-            out = decoder.decompress(raw, MAX_DECODED_BYTES)
+            out = decoder.decompress(raw, max_bytes)
             if out or decoder.eof:
-                return out
+                return out, bool(decoder.eof) and not decoder.unconsumed_tail
         except zlib.error:
             continue
-    return None
+    return None, False
 
 
-def decoded_response_body(snapshot: Mapping[str, Any]) -> Tuple[Optional[str], str]:
-    """(text, note) of the bound response body with gzip/deflate undone.
+def _inflate(raw: bytes, coding: str) -> Optional[bytes]:
+    """One layer of gzip or deflate (zlib or bare), capped; None when it does not decode."""
+    return _inflate_bounded(raw, coding)[0]
+
+
+def decode_stored_body(body: Any, headers: Any,
+                       max_bytes: int = MAX_DECODED_BYTES) -> Tuple[Optional[str], str, bool]:
+    """``(text, note, complete)`` of a stored HTTP body with gzip/deflate undone.
 
     Capture pipelines usually store the already-decoded text but keep the
     ``Content-Encoding`` header, so a body that does not decompress is used as
-    stored. A compressed body may be stored base64 or as latin-1 text. Binary
-    content (NUL bytes) yields ``None``: it is never claimed as a match.
+    stored. A compressed body may be stored base64 or as latin-1 text; deflate
+    is tried zlib-wrapped and raw. The output is capped at ``max_bytes``
+    (``complete`` is then False). Binary content (NUL bytes) yields ``None``.
     """
-    if not is_http(snapshot):
-        return None, "not an HTTP exchange"
-    response = snapshot["content"]["response"]
-    body = response.get("body")
     text = body if isinstance(body, str) else ("" if body is None else str(body))
-    coding = _content_encoding(response.get("headers"))
+    coding = _content_encoding(headers)
     looks_gzip = text[:2] == "\x1f\x8b"
     if coding in ("gzip", "deflate", "x-gzip") or looks_gzip:
         coding = "gzip" if coding in ("x-gzip", "") else coding
@@ -206,17 +214,29 @@ def decoded_response_body(snapshot: Mapping[str, Any]) -> Tuple[Optional[str], s
         except UnicodeEncodeError:
             pass
         for raw in candidates:
-            out = _inflate(raw, coding)
+            out, complete = _inflate_bounded(raw, coding, max_bytes)
             if out is not None:
                 decoded = out.decode("utf-8", "replace")
-                return (None, f"{coding} body is binary") if "\x00" in decoded else (decoded, f"{coding} decoded")
+                if "\x00" in decoded:
+                    return None, f"{coding} body is binary", complete
+                return decoded, f"{coding} decoded" + ("" if complete else " (cut at the size cap)"), complete
         note = "stored decoded"
     elif coding and coding not in ("gzip", "deflate"):
         note = f"content-encoding {coding} not decoded; checked as stored"
     else:
         note = ""
     if "\x00" in text:
-        return None, "binary body"
+        return None, "binary body", True
+    return text, note, True
+
+
+def decoded_response_body(snapshot: Mapping[str, Any]) -> Tuple[Optional[str], str]:
+    """(text, note) of the bound response body with gzip/deflate undone
+    (see ``decode_stored_body``)."""
+    if not is_http(snapshot):
+        return None, "not an HTTP exchange"
+    response = snapshot["content"]["response"]
+    text, note, _complete = decode_stored_body(response.get("body"), response.get("headers"))
     return text, note
 
 

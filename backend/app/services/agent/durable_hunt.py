@@ -440,3 +440,91 @@ async def run_worker_once() -> dict[str, Any] | None:
     if result.get("status") in {"completed", "blocked"}:
         send_terminal_notification(work_id)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Operator rerun of blocked work (parity E65)
+# ---------------------------------------------------------------------------
+
+RERUN_MAX_EXTRA_TURNS = 4
+# A turn that died mid-flight, or whose spend or snapshot is unknown, may have
+# left target-side effects: rerunning it needs the operator to say they
+# reconciled the action ledger first.
+_RECONCILE_MARKERS = ("reconcil", "snapshot", "could not be measured")
+
+
+class RerunRefused(ValueError):
+    """The work item cannot be rerun; the message says why."""
+
+
+def needs_reconciliation(row: AgentAutonomyWork) -> bool:
+    reason = str(row.stop_reason or "").lower()
+    return any(marker in reason for marker in _RECONCILE_MARKERS)
+
+
+def rerun_blocked(db: Any, row: AgentAutonomyWork, *, acknowledge_reconciliation: bool = False,
+                  extra_turns: int = 1, now: datetime | None = None) -> dict[str, Any]:
+    """Queue a blocked work item again, with a fresh allowance.
+
+    The item keeps its session, prompt and history. It gets ``extra_turns``
+    more turns, the schedule's per-item spend and time allowance on top of
+    what it already used, and is claimed by the next worker like any queued
+    item (which checks authorization and RoE again). Refused (``RerunRefused``)
+    when the item is not blocked, when another item for the same target is
+    queued or running, when the schedule no longer authorizes it, or when
+    the block needs ledger reconciliation and that was not acknowledged.
+    """
+    from sqlalchemy import update
+
+    now = now or datetime.utcnow()
+    if row.status != "blocked":
+        raise RerunRefused(f"work item is {row.status}; only blocked work can be rerun")
+    if needs_reconciliation(row) and not acknowledge_reconciliation:
+        raise RerunRefused(
+            "this turn was blocked for reconciliation (" + str(row.stop_reason or "")[:200]
+            + "); check its action ledger and spend, then rerun with acknowledge_reconciliation")
+    active = db.query(AgentAutonomyWork.id).filter(
+        AgentAutonomyWork.schedule_id == row.schedule_id,
+        AgentAutonomyWork.target == row.target,
+        AgentAutonomyWork.status.in_(("queued", "running")),
+        AgentAutonomyWork.id != row.id,
+    ).first()
+    if active:
+        raise RerunRefused(f"another work item for {row.target} is already queued or running")
+    authorized, reason = _authorized(db, row)
+    if not authorized:
+        raise RerunRefused(reason)
+    schedule = db.get(ScanSchedule, row.schedule_id)
+    config = (schedule.config or {}) if schedule else {}
+    extra = max(1, min(int(extra_turns or 1), RERUN_MAX_EXTRA_TURNS))
+    price_allowance = max(0.01, float(config.get("price_limit_usd") or 8.0))
+    window = max(300, min(int(config.get("max_total_seconds") or 3600), 7200))
+    elapsed = max(0, int((now - (row.created_at or now)).total_seconds()))
+    spent = float(row.spent_usd or 0)
+    values = {
+        "status": "queued",
+        "max_turns": max(int(row.max_turns or 0), int(row.turns or 0) + extra),
+        "price_limit_usd": round(max(float(row.price_limit_usd or 0), spent + price_allowance), 6),
+        "max_total_seconds": max(int(row.max_total_seconds or 0), elapsed + window),
+        "stop_reason": "",
+        "answer": "",
+        "lease_owner": "",
+        "lease_until": None,
+        "finished_at": None,
+        "notification_sent": False,
+        "updated_at": now,
+    }
+    previous = {"stop_reason": row.stop_reason, "turns": row.turns, "max_turns": row.max_turns,
+                "spent_usd": row.spent_usd, "price_limit_usd": row.price_limit_usd}
+    result = db.execute(update(AgentAutonomyWork)
+                        .where(AgentAutonomyWork.id == row.id, AgentAutonomyWork.status == "blocked")
+                        .values(**values)
+                        .execution_options(synchronize_session=False))
+    db.commit()
+    db.refresh(row)
+    if not result.rowcount:
+        raise RerunRefused(f"work item is {row.status}; only blocked work can be rerun")
+    return {"id": row.id, "target": row.target, "status": row.status, "turns": row.turns,
+            "max_turns": row.max_turns, "spent_usd": row.spent_usd,
+            "price_limit_usd": row.price_limit_usd, "max_total_seconds": row.max_total_seconds,
+            "previous": previous}

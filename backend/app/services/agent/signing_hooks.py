@@ -237,7 +237,7 @@ def _render(template: str, message: Message, variables: dict) -> str:
         if name == "body_sha256":
             return hashlib.sha256(body).hexdigest()
         if name == "body_md5":
-            return hashlib.md5(body).hexdigest()  # noqa: S324 - a signing input, not security
+            return hashlib.md5(body, usedforsecurity=False).hexdigest()  # noqa: S324 - a signing input, not security
         if name == "header":
             if not arg:
                 raise SigningError("{header:Name} needs a header name")

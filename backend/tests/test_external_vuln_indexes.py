@@ -57,7 +57,7 @@ def test_nuclei_refresh_verifies_checksum_and_distinguishes_absence(tmp_path, mo
         "Info": {"Name": "FortiWeb SQLi", "Severity": "critical"},
         "file_path": "http/cves/2025/CVE-2025-25257.yaml",
     }).encode()
-    checksum = hashlib.md5(raw).hexdigest().encode()  # nosec B324 - mirrors upstream checksum format
+    checksum = hashlib.md5(raw, usedforsecurity=False).hexdigest().encode()  # nosec B324 - mirrors upstream checksum format
 
     def _download(url, **_kwargs):
         return checksum if url == indexes.NUCLEI_CVE_CHECKSUM_URL else raw

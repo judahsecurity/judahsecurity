@@ -59,6 +59,7 @@ from app.api.routes import agent_tool_stats as agent_tool_stats_router
 from app.api.routes import sandbox_control as sandbox_control_router
 from app.api.routes import agent_runs as agent_runs_router
 from app.api.routes import agent_traffic_shaping as agent_traffic_shaping_router
+from app.api.routes import agent_scope_pins as agent_scope_pins_router
 from app.api.routes import agent_traffic as agent_traffic_router
 from app.api.routes import agent_run_control as agent_run_control_router
 from app.api.routes import agent_shared_browser as agent_shared_browser_router
@@ -291,6 +292,7 @@ app.include_router(agent_tool_stats_router.router, prefix=settings.API_PREFIX)
 app.include_router(sandbox_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_runs_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_shaping_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_scope_pins_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_traffic_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_control_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_shared_browser_router.router, prefix=settings.API_PREFIX)
@@ -936,6 +938,9 @@ def apply_oracle_migrations():
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMP",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS llm_egress_proxy_id INTEGER",
+        "ALTER TABLE agent_scope_requests ADD COLUMN IF NOT EXISTS revoked_by VARCHAR(200)",
+        "ALTER TABLE agent_scope_requests ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP",
+        "ALTER TABLE agent_scope_requests ADD COLUMN IF NOT EXISTS revoke_note TEXT",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS token_usage JSONB",
         "ALTER TABLE pentest_sessions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",

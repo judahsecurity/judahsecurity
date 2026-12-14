@@ -112,7 +112,7 @@ def intel_signature(intel: Dict[str, Any]) -> str:
         "vulncheck_commercial_exploit", "vulncheck_reported_exploited", "nuclei_template_count",
     )
     material = json.dumps({k: intel.get(k) for k in keys if intel.get(k)}, sort_keys=True)
-    return hashlib.sha1(material.encode()).hexdigest()[:16]
+    return hashlib.sha1(material.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def merge_evidence(oracle_evidence: Dict[str, Any], intel: Dict[str, Any]) -> Dict[str, Any]:

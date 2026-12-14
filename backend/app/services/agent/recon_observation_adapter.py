@@ -27,7 +27,7 @@ def _allowed(host: str, scope_hosts: Iterable[str]) -> bool:
 
 
 def _id(*parts: str) -> str:
-    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+    return hashlib.sha1("|".join(parts).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def observation_event(

@@ -1850,6 +1850,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 return {"success": False, "status": "refused", "host": clean,
                         "error": "refused", "output": f"Network access to {clean} refused: {excluded}"}
             register_scope(self, clean)
+            scope_requests.note_grant(self, clean, request["id"])
             return {"success": True, "status": "approved", "host": clean,
                     "request_id": request["id"],
                     "pinned_addresses": request.get("pinned_addresses") or [],

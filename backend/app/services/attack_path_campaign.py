@@ -422,7 +422,7 @@ def build_graph(group: Sequence[FindingView]) -> Tuple[List[Dict[str, Any]], Lis
 
     for host_key, findings in by_host.items():
         sample = findings[0]
-        host_id = f"host-{hashlib.sha1(host_key.encode()).hexdigest()[:10]}"
+        host_id = f"host-{hashlib.sha1(host_key.encode(), usedforsecurity=False).hexdigest()[:10]}"
         host_status = "untested"
         for row in findings:
             host_status = _merge_status(host_status, status_for_finding(row))
@@ -703,7 +703,7 @@ def campaigns_from_views(rows: Sequence[FindingView]) -> List[Dict[str, Any]]:
         elif len(group) == 1:
             path_id = f"finding-{group[0].id}"
         else:
-            digest = hashlib.sha1(",".join(str(r.id) for r in sorted(group, key=lambda x: x.id)).encode()).hexdigest()[:12]
+            digest = hashlib.sha1(",".join(str(r.id) for r in sorted(group, key=lambda x: x.id)).encode(), usedforsecurity=False).hexdigest()[:12]
             path_id = f"cluster-{digest}"
         hosts = sorted({r.host for r in group if r.host})
         campaigns.append({

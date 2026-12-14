@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Gauge, Globe, X } from "lucide-react";
+import { Ban, Check, Gauge, Globe, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,9 @@ import { api, NoiseStatus, ScopeRequest } from "@/lib/api";
  * Hosts the agent asked to reach outside its scope (request_network_access).
  * Approving adds the host to this session's scope, pinned to the addresses it
  * resolves to now; the server refuses any host the Rules of Engagement exclude.
+ * An approval can be revoked mid-run (T60): the host leaves the session's
+ * scope before its next tool call. "All sessions" lists every approved pin of
+ * the organization.
  */
 export function ScopeRequestsTab({
   sessionId,
@@ -24,14 +27,16 @@ export function ScopeRequestsTab({
   const [rows, setRows] = useState<ScopeRequest[]>([]);
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<number | null>(null);
+  const [orgWide, setOrgWide] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setRows(await api.listScopeRequests({ session_id: sessionId }));
+      setRows(orgWide ? await api.listScopePins() : await api.listScopeRequests({ session_id: sessionId }));
     } catch {
       /* keep the last list */
     }
-  }, [sessionId]);
+  }, [sessionId, orgWide]);
 
   useEffect(() => {
     load();
@@ -51,15 +56,47 @@ export function ScopeRequestsTab({
     }
   };
 
+  const revoke = async (row: ScopeRequest) => {
+    setBusy(row.id);
+    try {
+      await api.revokeScopePin(row.id, notes[row.id] || "");
+      setConfirmRevoke(null);
+      await load();
+    } catch (err) {
+      onError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const scopeToggle = (
+    <div className="flex justify-end gap-1">
+      <Button size="sm" variant={orgWide ? "ghost" : "secondary"} className="h-6 px-2 text-[10px]"
+        onClick={() => setOrgWide(false)}>
+        This session
+      </Button>
+      <Button size="sm" variant={orgWide ? "secondary" : "ghost"} className="h-6 px-2 text-[10px]"
+        onClick={() => setOrgWide(true)}>
+        All sessions (approved)
+      </Button>
+    </div>
+  );
+
   if (rows.length === 0) {
     return (
-      <p className="text-muted-foreground">
-        No network access requests. When the agent needs a host outside its scope it asks here.
-      </p>
+      <div className="space-y-2">
+        {scopeToggle}
+        <p className="text-muted-foreground">
+          {orgWide
+            ? "No approved hosts in any session of this organization."
+            : "No network access requests. When the agent needs a host outside its scope it asks here."}
+        </p>
+      </div>
     );
   }
   return (
     <div className="space-y-2">
+      {scopeToggle}
       {rows.map((row) => (
         <div key={row.id} className="rounded border p-2">
           <div className="flex items-start justify-between gap-2">
@@ -74,16 +111,50 @@ export function ScopeRequestsTab({
                   {row.status}
                 </Badge>
               </p>
+              {orgWide && (
+                <p className="mt-1 font-mono text-[10px] text-muted-foreground">session {row.session_id}</p>
+              )}
               {row.reason && <p className="mt-1 text-muted-foreground">{row.reason}</p>}
               {row.status !== "pending" && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  {row.status} by {row.decided_by || "?"}
+                  {row.status === "revoked" ? "approved" : row.status} by {row.decided_by || "?"}
                   {row.pinned_addresses.length > 0 && <> · pinned to {row.pinned_addresses.join(", ")}</>}
                   {row.decision_note && <> · {row.decision_note}</>}
                 </p>
               )}
+              {row.status === "revoked" && (
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  revoked by {row.revoked_by || "?"}
+                  {row.revoked_at && <> at {new Date(row.revoked_at).toLocaleString()}</>}
+                  {row.revoke_note && <> · {row.revoke_note}</>}
+                </p>
+              )}
             </div>
+            {row.status === "approved" && confirmRevoke !== row.id && (
+              <Button size="sm" variant="outline" className="h-7 shrink-0 px-2 text-[10px]"
+                disabled={busy === row.id} onClick={() => setConfirmRevoke(row.id)}>
+                <Ban className="mr-1 h-3 w-3" />Revoke
+              </Button>
+            )}
           </div>
+          {row.status === "approved" && confirmRevoke === row.id && (
+            <div className="mt-2 flex gap-2">
+              <Input
+                value={notes[row.id] || ""}
+                onChange={(e) => setNotes((n) => ({ ...n, [row.id]: e.target.value }))}
+                placeholder="why (optional, audited)"
+                className="h-7 text-xs"
+                maxLength={1000}
+              />
+              <Button size="sm" variant="destructive" className="h-7 px-2 text-[10px]" disabled={busy === row.id}
+                onClick={() => revoke(row)}>
+                <Ban className="mr-1 h-3 w-3" />Revoke now
+              </Button>
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-[10px]" onClick={() => setConfirmRevoke(null)}>
+                Cancel
+              </Button>
+            </div>
+          )}
           {row.status === "pending" && (
             <div className="mt-2 flex gap-2">
               <Input

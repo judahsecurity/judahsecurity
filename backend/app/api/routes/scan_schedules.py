@@ -3,11 +3,12 @@
 from typing import List, Optional
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models.scan_schedule import ScanSchedule, ScheduleFrequency, CONTINUOUS_SCAN_TYPES, CRITICAL_PORTS, ALL_CRITICAL_PORTS, ICS_OT_PORTS, ALL_ICS_OT_PORTS
-from app.models.scan import Scan, ScanType, ScanStatus
+from app.models.scan import Scan, ScanStatus
 from app.models.asset import Asset, AssetType
 from app.models.label import Label
 from app.models.user import User
@@ -574,7 +575,6 @@ def trigger_scheduled_scan(
         targets = list(set(asset_targets + netblock_targets))
     
     # Filter out IPv6 targets for scan types that don't support them
-    original_count = len(targets)
     targets, ipv6_skipped = filter_ipv6_targets(targets, schedule.scan_type)
     
     if not targets:
@@ -821,3 +821,92 @@ def get_schedule_autonomy_timeline(
         AgentHypothesisCoverage.run_id.in_(run_ids),
     ).limit(500).all() if run_ids else []
     return build_timeline(work, snapshot, runs, actions, coverage)
+
+
+# ---------------------------------------------------------------- E65 rerun
+
+
+class RerunBody(BaseModel):
+    acknowledge_reconciliation: bool = False
+    extra_turns: int = Field(1, ge=1, le=4)
+
+
+def _schedule_for_rerun(db: Session, schedule_id: int, user: User) -> ScanSchedule:
+    schedule = db.get(ScanSchedule, schedule_id)
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    if not check_org_access(user, schedule.organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return schedule
+
+
+@router.post("/{schedule_id}/autonomy-work/{work_id}/rerun")
+def rerun_autonomy_work(
+    schedule_id: int,
+    work_id: str,
+    body: Optional[RerunBody] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Queue one blocked scheduled-assessment work item again (E65)."""
+    from app.models.agent_autonomy_work import AgentAutonomyWork
+    from app.services import platform_audit
+    from app.services.agent.durable_hunt import RerunRefused, rerun_blocked
+
+    schedule = _schedule_for_rerun(db, schedule_id, current_user)
+    work = db.get(AgentAutonomyWork, work_id)
+    if not work or work.schedule_id != schedule_id or work.organization_id != schedule.organization_id:
+        raise HTTPException(status_code=404, detail="Work item not found")
+    body = body or RerunBody()
+    ack, extra = body.acknowledge_reconciliation, body.extra_turns
+    try:
+        out = rerun_blocked(db, work, acknowledge_reconciliation=ack, extra_turns=extra)
+    except RerunRefused as exc:
+        db.rollback()
+        platform_audit.record("agent.autonomy.rerun_refused", user=current_user,
+                              organization_id=schedule.organization_id, target=work.target,
+                              outcome="denied",
+                              detail={"schedule_id": schedule_id, "work_id": work_id, "reason": str(exc)})
+        raise HTTPException(status_code=409, detail=str(exc))
+    platform_audit.record("agent.autonomy.rerun", user=current_user,
+                          organization_id=schedule.organization_id, target=work.target,
+                          detail={"schedule_id": schedule_id, "work_id": work_id,
+                                  "acknowledged_reconciliation": ack, **out["previous"]})
+    return out
+
+
+@router.post("/{schedule_id}/autonomy-work/rerun-blocked")
+def rerun_blocked_autonomy_work(
+    schedule_id: int,
+    body: Optional[RerunBody] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Queue every blocked work item of a schedule again (one per target).
+    Items blocked for reconciliation are skipped unless acknowledged."""
+    from app.models.agent_autonomy_work import AgentAutonomyWork
+    from app.services import platform_audit
+    from app.services.agent.durable_hunt import RerunRefused, rerun_blocked
+
+    schedule = _schedule_for_rerun(db, schedule_id, current_user)
+    body = body or RerunBody()
+    ack, extra = body.acknowledge_reconciliation, body.extra_turns
+    rows = db.query(AgentAutonomyWork).filter(
+        AgentAutonomyWork.schedule_id == schedule_id,
+        AgentAutonomyWork.organization_id == schedule.organization_id,
+        AgentAutonomyWork.status == "blocked",
+    ).order_by(AgentAutonomyWork.updated_at.desc()).limit(100).all()
+    rerun, skipped = [], []
+    for row in rows:
+        try:
+            out = rerun_blocked(db, row, acknowledge_reconciliation=ack, extra_turns=extra)
+        except RerunRefused as exc:
+            db.rollback()
+            skipped.append({"id": row.id, "target": row.target, "reason": str(exc)})
+            continue
+        rerun.append(out)
+    platform_audit.record("agent.autonomy.rerun_blocked", user=current_user,
+                          organization_id=schedule.organization_id, target=f"schedule {schedule_id}",
+                          detail={"schedule_id": schedule_id, "rerun": [r["id"] for r in rerun],
+                                  "skipped": len(skipped), "acknowledged_reconciliation": ack})
+    return {"rerun": rerun, "skipped": skipped}

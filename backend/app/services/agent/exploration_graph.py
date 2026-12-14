@@ -360,7 +360,7 @@ def planning_waits_block(organization_id: Optional[int], session_id: str, limit:
 
 
 def _hash(value: Any) -> str:
-    return hashlib.sha1(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha1(json.dumps(value, default=str, sort_keys=True).encode(), usedforsecurity=False).hexdigest()
 
 
 def _changed(key: tuple, ref: str, content: Any) -> bool:

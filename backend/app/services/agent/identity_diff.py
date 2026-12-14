@@ -29,6 +29,8 @@ import json
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_FIELDS = 20
+# Cap on one inflated response body (gzip/deflate bombs stop here).
+MAX_DECODED_BYTES = 2 * 1024 * 1024
 _CRED_HEADERS = ("authorization", "cookie", "x-api-key", "api-key", "x-auth-token")
 _SKIP_HEADERS = set(_CRED_HEADERS) | {"content-length", "host", "user-agent", "accept-encoding",
                                       "connection", "x-aegis-verify", "x-request-id"}
@@ -47,17 +49,35 @@ def _headers(value: Any) -> Dict[str, str]:
     return {}
 
 
-def _body(response: Dict[str, Any]) -> Tuple[Optional[str], bool]:
-    """(body text, complete?)."""
+def _body(response: Dict[str, Any]) -> Tuple[Optional[str], bool, str]:
+    """(body text, complete?, decoding note).
+
+    A body stored compressed (``Content-Encoding: gzip`` or ``deflate``, zlib
+    or raw, or gzip magic bytes) is inflated by the bounded decoder shared
+    with finding evidence, so two equal responses compare equal whatever
+    their transfer encoding. Output past the decoder's cap counts as
+    incomplete. A body that does not decompress is compared as stored.
+    """
+    from app.services.agent.finding_evidence import decode_stored_body
+
+    headers = response.get("headers")
     body = response.get("body")
     if isinstance(body, str):
-        return body, True
+        text, note, complete = decode_stored_body(body, headers, MAX_DECODED_BYTES)
+        if text is None:
+            return None, False, note
+        return text, complete, note
     preview = response.get("body_preview")
     if isinstance(preview, str):
         length = response.get("length")
         complete = isinstance(length, int) and len(preview.encode()) >= length
-        return preview, complete
-    return None, False
+        if complete:
+            text, note, decoded_complete = decode_stored_body(preview, headers, MAX_DECODED_BYTES)
+            if text is None:
+                return None, False, note
+            return text, decoded_complete, note
+        return preview, False, ""
+    return None, False, ""
 
 
 def _json(text: Optional[str]) -> Any:
@@ -106,8 +126,8 @@ def diff_records(record_a: Dict[str, Any], record_b: Dict[str, Any]) -> Dict[str
         credentials = "not_observed"
     if credentials == "same":
         limitations.append("both exchanges used the same identity")
-    body_a, full_a = _body(resp_a)
-    body_b, full_b = _body(resp_b)
+    body_a, full_a, note_a = _body(resp_a)
+    body_b, full_b, note_b = _body(resp_b)
     out: Dict[str, Any] = {
         "a": {"status": resp_a.get("status"), "length": resp_a.get("length"),
               "identity": id_a or "unknown", "credential_headers": cred_a},
@@ -117,10 +137,22 @@ def diff_records(record_a: Dict[str, Any], record_b: Dict[str, Any]) -> Dict[str
         "credentials": credentials,
         "status_equal": resp_a.get("status") == resp_b.get("status"),
     }
+    for side, note in (("a", note_a), ("b", note_b)):
+        if "binary" in note:
+            limitations.append(f"evidence_{side} response body is binary; body equality not reported")
+        elif "cut at the size cap" in note:
+            limitations.append(f"evidence_{side} response body inflates past "
+                               f"{MAX_DECODED_BYTES} bytes; body equality not reported")
+    decoded = sorted({n.split(" ")[0] for n in (note_a, note_b) if n.endswith("decoded")
+                      and n != "stored decoded"})
+    if decoded:
+        out["decoded_encodings"] = decoded
     if body_a is None or body_b is None:
-        limitations.append("a response body was not recorded")
+        if not any("binary" in n for n in (note_a, note_b)):
+            limitations.append("a response body was not recorded")
     elif not (full_a and full_b):
-        limitations.append("a response body is a truncated preview; body equality not reported")
+        if not any("cut at the size cap" in n for n in (note_a, note_b)):
+            limitations.append("a response body is a truncated preview; body equality not reported")
     else:
         json_a, json_b = _json(body_a), _json(body_b)
         if json_a is not None and json_b is not None:
