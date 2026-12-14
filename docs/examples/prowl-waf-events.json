@@ -1,0 +1,41 @@
+{
+  "schema": "prowl.waf_events.v1",
+  "source": "custom-siem-export",
+  "window": {"from": "2026-12-14T10:00:00Z", "to": "2026-12-14T10:30:00Z"},
+  "hosts": ["shop.example.com", "api.example.com"],
+  "events": [
+    {
+      "id": "evt-0001",
+      "time": "2026-12-14T10:02:03.412Z",
+      "host": "shop.example.com",
+      "method": "GET",
+      "path": "/search",
+      "query": "q=%27%20OR%201%3D1--",
+      "client_ip": "198.51.100.20",
+      "action": "block",
+      "rule_id": "942100",
+      "rule": "SQL injection attack detected via libinjection",
+      "status": 403
+    },
+    {
+      "id": "evt-0002",
+      "time": 1797242590.5,
+      "host": "api.example.com",
+      "method": "POST",
+      "path": "/v1/login",
+      "client_ip": "198.51.100.20",
+      "action": "managed_challenge",
+      "rule_id": "bot-score-low",
+      "rule": "Likely automated client"
+    },
+    {
+      "id": "evt-0003",
+      "time": "2026-12-14T10:07:41Z",
+      "host": "shop.example.com",
+      "path": "/product/7",
+      "action": "log",
+      "rule_id": "941100",
+      "rule": "XSS attack detected via libinjection"
+    }
+  ]
+}

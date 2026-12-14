@@ -70,6 +70,7 @@ _REGISTRANTS = (
     "app.services.agent.evidence_store",
     "app.services.agent.session_runtime",
     "app.services.agent.run_snapshot",
+    "app.services.agent.sandbox_pty",
 )
 
 

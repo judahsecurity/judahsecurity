@@ -636,6 +636,16 @@ class Settings(BaseSettings):
     # Give specialists sandbox_shell (bash + curl/sqlmap/ffuf/python) inside
     # probe-runner. Needs AGENT_CUSTOM_PROBE_MODE=isolated; never runs in-process.
     AGENT_SANDBOX_SHELL: bool = False
+    # n5 (E64): interactive PTY shells in probe-runner (shell_open / shell_send /
+    # shell_read / shell_close / shell_list). Needs AGENT_SANDBOX_SHELL too.
+    # Every shell_send goes through the interception gate as a sandbox_shell
+    # command. Off: a new long-lived tool surface (docs/parity/n5-shells-gate-waf.md).
+    AGENT_SANDBOX_PTY: bool = False
+    # Open shells per agent session (the runner enforces its own cap as well).
+    AGENT_SANDBOX_PTY_MAX_PER_SESSION: int = 3
+    # n5 (T61): org target-gate exemptions (admin list, audited) are added to
+    # every run's scope. Additive: an empty list changes nothing.
+    AGENT_TARGET_GATE_EXEMPTIONS: bool = True
     # Operator control of a live run (docs/parity/p5-control.md).
     # Durable allow/deny constraints and steer hints rendered into the
     # commander and every specialist prompt (additive: empty with no rows).

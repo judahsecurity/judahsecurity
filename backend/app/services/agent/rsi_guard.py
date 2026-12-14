@@ -43,6 +43,7 @@ PROTECTED_MARKERS = (
 # is not listed: it can only write under the session workspace's artifacts/.
 WRITE_CAPABLE_TOOLS = frozenset({
     "mcp_call", "mcp_registry_call", "run_custom_probe", "run_poc_python", "sandbox_shell",
+    "shell_send",
     "execute_mcp_tool", "custom_tool_call",
 })
 

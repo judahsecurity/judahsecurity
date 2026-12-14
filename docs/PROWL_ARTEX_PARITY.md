@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 70 | 18 | 45 | 1 | 5 | 1 |
-| Traffic, evidence, control | 65 | 15 | 45 | 0 | 5 | 0 |
+| Agent engine | 70 | 18 | 46 | 1 | 4 | 1 |
+| Traffic, evidence, control | 65 | 15 | 47 | 0 | 3 | 0 |
 | Platform, integrations | 66 | 11 | 48 | 0 | 7 | 0 |
-| **Total** | **201** | **44** | **138** | **1** | **17** | **1** |
+| **Total** | **201** | **44** | **141** | **1** | **14** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -176,7 +176,7 @@ accepts target approvals).
 | E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated |
 | E62 | Coverage entry vector + `requires_device` cells | DONE | N2: web/android_static/device vectors; device cells don't block completion |
 | E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | MISSING | Nearest: MCP platform `start_run`, Telegram `/run` |
-| E64 | Interactive PTY shell sessions in the sandbox | MISSING | Only one-shot `sandbox_shell` |
+| E64 | Interactive PTY shell sessions in the sandbox | DONE | N5: `shell_open/send/read/close/list` on a pty under a per-job uid, every line through the interception gate (`AGENT_SANDBOX_PTY`, off) |
 | E65 | Re-run blocked/exhausted work items | PARTIAL | N1: rerun for blocked scheduled-assessment work; live in-run intents are in-memory only |
 | E66 | Delayed intents (`not_before`) | MISSING | E31 waits have no due time |
 | E67 | Bot-checkpoint detection in HTTP tools | MISSING | In progress (D4); shared browser already detects interstitials |
@@ -248,8 +248,8 @@ accepts target approvals).
 | T58 | KVM passthrough for workers (emulators) | MISSING | Small; depends on T57 |
 | T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | MISSING | Next after D1 lands; P16 had deferred #1150 |
 | T60 | Approved-target pins: list and revoke | DONE | N1: `/agent/scope-pins` + revoke (analyst, audited); refused on the next call, broadcast via coordination |
-| T61 | Target-gate exemptions + posture | MISSING | RoE (T35) covers the exemptions half |
-| T62 | WAF-event corroboration of a run | MISSING | Akamai/Cloudflare connectors exist, no correlation |
+| T61 | Target-gate exemptions + posture | DONE | N5: audited per-org exemptions with history and refusal rules, posture endpoint, Settings > Traffic card |
+| T62 | WAF-event corroboration of a run | DONE | N5: labels run requests vs Cloudflare/Akamai/uploaded events, per-rule summary, run panel, CSV |
 | T63 | Global asset blocklist | HAVE | RoE exclusions |
 | T64 | CORS proof validation | HAVE | `response_probe.probe_cors`, `independent_verify` |
 | T65 | Cross-run finding dedup | HAVE | `finding_deduplication_service` |

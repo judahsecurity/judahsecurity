@@ -70,7 +70,7 @@ STATE_CHANGING_TOOLS = frozenset({
 # Tools that can send any method; a mutation only when the method says so.
 _METHOD_TOOLS_PREFIXES = ("scoped_assessment_", "scoped_input_")
 _METHOD_TOOLS = frozenset({
-    "replay_http_request", "execute_curl", "sandbox_shell", "run_custom_probe",
+    "replay_http_request", "execute_curl", "sandbox_shell", "shell_send", "run_custom_probe",
     "run_poc_python", "compare_requests", "execute_browser", "sandbox_browser",
     "run_assessment_workflow", "test_authorization_boundary",
 })
