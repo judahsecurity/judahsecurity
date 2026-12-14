@@ -34,12 +34,17 @@ evidence, payloads or credentials.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import re
 import smtplib
 import ssl
 import threading
+import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -51,7 +56,8 @@ from app.services.net_guard import UnsafeURL, allow_private_targets, check_url, 
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_TYPES = ("slack", "teams", "discord", "webhook", "email", "telegram")
+CHANNEL_TYPES = ("slack", "teams", "discord", "webhook", "email", "telegram",
+                 "dingtalk", "feishu", "wecom")
 EVENT_KINDS = ("finding.created", "run.finished", "run.failed", "approval.pending", "retest.verdict",
                "scope.request", "finding.status_changed")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
@@ -81,7 +87,15 @@ SECRET_FIELDS = {
     "webhook": ("url", "headers"),
     "email": ("smtp_password",),
     "telegram": ("bot_token",),
+    # The webhook URL carries the bot's access token, so it is itself a secret;
+    # the signing secret (DingTalk / Feishu) is masked too.
+    "dingtalk": ("webhook", "secret"),
+    "feishu": ("webhook", "secret"),
+    "wecom": ("webhook",),
 }
+# Chinese group-bot markdown caps (bytes). WeCom rejects anything over 4096.
+WECOM_MARKDOWN_LIMIT = 4096
+DINGTALK_MARKDOWN_LIMIT = 20000
 WEBHOOK_METHODS = ("POST", "PUT", "PATCH")
 MAX_TEXT = 3500
 MAX_ATTEMPTS = 5
@@ -188,6 +202,24 @@ def validate_config(channel_type: str, config: Dict[str, Any]) -> Dict[str, Any]
             "from_address": sender,
             "starttls": bool(config.get("starttls", True)),
         }
+    if channel_type in ("dingtalk", "feishu"):
+        # DingTalk and Feishu custom bots: the full webhook URL (it carries an
+        # access_token) plus an optional HMAC signing secret.
+        url = str(config.get("webhook") or "").strip()
+        if not url:
+            raise ConfigError("webhook is required")
+        _check(url, allow_private, require_https=True)
+        secret = str(config.get("secret") or "").strip()
+        if len(secret) > 256:
+            raise ConfigError("secret is too long")
+        return {"webhook": url, "secret": secret}
+    if channel_type == "wecom":
+        # WeCom (WeChat Work) group bot: only the keyed webhook URL; no signing.
+        url = str(config.get("webhook") or "").strip()
+        if not url:
+            raise ConfigError("webhook is required")
+        _check(url, allow_private, require_https=True)
+        return {"webhook": url}
     # telegram
     from app.services.chat_notifier import valid_chat_ids
 
@@ -624,6 +656,97 @@ def _post_json(method: str, url: str, body: Any, headers: Optional[Dict[str, str
     raise DeliveryError(f"HTTP {status}", permanent=not retryable)
 
 
+def _post_json_body(method: str, url: str, body: Any, *, require_https: bool = True) -> Any:
+    """Like ``_post_json`` but returns the parsed JSON response body.
+
+    DingTalk / Feishu / WeCom hide business errors inside an HTTP 200, so the
+    caller must inspect the body; a non-2xx status still raises as usual."""
+    try:
+        pinner = pinner_for(url, allow_private=allow_private_targets(), require_https=require_https)
+    except UnsafeURL as exc:
+        raise DeliveryError(f"URL refused: {exc}", permanent=True) from None
+    try:
+        response = _http_send(method, url, json_body=body, pinner=pinner)
+    except httpx.HTTPError as exc:
+        raise DeliveryError(f"transport error: {type(exc).__name__}") from None
+    status = response.status_code
+    if 300 <= status < 400:
+        raise DeliveryError(f"HTTP {status}: redirects are not followed", permanent=True)
+    if status >= 400:
+        retryable = status >= 500 or status in (408, 429)
+        raise DeliveryError(f"HTTP {status}", permanent=not retryable)
+    try:
+        return response.json()
+    except ValueError:
+        raise DeliveryError("response was not JSON", permanent=True) from None
+
+
+def _dingtalk_signed_url(hook: str, secret: str, now: Optional[float] = None) -> str:
+    """Append DingTalk's ``timestamp`` and ``sign`` query parameters.
+
+    Rule: string = ``<ms-timestamp>\\n<secret>``, HMAC-SHA256 keyed with the
+    secret, base64 then URL-encoded. An empty secret returns the hook unchanged
+    (bots with signing disabled)."""
+    if not secret:
+        return hook
+    ts = str(int((now if now is not None else time.time()) * 1000))
+    mac = hmac.new(secret.encode("utf-8"), f"{ts}\n{secret}".encode("utf-8"), hashlib.sha256)
+    sign = urllib.parse.quote_plus(base64.b64encode(mac.digest()).decode("ascii"))
+    sep = "&" if "?" in hook else "?"
+    return f"{hook}{sep}timestamp={ts}&sign={sign}"
+
+
+def _feishu_sign(timestamp: str, secret: str) -> str:
+    """Feishu's signing is the mirror image of DingTalk's: the key is
+    ``<timestamp>\\n<secret>`` and the message is empty."""
+    mac = hmac.new(f"{timestamp}\n{secret}".encode("utf-8"), b"", hashlib.sha256)
+    return base64.b64encode(mac.digest()).decode("ascii")
+
+
+def _truncate_bytes(text: str, limit: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", "ignore")
+
+
+def _send_dingtalk(config: Dict[str, Any], text: str) -> None:
+    url = _dingtalk_signed_url(config.get("webhook", ""), str(config.get("secret") or ""))
+    body = {"msgtype": "markdown",
+            "markdown": {"title": "Prowl notification",
+                         "text": _truncate_bytes(text, DINGTALK_MARKDOWN_LIMIT)}}
+    res = _post_json_body("POST", url, body)
+    code = (res or {}).get("errcode", 0)
+    if code:
+        # 310000 keyword mismatch, 301000 bad signature: config errors, no retry.
+        raise DeliveryError(f"DingTalk error {code}: {(res or {}).get('errmsg')}"[:200],
+                            permanent=True)
+
+
+def _send_feishu(config: Dict[str, Any], text: str) -> None:
+    body: Dict[str, Any] = {"msg_type": "text", "content": {"text": text[:MAX_TEXT]}}
+    secret = str(config.get("secret") or "")
+    if secret:
+        ts = str(int(time.time()))
+        body["timestamp"] = ts
+        body["sign"] = _feishu_sign(ts, secret)
+    res = _post_json_body("POST", config.get("webhook", ""), body)
+    code = (res or {}).get("code", (res or {}).get("StatusCode", 0))
+    if code:
+        raise DeliveryError(f"Feishu error {code}: {(res or {}).get('msg')}"[:200], permanent=True)
+
+
+def _send_wecom(config: Dict[str, Any], text: str) -> None:
+    body = {"msgtype": "markdown",
+            "markdown": {"content": _truncate_bytes(text, WECOM_MARKDOWN_LIMIT)}}
+    res = _post_json_body("POST", config.get("webhook", ""), body)
+    code = (res or {}).get("errcode", 0)
+    if code:
+        # 45009 is a rolling rate-limit window: retryable. 93000 bad key: not.
+        raise DeliveryError(f"WeCom error {code}: {(res or {}).get('errmsg')}"[:200],
+                            permanent=code != 45009)
+
+
 def _send_email(config: Dict[str, Any], event: Dict[str, Any]) -> None:
     from app.core.config import settings
 
@@ -699,6 +822,12 @@ def send(channel_type: str, config: Dict[str, Any], event: Dict[str, Any], *,
             raise DeliveryError(str(exc), permanent=True) from None
         _post_json(config.get("method") or "POST", config.get("url", ""), body,
                    headers=config.get("headers") or {}, require_https=False)
+    elif channel_type == "dingtalk":
+        _send_dingtalk(config, text)
+    elif channel_type == "feishu":
+        _send_feishu(config, text)
+    elif channel_type == "wecom":
+        _send_wecom(config, text)
     elif channel_type == "email":
         _send_email(config, event)
     elif channel_type == "telegram":

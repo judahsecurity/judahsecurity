@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Download, FileCheck2, Link2, Loader2, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ClipboardCheck, Download, FileCheck2, Link2, Loader2, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   api, getApiErrorMessage, FindingEvidenceBinding, FindingEvidenceView, REPORT_STATES, SessionEvidenceRecord,
+  type ReportReviewResult, type StoredReportReview,
 } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -173,6 +174,83 @@ function BindForm({ findingId, defaultSession, busy, onBind }: {
   </details>;
 }
 
+const REVIEW_STATUS_STYLE: Record<string, string> = {
+  submit_ready: 'border-green-600/40 text-green-700 dark:text-green-300',
+  blocked: '',
+  unreliable: 'border-amber-500/40 text-amber-700 dark:text-amber-300',
+  error: '',
+};
+
+function ReportReviewPanel({ findingId, canEdit }: { findingId: number; canEdit: boolean }) {
+  const { toast } = useToast();
+  const [rules, setRules] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ReportReviewResult | null>(null);
+  const [stored, setStored] = useState<StoredReportReview | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.getReportReview(findingId)
+      .then(r => { if (active) { setStored(r.report_review); if (r.report_review) setResult(r.report_review.result); } })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [findingId]);
+
+  const review = async () => {
+    setBusy(true);
+    try {
+      const res = await api.runReportReview(findingId, { program_rules: rules.trim() || undefined });
+      setResult(res.review);
+      setStored(null);
+      toast(res.review.status === 'submit_ready'
+        ? { title: 'Review: submit-ready', description: 'No blocking issues found.' }
+        : res.review.status === 'unreliable'
+          ? { variant: 'destructive', title: 'Review unreliable', description: res.review.unreliable_reasons.join('; ') }
+          : { variant: 'destructive', title: 'Blocking issues found', description: `${res.review.blocking_issues.length} issue(s) must be fixed before submission.` });
+    } catch (cause) {
+      toast({ variant: 'destructive', title: 'Review failed', description: getApiErrorMessage(cause) });
+    } finally { setBusy(false); }
+  };
+
+  const status = result?.status;
+  return <details className="rounded-md border p-3">
+    <summary className="cursor-pointer text-sm font-medium flex items-center gap-2">
+      <ClipboardCheck className="h-4 w-4" />Pre-submission review
+      {status && <Badge variant={status === 'submit_ready' ? 'outline' : status === 'blocked' || status === 'error' ? 'destructive' : 'outline'}
+        className={cn('ml-1', REVIEW_STATUS_STYLE[status])}>{status.replaceAll('_', ' ')}</Badge>}
+    </summary>
+    <div className="space-y-3 pt-3">
+      <p className="text-xs text-muted-foreground">
+        An independent reviewer model checks the draft against the program rules and the bound evidence.
+        It must pass a falsification battery first, or the review is marked unreliable. No report is submitted.
+      </p>
+      <label className="text-xs font-medium">Program rules / scope (optional)
+        <Textarea rows={3} className="mt-1 text-xs" value={rules} onChange={e => setRules(e.target.value)}
+          placeholder="Paste the program's eligibility rules and scope. A linked HackerOne program is added automatically." />
+      </label>
+      <Button size="sm" disabled={!canEdit || busy} onClick={review}>
+        {busy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <ClipboardCheck className="mr-1 h-3.5 w-3.5" />}Review draft
+      </Button>
+      {stored && <p className="text-[11px] text-muted-foreground">Last reviewed {when(stored.at)}{stored.by ? ` by ${stored.by}` : ''}.</p>}
+      {result && result.unreliable_reasons.length > 0 && <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-300">
+        <p className="font-medium">Review may be unreliable</p>
+        <ul className="list-disc pl-4">{result.unreliable_reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
+      </div>}
+      {result && result.blocking_issues.length > 0 && <div className="space-y-1">
+        <p className="text-xs font-medium text-destructive">Blocking issues</p>
+        <ul className="space-y-1">{result.blocking_issues.map((c, i) => <li key={i} className="rounded border border-destructive/30 p-2 text-xs">
+          <span className="font-medium capitalize">{c.id.replaceAll('_', ' ')}</span>: {c.reason}{c.fix ? <span className="block text-muted-foreground">Fix: {c.fix}</span> : null}
+        </li>)}</ul>
+      </div>}
+      {result && result.warnings.length > 0 && <div className="space-y-1">
+        <p className="text-xs font-medium text-amber-700 dark:text-amber-300">Warnings</p>
+        <ul className="list-disc pl-4 text-xs">{result.warnings.map((c, i) => <li key={i}><span className="capitalize">{c.id.replaceAll('_', ' ')}</span>: {c.reason}</li>)}</ul>
+      </div>}
+      {result && result.status === 'submit_ready' && <p className="text-xs text-green-700 dark:text-green-300">No blocking issues. The reviewer still does not submit the report.</p>}
+    </div>
+  </details>;
+}
+
 export function FindingEvidencePanel({ findingId, canEdit = true }: { findingId: number; canEdit?: boolean }) {
   const { toast } = useToast();
   const [view, setView] = useState<FindingEvidenceView | null>(null);
@@ -276,6 +354,8 @@ export function FindingEvidencePanel({ findingId, canEdit = true }: { findingId:
         {retest.summary && <p className="whitespace-pre-wrap pt-1 text-xs">{retest.summary}</p>}
       </li>)}</ol>
     </details>
+
+    <ReportReviewPanel findingId={findingId} canEdit={canEdit} />
 
     {(view.history.length > 0 || view.report_state_history.length > 0) && <details className="rounded-md border p-3">
       <summary className="cursor-pointer text-sm font-medium">Evidence audit trail</summary>

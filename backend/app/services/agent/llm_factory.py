@@ -29,6 +29,7 @@ Gemini (gRPC) ignores it.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from typing import Any, Optional
 
@@ -282,6 +283,7 @@ def build_profile_model(
     cache_tag: str = "",
     proxy: Optional[str] = None,
     pinner: Any = None,
+    extra_body: Optional[dict] = None,
 ) -> BaseChatModel:
     """Chat model for an org LLM profile (``llm_profiles`` row).
 
@@ -291,11 +293,13 @@ def build_profile_model(
     validates (``pinned_transport``), closing the DNS-rebinding window.
     """
     headers = dict(headers or {})
+    extra_body = dict(extra_body or {})
     if provider_format == "ollama":
         proxy = None  # local daemon
     cache_key = (
         "profile", cache_tag, provider_format, model, base_url, _key_fingerprint(api_key),
         hashlib.sha256(repr(sorted(headers.items())).encode()).hexdigest()[:8],
+        hashlib.sha256(json.dumps(extra_body, sort_keys=True).encode()).hexdigest()[:8],
         temperature, max_tokens, timeout, max_retries, _proxy_fingerprint(proxy),
         "pinned" if pinner is not None else "",
     )
@@ -330,6 +334,8 @@ def build_profile_model(
             kwargs["base_url"] = base_url
         if headers:
             kwargs["default_headers"] = headers
+        if extra_body:
+            kwargs["extra_body"] = extra_body
         _apply_proxy(kwargs, "openai", proxy)
         _apply_pin(kwargs, "openai", proxy, pinner)
         llm = ChatOpenAI(model=model, **kwargs)

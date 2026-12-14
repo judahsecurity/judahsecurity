@@ -6,6 +6,7 @@ Includes conversation history CRUD and real-time WebSocket streaming.
 """
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -233,8 +234,11 @@ def _pilot_launch_config(raw: Optional[dict], organization_id: int, session_id: 
 
 
 def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate,
-                         rotation=None) -> Optional[dict]:
-    """Normalize a launch-time model chain; every id must be an enabled profile of the org."""
+                         rotation=None, *, autonomous: bool = False) -> Optional[dict]:
+    """Normalize a launch-time model chain; every id must be an enabled profile of the org.
+
+    When ``autonomous`` and ``LLM_REQUIRE_POSTURE_CHECK`` is on, every profile
+    must also have a passing refusal-posture check (P55)."""
     from app.services.agent.llm_chain import MAX_CHAIN, normalize_chain
 
     if profile_ids is not None and not isinstance(profile_ids, (list, tuple)):
@@ -246,25 +250,32 @@ def _validated_llm_chain(db: Optional[Session], org_id: int, profile_ids, rotate
     chain = normalize_chain(profile_ids, bool(rotate), rotation)
     if chain is None:
         return None
+    from app.core.config import settings as _settings
     from app.db.database import SessionLocal
     from app.models.llm_profile import LLMProfile
 
+    gate = autonomous and bool(getattr(_settings, "LLM_REQUIRE_POSTURE_CHECK", False))
     own = db is None
     session = SessionLocal() if own else db
     try:
-        found = {
-            row[0] for row in session.query(LLMProfile.id).filter(
-                LLMProfile.organization_id == org_id,
-                LLMProfile.id.in_(chain["profile_ids"]),
-                LLMProfile.enabled.is_(True),
-            ).all()
-        }
+        rows = session.query(LLMProfile.id, LLMProfile.posture_status).filter(
+            LLMProfile.organization_id == org_id,
+            LLMProfile.id.in_(chain["profile_ids"]),
+            LLMProfile.enabled.is_(True),
+        ).all()
     finally:
         if own:
             session.close()
+    found = {row[0]: (row[1] or "unknown") for row in rows}
     missing = [pid for pid in chain["profile_ids"] if pid not in found]
     if missing:
         raise ValueError(f"Unknown or disabled LLM profile(s): {', '.join(map(str, missing))}")
+    if gate:
+        unchecked = [pid for pid in chain["profile_ids"] if found.get(pid) != "pass"]
+        if unchecked:
+            raise ValueError(
+                "LLM profile(s) need a passing refusal-posture check before an "
+                f"autonomous run can use them: {', '.join(map(str, unchecked))}")
     return chain
 
 
@@ -821,7 +832,8 @@ async def query_agent(
             question = f"{question}\n\n{block}"
     try:
         llm_chain = _validated_llm_chain(db, org_id, request.llm_profile_ids, request.llm_rotate,
-                                         request.llm_rotation)
+                                         request.llm_rotation,
+                                         autonomous=mode in ("agent", "pilot"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     saved = _save_conversation(db, session_id, current_user.id, org_id, "user", question, mode=mode)
@@ -2214,9 +2226,12 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
 
                 try:
                     llm_chain = await asyncio.to_thread(
-                        _validated_llm_chain, None, org_id,
-                        data.get("llm_profile_ids"), data.get("llm_rotate"),
-                        data.get("llm_rotation"),
+                        functools.partial(
+                            _validated_llm_chain, None, org_id,
+                            data.get("llm_profile_ids"), data.get("llm_rotate"),
+                            data.get("llm_rotation"),
+                            autonomous=mode in ("agent", "pilot"),
+                        )
                     )
                 except ValueError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})

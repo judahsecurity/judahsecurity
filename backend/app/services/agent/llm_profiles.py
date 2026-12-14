@@ -265,6 +265,85 @@ def validate_extra_headers(headers: Optional[dict]) -> dict:
     return out
 
 
+# ── Extra request body (P54) ───────────────────────────────────────────────
+# Keys we never let a profile set through extra_body: they are the fields the
+# router/SDK own and overriding them would silently break a run (swap the
+# model, replace the conversation, flip streaming) or defeat the budget guard.
+# ``prompt_cache_key`` / ``session_header`` stay reserved so cache-affinity is
+# the single source of those.
+EXTRA_BODY_RESERVED = {
+    "model", "messages", "input", "tools", "tool_choice", "functions",
+    "function_call", "stream", "stream_options", "max_tokens",
+    "max_completion_tokens", "max_output_tokens", "n", "prompt_cache_key",
+    "store", "extra_headers",
+}
+# A short allow list of otherwise-reserved keys an admin may set deliberately.
+EXTRA_BODY_RESERVED_ALLOWED = {"store"}
+EXTRA_BODY_MAX_BYTES = 8192
+EXTRA_BODY_MAX_DEPTH = 6
+EXTRA_BODY_MAX_KEYS = 64
+
+
+def _extra_body_depth(value: Any, depth: int = 1) -> int:
+    if depth > EXTRA_BODY_MAX_DEPTH:
+        raise ValueError(f"extra_body nests deeper than {EXTRA_BODY_MAX_DEPTH} levels")
+    if isinstance(value, dict):
+        for item in value.values():
+            _extra_body_depth(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _extra_body_depth(item, depth + 1)
+    return depth
+
+
+def validate_extra_body(raw: Any) -> dict:
+    """Normalize a profile ``extra_body``: a JSON object, size/depth-capped,
+    with no key that would override a core request field.
+
+    Accepts a dict or a JSON string; returns the parsed dict ({} when empty).
+    Raises :class:`ValueError` with a readable reason.
+    """
+    import json as _json
+
+    if raw in (None, "", {}):
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            data = _json.loads(text)
+        except ValueError as exc:
+            raise ValueError(f"extra_body is not valid JSON: {exc}") from None
+    else:
+        data = raw
+    if not isinstance(data, dict):
+        raise ValueError("extra_body must be a JSON object")
+    # Re-serialize so the stored size reflects exactly what we send.
+    try:
+        encoded = _json.dumps(data, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"extra_body is not JSON-serializable: {exc}") from None
+    if len(encoded.encode("utf-8")) > EXTRA_BODY_MAX_BYTES:
+        raise ValueError(f"extra_body is too large (at most {EXTRA_BODY_MAX_BYTES} bytes)")
+    if len(data) > EXTRA_BODY_MAX_KEYS:
+        raise ValueError(f"extra_body has too many keys (at most {EXTRA_BODY_MAX_KEYS})")
+    _extra_body_depth(data)
+    for key in data:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("extra_body keys must be non-empty strings")
+        low = key.strip().lower()
+        if low in EXTRA_BODY_RESERVED and low not in EXTRA_BODY_RESERVED_ALLOWED:
+            raise ValueError(f"extra_body may not override the core field {key!r}")
+    return data
+
+
+def extra_body_supported(provider_format: str) -> bool:
+    """Only OpenAI-wire formats carry extra_body into the request (ChatOpenAI's
+    ``extra_body`` kwarg; Anthropic and the Bedrock gateway do not)."""
+    return provider_format in OPENAI_WIRE_FORMATS
+
+
 def same_origin(a: Optional[str], b: Optional[str]) -> bool:
     """True if two URLs send to the same scheme, host and port.
 
@@ -336,6 +415,9 @@ def affinity_for(profile: Any) -> dict:
     header = session_header_for(profile)
     if header:
         out["session_header"] = header
+    extra = profile.get_extra_body() if hasattr(profile, "get_extra_body") else {}
+    if extra:
+        out["extra_body"] = extra
     return out
 
 
@@ -408,6 +490,8 @@ def build_profile_chat_model(
         cache_tag=f"profile:{profile.id}:{getattr(profile, 'updated_at', '')}",
         proxy=egress_proxy_for(profile) or None,
         pinner=pinner,
+        extra_body=((profile.get_extra_body() if hasattr(profile, "get_extra_body") else None)
+                    if extra_body_supported(fmt) else None),
     )
 
 
@@ -433,6 +517,8 @@ class ProfileRef:
     prompt_cache_key_mode: str
     session_header_mode: str
     session_header_name: Optional[str]
+    extra_body_: dict = None  # type: ignore[assignment]
+    posture_status: str = "unknown"
     updated_at: Any = None
 
     def get_api_key(self) -> Optional[str]:
@@ -440,6 +526,9 @@ class ProfileRef:
 
     def get_extra_headers(self) -> dict:
         return dict(self.headers or {})
+
+    def get_extra_body(self) -> dict:
+        return dict(self.extra_body_ or {})
 
     def prices(self) -> Optional[dict]:
         return self.prices_
@@ -462,7 +551,10 @@ def detach(row: Any) -> ProfileRef:
         prices_=row.prices(), enabled=bool(row.enabled), priority=int(row.priority or 0),
         prompt_cache_key_mode=row.prompt_cache_key_mode or "off",
         session_header_mode=row.session_header_mode or "off",
-        session_header_name=row.session_header_name, updated_at=row.updated_at,
+        session_header_name=row.session_header_name,
+        extra_body_=row.get_extra_body() if hasattr(row, "get_extra_body") else {},
+        posture_status=getattr(row, "posture_status", "unknown") or "unknown",
+        updated_at=row.updated_at,
     )
 
 
