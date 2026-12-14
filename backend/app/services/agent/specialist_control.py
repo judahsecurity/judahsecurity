@@ -15,7 +15,10 @@ it runs. The operator can then, per specialist and without stopping the run:
 * **message a waiting specialist**: when a specialist is paused on
   ``ask_operator``, a message answers its question and it resumes.
 
-State is in-memory and process-local, like the specialists themselves.
+State is in-memory and process-local, like the specialists themselves. With
+a shared coordination backend (G1) the operator calls (list, steer, kill,
+answer) are sent to the process that owns the session's run when that is not
+this process; the specialist side never leaves its process.
 """
 
 from __future__ import annotations
@@ -135,8 +138,21 @@ def unregister(handle: Optional[SpecialistHandle]) -> None:
         handle._answer.cancel()
 
 
-def list_specialists(session_id: str) -> List[Dict[str, Any]]:
+def _local_list(session_id: str) -> List[Dict[str, Any]]:
     return [h.view() for h in _handles.values() if h.session_id == str(session_id)]
+
+
+def list_specialists(session_id: str) -> List[Dict[str, Any]]:
+    owner = _remote_owner(session_id)
+    if owner:
+        try:
+            return list(_request(owner, "spec.list", {"session_id": str(session_id)}) or [])
+        except LookupError:
+            return []
+        except Exception:
+            logger.warning("specialist list from %s failed", owner, exc_info=True)
+            return []
+    return _local_list(session_id)
 
 
 def get(session_id: str, handle_id: str) -> Optional[SpecialistHandle]:
@@ -147,6 +163,17 @@ def get(session_id: str, handle_id: str) -> Optional[SpecialistHandle]:
 
 
 def pending_questions(session_id: str) -> List[Dict[str, Any]]:
+    owner = _remote_owner(session_id)
+    if owner:
+        try:
+            return list(_request(owner, "spec.questions", {"session_id": str(session_id)}) or [])
+        except Exception:
+            logger.warning("specialist questions from %s failed", owner, exc_info=True)
+            return []
+    return _local_questions(session_id)
+
+
+def _local_questions(session_id: str) -> List[Dict[str, Any]]:
     return [
         {"specialist_id": h.id, "specialist": h.specialist, **(h.question or {})}
         for h in _handles.values()
@@ -216,6 +243,11 @@ def steer(session_id: str, handle_id: str, message: str, *, by: str = "") -> Dic
     text = _clean(message)
     handle = get(session_id, handle_id)
     if handle is None:
+        owner = _remote_owner(session_id)
+        if owner:
+            return _request(owner, "spec.steer", {"session_id": str(session_id),
+                                                  "handle_id": str(handle_id),
+                                                  "message": text, "by": by})
         raise LookupError("specialist not running")
     if handle.status == STATUS_WAITING and _resolve_answer(handle, text, by):
         return {"delivered": "answer", "specialist": handle.view()}
@@ -228,6 +260,12 @@ def steer(session_id: str, handle_id: str, message: str, *, by: str = "") -> Dic
 def answer(session_id: str, handle_id: str, question_id: str, message: str, *, by: str = "") -> bool:
     text = _clean(message)
     handle = get(session_id, handle_id)
+    if handle is None:
+        owner = _remote_owner(session_id)
+        if owner:
+            return bool(_request(owner, "spec.answer", {
+                "session_id": str(session_id), "handle_id": str(handle_id),
+                "question_id": question_id or "", "message": text, "by": by}))
     if handle is None or not handle.question:
         raise LookupError("no pending question for this specialist")
     if question_id and handle.question.get("question_id") != question_id:
@@ -238,6 +276,11 @@ def answer(session_id: str, handle_id: str, question_id: str, message: str, *, b
 def kill(session_id: str, handle_id: str, *, reason: str = "", by: str = "") -> Dict[str, Any]:
     handle = get(session_id, handle_id)
     if handle is None:
+        owner = _remote_owner(session_id)
+        if owner:
+            return _request(owner, "spec.kill", {"session_id": str(session_id),
+                                                 "handle_id": str(handle_id),
+                                                 "reason": reason or "", "by": by})
         raise LookupError("specialist not running")
     handle.killed = True
     handle.kill_reason = (reason or "stopped by operator").strip()[:300]
@@ -370,3 +413,71 @@ def answer_browser_holds(session_id: str, message: str, *, by: str = "") -> int:
                 and _resolve_answer(handle, text, by)):
             answered += 1
     return answered
+
+
+# ------------------------------------------------------------------ cross-process (G1)
+
+
+def _remote_owner(session_id: Optional[str]) -> Optional[str]:
+    try:
+        from app.services import coordination
+
+        return coordination.remote_owner("run", str(session_id or ""))
+    except Exception:
+        return None
+
+
+def _request(process_id: str, op: str, payload: Dict[str, Any]) -> Any:
+    """Blocking request to the owning process (operator routes run in a worker
+    thread). Remote LookupError/ValueError are raised as such."""
+    from app.services import coordination
+
+    try:
+        return coordination.get().request(process_id, op, payload)
+    except coordination.RemoteError as exc:
+        exc.reraise()
+    except coordination.CoordinationError as exc:
+        raise LookupError(f"the process running this session did not answer ({exc})") from None
+
+
+def _register_handlers() -> None:
+    from app.services.coordination import handler
+
+    # Sync handlers: they run on a coordination thread, exactly like the
+    # operator routes (sync FastAPI handlers) that call steer/kill/answer
+    # locally; those already hop onto the specialist's loop thread-safely.
+    @handler("spec.list")
+    def _on_list(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return _local_list(str(payload.get("session_id") or ""))
+
+    @handler("spec.questions")
+    def _on_questions(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return _local_questions(str(payload.get("session_id") or ""))
+
+    def _local_handle(payload: Dict[str, Any]) -> SpecialistHandle:
+        handle = get(str(payload.get("session_id") or ""), str(payload.get("handle_id") or ""))
+        if handle is None:
+            raise LookupError("specialist not running")
+        return handle
+
+    @handler("spec.steer")
+    def _on_steer(payload: Dict[str, Any]) -> Dict[str, Any]:
+        _local_handle(payload)
+        return steer(str(payload["session_id"]), str(payload["handle_id"]),
+                     str(payload.get("message") or ""), by=str(payload.get("by") or ""))
+
+    @handler("spec.kill")
+    def _on_kill(payload: Dict[str, Any]) -> Dict[str, Any]:
+        _local_handle(payload)
+        return kill(str(payload["session_id"]), str(payload["handle_id"]),
+                    reason=str(payload.get("reason") or ""), by=str(payload.get("by") or ""))
+
+    @handler("spec.answer")
+    def _on_answer(payload: Dict[str, Any]) -> bool:
+        _local_handle(payload)
+        return answer(str(payload["session_id"]), str(payload["handle_id"]),
+                      str(payload.get("question_id") or ""), str(payload.get("message") or ""),
+                      by=str(payload.get("by") or ""))
+
+
+_register_handlers()

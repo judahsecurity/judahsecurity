@@ -80,6 +80,14 @@ def session_egress(session_id: str, current_user: User = Depends(require_viewer)
                    db: Session = Depends(get_db)) -> Dict[str, Any]:
     org = _session_org(db, current_user, session_id)
     ledger_org = egress_ledger.organization_of(session_id)
+    if ledger_org is None and not sandbox_jobs.jobs(session_id=session_id):
+        # G1: the run (and its ledger) may live in another process.
+        shared = egress_ledger.shared_view(session_id)
+        if shared is not None:
+            shared_org = shared.get("organization_id")
+            if shared_org is not None and shared_org != org and not getattr(current_user, "is_superuser", False):
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            return shared
     if ledger_org is not None and ledger_org != org and not getattr(current_user, "is_superuser", False):
         raise HTTPException(status_code=404, detail="Conversation not found")
     snap = egress_ledger.snapshot(session_id)

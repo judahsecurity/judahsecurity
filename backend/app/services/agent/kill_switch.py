@@ -32,6 +32,8 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 5.0
+# How long a stop waits for other processes to report what they cancelled.
+BROADCAST_TIMEOUT_SECONDS = 15.0
 
 _cache: Dict[int, tuple] = {}  # org -> (halted, reason, fetched_monotonic)
 _cache_lock = threading.Lock()
@@ -147,12 +149,23 @@ def refusal_for_org(organization_id: Optional[int]) -> str:
             "may start until an admin clears it." + (f" Reason: {reason}" if reason else ""))
 
 
-async def stop_session(session_id: str, *, end_session: bool = True) -> Dict[str, Any]:
-    """Stop a session's run, recon workers, background tools and sandbox jobs."""
+async def stop_session(session_id: str, *, end_session: bool = True,
+                       broadcast: bool = True) -> Dict[str, Any]:
+    """Stop a session's run, recon workers, background tools and sandbox jobs.
+
+    With a shared coordination backend (G1) the same stop also runs in every
+    other live process (``broadcast``), so a run, tool execution or sandbox
+    job of the session held by another API replica or the autonomy worker is
+    cancelled too; their counts are added to the result.
+    """
     from app.services.agent import recon_workers, sandbox_jobs, tool_executions
     from app.services.agent.run_control import request_stop
 
-    cancelled = request_stop(session_id)
+    remote = []
+    if broadcast:
+        remote = await _broadcast("session.stop", {"session_id": session_id,
+                                                   "end_session": bool(end_session)})
+    cancelled = request_stop(session_id, route=False)
     recon = 0
     try:
         recon = len(getattr(recon_workers, "_registry", {}).get((session_id or "").strip() or "default", {}))
@@ -169,8 +182,49 @@ async def stop_session(session_id: str, *, end_session: bool = True) -> Dict[str
         sandbox = await sandbox_jobs.cancel(session_id=session_id, end_session=end_session)
     except Exception:
         logger.debug("sandbox cancel on stop failed", exc_info=True)
-    return {"session_id": session_id, "task_cancelled": cancelled, "recon_workers": recon,
-            "tool_executions": executions, "sandbox_jobs": int(sandbox.get("jobs") or 0)}
+    out = {"session_id": session_id, "task_cancelled": cancelled, "recon_workers": recon,
+           "tool_executions": executions, "sandbox_jobs": int(sandbox.get("jobs") or 0)}
+    for item in remote:
+        result = item.get("result") if item.get("ok") else None
+        if not isinstance(result, dict):
+            continue
+        out["task_cancelled"] = bool(out["task_cancelled"] or result.get("task_cancelled"))
+        for key in ("recon_workers", "tool_executions", "sandbox_jobs"):
+            out[key] += int(result.get(key) or 0)
+    if remote:
+        out["remote_processes"] = len(remote)
+    return out
+
+
+async def _broadcast(op: str, payload: Dict[str, Any]) -> list:
+    try:
+        from app.services import coordination
+
+        return await coordination.get().abroadcast_request(op, payload, timeout=BROADCAST_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning("kill switch: %s broadcast failed", op, exc_info=True)
+        return []
+
+
+async def _local_engage(organization_id: int) -> Dict[str, Any]:
+    """Stop everything of the org that runs in this process."""
+    from app.services.agent import run_control, sandbox_jobs
+
+    sessions = set(run_control.running_sessions(organization_id))
+    sessions.update(sandbox_jobs.sessions_with_jobs(organization_id))
+    results = []
+    for session_id in sorted(sessions):
+        results.append(await stop_session(session_id, broadcast=False))
+    # Jobs whose session is unknown (no session context) but tagged with the org.
+    leftover = await sandbox_jobs.cancel(organization_id=organization_id)
+    return {
+        "sessions": len(results),
+        "tasks_cancelled": sum(1 for r in results if r["task_cancelled"]),
+        "tool_executions": sum(r["tool_executions"] for r in results),
+        "recon_workers": sum(r["recon_workers"] for r in results),
+        "sandbox_jobs": sum(r["sandbox_jobs"] for r in results) + int(leftover.get("jobs") or 0),
+        "session_ids": sorted(sessions)[:50],
+    }
 
 
 def _write(organization_id: int, *, engaged: bool, actor: str, reason: str = "",
@@ -209,24 +263,24 @@ def _write(organization_id: int, *, engaged: bool, actor: str, reason: str = "",
 async def engage(organization_id: int, *, actor: str, reason: str = "", user: Any = None,
                  request: Any = None) -> Dict[str, Any]:
     """Engage the emergency stop and stop everything running for the org."""
-    from app.services.agent import run_control, sandbox_jobs
-
     state = await asyncio.to_thread(_write, organization_id, engaged=True, actor=actor, reason=reason)
-    sessions = set(run_control.running_sessions(organization_id))
-    sessions.update(sandbox_jobs.sessions_with_jobs(organization_id))
-    results = []
-    for session_id in sorted(sessions):
-        results.append(await stop_session(session_id))
-    # Jobs whose session is unknown (no session context) but tagged with the org.
-    leftover = await sandbox_jobs.cancel(organization_id=organization_id)
-    effect = {
-        "sessions": len(results),
-        "tasks_cancelled": sum(1 for r in results if r["task_cancelled"]),
-        "tool_executions": sum(r["tool_executions"] for r in results),
-        "recon_workers": sum(r["recon_workers"] for r in results),
-        "sandbox_jobs": sum(r["sandbox_jobs"] for r in results) + int(leftover.get("jobs") or 0),
-        "session_ids": sorted(sessions)[:50],
-    }
+    # Every other live process stops its own runs and jobs of the org at once
+    # (G1); without a shared backend this returns nothing and those processes
+    # stop at their next checkpoint through org_halted_cached.
+    remote = await _broadcast("estop.engage", {"organization_id": int(organization_id),
+                                               "reason": reason or ""})
+    effect = await _local_engage(organization_id)
+    session_ids = set(effect["session_ids"])
+    for item in remote:
+        result = item.get("result") if item.get("ok") else None
+        if not isinstance(result, dict):
+            continue
+        for key in ("sessions", "tasks_cancelled", "tool_executions", "recon_workers", "sandbox_jobs"):
+            effect[key] += int(result.get(key) or 0)
+        session_ids.update(result.get("session_ids") or [])
+    effect["session_ids"] = sorted(session_ids)[:50]
+    if remote:
+        effect["remote_processes"] = len(remote)
     state = await asyncio.to_thread(_write, organization_id, engaged=True, actor=actor,
                                     reason=reason, effect=effect)
     logger.critical("EMERGENCY STOP engaged for organization %s by %s: %s (effect=%s)",
@@ -238,6 +292,7 @@ async def engage(organization_id: int, *, actor: str, reason: str = "", user: An
 
 async def clear(organization_id: int, *, actor: str, user: Any = None, request: Any = None) -> Dict[str, Any]:
     state = await asyncio.to_thread(_write, organization_id, engaged=False, actor=actor)
+    await _broadcast("estop.cache", {"organization_id": int(organization_id), "engaged": False})
     logger.warning("Emergency stop cleared for organization %s by %s", organization_id, actor)
     _audit("agent.emergency_stop.clear", organization_id, user, request, {})
     return state
@@ -258,3 +313,37 @@ def reset_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _refreshing.clear()
+
+
+# ------------------------------------------------------- cross-process (G1)
+
+
+def _register_handlers() -> None:
+    from app.services.coordination import handler
+
+    @handler("session.stop", is_async=True)
+    async def _on_session_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await stop_session(str(payload.get("session_id") or ""),
+                                  end_session=bool(payload.get("end_session", True)),
+                                  broadcast=False)
+
+    @handler("estop.engage", is_async=True)
+    async def _on_engage(payload: Dict[str, Any]) -> Dict[str, Any]:
+        org = int(payload.get("organization_id") or 0)
+        if not org:
+            return {}
+        _remember(org, True, str(payload.get("reason") or ""))
+        effect = await _local_engage(org)
+        if effect["sessions"] or effect["sandbox_jobs"]:
+            logger.critical("EMERGENCY STOP (from another process) for organization %s: %s", org, effect)
+        return effect
+
+    @handler("estop.cache")
+    def _on_cache(payload: Dict[str, Any]) -> bool:
+        org = int(payload.get("organization_id") or 0)
+        if org:
+            _remember(org, bool(payload.get("engaged")), str(payload.get("reason") or ""))
+        return True
+
+
+_register_handlers()

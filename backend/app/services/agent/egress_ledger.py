@@ -12,6 +12,10 @@ Everything is in memory and bounded (``MAX_DENIALS`` per session,
 ``snapshot``; the agent gets ``agent_note``: a compact line naming hosts that
 were refused earlier but are covered by the allowlist now (so it retries them),
 and new refusals since the last note.
+
+With a shared coordination backend (G1) each process publishes the snapshot of
+the sessions it changed as the ``egress`` read model, so the egress card works
+from any API replica while the run (and its sandbox jobs) live elsewhere.
 """
 
 from __future__ import annotations
@@ -134,6 +138,7 @@ def record_denial(session_id: Optional[str], host: str, *, reason: str, source: 
                 row["sources"].append(source)
         # A host refused again after a retry note may be noted again.
         ledger.retry_notified.discard(host)
+    _dirty(session_id)
 
 
 def record_allowed(session_id: Optional[str], host: str, count: int = 1,
@@ -149,6 +154,7 @@ def record_allowed(session_id: Optional[str], host: str, count: int = 1,
             row["allowed"] += int(count)
             if source not in row["sources"]:
                 row["sources"].append(source)
+    _dirty(session_id)
 
 
 def note_allowlist(session_id: Optional[str], hosts: Iterable[str]) -> None:
@@ -162,6 +168,11 @@ def note_allowlist(session_id: Optional[str], hosts: Iterable[str]) -> None:
         if value != ledger.allowlist:
             ledger.allowlist = value
             ledger.allowlist_at = time.time()
+            changed = True
+        else:
+            changed = False
+    if changed:
+        _dirty(session_id)
 
 
 def ingest_sandbox_result(session_id: Optional[str], result: Dict[str, Any],
@@ -290,3 +301,56 @@ def hosts_with_denials(session_id: str) -> List[str]:
         return []
     with _lock:
         return [h for h, row in ledger.hosts.items() if row["denied"]]
+
+
+# ---------------------------------------------------------------- shared read model (G1)
+
+
+def _dirty(session_id: Optional[str]) -> None:
+    if not session_id:
+        return
+    try:
+        from app.services import coordination
+
+        coordination.get().mark_dirty("egress", session_id)
+    except Exception:
+        pass
+
+
+def published_view(session_id: str) -> Optional[Dict[str, Any]]:
+    """What the egress card shows for a session of this process (None when
+    this process knows nothing about it)."""
+    from app.services.agent import sandbox_jobs
+
+    inflight = sandbox_jobs.jobs(session_id=session_id)
+    if _ledger(session_id, create=False) is None and not inflight:
+        return None
+    snap = snapshot(session_id)
+    snap["organization_id"] = organization_of(session_id)
+    snap["inflight_sandbox_jobs"] = [{"job_id": j["job_id"], "started_at": j["started_at"]}
+                                     for j in inflight]
+    snap["agent_note_preview"] = agent_note(session_id, mark=False)
+    return snap
+
+
+def shared_view(session_id: str) -> Optional[Dict[str, Any]]:
+    """The newest snapshot another process published for this session."""
+    try:
+        from app.services import coordination
+
+        rows = coordination.get().read_model("egress", session_id)
+    except Exception:
+        return None
+    for row in rows:
+        if isinstance(row.get("data"), dict):
+            return dict(row["data"], source_process=row["process_id"])
+    return None
+
+
+def _register_read_model() -> None:
+    from app.services.coordination import read_model
+
+    read_model("egress", ttl=3600.0)(published_view)
+
+
+_register_read_model()

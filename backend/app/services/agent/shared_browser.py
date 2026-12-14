@@ -34,9 +34,11 @@ an authenticated WebSocket) and take it over:
 
 The server owns the browser: Playwright drives Chromium over its own pipe, no
 remote-debugging port is opened, and nothing about the CDP session reaches
-the agent's tools or shell. State is in memory and process-local, like the
-specialist registry (P5): on a multi-worker deployment the control call must
-reach the worker that runs the session.
+the agent's tools or shell. State is in memory in the process that owns the
+browser. With a shared coordination backend (G1) that process claims
+``browser``/<session id>; the REST routes and the live stream of another
+process proxy to it (``remote_*`` below): control calls as requests, the
+screencast as a relay of the same capped frames to that process only.
 
 Every take-over, hand-back, lock expiry and challenge goes to the platform
 audit log (except challenge detection, which has no human actor) and to the
@@ -533,6 +535,7 @@ async def get_or_create(session_id: str, organization_id: Optional[int]) -> Opti
                                  profile_dir=profile, context=context, page=page, stop=stop,
                                  loop=loop, agent_lock=asyncio.Lock())
         _sessions[session_id] = s
+        _claim(session_id, organization_id)
         future.set_result(s)
         return s
     except BaseException as exc:
@@ -549,6 +552,7 @@ async def close(session_id: str, *, reason: str = "closed") -> bool:
     if s is None:
         return False
     s.closed = True
+    _release(s.session_id)
     for viewer in list(s.viewers.values()):
         _offer(viewer.queue, {"type": "closed", "reason": reason})
     s.viewers.clear()
@@ -1222,3 +1226,231 @@ async def refresh_frame(s: SharedBrowserSession) -> None:
     if s.viewers and s.cdp_page is not s.page:
         s.screencasting = False
         await _on_owner_loop(s, _start_screencast(s))
+
+
+# ---------------------------------------------------------------- cross-process (G1)
+#
+# The process that launched the browser owns it. Another process (another API
+# replica, or the API while the autonomy worker runs the session) proxies:
+# state and operator actions are requests to the owner; a live viewer is a
+# viewer on the owner whose queue is forwarded as relay messages to the
+# requesting process, at the same frame rate and size caps as a local viewer.
+
+REMOTE_VIEWER_STALE_SECONDS = 30.0
+REMOTE_VIEWER_PING_SECONDS = 10.0
+
+_remote_viewers: Dict[str, Dict[str, Any]] = {}
+
+
+def _coordination():
+    from app.services import coordination
+
+    return coordination
+
+
+def _claim(session_id: str, organization_id: Optional[int]) -> None:
+    try:
+        _coordination().get().claim("browser", session_id, organization_id=organization_id)
+    except Exception:
+        logger.debug("shared browser ownership claim failed", exc_info=True)
+
+
+def _release(session_id: str) -> None:
+    try:
+        _coordination().get().release("browser", session_id)
+    except Exception:
+        logger.debug("shared browser ownership release failed", exc_info=True)
+
+
+def remote_owner(session_id: str) -> Optional[str]:
+    """The process owning this session's browser when it is not this one."""
+    if get(session_id) is not None:
+        return None
+    try:
+        return _coordination().remote_owner("browser", session_id)
+    except Exception:
+        return None
+
+
+def user_payload(user: Any) -> Dict[str, Any]:
+    role = getattr(user, "role", None)
+    return {"id": getattr(user, "id", None), "email": getattr(user, "email", None),
+            "username": getattr(user, "username", None),
+            "organization_id": getattr(user, "organization_id", None),
+            "role": getattr(role, "value", role), "is_superuser": bool(getattr(user, "is_superuser", False))}
+
+
+def _user_from(payload: Dict[str, Any]) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(**{k: payload.get(k) for k in
+                              ("id", "email", "username", "organization_id", "role", "is_superuser")})
+
+
+async def remote_call(owner: str, op: str, payload: Dict[str, Any],
+                      timeout: Optional[float] = None) -> Any:
+    """Run a browser operation in the owning process; errors keep their status."""
+    coordination = _coordination()
+    try:
+        return await coordination.get().arequest(owner, op, payload, timeout)
+    except coordination.RemoteError as exc:
+        raise SharedBrowserError(str(exc), int(exc.status or 409)) from None
+    except coordination.CoordinationError as exc:
+        raise SharedBrowserError(f"the process that owns this browser did not answer ({exc})", 503) from None
+
+
+async def remote_state(owner: str, session_id: str, organization_id: Optional[int]) -> Dict[str, Any]:
+    return await remote_call(owner, "browser.state", {"session_id": session_id,
+                                                      "organization_id": organization_id})
+
+
+async def remote_action(owner: str, op: str, session_id: str, organization_id: Optional[int],
+                        user: Any, **extra: Any) -> Dict[str, Any]:
+    return await remote_call(owner, f"browser.{op}", {
+        "session_id": session_id, "organization_id": organization_id,
+        "user": user_payload(user), **extra})
+
+
+class RemoteViewer:
+    """A viewer in this process fed by a relay from the owning process."""
+
+    def __init__(self, owner: str, session_id: str):
+        self.owner = owner
+        self.session_id = session_id
+        self.relay_id = uuid.uuid4().hex
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=3)
+        self.id = ""
+        self._loop = asyncio.get_running_loop()
+        self._pinger: Optional[asyncio.Task] = None
+
+    def _deliver(self, item: Dict[str, Any]) -> None:
+        self._loop.call_soon_threadsafe(_offer, self.queue, item)
+
+    async def open(self, organization_id: Optional[int], user: Any) -> Dict[str, Any]:
+        coordinator = _coordination().get()
+        coordinator.add_relay(self.relay_id, self._deliver)
+        try:
+            result = await remote_call(self.owner, "browser.viewer_add", {
+                "session_id": self.session_id, "organization_id": organization_id,
+                "user": user_payload(user), "relay_id": self.relay_id,
+                "reply_to": coordinator.process_id})
+        except BaseException:
+            coordinator.remove_relay(self.relay_id)
+            raise
+        self.id = str(result.get("viewer_id") or "")
+        self._pinger = asyncio.create_task(self._ping())
+        return result.get("state") or {}
+
+    async def _ping(self) -> None:
+        while True:
+            await asyncio.sleep(REMOTE_VIEWER_PING_SECONDS)
+            try:
+                alive = await remote_call(self.owner, "browser.viewer_ping", {"relay_id": self.relay_id})
+            except SharedBrowserError:
+                alive = False
+            if not alive:
+                _offer(self.queue, {"type": "closed", "reason": "owner unavailable"})
+                return
+
+    async def close(self) -> None:
+        if self._pinger is not None:
+            self._pinger.cancel()
+        coordinator = _coordination().get()
+        coordinator.remove_relay(self.relay_id)
+        await asyncio.to_thread(coordinator.send, self.owner, "browser.viewer_remove",
+                                {"relay_id": self.relay_id})
+
+
+def _drop_remote_viewer(relay_id: str) -> Optional[Dict[str, Any]]:
+    entry = _remote_viewers.pop(relay_id, None)
+    if entry is not None and entry.get("task") is not None:
+        entry["task"].cancel()
+    return entry
+
+
+async def _forward(relay_id: str, session_id: str, viewer: _Viewer, reply_to: str) -> None:
+    coordinator = _coordination().get()
+    try:
+        while True:
+            entry = _remote_viewers.get(relay_id)
+            if entry is None:
+                return
+            if time.monotonic() - entry["last_ping"] > REMOTE_VIEWER_STALE_SECONDS:
+                logger.info("shared browser: remote viewer %s went stale", relay_id[:8])
+                return
+            try:
+                item = await asyncio.wait_for(viewer.queue.get(), timeout=5.0)
+            except asyncio.TimeoutError:
+                continue
+            delivered = await asyncio.to_thread(coordinator.send_relay, reply_to, relay_id, item)
+            if not delivered or item.get("type") == "closed":
+                return
+    finally:
+        _remote_viewers.pop(relay_id, None)
+        await remove_viewer(session_id, viewer.id)
+
+
+def _register_handlers() -> None:
+    from app.services.coordination import handler
+
+    def _org(payload: Dict[str, Any]) -> Optional[int]:
+        org = payload.get("organization_id")
+        return int(org) if org is not None else None
+
+    @handler("browser.state", is_async=True)
+    async def _on_state(payload: Dict[str, Any]) -> Dict[str, Any]:
+        session_id = str(payload.get("session_id") or "")
+        s = get(session_id)
+        org = _org(payload)
+        if s is not None and org is not None and s.organization_id != org:
+            raise SharedBrowserError("session not found", 404)
+        return state(session_id)
+
+    @handler("browser.takeover", is_async=True)
+    async def _on_takeover(payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await take_over(str(payload["session_id"]), _org(payload), _user_from(payload["user"]))
+
+    @handler("browser.handback", is_async=True)
+    async def _on_handback(payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await hand_back(str(payload["session_id"]), _org(payload), _user_from(payload["user"]),
+                               note=str(payload.get("note") or ""), force=bool(payload.get("force")))
+
+    @handler("browser.navigate", is_async=True)
+    async def _on_navigate(payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await navigate(str(payload["session_id"]), _org(payload), _user_from(payload["user"]),
+                              str(payload.get("url") or ""))
+
+    @handler("browser.input", is_async=True)
+    async def _on_input(payload: Dict[str, Any]) -> Dict[str, Any]:
+        event = payload.get("event")
+        return await send_input(str(payload["session_id"]), _org(payload), _user_from(payload["user"]),
+                                event if isinstance(event, dict) else {})
+
+    @handler("browser.viewer_add", is_async=True)
+    async def _on_viewer_add(payload: Dict[str, Any]) -> Dict[str, Any]:
+        session_id = str(payload["session_id"])
+        relay_id = str(payload.get("relay_id") or "")
+        reply_to = str(payload.get("reply_to") or "")
+        if not relay_id or not reply_to:
+            raise ValueError("relay_id and reply_to are required")
+        viewer = await add_viewer(session_id, _org(payload), _user_from(payload["user"]))
+        _remote_viewers[relay_id] = {"session_id": session_id, "viewer_id": viewer.id,
+                                     "last_ping": time.monotonic(), "task": None}
+        _remote_viewers[relay_id]["task"] = asyncio.create_task(
+            _forward(relay_id, session_id, viewer, reply_to))
+        return {"viewer_id": viewer.id, "state": state(session_id)}
+
+    @handler("browser.viewer_ping")
+    def _on_viewer_ping(payload: Dict[str, Any]) -> bool:
+        entry = _remote_viewers.get(str(payload.get("relay_id") or ""))
+        if entry is None:
+            return False
+        entry["last_ping"] = time.monotonic()
+        return True
+
+    @handler("browser.viewer_remove", is_async=True)
+    async def _on_viewer_remove(payload: Dict[str, Any]) -> bool:
+        return _drop_remote_viewer(str(payload.get("relay_id") or "")) is not None
+
+
+_register_handlers()

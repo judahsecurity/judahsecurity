@@ -21,3 +21,6 @@ os.environ.setdefault("NOTIFICATION_CHANNELS_ENABLED", "false")
 # Event triggers match every emitted event on a background pool against the
 # app DB; test_run_triggers.py drives matching directly.
 os.environ.setdefault("AGENT_RUN_TRIGGERS_ENABLED", "false")
+# Control-plane state stays process-local unless a test builds its own
+# coordinators (test_coordination.py), even when REDIS_URL is set in the env.
+os.environ.setdefault("COORDINATION_BACKEND", "memory")

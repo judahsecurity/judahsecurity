@@ -1558,6 +1558,87 @@ def reset_breakers(ids: Optional[List[str]], organization_id: Optional[int],
     return _PROVIDER_BREAKERS.reset_public(ids, organization_id, all_orgs=all_orgs)
 
 
+# ── Shared pool health (G1) ───────────────────────────────────────────────
+# Breakers stay per process (a trip in one process does not open the breaker
+# in another, as before). Each process publishes its breaker health on the
+# coordination heartbeat (``llm_health`` read model); the health view merges
+# them, and a reset is broadcast to every process.
+
+LLM_HEALTH_READ_MODEL_TTL = 30.0
+
+
+def _published_breakers(_key=None) -> dict:
+    rows = _PROVIDER_BREAKERS.snapshot(None, all_orgs=True)
+    return {"all": rows} if rows else {}
+
+
+def merged_breaker_snapshot(organization_id: Optional[int]) -> List[dict]:
+    """This process's breakers plus those other processes published, one row
+    per credential: open if open anywhere, totals summed, newest error kept."""
+    rows = [dict(r, processes=1) for r in breaker_snapshot(organization_id)]
+    try:
+        from app.services import coordination
+
+        remote = coordination.get().read_model("llm_health", "all")
+    except Exception:
+        remote = []
+    by_id = {r["id"]: r for r in rows}
+    for entry in remote:
+        for row in entry.get("data") or []:
+            if not isinstance(row, dict) or row.get("organization_id") != organization_id:
+                continue
+            mine = by_id.get(row.get("id"))
+            if mine is None:
+                by_id[row["id"]] = dict(row, processes=1)
+                rows.append(by_id[row["id"]])
+                continue
+            mine["processes"] += 1
+            mine["open"] = bool(mine["open"] or row.get("open"))
+            mine["cooldown_remaining_s"] = max(mine["cooldown_remaining_s"],
+                                               float(row.get("cooldown_remaining_s") or 0))
+            mine["trips"] = max(mine["trips"], int(row.get("trips") or 0))
+            mine["consecutive_failures"] = max(mine["consecutive_failures"],
+                                               int(row.get("consecutive_failures") or 0))
+            mine["total_failures"] += int(row.get("total_failures") or 0)
+            mine["total_successes"] += int(row.get("total_successes") or 0)
+            if (row.get("last_error_at") or 0) > (mine.get("last_error_at") or 0):
+                mine["last_error_at"] = row.get("last_error_at")
+                mine["last_error_class"] = row.get("last_error_class")
+            if (row.get("last_success_at") or 0) > (mine.get("last_success_at") or 0):
+                mine["last_success_at"] = row.get("last_success_at")
+    return rows
+
+
+def reset_breakers_everywhere(ids: Optional[List[str]], organization_id: Optional[int]) -> int:
+    """Reset here and in every other live process; returns the total count."""
+    count = reset_breakers(ids, organization_id)
+    try:
+        from app.services import coordination
+
+        replies = coordination.get().broadcast_request(
+            "llm.reset", {"ids": ids, "organization_id": organization_id})
+    except Exception:
+        replies = []
+    for reply in replies:
+        if reply.get("ok"):
+            count += int(reply.get("result") or 0)
+    return count
+
+
+def _register_coordination() -> None:
+    from app.services.coordination import handler, read_model
+
+    read_model("llm_health", ttl=LLM_HEALTH_READ_MODEL_TTL, periodic=True)(_published_breakers)
+
+    @handler("llm.reset")
+    def _on_reset(payload: dict) -> int:
+        ids = payload.get("ids")
+        return reset_breakers(list(ids) if ids is not None else None, payload.get("organization_id"))
+
+
+_register_coordination()
+
+
 def get_llm_for_task(
     db,
     organization_id: Optional[int],

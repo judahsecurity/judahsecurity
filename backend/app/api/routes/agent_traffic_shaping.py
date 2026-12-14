@@ -589,6 +589,11 @@ def noise_status(session_id: str, current_user: User = Depends(require_viewer),
 
     org = _require_session_org(db, current_user, session_id)
     data = snapshot(org, session_id)
+    if not data["runs"]:
+        # G1: counters of a run held by another process (shared read model).
+        from app.services.agent.egress_governor import shared_runs
+
+        data["runs"] = shared_runs(org, session_id)
     policy = store.peek_policy(org, session_id)
     data["shaping"] = {
         "enabled": shaping_enabled(),

@@ -155,6 +155,18 @@ class Settings(BaseSettings):
     LLM_RECORDS_MAX_BYTES: int = 262144
     LLM_RECORDS_MAX_RETENTION_DAYS: int = 30
 
+    # ── G1: cross-process coordination of control-plane state ────────────
+    # memory | redis | postgres(not implemented: falls back to memory). Empty
+    # = redis when REDIS_URL is set, else memory (single process, exactly as
+    # before: nothing leaves the process).
+    COORDINATION_BACKEND: str = ""
+    REDIS_URL: str = ""
+    # Ownership of a run / shared browser expires this long after its owner's
+    # last heartbeat (heartbeats every quarter of it).
+    COORDINATION_OWNER_TTL_SECONDS: float = 20.0
+    # How long an operator call waits for the owning process to answer.
+    COORDINATION_REQUEST_TIMEOUT_SECONDS: float = 5.0
+
     # ── P13b: integrations long tail ─────────────────────────────────────
     # In-process ring buffer of backend log records for /admin/logs
     # (superusers only). Secrets are masked before a record is stored.
