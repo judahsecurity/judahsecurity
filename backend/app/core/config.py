@@ -220,6 +220,13 @@ class Settings(BaseSettings):
     AGENT_LLM_STATE_STORE: str = "auto"
     AGENT_LLM_STATE_REDIS_URL: Optional[str] = None
     AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS: int = 86400
+    # Pending tool confirmations shared between backend workers
+    # (confirmation_shared.py), so an approval sent to any worker reaches the
+    # run waiting on another: "auto" = Redis when AGENT_CONFIRMATION_REDIS_URL,
+    # AGENT_LLM_STATE_REDIS_URL or REDIS_URL is set, else process memory;
+    # "redis"; "memory". An unreachable Redis means process memory.
+    AGENT_CONFIRMATION_STORE: str = "auto"
+    AGENT_CONFIRMATION_REDIS_URL: Optional[str] = None
     # Local model server discovery (Settings > "Detect local models"). Only
     # these operator-set hosts are probed, on the fixed ports of known
     # OpenAI-compatible gateways; never a host supplied by the request.

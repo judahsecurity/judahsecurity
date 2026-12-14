@@ -218,11 +218,16 @@ class ConfirmationStore:
         )
         with self._lock:
             self._items[token] = pc
+        _shared().put(pc)
         return pc
 
     def get(self, token: str) -> Optional[PendingConfirmation]:
         with self._lock:
-            return self._items.get(token)
+            pc = self._items.get(token)
+        if pc is not None:
+            return pc
+        # Created on another backend worker (confirmation_shared.py).
+        return _from_shared(_shared().load(token))
 
     def decide(
         self,
@@ -231,15 +236,34 @@ class ConfirmationStore:
         decided_by: str = "",
         reason: str = "",
     ) -> Optional[PendingConfirmation]:
+        status = "approved" if approved else "denied"
         with self._lock:
             pc = self._items.get(token)
-            if not pc:
+        if pc is None:
+            # Held by another worker: decide it in the shared store; that
+            # worker's waiter picks the decision up.
+            remote = _from_shared(_shared().load(token))
+            if remote is None or remote.status != "pending":
                 return None
+            if time.time() >= remote.created_at + remote.timeout_seconds:
+                _shared().mark_expired(token)
+                return None
+            if not _shared().decide(token, status, decided_by, reason):
+                return None
+            remote.status, remote.decided_by, remote.reason = status, decided_by, reason
+            remote.decided_at = time.time()
+            return remote
+        with self._lock:
             if pc.status != "pending" or time.time() >= pc.created_at + pc.timeout_seconds:
                 if pc.status == "pending":
                     pc.status = "expired"
+                    _shared().mark_expired(token)
                 return None
-            pc.status = "approved" if approved else "denied"
+            # Another worker may have decided first; one decision wins.
+            if _shared().decide(token, status, decided_by, reason) is False:
+                _sync_from_shared(pc)
+                return None
+            pc.status = status
             pc.decided_by = decided_by
             pc.decided_at = time.time()
             pc.reason = reason
@@ -271,7 +295,21 @@ class ConfirmationStore:
                 if session_id is not None and pc.session_id != session_id:
                     continue
                 out.append(pc)
-            return out
+            seen = {pc.token for pc in out} | set(self._items)
+        shared = _shared()
+        orgs = [organization_id] if organization_id is not None else shared.org_ids_with_pending()
+        for org in orgs:
+            for token in shared.pending_tokens(org):
+                if token in seen:
+                    continue
+                pc = _from_shared(shared.load(token))
+                if pc is None or pc.status != "pending" or now >= pc.created_at + pc.timeout_seconds:
+                    continue
+                if session_id is not None and pc.session_id != session_id:
+                    continue
+                seen.add(token)
+                out.append(pc)
+        return out
 
     async def wait_for(self, token: str, timeout: Optional[float] = None) -> Optional[bool]:
         with self._lock:
@@ -290,16 +328,73 @@ class ConfirmationStore:
             remaining = max(0.0, pc.created_at + pc.timeout_seconds - time.time())
             effective = min(timeout, remaining) if timeout is not None else remaining
         try:
-            return await asyncio.wait_for(fut, timeout=effective)
+            deadline = time.monotonic() + effective
+            while True:
+                slice_ = min(_SHARED_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
+                try:
+                    return await asyncio.wait_for(asyncio.shield(fut), timeout=slice_)
+                except asyncio.TimeoutError:
+                    # A decision made on another worker lands in the shared
+                    # store; adopt it and wake every local waiter.
+                    if await asyncio.to_thread(_sync_from_shared, pc):
+                        self._wake(pc)
+                        return pc.status == "approved"
+                    if time.monotonic() >= deadline:
+                        raise
         except asyncio.TimeoutError:
             with self._lock:
                 if pc.status == "pending":
                     pc.status = "expired"
+                    _shared().mark_expired(token)
                 return pc.status == "approved"
         finally:
             with self._lock:
                 if fut in pc.waiters:
                     pc.waiters.remove(fut)
+
+
+    def _wake(self, pc: PendingConfirmation) -> None:
+        with self._lock:
+            waiters = list(pc.waiters)
+            pc.waiters.clear()
+        approved = pc.status == "approved"
+        for fut in waiters:
+            fut.get_loop().call_soon_threadsafe(
+                lambda waiter=fut: waiter.set_result(approved)
+                if not waiter.done() else None
+            )
+
+
+_SHARED_POLL_SECONDS = 1.0
+
+
+def _shared():
+    from app.services.agent.confirmation_shared import get_shared
+
+    return get_shared()
+
+
+def _from_shared(data: Optional[dict]) -> Optional[PendingConfirmation]:
+    if not data:
+        return None
+    try:
+        return PendingConfirmation(**data)
+    except TypeError:
+        return None
+
+
+def _sync_from_shared(pc: PendingConfirmation) -> bool:
+    """Adopt a decision another worker wrote; True when ``pc`` is no longer pending."""
+    if pc.status != "pending":
+        return True
+    remote = _shared().load(pc.token)
+    if not remote or remote.get("status") in (None, "pending"):
+        return False
+    pc.status = remote["status"]
+    pc.decided_by = remote.get("decided_by")
+    pc.decided_at = remote.get("decided_at")
+    pc.reason = remote.get("reason")
+    return True
 
 
 _STORE: Optional[ConfirmationStore] = None
