@@ -1,0 +1,172 @@
+{{- $full := include "prowl.fullname" . }}
+{{- $kube := include "prowl.kubeSandbox" . }}
+{{- $sbx := include "prowl.sandboxNamespace" . }}
+{{- $w := .Values.sandbox.worker }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-probe-runner
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: {{ ternary "true" "false" (eq $kube "true") }}
+{{- if $kube }}
+---
+# Pods in the sandbox namespace only; no exec, no secrets, no other kinds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-probe-runner
+  namespace: {{ $sbx }}
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, delete]
+  {{- if .Values.sandbox.mcp.enabled }}
+  # stdin/stdout of task-scoped MCP Pods (WebSocket attach is a GET).
+  - apiGroups: [""]
+    resources: [pods/attach]
+    verbs: [create, get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-probe-runner
+  namespace: {{ $sbx }}
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-probe-runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ $full }}-probe-runner
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-probe-runner
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+spec:
+  # One dispatcher: it owns the session -> Pod map (others' Pods are orphans).
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "probe-runner") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "prowl.labels" (list . "probe-runner") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $full }}-probe-runner
+      automountServiceAccountToken: {{ ternary "true" "false" (eq $kube "true") }}
+      enableServiceLinks: false
+      # No resolver: the runner reaches probe-egress by IP (jobs) and the API
+      # server by KUBERNETES_SERVICE_HOST (an address).
+      dnsPolicy: None
+      dnsConfig: {nameservers: [127.0.0.1]}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- if $kube }}
+        runAsNonRoot: true
+        runAsUser: {{ $w.uid }}
+        runAsGroup: {{ $w.uid }}
+        {{- else }}
+        # Shared runner: root only to drop each job to its own uid.
+        runAsNonRoot: false
+        runAsUser: 0
+        {{- end }}
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: probe-runner
+          image: {{ include "prowl.image" (list . "probeRunner") }}
+          imagePullPolicy: {{ .Values.images.probeRunner.pullPolicy }}
+          command: [python, -I, /app/runner.py]
+          env:
+            - name: PROBE_RUNNER_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "prowl.secretName" . }}, key: PROBE_RUNNER_TOKEN}}
+            - {name: PROBE_IMAGE_REF, value: {{ include "prowl.image" (list . "probeRunner") | quote }}}
+            - {name: PROBE_SANDBOX_BACKEND, value: {{ .Values.sandbox.backend | quote }}}
+            {{- if $kube }}
+            - {name: PROBE_WORKER_IMAGE, value: {{ include "prowl.image" (list . "probeRunner") | quote }}}
+            - {name: PROBE_KUBE_NAMESPACE, value: {{ $sbx | quote }}}
+            - {name: PROBE_KUBE_IMAGE_PULL_POLICY, value: {{ .Values.images.probeRunner.pullPolicy | quote }}}
+            {{- with .Values.imagePullSecrets }}
+            {{- $names := list }}
+            {{- range . }}{{- $names = append $names .name }}{{- end }}
+            - {name: PROBE_KUBE_IMAGE_PULL_SECRETS, value: {{ join "," $names | quote }}}
+            {{- end }}
+            - {name: PROBE_WORKER_OWNER, value: {{ include "prowl.sandboxOwner" . | quote }}}
+            - {name: PROBE_WORKER_USER, value: "{{ $w.uid }}:{{ $w.uid }}"}
+            - {name: PROBE_WORKER_MEMORY_MB, value: {{ $w.memoryMB | quote }}}
+            - {name: PROBE_KUBE_WORKER_MEMORY_REQUEST_MB, value: {{ $w.memoryRequestMB | quote }}}
+            - {name: PROBE_WORKER_CPUS, value: {{ $w.cpu | quote }}}
+            - {name: PROBE_KUBE_WORKER_CPU_REQUEST, value: {{ $w.cpuRequest | quote }}}
+            - {name: PROBE_WORKER_TMPFS_MB, value: {{ $w.tmpMB | quote }}}
+            - {name: PROBE_KUBE_WORKER_EPHEMERAL_MB, value: {{ $w.ephemeralMB | quote }}}
+            - {name: PROBE_WORKER_IDLE_SECONDS, value: {{ $w.idleSeconds | quote }}}
+            - {name: PROBE_WORKER_REAP_SECONDS, value: {{ $w.reapSeconds | quote }}}
+            - {name: PROBE_MAX_WORKERS, value: {{ $w.maxWorkers | quote }}}
+            - {name: PROBE_KUBE_START_SECONDS, value: {{ $w.startSeconds | quote }}}
+            - {name: PROBE_KUBE_WORKER_MAX_SECONDS, value: {{ $w.maxLifetimeSeconds | quote }}}
+            {{- with $w.runtimeClassName }}
+            - {name: PROBE_KUBE_RUNTIME_CLASS, value: {{ . | quote }}}
+            {{- end }}
+            {{- with $w.nodeSelector }}
+            - {name: PROBE_KUBE_NODE_SELECTOR, value: {{ toJson . | quote }}}
+            {{- end }}
+            {{- with $w.tolerations }}
+            - {name: PROBE_KUBE_TOLERATIONS, value: {{ toJson . | quote }}}
+            {{- end }}
+            - name: PROBE_KUBE_POD_LABELS
+              value: {{ dict "app.kubernetes.io/part-of" (include "prowl.fullname" .) | toJson | quote }}
+            {{- end }}
+            {{- range $k := keys .Values.probeRunner.env | sortAlpha }}
+            - {name: {{ $k }}, value: {{ index $.Values.probeRunner.env $k | toString | quote }}}
+            {{- end }}
+          ports:
+            - {name: runner, containerPort: 8000}
+          readinessProbe:
+            httpGet: {path: /healthz, port: runner}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            {{- if $kube }}
+            runAsNonRoot: true
+            capabilities: {drop: [ALL]}
+            {{- else }}
+            capabilities: {drop: [ALL], add: [SETUID, SETGID, CHOWN, KILL]}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.probeRunner.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: {{ ternary "64Mi" "512Mi" (eq $kube "true") }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-probe-runner
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+spec:
+  selector:
+    {{- include "prowl.selector" (list . "probe-runner") | nindent 4 }}
+  ports:
+    - {name: runner, port: 8000, targetPort: runner}

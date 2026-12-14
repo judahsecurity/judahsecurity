@@ -17,6 +17,7 @@
 - [Deployment Options](#-deployment-options)
   - [Option 1: CloudFormation (Recommended)](#option-1-cloudformation-recommended)
   - [Option 2: Manual EC2 Setup](#option-2-manual-ec2-setup)
+  - [Option 3: Kubernetes (Helm)](#option-3-kubernetes-helm)
 - [Post-Installation](#-post-installation)
 - [SSL/HTTPS Setup](#-sslhttps-setup)
 - [SQS Configuration](#-sqs-configuration-optional)
@@ -445,6 +446,126 @@ else:
     print('Admin user created!')
 db.close()
 "
+```
+
+### Option 3: Kubernetes (Helm)
+
+The chart in `deploy/helm/prowl/` runs the same services as `docker-compose.yml`
+(frontend, backend API, scanner / scheduler / autonomy / OAST / intel / severity
+workers, probe-egress, probe-runner) with optional bundled PostgreSQL and Redis
+StatefulSets. Kubernetes 1.30+ (the sandbox admission policy uses
+`admissionregistration.k8s.io/v1`). Design notes and verification:
+`docs/parity/p15-kubernetes.md`.
+
+#### Images
+
+Build and push the five images to a registry the cluster can pull from (pin
+digests in production):
+
+```bash
+REG=registry.example.com/prowl
+docker build -t $REG/asm-backend:1.0 backend
+docker build -f backend/Dockerfile.scanner -t $REG/asm-scanner:1.0 backend
+docker build -t $REG/asm-frontend:1.0 frontend
+docker build -f backend/probe_sandbox/Dockerfile --target egress -t $REG/asm-probe-egress:1.0 backend
+docker build -f backend/probe_sandbox/Dockerfile --target runner -t $REG/asm-probe-runner:1.0 backend
+```
+
+#### Secrets
+
+Create one Secret (or let the chart create it from `secrets.values`, fine for
+a lab, not for production):
+
+```bash
+kubectl create namespace prowl
+kubectl -n prowl create secret generic prowl-secrets \
+  --from-literal=SECRET_KEY=$(openssl rand -hex 32) \
+  --from-literal=POSTGRES_PASSWORD=$(openssl rand -hex 16) \
+  --from-literal=AGENT_PROBE_RUNNER_TOKEN=$(openssl rand -hex 24) \
+  --from-literal=PROBE_RUNNER_TOKEN=$(openssl rand -hex 24) \
+  --from-literal=ANTHROPIC_API_KEY=sk-ant-...
+```
+
+Optional keys (LLM and integration API keys, `DATABASE_URL` / `REDIS_URL` for
+external services) are listed in `secrets.optionalKeys` and only reach the
+backend and workers. probe-egress and probe-runner get only their two tokens.
+
+#### Install
+
+```bash
+helm upgrade --install prowl deploy/helm/prowl -n prowl \
+  --set secrets.existingSecret=prowl-secrets \
+  --set imageRegistry=registry.example.com/prowl \
+  --set images.backend.tag=1.0 --set images.scanner.tag=1.0 --set images.frontend.tag=1.0 \
+  --set images.probeEgress.tag=1.0 --set images.probeRunner.tag=1.0 \
+  --set ingress.enabled=true --set ingress.className=nginx --set ingress.host=prowl.example.com \
+  --set "networkPolicy.clusterCIDRs={10.244.0.0/16,10.96.0.0/12}" \
+  --set "networkPolicy.apiServerCIDRs={172.18.0.2/32}"
+```
+
+`deploy/helm/test/values/` holds worked value sets: `minimal` (API, UI,
+database, sandbox), `full` (every worker, ingress, separate restricted sandbox
+namespace, gVisor RuntimeClass, MCP Pods), `no-netpol` (shared runner, external
+database, platform policies off) and `public-ranges` (probe-egress limited to an
+allow list).
+
+Values that matter most:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `sandbox.backend` | `kubernetes` | `kubernetes`: one worker Pod per agent session, created by probe-runner through the API (no Docker socket). `shared`: jobs run inside probe-runner as in compose (root with SETUID/SETGID/CHOWN/KILL) |
+| `sandbox.namespace` / `createNamespace` | release namespace / false | Put sandbox Pods in their own namespace with Pod Security `restricted` enforced |
+| `sandbox.worker.*` | 1 CPU, 1 GiB, 256 MiB tmp, idle 900 s, max 16 | Worker Pod resources, idle reaping, limits, `runtimeClassName`, `nodeSelector`, `tolerations` |
+| `sandbox.mcp.enabled` / `allowedImages` | false / any | Task-scoped stdio MCP Pods (backend `AGENT_MCP_CONTAINERS=true`); grants `pods/attach` |
+| `sandbox.admissionPolicy.enabled` | true | ValidatingAdmissionPolicy limiting what probe-runner's ServiceAccount can create |
+| `networkPolicy.enabled` | true | Default deny + platform flows. Sandbox Pod and probe-runner policies are always installed |
+| `networkPolicy.clusterCIDRs` | k3s defaults | Pod and Service CIDRs: **set these for your cluster**; probe-egress and the platform's internet rule exclude them |
+| `networkPolicy.apiServerCIDRs` | any address | API server endpoint addresses probe-runner may reach on 443/6443 |
+| `networkPolicy.probeEgressAllowCIDRs` | empty | Non-empty: probe-egress reaches only these ranges (plus DNS) |
+| `networkPolicy.probeEgressAllowPrivate` | false | Let probe-egress reach RFC 1918 / CGNAT ranges (internal targets) |
+| `persistence.*` | RWO PVCs | Evidence, workspaces, archives, caches; use ReadWriteMany when the backend and autonomy worker land on different nodes |
+| `postgres.enabled` / `redis.enabled` | true | Bundled StatefulSets; set false and put `DATABASE_URL` / `REDIS_URL` in the Secret for managed services |
+
+#### What the network policies enforce
+
+- Sandbox worker Pods: in only from probe-runner on 8000; out only to
+  probe-egress's proxy ports (3128, 1080, plus UDP when `PROBE_SOCKS_UDP`). No
+  DNS: jobs reach the proxy by the probe-egress Pod's IP. MCP Pods: nothing.
+- probe-runner: in only from probe-egress; out to probe-egress's proxy ports and,
+  with the kubernetes backend, its worker Pods and the API server.
+- probe-egress: relay (9000) only from the backend and the autonomy worker;
+  proxy ports only from probe-runner and worker Pods; out to DNS, probe-runner
+  and the internet minus cluster, metadata and private ranges (or only
+  `probeEgressAllowCIDRs`).
+- Backend and workers: DNS, PostgreSQL, Redis, the probe relay (never the runner
+  or the proxy ports) and the internet minus cluster and metadata ranges.
+- PostgreSQL and Redis: only from the backend and workers; no egress.
+
+They only take effect on a CNI that enforces NetworkPolicy (Calico, Cilium,
+kube-router / k3s, ...). kind's default CNI and some managed defaults do not.
+
+#### Security notes
+
+- probe-runner's ServiceAccount can create, read, list and delete Pods in the
+  sandbox namespace (plus `pods/attach` with MCP); no exec, no Secrets, nothing
+  cluster-wide. The admission policy refuses any Pod from it that is not a
+  hardened sandbox Pod (labels, non-root, no privilege escalation, ALL
+  capabilities dropped, read-only root, emptyDir only, no token, no host
+  namespaces, the runner image for workers).
+- Each worker Pod: uid 65534, RuntimeDefault seccomp, read-only root with a
+  memory-backed `/tmp`, CPU/memory/ephemeral-storage limits, no ServiceAccount
+  token, no Service links, `activeDeadlineSeconds` (24 h), deleted on session
+  end, after `idleSeconds` idle, or as an orphan when probe-runner restarts.
+- Not enforced per Pod by Kubernetes: a PID limit (set the kubelet's
+  `podPidsLimit`; each job keeps its own RLIMIT_NPROC).
+- The scanner worker runs as root with NET_RAW/NET_ADMIN (masscan/nmap), as in
+  compose; `workers.scanner.root: false` drops that.
+
+#### Checks
+
+```bash
+deploy/helm/test/check.sh                     # lint, render, kubeconform, properties
+K3S_BIN=... K3S_IMAGES=... deploy/helm/test/e2e-k3s.sh   # live, k3s in Docker
 ```
 
 ---

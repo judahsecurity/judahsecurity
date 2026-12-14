@@ -8,8 +8,11 @@
 # session stops, after PROBE_WORKER_IDLE_SECONDS idle, or as orphans when the
 # dispatcher restarts. The same backend starts task-scoped stdio MCP
 # containers (AGENT_MCP_CONTAINERS=true on the backend; no network). A job
-# without a session runs in a shared "s-unscoped" worker, never in the
-# dispatcher. Verified against a live daemon: docs/parity/p14a-containers.md.
+# without a session runs in its own one-shot worker (removed afterwards), never
+# in the dispatcher. Workers hold only the SHA-256 of their token and the
+# worker server is undumpable, so jobs (same uid) cannot read it.
+# Verified against a live daemon: docs/parity/p14a-containers.md, p15-kubernetes.md.
+# Kubernetes: PROBE_SANDBOX_BACKEND=kubernetes via deploy/helm/prowl (no socket).
 #
 # SECURITY TRADE-OFF: this mounts the Docker socket into probe-runner. Access
 # to the socket is root on the host. probe-runner never runs model-written code

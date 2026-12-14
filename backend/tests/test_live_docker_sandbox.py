@@ -242,12 +242,31 @@ def test_two_sessions_get_two_containers_and_cannot_see_each_other(docker_stack,
 
 def test_sessionless_job_runs_in_a_worker_not_the_dispatcher(docker_stack):
     token = docker_stack.env["AGENT_PROBE_RUNNER_TOKEN"]
-    out = _relay(docker_stack.base, token, "/run", {
-        "command": "hostname; test -S /var/run/docker.sock && echo SOCKET || echo no-socket",
-        "allowed_hosts": ["target-in.lab.test"], "timeout_sec": 20})
-    assert out["ok"] and out["sandbox_backend"] == "docker"
-    host, socket_line = out["stdout"].split()
-    assert not docker_stack.dispatcher.startswith(host) and socket_line == "no-socket"
+    hosts = []
+    for _ in range(2):
+        out = _relay(docker_stack.base, token, "/run", {
+            "command": "hostname; test -S /var/run/docker.sock && echo SOCKET || echo no-socket",
+            "allowed_hosts": ["target-in.lab.test"], "timeout_sec": 20})
+        assert out["ok"] and out["sandbox_backend"] == "docker"
+        host, socket_line = out["stdout"].split()
+        assert not docker_stack.dispatcher.startswith(host) and socket_line == "no-socket"
+        hosts.append(host)
+    # P15 (security review): every sessionless job gets its own one-shot
+    # worker, removed afterwards; sessionless jobs never share a container.
+    assert hosts[0] != hosts[1]
+    _wait(lambda: not [c for c in _labelled("worker")
+                       if c["Labels"].get("prowl.session_key", "").startswith("s-unscoped")],
+          20, "one-shot worker removal")
+
+
+def test_jobs_cannot_read_the_worker_token(docker_stack, backend_settings):
+    """P15 (security review): jobs share the worker's uid; the worker server
+    is undumpable and the container env holds only the token's hash."""
+    out = _shell("live-sess-token", "for p in /proc/[0-9]*; do tr '\\0' '\\n' < $p/environ 2>/dev/null; done "
+                 "| grep -c '^PROBE_RUNNER_TOKEN=' ; grep -l . /proc/*/environ 2>/dev/null | wc -l")
+    assert out["ok"], out
+    plain, readable = out["stdout"].split()
+    assert plain == "0" and int(readable) >= 1  # docker-init and the job itself are readable, no token
 
 
 def test_stop_cancels_and_removes_the_worker(docker_stack, backend_settings):

@@ -1,0 +1,90 @@
+{{- $full := include "prowl.fullname" . }}
+{{- $secret := include "prowl.secretName" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-probe-egress
+  labels:
+    {{- include "prowl.labels" (list . "probe-egress") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-probe-egress
+  labels:
+    {{- include "prowl.labels" (list . "probe-egress") | nindent 4 }}
+spec:
+  # Per-job credentials and recordings live in this process: one replica.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "probe-egress") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "prowl.labels" (list . "probe-egress") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $full }}-probe-egress
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: probe-egress
+          image: {{ include "prowl.image" (list . "probeEgress") }}
+          imagePullPolicy: {{ .Values.images.probeEgress.pullPolicy }}
+          command: [python, -I, /app/egress.py]
+          env:
+            - name: PROBE_RELAY_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: AGENT_PROBE_RUNNER_TOKEN}}
+            - name: PROBE_RUNNER_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: PROBE_RUNNER_TOKEN}}
+            - {name: PROBE_RUNNER_URL, value: "http://{{ $full }}-probe-runner:8000"}
+            # Jobs reach the proxy by this Pod's IP: the runner and the
+            # sandbox Pods need no DNS at all.
+            - name: PROBE_PROXY_HOST
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            {{- range $k := keys .Values.probeEgress.env | sortAlpha }}
+            - {name: {{ $k }}, value: {{ index $.Values.probeEgress.env $k | toString | quote }}}
+            {{- end }}
+          ports:
+            - {name: relay, containerPort: 9000}
+            - {name: proxy, containerPort: 3128}
+            - {name: socks, containerPort: 1080}
+          readinessProbe:
+            tcpSocket: {port: relay}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.probeEgress.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-probe-egress
+  labels:
+    {{- include "prowl.labels" (list . "probe-egress") | nindent 4 }}
+spec:
+  selector:
+    {{- include "prowl.selector" (list . "probe-egress") | nindent 4 }}
+  ports:
+    # Only the relay: jobs reach the proxy ports by the Pod's IP.
+    - {name: relay, port: 9000, targetPort: relay}

@@ -92,7 +92,10 @@ def test_worker_spec_is_hardened():
     assert host["NetworkMode"] == "probe_net" and host["PortBindings"] == {}
     assert "Binds" not in host and "Mounts" not in host  # never the docker socket
     assert spec["User"] == "65534:65534"
-    assert "PROBE_WORKER_MODE=1" in spec["Env"] and "PROBE_RUNNER_TOKEN=tok" in spec["Env"]
+    assert "PROBE_WORKER_MODE=1" in spec["Env"]
+    # Only the token's hash reaches the container environment.
+    assert not any(e.startswith("PROBE_RUNNER_TOKEN=") or "tok" == e.split("=", 1)[1] for e in spec["Env"])
+    assert f"PROBE_RUNNER_TOKEN_SHA256={backend.token_sha256('tok')}" in spec["Env"]
     assert spec["Labels"][backend.LABEL_SESSION] == "s-key"
 
 

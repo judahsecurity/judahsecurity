@@ -1,0 +1,104 @@
+{{- /* Sandbox Pod policies. Rendered whenever the kubernetes backend is on,
+       independent of networkPolicy.enabled: a worker runs model-written code
+       and must reach nothing but probe-egress's proxy ports. Needs a CNI that
+       enforces NetworkPolicy (Calico, Cilium, kube-router/k3s, ...). */}}
+{{- if include "prowl.kubeSandbox" . }}
+{{- $full := include "prowl.fullname" . }}
+{{- $sbx := include "prowl.sandboxNamespace" . }}
+{{- $owner := include "prowl.sandboxOwner" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-sandbox-workers
+  namespace: {{ $sbx }}
+  labels:
+    {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      sandbox.prowl.io/kind: worker
+      sandbox.prowl.io/owner: {{ $owner }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # The dispatcher only (jobs, cancel, readiness).
+    - from:
+        {{- include "prowl.peer" (list . "probe-runner") | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    # probe-egress's HTTP(S) proxy and SOCKS5 (TCP, and UDP when enabled).
+    - to:
+        {{- include "prowl.peer" (list . "probe-egress") | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 3128}
+        - {protocol: TCP, port: 1080}
+        {{- if eq (toString (index .Values.probeEgress.env "PROBE_SOCKS_UDP")) "true" }}
+        # UDP ASSOCIATE relays on an ephemeral port of probe-egress.
+        - {protocol: UDP, port: 1024, endPort: 65535}
+        {{- end }}
+---
+# Task-scoped MCP Pods: no network at all (the docker backend's NetworkMode none).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-sandbox-mcp
+  namespace: {{ $sbx }}
+  labels:
+    {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      sandbox.prowl.io/kind: mcp
+      sandbox.prowl.io/owner: {{ $owner }}
+  policyTypes: [Ingress, Egress]
+{{- end }}
+---
+{{- /* probe-runner holds model-written jobs (shared backend) or the Pod-
+       creating token (kubernetes backend): always fenced. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "prowl.fullname" . }}-probe-runner
+  labels:
+    {{- include "prowl.labels" (list . "probe-runner") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "probe-runner") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "probe-egress") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "probe-egress") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 3128}
+        - {protocol: TCP, port: 1080}
+        {{- if eq (toString (index .Values.probeEgress.env "PROBE_SOCKS_UDP")) "true" }}
+        - {protocol: UDP, port: 1024, endPort: 65535}
+        {{- end }}
+    {{- if include "prowl.kubeSandbox" . }}
+    # Its sandbox Pods (jobs, readiness) ...
+    - to:
+        {{- include "prowl.sandboxPeer" (list . "worker") | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 8000}
+    # ... and the API server.
+    - ports:
+        {{- range .Values.networkPolicy.apiServerPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+      {{- with .Values.networkPolicy.apiServerCIDRs }}
+      to:
+        {{- range . }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+      {{- end }}
+    {{- end }}

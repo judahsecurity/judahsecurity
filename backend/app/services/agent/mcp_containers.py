@@ -1,8 +1,8 @@
 """Task-scoped stdio MCP servers in per-session containers (P22).
 
 An admin defines container profiles (image, command, memory). With
-``AGENT_MCP_CONTAINERS`` on and the runner's docker backend
-(``PROBE_SANDBOX_BACKEND=docker``), each enabled profile shows up in the MCP
+``AGENT_MCP_CONTAINERS`` on and the runner's docker or kubernetes backend
+(``PROBE_SANDBOX_BACKEND=docker|kubernetes``), each enabled profile shows up in the MCP
 registry for the current session as a server named ``ctr-<profile>``. The
 first call starts the container (no network, read-only rootfs, caps dropped,
 memory limit) through probe-egress -> probe-runner, which bridges its

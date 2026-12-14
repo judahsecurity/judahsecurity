@@ -27,6 +27,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RUNNER_TOKEN = os.environ.get("PROBE_RUNNER_TOKEN", "")
+# Per-session workers get only the SHA-256 of their token: a job runs under
+# the worker's own uid and can read the environment of every process of that
+# uid (the container's init included), so the plaintext must never be there.
+RUNNER_TOKEN_SHA256 = os.environ.get("PROBE_RUNNER_TOKEN_SHA256", "").strip().lower()
 PORT = int(os.environ.get("PROBE_RUNNER_PORT", "8000"))
 PROBE_UID = int(os.environ.get("PROBE_UID", "65534"))
 PROBE_GID = int(os.environ.get("PROBE_GID", "65534"))
@@ -49,7 +53,8 @@ _cancelled: set = set()
 _procs_lock = threading.Lock()
 
 # PROBE_SANDBOX_BACKEND=docker: this runner dispatches each session's jobs to
-# its own worker container (container_backend.py); "shared" runs them here.
+# its own worker container (container_backend.py); "kubernetes": to its own
+# worker Pod (kube_backend.py); "shared" runs them here.
 SANDBOX_BACKEND = os.environ.get("PROBE_SANDBOX_BACKEND", "shared").strip().lower()
 WORKER_MODE = os.environ.get("PROBE_WORKER_MODE", "") == "1"
 _containers = None
@@ -176,12 +181,16 @@ def _pipe(a, b, idle: float = 60.0) -> None:
 
 
 def containers():
-    """The per-session container manager (docker backend only)."""
+    """The per-session container manager (docker and kubernetes backends)."""
     global _containers
-    if _containers is None and SANDBOX_BACKEND == "docker" and not WORKER_MODE:
-        backend = _sibling("container_backend")
-        settings = backend.Settings()
-        _containers = backend.SessionContainers(backend.DockerEngine(settings.socket_path), settings)
+    if _containers is None and not WORKER_MODE:
+        if SANDBOX_BACKEND == "docker":
+            backend = _sibling("container_backend")
+            settings = backend.Settings()
+            _containers = backend.SessionContainers(backend.DockerEngine(settings.socket_path), settings)
+        elif SANDBOX_BACKEND == "kubernetes":
+            _sibling("container_backend")  # kube_backend builds on it
+            _containers = _sibling("kube_backend").from_env()
     return _containers
 
 
@@ -683,7 +692,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         supplied = self.headers.get("Authorization", "")
-        if not hmac.compare_digest(supplied.encode(), f"Bearer {RUNNER_TOKEN}".encode()):
+        if not token_ok(supplied):
             self._json(401, {"error": "unauthorized"})
             return False
         return True
@@ -809,12 +818,23 @@ class Handler(BaseHTTPRequestHandler):
             # Per-session worker container: same job, same proxy credential.
             # A job without a session (self-test, API probes) goes to a shared
             # "unscoped" worker: model-written code never runs in the
-            # dispatcher, which holds the Docker socket.
+            # dispatcher, which holds the Docker socket / the Pod-creating
+            # ServiceAccount token.
+            # Sessionless jobs come from any organization (self-test, API
+            # probes): each gets a fresh one-shot worker, removed afterwards,
+            # so no two of them ever share a container or its uid.
+            key = session_key or f"{UNSCOPED_SESSION_KEY}-{os.urandom(4).hex()}"
             try:
-                result = manager.run(session_key or UNSCOPED_SESSION_KEY, req, timeout)
+                result = manager.run(key, req, timeout)
             except Exception as exc:
                 result = {"ok": False, "error": f"sandbox worker unavailable: {exc}"[:300],
                           "runner_identity": RUNNER_IDENTITY}
+            finally:
+                if not session_key:
+                    try:
+                        manager.end(key)
+                    except Exception:  # the reaper removes it as an orphan
+                        pass
             self._json(200, result)
             return
         if not _slots.acquire(timeout=30):
@@ -829,10 +849,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def mcp_start(session_key: str, profile: dict) -> tuple:
-    """Start a task-scoped stdio MCP container and its bridge (docker backend)."""
+    """Start a task-scoped stdio MCP container and its bridge (docker / kubernetes)."""
     manager = containers()
     if manager is None:
-        return 409, {"error": "MCP containers need PROBE_SANDBOX_BACKEND=docker"}
+        return 409, {"error": "MCP containers need PROBE_SANDBOX_BACKEND=docker or kubernetes"}
     name = str(profile.get("name") or "")
     if not _WORKSPACE_ID.match(session_key) or not MCP_NAME.match(name) or not profile.get("image"):
         return 400, {"error": "invalid MCP profile"}
@@ -845,17 +865,47 @@ def mcp_start(session_key: str, profile: dict) -> tuple:
         except Exception as exc:
             return 502, {"error": f"MCP container failed: {exc}"[:300]}
         key = (session_key, name)
+        # docker hands back the raw attach socket; kubernetes a ready channel.
+        channel = stream if hasattr(stream, "readline") else bridge_mod.DockerAttachChannel(stream)
         _mcp_bridges[key] = bridge_mod.StdioBridge(
-            bridge_mod.DockerAttachChannel(stream), on_close=lambda: _mcp_bridges.pop(key, None))
+            channel, on_close=lambda: _mcp_bridges.pop(key, None))
     return 200, {"ok": True, "started": True}
 
 
+def token_ok(authorization: str) -> bool:
+    """Bearer token check: plaintext (runner/dispatcher) or SHA-256 (worker)."""
+    if RUNNER_TOKEN_SHA256:
+        supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
+        digest = hashlib.sha256(supplied.encode()).hexdigest()
+        return bool(supplied) and hmac.compare_digest(digest.encode(), RUNNER_TOKEN_SHA256.encode())
+    return bool(RUNNER_TOKEN) and hmac.compare_digest(authorization.encode(), f"Bearer {RUNNER_TOKEN}".encode())
+
+
+def make_undumpable() -> bool:
+    """PR_SET_DUMPABLE 0: processes of the same uid (jobs in a per-session
+    worker) can no longer read this server's /proc/<pid>/environ, mem or
+    fds, nor ptrace it. Jobs regain dumpability at their own execve."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE = 4
+    except (OSError, AttributeError):
+        return False
+
+
 def main() -> None:
-    if len(RUNNER_TOKEN) < 24:
+    if RUNNER_TOKEN_SHA256:
+        if not re.fullmatch(r"[0-9a-f]{64}", RUNNER_TOKEN_SHA256):
+            sys.exit("PROBE_RUNNER_TOKEN_SHA256 must be a hex SHA-256")
+    elif len(RUNNER_TOKEN) < 24:
         sys.exit("PROBE_RUNNER_TOKEN must be at least 24 characters")
+    if not make_undumpable():
+        print("probe-runner: PR_SET_DUMPABLE failed", file=sys.stderr, flush=True)
     if WORKER_MODE:
-        # The token stays only in this process; jobs get a constructed env.
+        # Jobs get a constructed env; nothing secret stays in ours either.
         os.environ.pop("PROBE_RUNNER_TOKEN", None)
+        os.environ.pop("PROBE_RUNNER_TOKEN_SHA256", None)
     start_transparent()
     manager = containers()
     if manager is not None:

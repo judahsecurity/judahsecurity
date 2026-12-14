@@ -13,7 +13,7 @@ FROM ${PYTHON_IMAGE} AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY probe_sandbox/egress.py probe_sandbox/runner.py probe_sandbox/container_backend.py \
-     probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py /app/
+     probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py probe_sandbox/kube_backend.py /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress

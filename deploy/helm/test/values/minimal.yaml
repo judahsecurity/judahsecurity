@@ -1,0 +1,20 @@
+# Smallest platform: API, UI, bundled postgres + redis, the probe sandbox on
+# the kubernetes backend. No background workers, no ingress.
+secrets:
+  values:
+    SECRET_KEY: test-secret-key-not-for-production
+    POSTGRES_PASSWORD: test-postgres-password
+    AGENT_PROBE_RUNNER_TOKEN: relay-token-0123456789abcdef
+    PROBE_RUNNER_TOKEN: runner-token-0123456789abcdef
+persistence:
+  volumes:
+    archives: {enabled: false, size: 1Gi, mountPath: /app/data/archives}
+    screenshots: {enabled: false, size: 1Gi, mountPath: /app/data/screenshots}
+    interactsh: {enabled: false, size: 1Gi, mountPath: /app/data/interactsh}
+workers:
+  scanner: {enabled: false}
+  scheduler: {enabled: false}
+  autonomy: {enabled: false}
+  oast: {enabled: false}
+  intelRefresher: {enabled: false}
+  severity: {enabled: false}

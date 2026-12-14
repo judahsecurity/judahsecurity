@@ -1,0 +1,204 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $full := include "prowl.fullname" . }}
+{{- $np := .Values.networkPolicy }}
+# Nothing in or out for any pod of the release unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-default-deny
+  labels:
+    {{- include "prowl.labels" (list . "network") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "prowl.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+# probe-egress: the relay for relay clients (backend, autonomy worker), the
+# proxy ports for the runner and sandbox Pods; out to DNS, the runner and the
+# internet minus cluster, metadata and private ranges (or only
+# probeEgressAllowCIDRs).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-probe-egress
+  labels:
+    {{- include "prowl.labels" (list . "probe-egress") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "probe-egress") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              prowl.io/relay-client: "true"
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - {protocol: TCP, port: 9000}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "probe-runner") | nindent 14 }}
+        {{- if include "prowl.kubeSandbox" . }}
+        {{- include "prowl.sandboxPeer" (list . "worker") | nindent 8 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 3128}
+        - {protocol: TCP, port: 1080}
+        {{- if eq (toString (index .Values.probeEgress.env "PROBE_SOCKS_UDP")) "true" }}
+        - {protocol: UDP, port: 1024, endPort: 65535}
+        {{- end }}
+  egress:
+    {{- include "prowl.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "probe-runner") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8000}
+    {{- if $np.probeEgressAllowCIDRs }}
+    - to:
+        {{- range $np.probeEgressAllowCIDRs }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+    {{- else }}
+    {{- include "prowl.internetEgress" (list . (not $np.probeEgressAllowPrivate)) | nindent 4 }}
+    {{- end }}
+{{- if include "prowl.platformEnabled" . }}
+---
+# Backend and workers: DNS, the database, redis, the probe relay (never the
+# runner or the proxy ports) and the internet minus cluster and metadata
+# ranges (LLM APIs, recon).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-platform-egress
+  labels:
+    {{- include "prowl.labels" (list . "network") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      prowl.io/platform: "true"
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    {{- include "prowl.dnsEgress" . | nindent 4 }}
+    {{- if .Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "postgres") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 5432}
+    {{- end }}
+    {{- if .Values.redis.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "redis") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 6379}
+    {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "probe-egress") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 9000}
+    {{- with $np.platformEgressTo }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- if $np.platformInternet }}
+    {{- include "prowl.internetEgress" (list . false) | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if .Values.backend.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-backend
+  labels:
+    {{- include "prowl.labels" (list . "backend") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "backend") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: {{ .Values.backend.port }}}
+      {{- with $np.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if and $np.ingressFrom .Values.frontend.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "frontend") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.backend.port }}}
+    {{- end }}
+{{- end }}
+{{- if .Values.frontend.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-frontend
+  labels:
+    {{- include "prowl.labels" (list . "frontend") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prowl.selector" (list . "frontend") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: {{ .Values.frontend.port }}}
+      {{- with $np.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- include "prowl.dnsEgress" . | nindent 4 }}
+    {{- if .Values.backend.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "prowl.selector" (list . "backend") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.backend.port }}}
+    {{- end }}
+{{- end }}
+{{- range $db := list (list "postgres" 5432) (list "redis" 6379) }}
+{{- if (index $.Values (index $db 0)).enabled }}
+---
+# {{ index $db 0 }}: only the backend and workers; reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-{{ index $db 0 }}
+  labels:
+    {{- include "prowl.labels" (list $ (index $db 0)) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "prowl.selector" (list $ (index $db 0)) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              prowl.io/platform: "true"
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - {protocol: TCP, port: {{ index $db 1 }}}
+{{- end }}
+{{- end }}
+{{- end }}
