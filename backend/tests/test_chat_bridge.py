@@ -77,6 +77,12 @@ def env():
                              detected_by="agent", metadata_={"session_id": "sess-aaaa1111"}))
         db.add(Vulnerability(id=2, asset_id=2, title="Other org bug", severity=Severity.HIGH,
                              detected_by="agent", metadata_={"session_id": "sess-other99"}))
+        # Stored settings: button presses re-read them and bind config_version (d3).
+        db.add(ChatBridgeConfig(organization_id=7, kind="telegram", enabled=True,
+                                allowed_chat_ids=[PRIVATE, GROUP], allowed_user_ids=[MEMBER],
+                                config_version=1))
+        db.add(ChatBridgeConfig(organization_id=8, kind="telegram", enabled=True,
+                                allowed_chat_ids=["-200"], allowed_user_ids=[], config_version=1))
         db.commit()
     cfg = cb.BridgeConfig(organization_id=7, token="t", allowed_chats={PRIVATE, GROUP},
                           allowed_users={MEMBER})

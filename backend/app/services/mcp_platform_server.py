@@ -10,7 +10,8 @@ Authentication is an agent API key (``X-API-Key`` or ``Authorization: Bearer
 tfasm_...``). Every tool is scoped to the key's organization. Scopes:
 
 * ``mcp:read``: list_runs, get_run, list_findings, get_finding,
-  get_report_summary, list_pending_approvals.
+  get_report_summary, list_pending_approvals, get_run_coverage,
+  get_run_egress, get_run_outcome, get_run_goals (d3; all read-only).
 * ``mcp:run``: start_run, start_retest. Runs start through the normal agent
   run API as the user who created the key (who must still be an active
   analyst or admin of the organization), so scope checks, Rules of
@@ -75,6 +76,26 @@ TOOLS: List[Dict[str, Any]] = [
      "description": "Agent actions waiting for a human decision (read-only: decide in the "
                     "Prowl UI or the chat bridge).",
      "inputSchema": _schema({"run_id": {"type": "string"}})},
+    {"name": "get_run_coverage", "scope": SCOPE_READ,
+     "description": "Coverage frontier of a run: in-scope assets split into tested, waived "
+                    "(with the waiver reason) and untested.",
+     "inputSchema": _schema({"run_id": {"type": "string"},
+                             "limit": {"type": "integer", "minimum": 1, "maximum": 500}},
+                            ["run_id"])},
+    {"name": "get_run_egress", "scope": SCOPE_READ,
+     "description": "Egress status of a run: effective allowlist, per-host allowed/denied "
+                    "counts and the most recent denials (host, reason, source).",
+     "inputSchema": _schema({"run_id": {"type": "string"},
+                             "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+                            ["run_id"])},
+    {"name": "get_run_outcome", "scope": SCOPE_READ,
+     "description": "Outcome card of a run: findings by severity/status, confirmed count, "
+                    "retests, LLM usage and cost, tool calls, wall time and goal states.",
+     "inputSchema": _schema({"run_id": {"type": "string"}}, ["run_id"])},
+    {"name": "get_run_goals", "scope": SCOPE_READ,
+     "description": "Goals of a run (open, proven with the cited evidence and finding ids, or "
+                    "waived with the reason).",
+     "inputSchema": _schema({"run_id": {"type": "string"}}, ["run_id"])},
     {"name": "start_run", "scope": SCOPE_RUN,
      "description": "Start a Prowl run against an in-scope target of your organization. Goes "
                     "through the normal run API: scope, Rules of Engagement, tool gates and "
@@ -221,6 +242,77 @@ class PlatformTools:
                 "arguments_excerpt": filter_text(preview, limit=400),
             })
         return {"pending": out, "note": "Approvals are decided by a person in Prowl or the chat bridge."}
+
+    def _required_run(self, args: Dict[str, Any]) -> str:
+        session_id = self._run_session(args.get("run_id"))
+        if not session_id:
+            raise ToolError("run_id is required.")
+        return session_id
+
+    async def _t_get_run_coverage(self, args: Dict[str, Any]) -> Any:
+        from app.api.routes.agent_engine_memory import _graph_scope
+        from app.services.agent import asset_frontier
+
+        session_id = self._required_run(args)
+        limit = _int(args.get("limit"), 100, 1, 500)
+        scope, tested = _graph_scope(self.org, session_id, self.db)
+        result = asset_frontier.frontier(self.org, session_id, scope_hosts=scope,
+                                         tested_hosts=tested, db=self.db)
+
+        def brief(items: List[Dict[str, Any]], extra: Tuple[str, ...] = ()) -> List[Dict[str, Any]]:
+            keep = ("asset_id", "host", "type") + extra
+            return [{k: v for k, v in item.items() if k in keep} for item in items[:limit]]
+
+        return {"session_id": session_id, "total": result["total"], "tested": result["tested"],
+                "waived_count": len(result["waived"]), "untested_count": len(result["untested"]),
+                "untested": brief(result["untested"]),
+                "waived": brief(result["waived"], ("waiver_id", "reason")),
+                "tested_assets": brief(result["tested_assets"]),
+                "scope_hosts": sorted(scope)[:limit]}
+
+    async def _t_get_run_egress(self, args: Dict[str, Any]) -> Any:
+        from app.services.agent import egress_ledger
+        from app.services.chat_bridge import filter_text
+
+        session_id = self._required_run(args)
+        limit = _int(args.get("limit"), 50, 1, 200)
+        owner = egress_ledger.organization_of(session_id)
+        if owner is not None:
+            if owner != self.org:
+                raise ToolError("Run not found in your organization.")
+            snap, source = egress_ledger.snapshot(session_id), "local"
+        else:
+            snap = egress_ledger.shared_view(session_id)
+            if snap is not None and snap.get("organization_id") not in (None, self.org):
+                raise ToolError("Run not found in your organization.")
+            source = "shared" if snap is not None else "none"
+            snap = snap or egress_ledger.snapshot(session_id)
+        denials = [{"host": d.get("host"), "reason": filter_text(d.get("reason") or "", limit=200),
+                    "source": d.get("source"), "at": d.get("at"),
+                    "approved_now": d.get("approved_now")}
+                   for d in (snap.get("denials") or [])[:limit]]
+        hosts = [{"host": h.get("host"), "allowed": h.get("allowed"), "denied": h.get("denied"),
+                  "approved_now": h.get("approved_now")}
+                 for h in (snap.get("hosts") or [])[:limit]]
+        return {"session_id": session_id, "source": source,
+                "note": ("Egress decisions are recorded while the run is live in a backend "
+                         "process; an ended run may show nothing." if source == "none" else ""),
+                "allowlist": list(snap.get("allowlist") or [])[:limit],
+                "totals": snap.get("totals") or {}, "hosts": hosts, "denials": denials}
+
+    async def _t_get_run_outcome(self, args: Dict[str, Any]) -> Any:
+        from app.services.agent.run_outcome import build_outcome
+
+        session_id = self._required_run(args)
+        return build_outcome(self.db, self.org, session_id)
+
+    async def _t_get_run_goals(self, args: Dict[str, Any]) -> Any:
+        from app.services.agent import run_goals
+
+        session_id = self._required_run(args)
+        goals = run_goals.list_goals(self.org, session_id)
+        return {"session_id": session_id, "enabled": run_goals.goals_enabled(), "goals": goals,
+                "all_closed": all(g["status"] != "open" for g in goals)}
 
     async def _t_start_run(self, args: Dict[str, Any]) -> Any:
         target = str(args.get("target") or "").strip()

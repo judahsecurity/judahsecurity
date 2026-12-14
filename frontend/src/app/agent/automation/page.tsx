@@ -32,6 +32,24 @@ const EVENT_LABEL: Record<string, string> = {
   'run.finished': 'Run finished',
   'asset.added': 'Asset added',
   'retest.verdict': 'Retest verdict',
+  interval: 'Every N minutes',
+  'goal.met': 'Run goals all proven',
+  'run.timeout': 'Run timed out',
+  'tool.call': 'Run called a tool',
+  'run.created': 'Run started',
+};
+const POLICY_LABEL: Record<string, string> = {
+  parallel: 'Parallel (up to max at once)',
+  serial: 'Serial (skip while one runs)',
+  merge: 'Merge (hint to the running run)',
+};
+const SEVERITY_EVENTS = new Set(['finding.created', 'retest.verdict']);
+
+type TriggerDraft = {
+  name: string; event_kind: string; min_severity: string; template_id: string;
+  cooldown_seconds: string; max_concurrent: string; max_per_day: string;
+  interval_minutes: string; jitter_seconds: string; target: string; tool_names: string;
+  concurrency_policy: string;
 };
 
 type TemplateDraft = {
@@ -76,8 +94,7 @@ export default function AgentAutomationPage() {
   const [categories, setCategories] = useState<RunCategory[]>([]);
   const [archives, setArchives] = useState<RunArchive[]>([]);
   const [editing, setEditing] = useState<TemplateDraft | null>(null);
-  const [newTrigger, setNewTrigger] = useState<{ name: string; event_kind: string; min_severity: string; template_id: string;
-    cooldown_seconds: string; max_concurrent: string; max_per_day: string } | null>(null);
+  const [newTrigger, setNewTrigger] = useState<TriggerDraft | null>(null);
   const [fires, setFires] = useState<{ trigger: RunTrigger; rows: RunTriggerFire[] } | null>(null);
   const [batchDays, setBatchDays] = useState('90');
   const [batchTrim, setBatchTrim] = useState(true);
@@ -148,11 +165,21 @@ export default function AgentAutomationPage() {
       await api.createRunTrigger({
         name: newTrigger.name.trim(),
         event_kind: newTrigger.event_kind as RunTrigger['event_kind'],
-        min_severity: newTrigger.min_severity === 'any' ? '' : newTrigger.min_severity,
+        min_severity: newTrigger.min_severity === 'any' || !SEVERITY_EVENTS.has(newTrigger.event_kind)
+          ? '' : newTrigger.min_severity,
         template_id: Number(newTrigger.template_id),
         cooldown_seconds: Number(newTrigger.cooldown_seconds),
         max_concurrent: Number(newTrigger.max_concurrent),
         max_per_day: Number(newTrigger.max_per_day),
+        concurrency_policy: newTrigger.concurrency_policy as RunTrigger['concurrency_policy'],
+        ...(newTrigger.event_kind === 'interval' ? {
+          interval_minutes: Number(newTrigger.interval_minutes),
+          jitter_seconds: Number(newTrigger.jitter_seconds || 0),
+          target: newTrigger.target.trim() || null,
+        } : {}),
+        ...(newTrigger.event_kind === 'tool.call' ? {
+          tool_names: newTrigger.tool_names.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
+        } : {}),
       });
       setNewTrigger(null);
       toast({ title: 'Trigger created', description: 'It is disabled until you switch it on.' });
@@ -295,11 +322,15 @@ export default function AgentAutomationPage() {
               <CardDescription>
                 Start a run from a template when something happens. The target comes from the event and must be an
                 in-scope asset. New triggers are disabled; the admin who enables one is the user its runs start as.
+                Conditions include schedules (every N minutes with jitter), run goals met, run timeouts, tool calls and
+                new runs; each trigger chooses what happens while one of its runs is still running.
               </CardDescription>
             </div>
             <Button disabled={templates.length === 0} onClick={() => setNewTrigger({
               name: '', event_kind: 'finding.created', min_severity: 'high', template_id: String(templates[0]?.id ?? ''),
               cooldown_seconds: '3600', max_concurrent: '1', max_per_day: '10',
+              interval_minutes: '1440', jitter_seconds: '300', target: '', tool_names: '',
+              concurrency_policy: 'parallel',
             })}><Plus className="h-4 w-4 mr-2" />New trigger</Button>
           </CardHeader>
           <CardContent>
@@ -313,10 +344,21 @@ export default function AgentAutomationPage() {
                   {triggers.map((t) => (
                     <TableRow key={t.id}>
                       <TableCell className="font-medium">{t.name}</TableCell>
-                      <TableCell className="text-xs">{EVENT_LABEL[t.event_kind] ?? t.event_kind}{t.min_severity ? ` ≥ ${t.min_severity}` : ''}</TableCell>
+                      <TableCell className="text-xs">
+                        {t.event_kind === 'interval' && t.interval_minutes
+                          ? `Every ${t.interval_minutes} min${t.jitter_seconds ? ` (+≤${t.jitter_seconds}s)` : ''}`
+                          : (EVENT_LABEL[t.event_kind] ?? t.event_kind)}
+                        {t.min_severity ? ` ≥ ${t.min_severity}` : ''}
+                        {t.event_kind === 'tool.call' && t.tool_names?.length ? `: ${t.tool_names.join(', ')}` : ''}
+                        {t.target ? <span className="block text-muted-foreground">{t.target}</span> : null}
+                        {t.next_due_at ? (
+                          <span className="block text-muted-foreground">next {new Date(t.next_due_at + 'Z').toLocaleString()}</span>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-xs">{templateName(t.template_id)}</TableCell>
                       <TableCell className="text-xs">
-                        cooldown {Math.round(t.cooldown_seconds / 60)}m · {t.max_concurrent} at once · {t.max_per_day}/day
+                        cooldown {Math.round(t.cooldown_seconds / 60)}m · {t.concurrency_policy ?? 'parallel'}
+                        {(t.concurrency_policy ?? 'parallel') === 'parallel' ? ` · ${t.max_concurrent} at once` : ''} · {t.max_per_day}/day
                       </TableCell>
                       <TableCell className="text-xs">{t.last_fired_at ? new Date(t.last_fired_at + 'Z').toLocaleString() : '—'}</TableCell>
                       <TableCell><Switch checked={t.enabled} onCheckedChange={(v) => toggleTrigger(t, v)} /></TableCell>
@@ -510,13 +552,39 @@ export default function AgentAutomationPage() {
                     </SelectContent>
                   </Select></div>
                 <div className="space-y-1"><Label>Minimum severity</Label>
-                  <Select value={newTrigger.min_severity} onValueChange={(v) => setNewTrigger({ ...newTrigger, min_severity: v })}>
+                  <Select value={newTrigger.min_severity} disabled={!SEVERITY_EVENTS.has(newTrigger.event_kind)}
+                          onValueChange={(v) => setNewTrigger({ ...newTrigger, min_severity: v })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {['any', 'info', 'low', 'medium', 'high', 'critical'].map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                     </SelectContent>
                   </Select></div>
               </div>
+              {newTrigger.event_kind === 'interval' && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1"><Label>Every (minutes)</Label>
+                    <Input value={newTrigger.interval_minutes} onChange={(e) => setNewTrigger({ ...newTrigger, interval_minutes: e.target.value })} /></div>
+                  <div className="space-y-1"><Label>Jitter (s)</Label>
+                    <Input value={newTrigger.jitter_seconds} onChange={(e) => setNewTrigger({ ...newTrigger, jitter_seconds: e.target.value })} /></div>
+                  <div className="space-y-1"><Label>Target</Label>
+                    <Input value={newTrigger.target} placeholder="template's first target"
+                           onChange={(e) => setNewTrigger({ ...newTrigger, target: e.target.value })} /></div>
+                </div>
+              )}
+              {newTrigger.event_kind === 'tool.call' && (
+                <div className="space-y-1"><Label>Tool names</Label>
+                  <Input value={newTrigger.tool_names} placeholder="execute_sqlmap, http_*"
+                         onChange={(e) => setNewTrigger({ ...newTrigger, tool_names: e.target.value })} />
+                  <p className="text-xs text-muted-foreground">Fires when a run calls a matching tool; the new run targets that run&apos;s target.</p>
+                </div>
+              )}
+              <div className="space-y-1"><Label>When a run from this trigger is still running</Label>
+                <Select value={newTrigger.concurrency_policy} onValueChange={(v) => setNewTrigger({ ...newTrigger, concurrency_policy: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(POLICY_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  </SelectContent>
+                </Select></div>
               <div className="space-y-1"><Label>Template</Label>
                 <Select value={newTrigger.template_id} onValueChange={(v) => setNewTrigger({ ...newTrigger, template_id: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -549,7 +617,7 @@ export default function AgentAutomationPage() {
             {fires?.rows.length === 0 && <p className="text-muted-foreground">No events yet.</p>}
             {fires?.rows.map((f) => (
               <div key={f.id} className="flex items-center gap-2 border-b py-1">
-                <Badge variant={f.status === 'started' ? 'secondary' : 'outline'}>{f.status}</Badge>
+                <Badge variant={f.status === 'started' || f.status === 'merged' ? 'secondary' : 'outline'}>{f.status}</Badge>
                 <span className="w-32 shrink-0 text-muted-foreground">{f.created_at ? new Date(f.created_at + 'Z').toLocaleString() : ''}</span>
                 <span className="truncate flex-1">{f.target || '—'}{f.reason ? ` · ${f.reason}` : ''}</span>
                 {f.session_id && <span className="font-mono">{f.session_id.slice(0, 8)}</span>}

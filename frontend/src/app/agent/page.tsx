@@ -753,7 +753,7 @@ function AgentPageContent() {
   const autostartFiredRef = useRef(false);
   // Launch-time model chain from the launch dialog (?llm=1,2&llm_rotate=1);
   // sent with the next new run only.
-  const [llmChain, setLlmChain] = useState<{ ids: number[]; rotate: boolean } | null>(null);
+  const [llmChain, setLlmChain] = useState<{ ids: number[]; rotate: boolean; rotation?: 'round_robin' } | null>(null);
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('connecting');
   const [liveSteps, setLiveSteps] = useState<StatusUpdate[]>([]);
   const [modifyInput, setModifyInput] = useState('');
@@ -861,7 +861,10 @@ function AgentPageContent() {
     const llm = searchParams.get('llm');
     if (llm) {
       const ids = llm.split(',').map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0);
-      setLlmChain(ids.length ? { ids, rotate: searchParams.get('llm_rotate') === '1' } : null);
+      setLlmChain(ids.length ? {
+        ids, rotate: searchParams.get('llm_rotate') === '1',
+        ...(searchParams.get('llm_rotation') === 'round_robin' ? { rotation: 'round_robin' as const } : {}),
+      } : null);
     }
     const tpl = searchParams.get('template');
     if (tpl && Number(tpl) > 0) setLaunchTemplateId(Number(tpl));
@@ -1575,6 +1578,7 @@ function AgentPageContent() {
         if (chainForRun) {
           wsMsg.llm_profile_ids = chainForRun.ids;
           wsMsg.llm_rotate = chainForRun.rotate;
+          if (chainForRun.rotation) wsMsg.llm_rotation = chainForRun.rotation;
           setLlmChain(null);
         }
         if (pendingLoadSessionId) {
@@ -1598,7 +1602,7 @@ function AgentPageContent() {
             ...(mode === 'pilot' ? { pilot: { target: target.trim() } } : {}),
             ...(mode !== 'pilot' ? { assessmentPolicy } : {}),
             ...(pendingLoadSessionId ? { loadSessionId: pendingLoadSessionId } : {}),
-            ...(chainForRun ? { llmProfileIds: chainForRun.ids, llmRotate: chainForRun.rotate } : {}),
+            ...(chainForRun ? { llmProfileIds: chainForRun.ids, llmRotate: chainForRun.rotate, llmRotation: chainForRun.rotation } : {}),
             ...(templateForRun ? { templateId: templateForRun } : {}),
             ...(targetlessForRun ? { targetless: true } : {}),
             ...(contextFiles.length ? { attachments: contextFiles } : {}),

@@ -711,6 +711,7 @@ def update_vulnerability(
     if new_status and new_status != old_status:
         status_str = new_status.value if hasattr(new_status, "value") else str(new_status)
         changed_by = current_user.email or current_user.username or "unknown"
+        _emit_status_changed(db, [(vuln, old_status)], changed_by)
         _maybe_sync_jira_ticket(
             db=db,
             vuln=vuln,
@@ -748,6 +749,23 @@ def update_vulnerability(
             logger.warning(f"Detection pattern evaluation failed: {e}")
 
     return vuln
+
+
+def _emit_status_changed(db: Session, changes, changed_by: str) -> None:
+    """Notification event per finding whose status moved (d3). Never raises."""
+    try:
+        from app.services.notification_service import emit_finding_status_changed
+
+        asset_ids = {vuln.asset_id for vuln, _ in changes}
+        orgs = {a.id: a.organization_id for a in
+                db.query(Asset.id, Asset.organization_id).filter(Asset.id.in_(asset_ids)).all()}
+        for vuln, previous in changes[:500]:
+            emit_finding_status_changed(
+                orgs.get(vuln.asset_id), finding_id=vuln.id, title=vuln.title or "",
+                severity=vuln.severity, old_status=previous,
+                new_status=vuln.status, changed_by=changed_by)
+    except Exception as exc:  # pragma: no cover - notifications never break edits
+        logger.debug(f"status change notification skipped: {exc}")
 
 
 @router.delete("/{vuln_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -825,9 +843,13 @@ def bulk_update_vulnerabilities(
     remediation_deadline = update_data.get("remediation_deadline")
     fp_templates: set = set()  # templates newly marked false_positive
     
+    status_changes = []
     for vuln in vulns:
         if new_status:
             status_enum = VulnerabilityStatus(new_status)
+            previous = vuln.status.value if vuln.status else "open"
+            if previous != status_enum.value:
+                status_changes.append((vuln, previous))
             # Handle status change to resolved
             if status_enum == VulnerabilityStatus.RESOLVED and vuln.status != VulnerabilityStatus.RESOLVED:
                 vuln.resolved_at = datetime.utcnow()
@@ -848,6 +870,9 @@ def bulk_update_vulnerabilities(
         updated_count += 1
     
     db.commit()
+    if status_changes:
+        _emit_status_changed(db, status_changes,
+                             current_user.email or current_user.username or "unknown")
 
     # Re-evaluate false-positive patterns for any templates just marked FP.
     if fp_templates:

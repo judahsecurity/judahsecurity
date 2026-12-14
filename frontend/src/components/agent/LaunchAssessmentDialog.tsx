@@ -62,6 +62,8 @@ export function LaunchAssessmentDialog({
   // Ordered per-run model chain (profile ids); empty = org default routing.
   const [chain, setChain] = React.useState<number[]>([]);
   const [rotate, setRotate] = React.useState(false);
+  // Per-call order inside the chain: chain order, or round robin among equal profile priorities.
+  const [roundRobin, setRoundRobin] = React.useState(false);
   const [templates, setTemplates] = React.useState<RunTemplate[]>([]);
   const [templateId, setTemplateId] = React.useState<string>('none');
   const [targetless, setTargetless] = React.useState(false);
@@ -130,6 +132,7 @@ export function LaunchAssessmentDialog({
     if (chain.length) {
       params.set('llm', chain.join(','));
       if (rotate && chain.length > 1) params.set('llm_rotate', '1');
+      if (roundRobin && chain.length > 1) params.set('llm_rotation', 'round_robin');
     }
     if (templateId !== 'none') params.set('template', templateId);
     if (targetless) params.set('targetless', '1');
@@ -288,6 +291,15 @@ export function LaunchAssessmentDialog({
                   <Switch id="chain-rotate" checked={rotate} onCheckedChange={setRotate} />
                   <Label htmlFor="chain-rotate" className="text-xs font-normal">
                     Rotate: successive specialist runs start on the next model in the chain
+                  </Label>
+                </div>
+              )}
+              {chain.length > 1 && (
+                <div className="flex items-center gap-2">
+                  <Switch id="chain-round-robin" checked={roundRobin} onCheckedChange={setRoundRobin} />
+                  <Label htmlFor="chain-round-robin" className="text-xs font-normal">
+                    Round robin: spread calls over profiles of equal priority (least recently used first);
+                    profiles whose context window cannot hold a request are skipped either way
                   </Label>
                 </div>
               )}

@@ -36,6 +36,8 @@ class ChatBridgeConfig(Base):
     status = Column(String(20), nullable=False, default="off")  # off|connecting|online|error
     last_error = Column(String(300), nullable=False, default="")
     bot_username = Column(String(64), nullable=False, default="")
+    # Bumped on every settings change; approval buttons bind it (d3).
+    config_version = Column(Integer, nullable=True, default=1)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -66,4 +68,6 @@ class ChatApprovalMessage(Base):
     used_at = Column(DateTime, nullable=True)
     status = Column(String(12), nullable=False, default="pending")  # pending|decided|closed
     outcome = Column(String(200), nullable=False, default="")
+    # The bridge config version the buttons were sent under (d3).
+    config_version = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

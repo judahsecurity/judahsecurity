@@ -1,7 +1,7 @@
 """Per-run model chain: an ordered list of LLM profile ids chosen at launch.
 
 Stored on ``agent_conversations.llm_chain`` as ``{"profile_ids": [...],
-"rotate": bool}`` and mirrored in a small in-process cache so the router does
+"rotate": bool, "rotation": "priority"|"round_robin"}`` and mirrored in a small in-process cache so the router does
 not read the database on every resolution. With ``rotate`` the first model of
 each worker run advances through the chain (A, B, A, B); without it every run
 starts at the first healthy profile and later profiles serve as fallbacks.
@@ -23,7 +23,11 @@ _CACHE: "OrderedDict[str, tuple[float, Optional[dict]]]" = OrderedDict()
 _LOCK = threading.Lock()
 
 
-def normalize_chain(profile_ids, rotate: bool = False) -> Optional[dict]:
+def normalize_chain(profile_ids, rotate: bool = False, rotation: Optional[str] = None) -> Optional[dict]:
+    """``rotation`` is the per-call member order (``priority`` keeps the chain
+    order; ``round_robin`` rotates among equal-priority profiles, llm_pool)."""
+    from app.services.agent.llm_pool import normalize_rotation
+
     ids: list[int] = []
     for raw in profile_ids or []:
         try:
@@ -34,7 +38,10 @@ def normalize_chain(profile_ids, rotate: bool = False) -> Optional[dict]:
             ids.append(value)
     if not ids:
         return None
-    return {"profile_ids": ids[:MAX_CHAIN], "rotate": bool(rotate)}
+    chain = {"profile_ids": ids[:MAX_CHAIN], "rotate": bool(rotate)}
+    if normalize_rotation(rotation) != "priority":  # default stays implicit
+        chain["rotation"] = normalize_rotation(rotation)
+    return chain
 
 
 def _remember(session_id: str, chain: Optional[dict]) -> None:

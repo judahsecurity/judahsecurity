@@ -492,6 +492,17 @@ export default function LlmSettingsPage() {
                 </TableBody>
               </Table>
             )}
+            {health?.skips && health.skips.length > 0 && (
+              <div className="mt-4 space-y-1">
+                <p className="text-sm font-medium">Skipped for context window</p>
+                {health.skips.slice(0, 10).map((s, i) => (
+                  <p key={`${s.at}-${i}`} className="text-xs text-muted-foreground">
+                    {new Date(s.at * 1000).toLocaleTimeString()} · <span className="font-mono">{s.label}</span>
+                    {s.session_id ? ` · run ${s.session_id.slice(0, 8)}` : ''} · {s.detail}
+                  </p>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
 

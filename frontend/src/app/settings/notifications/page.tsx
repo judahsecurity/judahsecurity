@@ -41,19 +41,23 @@ const EVENT_LABEL: Record<string, string> = {
   'approval.pending': 'Approval needed',
   'retest.verdict': 'Retest verdict',
   'scope.request': 'Network access request',
+  'finding.status_changed': 'Finding status changed',
+};
+const DIGEST_LABEL: Record<string, string> = {
+  off: 'Send each event', hourly: 'Hourly digest', daily: 'Daily digest (UTC)',
 };
 const DEFAULT_META: NotificationsMeta = {
   channel_types: ['slack', 'teams', 'discord', 'webhook', 'email', 'telegram'],
   event_kinds: Object.keys(EVENT_LABEL),
   severities: ['critical', 'high', 'medium', 'low', 'info'],
-  severity_filtered_kinds: ['finding.created', 'retest.verdict'],
+  severity_filtered_kinds: ['finding.created', 'retest.verdict', 'finding.status_changed'],
   secret_fields: {},
   webhook_methods: ['POST', 'PUT', 'PATCH'],
   template_fields: ['kind', 'title', 'severity', 'text', 'url', 'organization_id', 'occurred_at', 'event'],
 };
 
 const statusVariant = (status: string) =>
-  status === 'sent' ? 'secondary' : status === 'failed' ? 'destructive' : 'outline';
+  status === 'sent' || status === 'digested' ? 'secondary' : status === 'failed' ? 'destructive' : 'outline';
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '-');
 
@@ -67,23 +71,47 @@ interface Draft extends NotificationChannelInput {
   id?: number;
   headersText: string;
   toText: string;
+  // Scope filters as comma-separated text.
+  sessionsText: string;
+  assetsText: string;
+  labelsText: string;
+  includeText: string;
+  excludeText: string;
+  rateCount: number;
+  rateWindowMinutes: number;
+  digest: NotificationChannel['digest_mode'];
 }
 
 const emptyDraft = (): Draft => ({
   type: 'slack', name: '', enabled: true, min_severity: 'high',
   event_kinds: ['finding.created', 'run.failed', 'approval.pending'],
   config: {}, headersText: '{}', toText: '',
+  sessionsText: '', assetsText: '', labelsText: '', includeText: '', excludeText: '',
+  rateCount: 0, rateWindowMinutes: 60, digest: 'off',
 });
 
 function draftFrom(channel: NotificationChannel): Draft {
   const config = { ...channel.config };
+  const f = channel.filters || { session_ids: [], asset_ids: [], label_ids: [], vuln_include: [], vuln_exclude: [] };
   return {
     id: channel.id, type: channel.type, name: channel.name, enabled: channel.enabled,
     min_severity: channel.min_severity, event_kinds: [...channel.event_kinds], config,
     headersText: JSON.stringify(config.headers || {}, null, 2),
     toText: Array.isArray(config.to) ? (config.to as string[]).join(', ') : '',
+    sessionsText: f.session_ids.join(', '),
+    assetsText: f.asset_ids.join(', '),
+    labelsText: f.label_ids.join(', '),
+    includeText: f.vuln_include.join(', '),
+    excludeText: f.vuln_exclude.join(', '),
+    rateCount: channel.rate_limit_count || 0,
+    rateWindowMinutes: Math.round((channel.rate_limit_window_seconds || 3600) / 60),
+    digest: channel.digest_mode || 'off',
   };
 }
+
+const splitIds = (value: string) => splitList(value).map((v) => parseInt(v, 10)).filter((n) => Number.isFinite(n) && n > 0);
+// Class terms may contain spaces ("information disclosure"): split on commas only.
+const splitTerms = (value: string) => value.split(/[,;]+/).map((v) => v.trim()).filter(Boolean);
 
 function ChannelDialog({
   draft, meta, open, onClose, onSaved,
@@ -112,6 +140,16 @@ function ChannelDialog({
     const body: NotificationChannelInput = {
       type: d.type, name: d.name, enabled: d.enabled, min_severity: d.min_severity,
       event_kinds: d.event_kinds, config,
+      filters: {
+        session_ids: splitList(d.sessionsText),
+        asset_ids: splitIds(d.assetsText),
+        label_ids: splitIds(d.labelsText),
+        vuln_include: splitTerms(d.includeText),
+        vuln_exclude: splitTerms(d.excludeText),
+      },
+      rate_limit_count: Math.max(0, Math.floor(d.rateCount || 0)),
+      rate_limit_window_seconds: Math.max(1, Math.floor(d.rateWindowMinutes || 60)) * 60,
+      digest_mode: d.digest,
     };
     setSaving(true);
     try {
@@ -271,12 +309,78 @@ function ChannelDialog({
                   {meta.severities.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">Applies to findings and retest verdicts.</p>
+              <p className="text-xs text-muted-foreground">Applies to findings, status changes and retest verdicts.</p>
             </div>
             <div className="flex items-center gap-2 pb-6">
               <Switch checked={d.enabled} onCheckedChange={(v) => setD({ ...d, enabled: v })} />
               <span className="text-sm">Enabled</span>
             </div>
+          </div>
+
+          <div className="space-y-2 rounded-md border p-3">
+            <Label>Scope filters (optional)</Label>
+            <p className="text-xs text-muted-foreground">
+              Empty means everything. The run filter applies to every event of a run; asset, group and class
+              filters apply to finding events (new, status changed, retest verdict).
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Runs (session ids or prefixes)</Label>
+                <Input value={d.sessionsText} onChange={(e) => setD({ ...d, sessionsText: e.target.value })}
+                       placeholder="3f2a9c1e, ..." />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Asset ids</Label>
+                <Input value={d.assetsText} onChange={(e) => setD({ ...d, assetsText: e.target.value })}
+                       placeholder="12, 40" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Asset groups (label ids)</Label>
+                <Input value={d.labelsText} onChange={(e) => setD({ ...d, labelsText: e.target.value })}
+                       placeholder="3" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Vulnerability class: include</Label>
+                <Input value={d.includeText} onChange={(e) => setD({ ...d, includeText: e.target.value })}
+                       placeholder="CWE-89, injection" />
+              </div>
+              <div className="space-y-1 col-span-2">
+                <Label className="text-xs">Vulnerability class: exclude (wins over include)</Label>
+                <Input value={d.excludeText} onChange={(e) => setD({ ...d, excludeText: e.target.value })}
+                       placeholder="CWE-200, information disclosure" />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-md border p-3">
+            <Label>Volume</Label>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Delivery</Label>
+                <Select value={d.digest} onValueChange={(v) => setD({ ...d, digest: v as Draft['digest'] })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(meta.digest_modes || ['off', 'hourly', 'daily']).map((m) => (
+                      <SelectItem key={m} value={m}>{DIGEST_LABEL[m] || m}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Rate limit (messages, 0 = off)</Label>
+                <Input type="number" min={0} max={1000} value={d.rateCount} disabled={d.digest !== 'off'}
+                       onChange={(e) => setD({ ...d, rateCount: parseInt(e.target.value || '0', 10) })} />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">per minutes</Label>
+                <Input type="number" min={1} max={1440} value={d.rateWindowMinutes} disabled={d.digest !== 'off'}
+                       onChange={(e) => setD({ ...d, rateWindowMinutes: parseInt(e.target.value || '60', 10) })} />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Events over the limit are held and sent together as one digest when the window ends. In digest mode
+              every event is held and sent in one message per hour or day.
+            </p>
           </div>
         </div>
         <DialogFooter>
@@ -540,7 +644,15 @@ export default function NotificationsPage() {
                     <TableRow key={c.id}>
                       <TableCell className="font-medium">{c.name}</TableCell>
                       <TableCell>{TYPE_LABEL[c.type] || c.type}</TableCell>
-                      <TableCell className="text-xs">{c.event_kinds.map((k) => EVENT_LABEL[k] || k).join(', ')}</TableCell>
+                      <TableCell className="text-xs">
+                        {c.event_kinds.map((k) => EVENT_LABEL[k] || k).join(', ')}
+                        {(c.digest_mode !== 'off' || c.rate_limit_count > 0) && (
+                          <p className="text-muted-foreground mt-1">
+                            {c.digest_mode !== 'off' ? DIGEST_LABEL[c.digest_mode] : `max ${c.rate_limit_count} per ${Math.round(c.rate_limit_window_seconds / 60)} min`}
+                            {c.held_count > 0 ? ` · ${c.held_count} held` : ''}
+                          </p>
+                        )}
+                      </TableCell>
                       <TableCell>{c.min_severity}</TableCell>
                       <TableCell>
                         {c.last_status ? <Badge variant={statusVariant(c.last_status)}>{c.last_status}</Badge> : '-'}
@@ -572,7 +684,7 @@ export default function NotificationsPage() {
               <Select value={statusFilter} onValueChange={setStatusFilter}>
                 <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {['all', 'pending', 'sending', 'sent', 'failed'].map((s) => (
+                  {['all', 'pending', 'sending', 'sent', 'failed', 'held', 'digested'].map((s) => (
                     <SelectItem key={s} value={s}>{s === 'all' ? 'All statuses' : s}</SelectItem>
                   ))}
                 </SelectContent>
