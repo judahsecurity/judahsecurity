@@ -37,6 +37,7 @@ import { RunLedgerPanel, AgentRunLedger } from '@/components/agent/RunLedgerPane
 import { ReviewQueuePanel } from '@/components/agent/ReviewQueuePanel';
 import { FindingValidationPanel } from '@/components/agent/FindingValidationPanel';
 import { CaptureSessionPanel } from '@/components/agent/CaptureSessionPanel';
+import { SessionArtifactsPanel } from '@/components/agent/SessionArtifactsPanel';
 import {
   CapabilityMapPanel,
   CapabilityMapState,
@@ -2757,6 +2758,7 @@ function AgentPageContent() {
                       </p>
                     )}
                     {sessionId && runLedger?.run_id && <CaptureSessionPanel sessionId={sessionId} />}
+                    {sessionId && runLedger?.run_id && <SessionArtifactsPanel sessionId={sessionId} />}
                     {engagementReplay.length > 0 && (
                       <EngagementReplay steps={engagementReplay} tokenUsage={replayUsage} costUsd={replayCost} />
                     )}
