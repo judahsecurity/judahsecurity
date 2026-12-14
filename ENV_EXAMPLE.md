@@ -107,6 +107,13 @@ CAPTCHA_SECRET_KEY=
 # AEGIS_AGENT_EGRESS_IP=your.public.egress.ip
 # REDIS_URL=redis://redis:6379/0
 
+# --- Agent org scope ---
+# On by default: agent scanner tools may only target hosts registered as the
+# calling org's assets (hosts, URL hosts, root domains, IP_RANGE assets and
+# in-scope netblocks). Register a target as an asset before testing it.
+# Turn off only on a single-tenant lab host doing ad-hoc recon.
+# AGENT_ENFORCE_ORG_SCOPE=false
+
 # --- Rate limiting ---
 # On by default. Uses in-process memory storage (fine for a single backend
 # worker). For multiple workers/instances, point at Redis so limits are shared.

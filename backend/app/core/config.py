@@ -493,9 +493,12 @@ class Settings(BaseSettings):
     # ---- Aegis Lictor / Censor / Augur (deterministic guard layer) ----
     # Lictor pre/post tool-execution hooks. Disabling skips ALL guards (not recommended).
     AGENT_LICTOR_ENABLED: bool = True
-    # Restrict tool targets to assets in the calling org. Off by default to keep
-    # ad-hoc recon usable; flip on for production multi-tenant deployments.
-    AGENT_ENFORCE_ORG_SCOPE: bool = False
+    # Restrict tool targets to assets in the calling org (Asset hosts, URL
+    # hosts, root domains, IP_RANGE assets and in-scope netblocks). On by
+    # default for multi-tenant safety: a target must be registered as an asset
+    # of the org before the agent attacks it. A failed scope lookup blocks the
+    # call. Set False only on single-tenant lab hosts doing ad-hoc recon.
+    AGENT_ENFORCE_ORG_SCOPE: bool = True
     # Per-(org, tool) token-bucket rate limit.
     AGENT_TOOL_RATE_CAPACITY: int = 30      # burst size
     AGENT_TOOL_RATE_PER_MINUTE: int = 30    # sustained refill
