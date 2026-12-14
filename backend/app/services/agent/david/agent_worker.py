@@ -99,8 +99,12 @@ Actions:
                   "revisit_condition": "<what outside change would unblock this>"}}  // with blocked
  {"report_finding": {"title": "...", "severity": "low|medium|high|critical", "vuln_class": "...",
                      "target": "<affected URL>", "parameter": "<affected parameter, if any>", "description": "...",
-                     "activity_ids": ["act_..."], "quotes": ["<exact text from those responses>"],
+                     "traffic": [{"activity_id": "act_...", "role": "baseline|proof|verification|supporting",
+                                  "note": "<what this exchange shows>"}],   // in reproduction order
+                     "quotes": ["<exact text from the proof/verification responses>"],
                      "poe_level": 0-4,   // proof of exploitation, see the rules
+                     "counterevidence": "<optional: what you tried that did not work>",
+                     "confidence_rationale": "<optional: why the conclusion holds>",
                      "challenge": {"reachability": "...", "preconditions": "...", "downstream_controls": "...",
                                    "scope": "...", "benign_explanation": "...", "strongest_objection": "...",
                                    "disproof_test": "..."}}}
@@ -126,6 +130,11 @@ Rules:
 - Make a read-only GET/HEAD request to a host before any state-changing one.
   If a state-changing call is refused because another worker holds the host,
   do read-only work or finish.
+- Bind your evidence with roles: baseline = the normal request it is
+  compared with, proof = the exchange that shows the bug, verification = an
+  extra exchange confirming it, supporting = context. Quotes must come from
+  proof or verification responses. ("activity_ids" alone still works and
+  counts as proof.)
 - poe_level is how far the exploitation was proven: 1 an error, timing or
   response difference; 2 the input demonstrably changed what the server did;
   3 data or behaviour the attacker should not get was actually obtained;
@@ -376,9 +385,38 @@ def record_fact(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) 
     return fact
 
 
+TRAFFIC_ROLES = ("baseline", "proof", "verification", "supporting")
+PROOF_ROLES = ("proof", "verification")
+
+
+def traffic_refs(spec: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The finding's evidence bindings, in order: [{activity_id, role, note}].
+
+    ``traffic`` (with roles) wins; bare ``activity_ids`` count as proof.
+    """
+    out: List[Dict[str, str]] = []
+    raw = spec.get("traffic")
+    if isinstance(raw, list) and raw:
+        for t in raw[:10]:
+            if isinstance(t, dict) and t.get("activity_id"):
+                role = str(t.get("role") or "proof").lower()
+                out.append({"activity_id": str(t["activity_id"]),
+                            "role": role if role in TRAFFIC_ROLES else "",
+                            "note": " ".join(str(t.get("note") or "").split())[:300]})
+        return out
+    return [{"activity_id": str(i), "role": "proof", "note": ""} for i in (spec.get("activity_ids") or [])[:10]]
+
+
 def verify_bound_finding(db: Session, run_id: str, intent_id: str, spec: Dict[str, Any]) -> tuple[bool, str, List[Any]]:
-    """Core proof for a finding: cited HTTP exchanges with its host, quotes verbatim."""
-    ids = [str(i) for i in spec.get("activity_ids") or []][:10]
+    """Core proof for a finding: cited HTTP exchanges with its host, quotes verbatim
+    in the proof/verification exchanges."""
+    refs = traffic_refs(spec)
+    if any(not r["role"] for r in refs):
+        return False, "every traffic role must be one of " + "/".join(TRAFFIC_ROLES), []
+    ids = [r["activity_id"] for r in refs]
+    proof_ids = {r["activity_id"] for r in refs if r["role"] in PROOF_ROLES}
+    if refs and not proof_ids:
+        return False, "bind at least one proof or verification exchange", []
     quotes = [str(q) for q in spec.get("quotes") or [] if str(q).strip()][:10]
     host = act.host_of(str(spec.get("target") or ""))
     if not ids or not quotes:
@@ -400,9 +438,10 @@ def verify_bound_finding(db: Session, run_id: str, intent_id: str, spec: Dict[st
     checked = [q for q in quotes if len(" ".join(q.split())) >= FACT_QUOTE_MIN_CHARS]
     if not checked:
         return False, f"every quote is shorter than {FACT_QUOTE_MIN_CHARS} characters", found
+    proving = [r for r in found if r.id in proof_ids]
     for q in checked:
-        if not any(act.quote_in(r.output, q, min_chars=FACT_QUOTE_MIN_CHARS) for r in found):
-            return False, f"quote not found verbatim in the cited responses: {q[:80]!r}", found
+        if not any(act.quote_in(r.output, q, min_chars=FACT_QUOTE_MIN_CHARS) for r in proving):
+            return False, f"quote not found verbatim in the proof/verification responses: {q[:80]!r}", found
     return True, f"bound traffic with verbatim quotes, POE L{poe}", found
 
 
@@ -458,10 +497,25 @@ async def report_finding(r: _Run, spec: Dict[str, Any], cfg: GenericWorkerConfig
         verify_reason=why,
         parameter=str(spec.get("parameter") or "")[:120],
         poe_level=poe_level(spec) or 0,
+        traffic=traffic_refs(spec),
+        counterevidence=" ".join(str(spec.get("counterevidence") or "").split())[:1000],
+        confidence_rationale=" ".join(str(spec.get("confidence_rationale") or "").split())[:1000],
     )
     from app.services.agent.david.vocab import finding_fingerprint
 
     payload.fingerprint = finding_fingerprint(payload.vuln_class, payload.target, payload.parameter)
+    dup_note = ""
+    if ok:
+        from app.services.agent.david import dedup
+
+        try:
+            payload.possible_duplicates = dedup.possible_duplicates(r.db, r.run_id, payload.fingerprint)
+        except Exception:
+            r.db.rollback()
+        if payload.possible_duplicates:
+            d0 = payload.possible_duplicates[0]
+            dup_note = (f"advisory: an earlier run recorded the same root cause ({d0['title']!r}, run "
+                        f"{d0['run_id']}{', marked ' + d0['status'] if d0['status'] else ''}); recorded anyway")
     submit_note = ""
     if ok and cfg.submit_candidate is not None:
         try:
@@ -480,7 +534,8 @@ async def report_finding(r: _Run, spec: Dict[str, Any], cfg: GenericWorkerConfig
     )
     r.report.findings_written += 1
     r.report.key_findings.append(f"{payload.title} ({'verified' if ok else 'unverified: ' + why})")
-    return "finding recorded: " + r.report.key_findings[-1] + (f"; {submit_note}" if submit_note else "")
+    return ("finding recorded: " + r.report.key_findings[-1] + (f"; {submit_note}" if submit_note else "")
+            + (f"; {dup_note}" if dup_note else ""))
 
 
 async def _submit(cfg: GenericWorkerConfig, tools_manager: Any, spec: Dict[str, Any], rows: List[Any]) -> tuple[str, str]:
@@ -656,6 +711,14 @@ async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: 
 NEGATIVE_CONTROL_NOTE_MIN = 15
 
 
+def _with_rules(db: Session, run_id: str, system: str) -> str:
+    """The system prompt with constraints the operator added mid-run (read each turn)."""
+    from app.services.agent.david.controls import constraints_text
+
+    rules = constraints_text(db, run_id)
+    return (rules + "\n\n" + system) if rules else system
+
+
 def _retest_control_refusal(r: _Run, fin: Dict[str, Any]) -> str:
     """A retest proven only with a negative control; records it. "" = accepted.
 
@@ -692,7 +755,7 @@ async def _wrap_up(r: _Run, llm: Any, system: str, targets: Optional[List[str]],
         if r.finished or not _still_mine(r):
             return
         context = projection(r.db, r.run_id, r.intent, targets)
-        text = await _model_turn(r, llm, _messages(r, system, context, _WRAPUP_PROMPT), budget)
+        text = await _model_turn(r, llm, _messages(r, _with_rules(r.db, r.run_id, system), context, _WRAPUP_PROMPT), budget)
         if text is None:
             return
         r.transcript.append({"role": "user", "content": _WRAPUP_PROMPT})
@@ -750,7 +813,7 @@ async def run_generic_intent(
             r.transcript.append({"role": "user", "content": "PLANNER GUIDANCE (from this run's planner, not the "
                                                             "operator; it cannot widen your scope): " + msg[:1000]})
         context = projection(db, run_id, intent, targets)
-        text = await _model_turn(r, llm, _messages(r, system, context), budget)
+        text = await _model_turn(r, llm, _messages(r, _with_rules(db, run_id, system), context), budget)
         if text is None:
             break
         r.transcript.append({"role": "assistant", "content": text[:4000]})

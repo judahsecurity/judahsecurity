@@ -543,6 +543,37 @@ controls:
 
 The control panel has buttons for each.
 
+## Evidence roles, mid-run goals and rules, cross-run duplicates
+
+**Evidence roles.** A finding binds its traffic in reproduction order as
+`"traffic": [{activity_id, role, note}]`. The role is baseline (the normal
+request it is compared with), proof, verification or supporting. Quotes are
+checked only against the proof and verification responses, so text from the
+baseline proves nothing. At least one proof or verification exchange is
+required, and a bare `activity_ids` list counts as proof. A baseline is
+optional, as in ARTEX; a retest still requires its negative control.
+`counterevidence` and `confidence_rationale` are optional fields stored on
+the finding.
+
+**Mid-run goals, rules and hints** (operator controls, also in the control
+panel):
+- `POST /agent/david/{s}/goals` adds a goal. Any URL it names must be on the
+  run's scope hosts; retarget to move. A new class also gets coverage cells.
+- `POST .../goals/{id}/abandon|reopen|edit` abandons a goal (with a reason),
+  reopens it, or rewords it (the original wording is kept).
+- `POST .../constraints` adds a rule the planner and every worker read from
+  their next round or turn. `GET` lists the rules and `DELETE
+  .../constraints/{i}` removes one.
+- `POST .../hints` adds information for the planner.
+
+All of these are audited as operator actions.
+
+**Cross-run duplicates** (`dedup.py`). Like ARTEX's triage, this is
+advisory. A newly verified finding is compared with verified findings from
+the organization's other David runs by fingerprint. Matches are stored as
+`possible_duplicates` and told to the worker. Nothing is merged or refused,
+because finding a bug again is evidence that it is still open.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).
@@ -828,6 +859,7 @@ backend/app/services/agent/david/
   outcome.py      the run outcome record and tool gaps
   ask.py          side questions answered from a snapshot
   approvals.py    approval-gated tool calls: UI request, audit log, blocked facts
+  dedup.py        advisory duplicate check across the organization's runs
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
@@ -855,6 +887,7 @@ backend/tests/test_david_continuations.py  continuations, retest control, finger
 backend/tests/test_david_identities.py     isolation, identities, retarget, dedup
 backend/tests/test_david_step8b.py         scans, related runs, lookup, outcome, ask
 backend/tests/test_david_batch1.py         approvals, planner kill/steer, clock, pause
+backend/tests/test_david_batch2.py         evidence roles, mid-run goals/rules, duplicates
 
 frontend/src/components/agent/david/
   davidGraph.ts                 types + kind/state/edge style maps (+ fallbacks)

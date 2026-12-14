@@ -3051,6 +3051,28 @@ class ApiClient {
     return response.data;
   }
 
+  async addDavidGoal(sessionId: string, statement: string, vulnClass = '') {
+    const response = await this.client.post(`/agent/david/${sessionId}/goals`,
+      { statement, vuln_class: vulnClass });
+    return response.data;
+  }
+
+  async updateDavidGoal(sessionId: string, goalId: string, action: 'abandon' | 'reopen' | 'edit', text = '') {
+    const response = await this.client.post(
+      `/agent/david/${sessionId}/goals/${encodeURIComponent(goalId)}/${action}`, { text });
+    return response.data;
+  }
+
+  async addDavidConstraint(sessionId: string, text: string) {
+    const response = await this.client.post(`/agent/david/${sessionId}/constraints`, { text });
+    return response.data;
+  }
+
+  async addDavidHint(sessionId: string, text: string) {
+    const response = await this.client.post(`/agent/david/${sessionId}/hints`, { text });
+    return response.data;
+  }
+
   async extendDavidRun(sessionId: string, seconds: number) {
     const response = await this.client.post(`/agent/david/${sessionId}/extend`, { seconds });
     return response.data;

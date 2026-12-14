@@ -1619,6 +1619,122 @@ async def retarget_david_run(
     return result.to_dict(run.status)
 
 
+class DavidGoalRequest(BaseModel):
+    statement: str = Field(..., min_length=1, max_length=1000)
+    vuln_class: str = Field("", max_length=40)
+
+
+class DavidTextRequest(BaseModel):
+    text: str = Field("", max_length=1000)
+
+
+_DAVID_GOAL_ACTIONS = ("abandon", "reopen", "edit")
+
+
+@router.post("/david/{session_id}/goals")
+async def add_david_goal(
+    session_id: str,
+    body: DavidGoalRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Add a goal to the latest run (same scope; retarget to move)."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.add_goal(db, run.id, body.statement, body.vuln_class)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.post("/david/{session_id}/goals/{goal_id}/{action}")
+async def update_david_goal(
+    session_id: str,
+    goal_id: str,
+    action: str,
+    body: DavidTextRequest = DavidTextRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Abandon (with a reason), reopen, or reword a goal."""
+    from app.services.agent.david import controls
+
+    if action not in _DAVID_GOAL_ACTIONS:
+        raise HTTPException(status_code=404, detail="Unknown action")
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.update_goal(db, run.id, goal_id, action, body.text)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.get("/david/{session_id}/constraints")
+async def list_david_constraints(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Constraints the operator added during the latest run."""
+    from app.services.agent.david import graph_store as david_graph
+
+    run = _david_run_for_user(session_id, current_user, db)
+    return {"constraints": list(david_graph.run_context(db, run.id).get("operator_constraints") or [])}
+
+
+@router.post("/david/{session_id}/constraints")
+async def add_david_constraint(
+    session_id: str,
+    body: DavidTextRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A rule the planner and workers follow from their next round or turn."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.add_constraint(db, run.id, body.text)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.delete("/david/{session_id}/constraints/{index}")
+async def remove_david_constraint(
+    session_id: str,
+    index: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.remove_constraint(db, run.id, index)
+    if not result.ok:
+        raise HTTPException(status_code=404, detail=result.message)
+    return result.to_dict(run.status)
+
+
+@router.post("/david/{session_id}/hints")
+async def add_david_hint(
+    session_id: str,
+    body: DavidTextRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Information for the planner (a lead, a known endpoint, where a login lives)."""
+    from app.services.agent.david import controls
+
+    run = _david_run_for_user(session_id, current_user, db)
+    result = controls.add_hint(db, run.id, body.text)
+    db.refresh(run)
+    if not result.ok:
+        raise HTTPException(status_code=409, detail=result.message)
+    return result.to_dict(run.status)
+
+
 @router.get("/david/{session_id}/outcome")
 async def get_david_outcome(
     session_id: str,

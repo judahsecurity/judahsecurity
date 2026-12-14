@@ -323,6 +323,13 @@ class FindingPayload:
     parameter: str = ""           # the affected parameter, when there is one
     fingerprint: str = ""         # vocab.finding_fingerprint ("" = never deduped)
     poe_level: int = 0            # declared proof of exploitation, 0-4 (L3+ to verify)
+    # Evidence bindings in reproduction order: {activity_id, role, note};
+    # role is baseline / proof / verification / supporting.
+    traffic: List[Dict[str, str]] = field(default_factory=list)
+    counterevidence: str = ""     # what was tried that did not work (optional)
+    confidence_rationale: str = ""  # why the conclusion holds (optional)
+    # Advisory: verified findings with the same fingerprint in earlier runs.
+    possible_duplicates: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

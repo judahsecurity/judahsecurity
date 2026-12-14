@@ -514,6 +514,11 @@ async def _propose(
     from app.services.agent.david.roster import planner_menu
 
     sys = _PLAN_SYSTEM + "\n\n" + planner_menu()
+    from app.services.agent.david.controls import constraints_text
+
+    live_rules = constraints_text(db, run_id)
+    if live_rules:
+        sys = live_rules + "\n\n" + sys
     if constraints_block:
         sys = constraints_block + "\n\n" + sys
     messages = [

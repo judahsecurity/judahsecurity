@@ -38,6 +38,7 @@ export function DavidControls({
   const [note, setNote] = useState<{ text: string; error?: boolean; resume?: boolean } | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [text, setText] = useState('');
+  const [runText, setRunText] = useState('');
 
   const status = graph.run?.status || '';
   const questions = graph.nodes.filter((n) => n.kind === 'intent' && n.state === 'paused'
@@ -94,6 +95,28 @@ export function DavidControls({
         ) : null}
       </div>
 
+      {status && !['stopped', 'error'].includes(status) ? (
+        <div className="space-y-1">
+          <Textarea rows={2} className="text-xs" value={runText}
+            placeholder="A new goal, a rule to follow, or a hint for the planner"
+            onChange={(e) => setRunText(e.target.value)} />
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy || !runText.trim()}
+              onClick={() => act(async () => { const r = await api.addDavidGoal(sessionId, runText); setRunText(''); return r; })}>
+              Add goal
+            </Button>
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy || !runText.trim()}
+              onClick={() => act(async () => { const r = await api.addDavidConstraint(sessionId, runText); setRunText(''); return r; })}>
+              Add rule
+            </Button>
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy || !runText.trim()}
+              onClick={() => act(async () => { const r = await api.addDavidHint(sessionId, runText); setRunText(''); return r; })}>
+              Add hint
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {awaiting.map((n) => {
         const a = ((n.payload || {}) as Record<string, unknown>).awaiting_approval as { tool?: string } | undefined;
         return (
@@ -144,6 +167,22 @@ export function DavidControls({
             <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
               onClick={() => act(() => api.controlDavidIntent(sessionId, selected.id, 'rerun'))}>Rerun</Button>
           ) : null}
+          {selected.kind === 'goal' && selected.state === 'open' ? (
+            <>
+              <Textarea rows={2} className="text-xs" value={text} placeholder="Reason, or the new wording"
+                onChange={(e) => setText(e.target.value)} />
+              <div className="flex gap-1.5">
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy || !text.trim()}
+                  onClick={() => act(() => api.updateDavidGoal(sessionId, selected.id, 'edit', text))}>Reword</Button>
+                <Button size="sm" variant="destructive" className="h-6 px-2 text-[11px]" disabled={busy || !text.trim()}
+                  onClick={() => act(() => api.updateDavidGoal(sessionId, selected.id, 'abandon', text))}>Abandon</Button>
+              </div>
+            </>
+          ) : null}
+          {selected.kind === 'goal' && selected.state === 'abandoned' ? (
+            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy}
+              onClick={() => act(() => api.updateDavidGoal(sessionId, selected.id, 'reopen'))}>Reopen</Button>
+          ) : null}
           {selected.kind === 'finding' ? (
             <>
               {retest?.verdict ? (
@@ -164,7 +203,7 @@ export function DavidControls({
           ) : null}
         </div>
       ) : (
-        <p className="text-muted-foreground">Select an intent or finding in the graph for more controls.</p>
+        <p className="text-muted-foreground">Select a goal, intent or finding in the graph for more controls.</p>
       )}
 
       {note ? (

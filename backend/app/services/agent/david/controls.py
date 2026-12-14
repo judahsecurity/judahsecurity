@@ -266,6 +266,123 @@ def rerun_blocked(db: Session, run_id: str) -> ControlResult:
                          resume, ",".join(made))
 
 
+# --- goals, constraints and hints mid-run (ARTEX set_goals / constraints / add_hint) ---
+
+CONSTRAINTS_KEEP = 20
+
+
+def _urls_in(text: str) -> List[str]:
+    import re
+
+    return re.findall(r"https?://[^\s\"'<>]+", text or "")
+
+
+def add_goal(db: Session, run_id: str, statement: str, vuln_class: str = "") -> ControlResult:
+    """A new goal for the running run, on its existing scope (retarget to move)."""
+    from app.services.agent.david import coverage
+    from app.services.agent.david.lessons import scope_host
+    from app.services.agent.david.vocab import normalize_class
+
+    text = _clean(statement)[:1000]
+    if len(text) < 10:
+        return ControlResult(False, "state the goal in a sentence: what to prove, and where")
+    hosts = coverage.scope_hosts(db, run_id)
+    outside = [u for u in _urls_in(text) if scope_host(u) not in hosts]
+    if outside:
+        return ControlResult(False, f"{outside[0]} is outside this run's scope; retarget the run to test it")
+    cls = normalize_class(vuln_class) or _clean(vuln_class)[:40]
+    goal = gs.add_node(db, run_id, kind=S.KIND_GOAL, origin="operator", priority=7, vuln_class=cls,
+                       payload={"statement": text, "vuln_class": cls, "added_by": "operator"})
+    if cls and coverage.mode(db, run_id) != "off":
+        classes = list(gs.run_context(db, run_id).get("coverage_classes") or [])
+        if cls not in classes:
+            gs.save_run_context(db, run_id, coverage_classes=classes + [cls])
+            coverage.seed(db, run_id, gs.run_context(db, run_id).get("scope_targets") or [], [cls])
+    _audit(db, run_id, "added a goal", goal.id, text)
+    resume = _wake(db, run_id, "operator added a goal")
+    return ControlResult(True, f"goal {goal.id} added", resume, goal.id)
+
+
+def update_goal(db: Session, run_id: str, goal_id: str, action: str, text: str = "") -> ControlResult:
+    """abandon (with a reason), reopen, or reword an open goal."""
+    node = _node(db, run_id, goal_id, S.KIND_GOAL)
+    if node is None:
+        return ControlResult(False, f"no goal {goal_id!r} in this run")
+    reason = _clean(text)
+    payload = dict(node.payload or {})
+    if action == "abandon":
+        if node.state != S.GOAL_OPEN:
+            return ControlResult(False, f"goal is {node.state}, not open")
+        if not reason:
+            return ControlResult(False, "give a reason for abandoning the goal")
+        payload["abandon_reason"] = reason[:300]
+        _set_intent(db, node, state=S.GOAL_ABANDONED, payload=payload)
+        _audit(db, run_id, "abandoned a goal", goal_id, reason)
+        return ControlResult(True, "goal abandoned", False, goal_id)
+    if action == "reopen":
+        if node.state != S.GOAL_ABANDONED:
+            return ControlResult(False, f"goal is {node.state}; only an abandoned goal can be reopened")
+        _set_intent(db, node, state=S.GOAL_OPEN, payload=payload)
+        _audit(db, run_id, "reopened a goal", goal_id, reason)
+        return ControlResult(True, "goal reopened", _wake(db, run_id, "operator reopened a goal"), goal_id)
+    if action == "edit":
+        if node.state != S.GOAL_OPEN:
+            return ControlResult(False, "only an open goal can be reworded")
+        if len(reason) < 10:
+            return ControlResult(False, "give the new wording")
+        from app.services.agent.david import coverage
+        from app.services.agent.david.lessons import scope_host
+
+        hosts = coverage.scope_hosts(db, run_id)
+        if any(scope_host(u) not in hosts for u in _urls_in(reason)):
+            return ControlResult(False, "the new wording names a target outside this run's scope")
+        payload.setdefault("original_statement", payload.get("statement", ""))
+        payload["statement"] = reason[:1000]
+        _set_intent(db, node, payload=payload)
+        _audit(db, run_id, "reworded a goal", goal_id, reason)
+        return ControlResult(True, "goal reworded", False, goal_id)
+    return ControlResult(False, f"unknown goal action {action!r}")
+
+
+def add_constraint(db: Session, run_id: str, text: str) -> ControlResult:
+    """A rule the planner and every worker follow from their next round or turn."""
+    rule = _clean(text)[:500]
+    if not rule:
+        return ControlResult(False, "the constraint is empty")
+    rules = [str(r) for r in gs.run_context(db, run_id).get("operator_constraints") or []]
+    gs.save_run_context(db, run_id, operator_constraints=(rules + [rule])[-CONSTRAINTS_KEEP:])
+    _audit(db, run_id, "added a constraint", run_id, rule)
+    return ControlResult(True, "constraint added; it applies from the next planner round and worker turn")
+
+
+def remove_constraint(db: Session, run_id: str, index: int) -> ControlResult:
+    rules = [str(r) for r in gs.run_context(db, run_id).get("operator_constraints") or []]
+    if not 0 <= index < len(rules):
+        return ControlResult(False, "no such constraint")
+    gone = rules.pop(index)
+    gs.save_run_context(db, run_id, operator_constraints=rules)
+    _audit(db, run_id, "removed a constraint", run_id, gone)
+    return ControlResult(True, "constraint removed")
+
+
+def add_hint(db: Session, run_id: str, text: str) -> ControlResult:
+    """Information for the planner (a lead, a credential location, a known endpoint)."""
+    hint = _clean(text)[:1000]
+    if not hint:
+        return ControlResult(False, "the hint is empty")
+    _audit(db, run_id, "added a hint", run_id, hint)
+    resume = _wake(db, run_id, "operator added a hint")
+    return ControlResult(True, "hint added for the planner", resume)
+
+
+def constraints_text(db: Session, run_id: str) -> str:
+    rules = [str(r) for r in gs.run_context(db, run_id).get("operator_constraints") or []]
+    if not rules:
+        return ""
+    return ("Operator constraints added during the run (trusted; follow them):\n"
+            + "\n".join(f"- {r}" for r in rules))
+
+
 # --- findings -----------------------------------------------------------------
 
 
