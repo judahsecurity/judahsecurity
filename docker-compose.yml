@@ -115,8 +115,23 @@ services:
       - AGENT_PRICE_LIMIT_USD=${AGENT_PRICE_LIMIT_USD:-20}
       - AGENT_REST_MAX_ITERATIONS=${AGENT_REST_MAX_ITERATIONS:-15}
       # memory | postgres. postgres keeps agent checkpoints in DATABASE_URL so
-      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md).
-      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-memory}
+      # paused/interrupted runs survive a backend restart (DEPLOYMENT.md). A
+      # failed Postgres setup falls back to memory with a warning.
+      - AGENT_CHECKPOINTER=${AGENT_CHECKPOINTER:-postgres}
+      # ARTEX-style planner/worker efficiency (docs/PROWL_ARTEX_ALIGNMENT.md).
+      # Code defaults stay off; deployments run with them on. Set any to false
+      # (egress: passthrough) to roll back.
+      - AGENT_WORKER_POOL=${AGENT_WORKER_POOL:-true}
+      - AGENT_EARLY_ATTACK_WAVE=${AGENT_EARLY_ATTACK_WAVE:-true}
+      - AGENT_PROVIDER_ROTATION=${AGENT_PROVIDER_ROTATION:-true}
+      # passthrough | quiet | balanced | aggressive: per-host rate, concurrency
+      # and 429/503 cooldown for agent HTTP, scanners and the scoped browser.
+      - AGENT_EGRESS_PROFILE=${AGENT_EGRESS_PROFILE:-balanced}
+      # Governance stays record-only until its logs are reviewed
+      # (docs/PROWL_GOVERNANCE.md): off | shadow | enforce.
+      - AGENT_RISK_SCORER=${AGENT_RISK_SCORER:-shadow}
+      - AGENT_RISKY_ACTION_APPROVAL=${AGENT_RISKY_ACTION_APPROVAL:-shadow}
+      - AGENT_DECISION_TRIAGE=${AGENT_DECISION_TRIAGE:-shadow}
       # Prowl hunting behavior (docs/AGENT_RELIABILITY_ROLLOUT.md). Set
       # AGENT_STEERING_MODE=strict / AGENT_HUNT_DISCIPLINE_PROMPT=false to roll back.
       - AGENT_STEERING_MODE=${AGENT_STEERING_MODE:-advisory}

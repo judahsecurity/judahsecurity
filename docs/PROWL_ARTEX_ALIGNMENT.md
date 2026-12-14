@@ -1,8 +1,12 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
-default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
-which are on. All five gaps are closed. Tracking issue:
+Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off in
+the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
+planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
+early attack wave, provider rotation, `balanced` egress profile and the
+Postgres checkpointer on for deployments; set them back in the environment to
+roll back. Governance and decision triage stay in `shadow`. All five gaps are
+closed. Tracking issue:
 judahsecurity/judahsecurity#226.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
