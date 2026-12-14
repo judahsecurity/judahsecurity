@@ -527,6 +527,13 @@ def decide_scope_request(request_id: int, payload: Decision,
     try:
         out = scope_requests.decide(db, row, approve=payload.approve, by=_actor(current_user),
                                     note=payload.note)
+    except scope_requests.ClosedUnresolvable as exc:
+        # The name does not exist: the request is closed (denied by the
+        # system), nothing is pinned, and the waiting agent call ends.
+        _audit(current_user, "agent.scope.resolve_failed", row.host,
+               {"request_id": request_id, "session_id": row.session_id, "reason": str(exc)},
+               outcome="denied")
+        raise HTTPException(status_code=409, detail=str(exc))
     except scope_requests.ScopeRequestRefused as exc:
         db.rollback()
         _audit(current_user, "agent.scope.approve_refused", row.host,

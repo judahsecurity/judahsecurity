@@ -1888,8 +1888,13 @@ class AgentOrchestrator:
                         compacted_trace, organization_id=int(org_id) if org_id else None,
                         open_hypothesis_ids=open_ids)
                     if entry is not None:
-                        compacted_trace = digested
-                        compaction_archive = (compaction_archive + [entry])[-digest_compaction.MAX_ARCHIVE:]
+                        # Build the new archive before touching the trace, then
+                        # swap both: a failure here leaves the old trace and
+                        # archive as they were, never a digest step without
+                        # its originals (P16).
+                        new_archive = digest_compaction.append_entry(
+                            compaction_archive, entry, digested)
+                        compacted_trace, compaction_archive = digested, new_archive
                         archive_changed = True
                         digest_compaction.remember(int(org_id) if org_id else None,
                                                    str(session_id or ""), compaction_archive)

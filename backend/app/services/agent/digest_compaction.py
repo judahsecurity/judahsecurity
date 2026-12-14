@@ -109,13 +109,30 @@ def _render_for_model(cold: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)[:20000]
 
 
+DIGEST_MAX_TOKENS = 700
+
+
 def _resolve_llm(organization_id: int) -> Any:
     from app.services.agent import engine_store
     from app.services.agent.model_router import LLMTask, get_llm_for_task
 
+    # A profile whose output cap is above DIGEST_MAX_TOKENS raises the digest's
+    # cap to it: a model that spends output tokens on thinking can otherwise
+    # run out before the digest is written (P16, ARTEX #1415).
     with engine_store.session() as db:
         return get_llm_for_task(db, organization_id, LLMTask.RECON, temperature=0,
-                                max_tokens=700, timeout=CALL_TIMEOUT_SECONDS, max_retries=0)
+                                max_tokens=DIGEST_MAX_TOKENS, timeout=CALL_TIMEOUT_SECONDS,
+                                max_retries=0, use_profile_output_cap=True)
+
+
+_TRUNCATED = {"length", "max_tokens", "max_output_tokens", "model_length"}
+
+
+def _truncated(response: Any) -> bool:
+    """True when the provider says the reply stopped at its token cap."""
+    meta = dict(getattr(response, "response_metadata", None) or {})
+    reason = meta.get("finish_reason") or meta.get("stop_reason") or ""
+    return str(reason).lower() in _TRUNCATED
 
 
 async def model_digest(cold: List[Dict[str, Any]], organization_id: Optional[int], *,
@@ -131,6 +148,11 @@ async def model_digest(cold: List[Dict[str, Any]], organization_id: Optional[int
             llm.ainvoke([SystemMessage(content=DIGEST_PROMPT),
                          HumanMessage(content=_render_for_model(cold))]),
             timeout=CALL_TIMEOUT_SECONDS)
+        if _truncated(response):
+            # A digest cut at the cap is a partial summary: use the
+            # deterministic brief instead (the originals are archived either way).
+            logger.info("digest compaction: model digest hit its token cap, using deterministic brief")
+            return ""
         content = getattr(response, "content", response)
         if isinstance(content, list):
             content = "".join(str(p.get("text", "")) if isinstance(p, dict) else str(p)
@@ -172,21 +194,88 @@ async def digest_compact(trace: List[Dict[str, Any]], *, organization_id: Option
     return [step, *kept], note[:2000], entry
 
 
+def _refers_to(step: Dict[str, Any], digest_id: str) -> bool:
+    """``step`` is the trace step of digest ``digest_id``."""
+    if not isinstance(step, dict) or not digest_id:
+        return False
+    if step.get("digest_id") == digest_id:
+        return True
+    return (step.get("tool_name") == "compact_context"
+            and f"[digest {digest_id}]" in str(step.get("tool_output") or ""))
+
+
+def append_entry(archive: Optional[List[Dict[str, Any]]], entry: Dict[str, Any],
+                 trace: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The archive with ``entry`` added and at most ``MAX_ARCHIVE`` entries,
+    without losing an original step that can still be reached (P16).
+
+    Trimming used to drop the oldest entry outright. Its digest step is
+    usually folded into a later digest by then, so ``expand_digest`` on that
+    later digest led to an id whose originals were gone. Now, oldest first:
+
+    * an entry whose digest step sits inside a later entry is merged into it
+      (its original steps replace that step, and the later entry records the
+      absorbed id);
+    * an entry nothing refers to and whose step is no longer in ``trace`` is
+      dropped (nothing can reach it);
+    * an entry whose step is still in ``trace`` is kept, even over the cap.
+
+    The new trace and the new archive are returned to the caller together and
+    written in one state update, so neither is ever half applied.
+    """
+    out = [dict(e) for e in (archive or []) if isinstance(e, dict)] + [dict(entry)]
+    steps_in_trace = [s for s in (trace or []) if isinstance(s, dict)]
+    while len(out) > MAX_ARCHIVE:
+        evicted = False
+        for index, old in enumerate(out[:-1]):
+            old_id = str(old.get("id") or "")
+            holder = next((e for e in out[index + 1:]
+                           if any(_refers_to(s, old_id) for s in e.get("steps") or [])), None)
+            if holder is not None:
+                merged: List[Dict[str, Any]] = []
+                for step in holder.get("steps") or []:
+                    if _refers_to(step, old_id):
+                        merged.extend(old.get("steps") or [])
+                    else:
+                        merged.append(step)
+                holder["steps"] = merged
+                holder["count"] = len(merged)
+                holder["absorbed"] = list(dict.fromkeys(
+                    [*(holder.get("absorbed") or []), old_id, *(old.get("absorbed") or [])]))
+                out.pop(index)
+                evicted = True
+                break
+            if not any(_refers_to(s, old_id) for s in steps_in_trace):
+                out.pop(index)
+                evicted = True
+                break
+        if not evicted:
+            break
+    return out
+
+
 def expand(organization_id: Any, session_id: str, digest_id: str, *, offset: int = 0,
            limit: int = 10) -> Dict[str, Any]:
-    for entry in archive_for(organization_id, session_id):
-        if entry.get("id") == str(digest_id or "").strip():
-            steps = entry.get("steps") or []
-            offset = max(0, int(offset or 0))
-            limit = max(1, min(int(limit or 10), 25))
-            page = steps[offset:offset + limit]
-            return {"ok": True, "digest_id": entry["id"], "total_steps": len(steps),
-                    "offset": offset,
-                    "next_offset": offset + limit if offset + limit < len(steps) else None,
-                    "steps": [{k: s.get(k) for k in ("iteration", "tool_name", "tool_args",
-                                                     "success", "tool_output")} for s in page]}
-    known = [e.get("id") for e in archive_for(organization_id, session_id)]
-    return {"ok": False, "error": "unknown digest id", "known_digests": known}
+    wanted = str(digest_id or "").strip()
+    archive = archive_for(organization_id, session_id)
+    entry = next((e for e in archive if e.get("id") == wanted), None) or next(
+        (e for e in archive if wanted and wanted in (e.get("absorbed") or [])), None)
+    if entry is None:
+        return {"ok": False, "error": "unknown digest id",
+                "known_digests": [e.get("id") for e in archive]}
+    steps = entry.get("steps") or []
+    offset = max(0, int(offset or 0))
+    limit = max(1, min(int(limit or 10), 25))
+    page = steps[offset:offset + limit]
+    merged_note = ({"merged_into": entry["id"],
+                    "note": f"{wanted} was merged into {entry['id']}; its original "
+                            "steps are part of this listing."}
+                   if entry.get("id") != wanted else {})
+    return {"ok": True, "digest_id": entry["id"], **merged_note, "total_steps": len(steps),
+            "offset": offset,
+            "next_offset": offset + limit if offset + limit < len(steps) else None,
+            "steps": [{k: s.get(k) for k in ("iteration", "tool_name", "tool_args",
+                                             "success", "tool_output")} for s in page]}
 
 
-__all__ = ["archive_for", "digest_compact", "enabled", "expand", "remember", "split_cold"]
+__all__ = ["append_entry", "archive_for", "digest_compact", "enabled", "expand", "remember", "split_cold"]

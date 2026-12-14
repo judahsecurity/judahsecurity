@@ -573,15 +573,19 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         path = os.path.join(jobdir, "probe.py")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(script or "")
+        # The CA file exists only when the job carries a CA, and the trust
+        # variables below point at it only then: a variable naming a missing
+        # or empty file makes curl, git and requests fail every TLS call.
         ca_path = os.path.join(jobdir, "proxy-ca.pem")
-        with open(ca_path, "w", encoding="ascii") as handle:
-            handle.write(ca_pem)
+        if ca_pem:
+            with open(ca_path, "w", encoding="ascii") as handle:
+                handle.write(ca_pem)
         chains_path = os.path.join(jobdir, "proxychains.conf")
         chains = _proxychains_conf(socks_url) if socks_url else ""
         with open(chains_path, "w", encoding="ascii") as handle:
             handle.write(chains)
         # Files first, then their directory; the workspace already belongs to the uid.
-        _give([path, ca_path, chains_path, jobdir]
+        _give([path, *([ca_path] if ca_pem else []), chains_path, jobdir]
               + ([workdir] if workdir != jobdir and not workspace else []), run_uid, run_gid)
         # All TLS goes through probe-egress, which re-signs with its CA, so the
         # proxy CA is the only trust root a script needs. Each toolchain reads
@@ -590,7 +594,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             "SSL_CERT_FILE": ca_path, "REQUESTS_CA_BUNDLE": ca_path,
             "CURL_CA_BUNDLE": ca_path, "NODE_EXTRA_CA_CERTS": ca_path,
             "GIT_SSL_CAINFO": ca_path,
-        } if ca_pem else {}
+        } if ca_pem and os.path.getsize(ca_path) > 0 else {}
         env = {**trust,
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": workdir,

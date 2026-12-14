@@ -140,6 +140,12 @@ class Settings(BaseSettings):
     # a model's breaker so later calls skip it. 0 = off (only quota/billing/auth
     # failures open breakers, as before).
     LLM_SOFT_FAIL_TRIP_AFTER: int = 0
+    # P16: a transient failure (overload, 5xx, timeout, network, also one
+    # raised mid-response) moves this one call to the next model in the chain
+    # instead of raising, without opening the breaker. Safe because the chain
+    # returns nothing until a member has produced the whole reply. Off: only
+    # hard failures and open breakers advance the chain, as before.
+    LLM_TRANSIENT_FAILOVER: bool = False
     # One llm_usage row per model call, written by a background thread.
     LLM_USAGE_LOG_ENABLED: bool = True
     LLM_USAGE_RETENTION_DAYS: int = 180
@@ -241,6 +247,11 @@ class Settings(BaseSettings):
     # until the slowest specialist ends. Scheduled autonomy runs keep fixed
     # waves. See docs/PROWL_ARTEX_ALIGNMENT.md (Phase 2).
     AGENT_WORKER_POOL: bool = False
+    # P16: fireteam_dispatch refuses a specialist whose specialist + target +
+    # goal (hypothesis ids / coverage cell) duplicates one still running in the
+    # same session, naming the running one, and gives back the leases the
+    # refused member claimed. Off by default (changes which members run).
+    AGENT_DISPATCH_INFLIGHT_DEDUP: bool = False
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later

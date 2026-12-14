@@ -214,6 +214,23 @@ class Fact:
         return row
 
 
+def _same_route(a: "Intent", b: "Intent") -> bool:
+    """Same specialist, target and parameter. With
+    ``AGENT_DISPATCH_INFLIGHT_DEDUP`` the target is compared normalized
+    (case, default port, trailing slash, query), so a respelled URL is not a
+    new route."""
+    if a.key() == b.key():
+        return True
+    from app.services.agent import dispatch_dedup
+
+    if not dispatch_dedup.enabled():
+        return False
+    return (a.specialist == b.specialist
+            and a.parameter.strip().lower() == b.parameter.strip().lower()
+            and dispatch_dedup.normalize_target(a.target.split("#")[0])
+            == dispatch_dedup.normalize_target(b.target.split("#")[0]))
+
+
 def _clean_ids(values: Any, limit: int = 8) -> List[str]:
     out: List[str] = []
     for value in values if isinstance(values, list) else []:
@@ -837,9 +854,13 @@ class HuntEngine:
                         target=target, parameter=parameter, objective=objective,
                         round=self.rounds, parents=parents, differs_by=differs_by,
                         fact_seq=len(self.facts))
-        same = [i for i in self.prior_routes + self.intents if i.key() == intent.key()]
-        if any(i.status in ("waiting", "queued", "running") for i in same):
-            self.rejected.append({"title": title, "reason": "duplicate of an existing task"})
+        same = [i for i in self.prior_routes + self.intents if _same_route(i, intent)]
+        live = next((i for i in same if i.status in ("waiting", "queued", "running")), None)
+        if live is not None:
+            # Name the task so the planner extends or waits on it (P16).
+            self.rejected.append({"title": title, "reason": (
+                f"duplicate of task {live.id} ({live.status}: {live.title[:80]}); "
+                f"wait for its result or cancel it instead of adding the same work")})
             return None
         finished = [i for i in same if i.status in ("done", "failed")]
         if finished:
