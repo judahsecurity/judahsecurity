@@ -63,7 +63,8 @@ def test_chain_links_records_and_verifies(factory):
     assert rows[2].prev_hash == rows[1].hash
     assert "sk-secret" not in json.dumps(rows[0].detail)
     assert audit_chain.verify_chain(7) == {"organization_id": 7, "ok": True, "checked": 3,
-                                           "head_hash": rows[2].hash, "first_break": None}
+                                           "head_hash": rows[2].hash, "checkpoints_matched": 0,
+                                           "first_break": None}
     assert audit_chain.verify_chain(8)["checked"] == 1  # chains are per organization
 
 
@@ -364,3 +365,44 @@ def test_decide_route_enforces_governed_approval(factory, settings, monkeypatch)
     events = [row.event_type for row in _chain(factory, 7)]
     assert events == ["agent.confirmation_approve", "agent.governed_approve"]
     assert audit_chain.verify_chain(7)["ok"] is True
+
+
+def test_signed_head_detects_whole_chain_rewrite_and_truncation(factory, tmp_path, monkeypatch):
+    from app.core.config import settings as cfg
+
+    anchors = tmp_path / "anchors.jsonl"
+    monkeypatch.setattr(cfg, "AUDIT_CHAIN_ANCHOR_EVERY", 2, raising=False)
+    monkeypatch.setattr(cfg, "AUDIT_CHAIN_ANCHOR_FILE", str(anchors), raising=False)
+    for i in range(3):
+        audit_chain.append("agent.tool_risk", organization_id=7, target=f"t{i}")
+    head = audit_chain.signed_head(7)
+    assert head["seq"] == 3 and audit_chain.check_head_signature(head)
+    assert not audit_chain.check_head_signature({**head, "hash": "0" * 64})
+    # Every second append published its signed head off-database.
+    anchored = [json.loads(line) for line in anchors.read_text().splitlines()]
+    assert [a["seq"] for a in anchored] == [2]
+    assert audit_chain.check_head_signature(anchored[0])
+    assert audit_chain.verify_chain(7, checkpoints=[head, anchored[0]])["ok"] is True
+
+    # Rewrite the whole chain consistently: per-record checks still pass...
+    with factory() as db:
+        rows = (db.query(GovernanceAuditRecord).filter_by(chain_org=7)
+                .order_by(GovernanceAuditRecord.seq).all())
+        prev = ""
+        for row in rows:
+            row.target = "rewritten"
+            row.prev_hash = prev
+            row.hash = audit_chain.compute_hash(row, prev)
+            prev = row.hash
+        db.commit()
+    assert audit_chain.verify_chain(7)["ok"] is True
+    # ...but a saved checkpoint does not.
+    result = audit_chain.verify_chain(7, checkpoints=[anchored[0]])
+    assert result["ok"] is False and result["first_break"]["seq"] == 2
+    assert "rewritten" in result["first_break"]["reason"]
+
+    with factory() as db:
+        db.query(GovernanceAuditRecord).filter_by(chain_org=7, seq=3).delete()
+        db.commit()
+    result = audit_chain.verify_chain(7, checkpoints=[{**head, "hash": prev}])
+    assert result["ok"] is False and "truncated" in result["first_break"]["reason"]

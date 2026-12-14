@@ -21,11 +21,22 @@ platform log mirrors into this chain, so this module does not duplicate it.
 
 ``append`` never raises (an audit failure must not break the caller).
 ``verify_chain`` walks one org's chain and reports the first break.
+
+Anchoring: a chain that lives only in the database can be rewritten whole by
+someone with write access to it (recompute every hash). ``signed_head``
+returns the chain head with an HMAC over it (key derived from SECRET_KEY), to
+be stored outside the database: a SIEM, a ticket, a customer's records. Every
+``AUDIT_CHAIN_ANCHOR_EVERY`` appends the head is also logged on the
+``audit_chain.anchor`` logger and, with ``AUDIT_CHAIN_ANCHOR_FILE``, appended
+to a JSON Lines file. ``verify_chain(..., checkpoints=[...])`` then fails when
+a saved head no longer matches the record at its seq (rewritten) or is past
+the end of the chain (truncated).
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import threading
@@ -154,7 +165,9 @@ def append(event_type: str, *, db_factory=None, **fields: Any) -> Optional[str]:
                 try:
                     row = append_in_session(db, event_type, **fields)
                     digest = row.hash
+                    head = (row.chain_org, row.seq, row.hash, _ts(row.created_at))
                     db.commit()
+                    _maybe_anchor(*head)
                     return digest
                 except IntegrityError:  # another process took this seq; retry
                     db.rollback()
@@ -178,15 +191,31 @@ def _iter_chain(db: Any, chain_org: int, batch: int = 1000) -> Iterator[Any]:
         last_seq = rows[-1].seq
 
 
-def verify_chain(organization_id: Optional[int], *, db_factory=None) -> Dict[str, Any]:
+def verify_chain(organization_id: Optional[int], *, db_factory=None,
+                 checkpoints: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Walk one org's chain in order; report the first break.
 
     Detects edited records (hash mismatch), deleted or reordered records
     (seq gap / prev_hash mismatch) and a removed head (first seq != 1).
+    With ``checkpoints`` (heads saved earlier from ``signed_head``), also a
+    whole-chain rewrite (a checkpoint's hash differs from the record at its
+    seq) and truncation (a checkpoint's seq is past the end).
     """
+    chain_org = int(organization_id or 0)
+    expected = {}
+    for cp in checkpoints or []:
+        try:
+            if int(cp.get("organization_id", chain_org) or 0) == chain_org:
+                expected[int(cp["seq"])] = str(cp["hash"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    result = _walk_chain(chain_org, db_factory=db_factory, expected=expected)
+    return result
+
+
+def _walk_chain(chain_org: int, *, db_factory=None, expected: Dict[int, str]) -> Dict[str, Any]:
     if db_factory is None:
         from app.db.database import SessionLocal as db_factory  # noqa: N813
-    chain_org = int(organization_id or 0)
     checked = 0
     prev_hash = ""
     expected_seq = 1
@@ -199,6 +228,8 @@ def verify_chain(organization_id: Optional[int], *, db_factory=None) -> Dict[str
                 problem = "prev_hash does not match the previous record's hash"
             elif compute_hash(row, row.prev_hash) != row.hash:
                 problem = "record contents do not match its hash (edited)"
+            elif row.seq in expected and expected[row.seq] != row.hash:
+                problem = "hash differs from a saved checkpoint (chain rewritten)"
             if problem:
                 return {"organization_id": chain_org, "ok": False, "checked": checked,
                         "first_break": {"id": row.id, "seq": row.seq, "reason": problem,
@@ -207,8 +238,65 @@ def verify_chain(organization_id: Optional[int], *, db_factory=None) -> Dict[str
             checked += 1
             prev_hash = row.hash
             expected_seq += 1
+    beyond = sorted(seq for seq in expected if seq > checked)
+    if beyond:
+        return {"organization_id": chain_org, "ok": False, "checked": checked,
+                "first_break": {"seq": beyond[0],
+                                "reason": "a saved checkpoint is past the end of the chain (truncated)"}}
     return {"organization_id": chain_org, "ok": True, "checked": checked,
-            "head_hash": prev_hash, "first_break": None}
+            "head_hash": prev_hash, "checkpoints_matched": len(expected), "first_break": None}
+
+
+def _anchor_key() -> bytes:
+    from app.core.config import settings
+
+    secret = str(getattr(settings, "SECRET_KEY", "") or "")
+    return hashlib.sha256(b"judah-audit-chain-anchor:" + secret.encode()).digest()
+
+
+def sign_head(head: Dict[str, Any]) -> str:
+    body = canonical_json({k: head.get(k) for k in ("organization_id", "seq", "hash", "created_at")})
+    return hmac.new(_anchor_key(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def check_head_signature(head: Dict[str, Any]) -> bool:
+    return hmac.compare_digest(sign_head(head), str(head.get("signature") or ""))
+
+
+def signed_head(organization_id: Optional[int], *, db_factory=None) -> Dict[str, Any]:
+    """The chain head with an HMAC, to store outside the database."""
+    from app.models.governance_audit import GovernanceAuditRecord as Rec
+
+    if db_factory is None:
+        from app.db.database import SessionLocal as db_factory  # noqa: N813
+    chain_org = int(organization_id or 0)
+    with db_factory() as db:
+        last = (db.query(Rec).filter(Rec.chain_org == chain_org)
+                .order_by(Rec.seq.desc()).first())
+    head = {"organization_id": chain_org, "seq": last.seq if last else 0,
+            "hash": last.hash if last else "", "created_at": _ts(last.created_at) if last else ""}
+    head["signature"] = sign_head(head)
+    return head
+
+
+def _maybe_anchor(chain_org: int, seq: int, digest: str, created_at: str) -> None:
+    """Every AUDIT_CHAIN_ANCHOR_EVERY appends, publish the signed head off-database."""
+    try:
+        from app.core.config import settings
+
+        every = int(getattr(settings, "AUDIT_CHAIN_ANCHOR_EVERY", 100) or 0)
+        if every <= 0 or seq % every:
+            return
+        head = {"organization_id": chain_org, "seq": seq, "hash": digest, "created_at": created_at}
+        head["signature"] = sign_head(head)
+        line = canonical_json(head)
+        logging.getLogger("audit_chain.anchor").info("audit chain head %s", line)
+        path = str(getattr(settings, "AUDIT_CHAIN_ANCHOR_FILE", "") or "").strip()
+        if path:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except Exception:
+        logger.debug("audit chain anchor failed", exc_info=True)
 
 
 def to_dict(row: Any) -> Dict[str, Any]:

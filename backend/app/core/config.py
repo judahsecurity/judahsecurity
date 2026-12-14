@@ -564,6 +564,10 @@ class Settings(BaseSettings):
     # Append-only, SHA-256 hash-chained audit records per organization
     # (governance_audit_chain). Never pruned by AUDIT_RETENTION_DAYS.
     AUDIT_HASH_CHAIN: bool = True
+    # Publish the signed chain head off-database every N appends (log line on
+    # "audit_chain.anchor", plus this JSON Lines file when set); 0 = off.
+    AUDIT_CHAIN_ANCHOR_EVERY: int = 100
+    AUDIT_CHAIN_ANCHOR_FILE: str = ""
     # Explainable pre-tool risk score with prompt-injection taint: off | shadow | enforce.
     # shadow records verdicts; enforce sends calls at/above the threshold to a human.
     AGENT_RISK_SCORER: str = "shadow"

@@ -6,10 +6,11 @@ applies. See ``app/services/audit_chain.py``.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
@@ -64,6 +65,41 @@ def verify_chain(
     audit("audit.chain_verify", user=current_user, organization_id=org or None,
           target="governance_audit_chain", outcome="success" if result["ok"] else "failed",
           detail={"checked": result["checked"], "first_break": result.get("first_break")})
+    return result
+
+
+@router.get("/head")
+def chain_head(
+    organization_id: Optional[int] = None,
+    current_user: User = Depends(require_admin),
+):
+    """Signed chain head. Store it outside the platform and pass it back to
+    ``POST /verify`` later: a rewritten or truncated chain no longer matches."""
+    return audit_chain.signed_head(_org(current_user, organization_id))
+
+
+class _Checkpoints(BaseModel):
+    checkpoints: List[Dict[str, Any]] = Field(default_factory=list, max_length=1000)
+
+
+@router.post("/verify")
+def verify_chain_with_checkpoints(
+    body: _Checkpoints,
+    organization_id: Optional[int] = None,
+    current_user: User = Depends(require_admin),
+):
+    org = _org(current_user, organization_id)
+    forged = [cp.get("seq") for cp in body.checkpoints if not audit_chain.check_head_signature(cp)]
+    if forged:
+        raise HTTPException(status_code=400,
+                            detail=f"checkpoint signature invalid for seq {forged[:5]}")
+    from app.services.platform_audit import record as audit
+
+    result = audit_chain.verify_chain(org, checkpoints=body.checkpoints)
+    audit("audit.chain_verify", user=current_user, organization_id=org or None,
+          target="governance_audit_chain", outcome="success" if result["ok"] else "failed",
+          detail={"checked": result["checked"], "checkpoints": len(body.checkpoints),
+                  "first_break": result.get("first_break")})
     return result
 
 
