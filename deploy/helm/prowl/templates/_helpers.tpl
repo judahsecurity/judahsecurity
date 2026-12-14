@@ -78,6 +78,12 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 - name: REDIS_URL
   value: {{ printf "redis://%s:6379/0" (include "prowl.redisHost" .) | quote }}
 {{- end }}
+{{- if or .Values.redis.enabled .Values.coordination.backend }}
+{{- /* G1: runs, approvals, steer/stop and the shared browser are coordinated
+     across backend replicas and workers through Redis. */}}
+- name: COORDINATION_BACKEND
+  value: {{ .Values.coordination.backend | default "redis" | quote }}
+{{- end }}
 - name: AGENT_PROBE_RUNNER_TOKEN
   valueFrom: {secretKeyRef: {name: {{ $secret }}, key: AGENT_PROBE_RUNNER_TOKEN}}
 {{- range .Values.secrets.optionalKeys }}

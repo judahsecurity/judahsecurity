@@ -104,6 +104,15 @@ redis:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: "1", memory: 512Mi}
 
+# Cross-process coordination of control-plane state (G1): run ownership,
+# operator steer/stop/kill, approvals, the shared browser stream, emergency
+# stop and the egress/noise/LLM-health views. Needed whenever more than one
+# backend replica runs, or runs execute in the autonomy worker. backend: ""
+# = redis when redis.enabled (or REDIS_URL in the Secret), else memory
+# (single process only). Set "memory" to opt out.
+coordination:
+  backend: ""
+
 # Defaults for platform pods (backend, workers, frontend).
 podSecurityContext:
   runAsNonRoot: true

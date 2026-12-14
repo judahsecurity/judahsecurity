@@ -575,3 +575,48 @@ def snapshot(organization_id, session_id) -> dict:
                     "cache_ttl_seconds": profile.cache_ttl_seconds},
         "runs": runs,
     }
+
+
+# -- shared read model (G1) ---------------------------------------------------
+# Every process publishes the live counters of its governors per session on
+# each coordination heartbeat (``noise`` read model, short TTL), so the noise
+# panel works from any API replica while the run is elsewhere.
+
+NOISE_READ_MODEL_TTL = 15.0
+
+
+def _published_noise(_key=None) -> dict:
+    with _registry_lock:
+        scopes = {(str(k[1]), str(k[2])) for k in _registry
+                  if len(k) >= 3 and k[1] is not None and k[2]}
+    out = {}
+    for org, session in scopes:
+        runs = snapshot(org, session)["runs"]
+        if runs:
+            out[f"{org}:{session}"] = runs
+    return out
+
+
+def shared_runs(organization_id, session_id) -> list:
+    """Governor runs of this session published by other processes."""
+    try:
+        from app.services import coordination
+
+        rows = coordination.get().read_model("noise", f"{organization_id}:{session_id}")
+    except Exception:
+        return []
+    runs = []
+    for row in rows:
+        for run in row.get("data") or []:
+            if isinstance(run, dict):
+                runs.append(dict(run, process_id=row["process_id"]))
+    return runs
+
+
+def _register_read_model() -> None:
+    from app.services.coordination import read_model
+
+    read_model("noise", ttl=NOISE_READ_MODEL_TTL, periodic=True)(_published_noise)
+
+
+_register_read_model()

@@ -37,10 +37,25 @@ def register(job_id: str, *, session_id: str, organization_id: Optional[int],
     _inflight[job_id] = {"job_id": job_id, "session_id": session_id or "",
                          "organization_id": organization_id, "task": task,
                          "session_key": session_key(session_id), "started_at": time.time()}
+    _dirty(session_id)
 
 
 def unregister(job_id: str) -> None:
-    _inflight.pop(job_id, None)
+    item = _inflight.pop(job_id, None)
+    if item is not None:
+        _dirty(item.get("session_id"))
+
+
+def _dirty(session_id: Optional[str]) -> None:
+    """The egress card lists in-flight jobs (G1 read model)."""
+    if not session_id:
+        return
+    try:
+        from app.services import coordination
+
+        coordination.get().mark_dirty("egress", session_id)
+    except Exception:
+        pass
 
 
 def jobs(session_id: Optional[str] = None, organization_id: Optional[int] = None) -> List[Dict[str, Any]]:

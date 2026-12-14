@@ -61,6 +61,7 @@ def register_run(session_id: str, task: Optional[asyncio.Task],
     if organization_id:
         _run_orgs[session_id] = int(organization_id)
     _stop_requested.discard(session_id)
+    _claim(session_id, organization_id)
 
 
 def unregister_run(session_id: str, task: Optional[asyncio.Task] = None) -> None:
@@ -70,6 +71,7 @@ def unregister_run(session_id: str, task: Optional[asyncio.Task] = None) -> None
     if task is None or current is task:
         _running.pop(session_id, None)
         _run_orgs.pop(session_id, None)
+        _release(session_id)
 
 
 def run_organization(session_id: str) -> Optional[int]:
@@ -88,13 +90,19 @@ def running_sessions(organization_id: Optional[int] = None) -> List[str]:
     return out
 
 
-def request_stop(session_id: str) -> bool:
+def request_stop(session_id: str, *, route: bool = True) -> bool:
     """Mark the session stopped and cancel its running task.
 
-    Returns True if an in-flight task was cancelled.
+    Returns True if an in-flight task was cancelled. When another process
+    owns the run (G1), the stop is sent there (it runs the full kill-switch
+    stop) and True is returned once the owner received it.
     """
     if not session_id:
         return False
+    if route:
+        owner = _remote_owner(session_id)
+        if owner and _send(owner, "run.stop", {"session_id": session_id}):
+            return True
     _stop_requested.add(session_id)
     task = _running.get(session_id)
     if task is not None and not task.done():
@@ -128,9 +136,16 @@ def clear_stop(session_id: str) -> None:
         _stop_requested.discard(session_id)
 
 
-def has_running_task(session_id: str) -> bool:
+def has_local_task(session_id: str) -> bool:
     task = _running.get(session_id)
     return bool(task is not None and not task.done())
+
+
+def has_running_task(session_id: str) -> bool:
+    """A run is in flight in this process, or (G1) another live process owns it."""
+    if has_local_task(session_id):
+        return True
+    return bool(_remote_owner(session_id))
 
 
 def queue_steer(session_id: str, message: str) -> bool:
@@ -138,9 +153,13 @@ def queue_steer(session_id: str, message: str) -> bool:
 
     Returns True when a run is in flight (the steer will be consumed).
     The message is still queued if no run is active so the next invoke sees it.
+    A run owned by another process gets the steer there (G1).
     """
     if not session_id or not (message or "").strip():
         return False
+    owner = _remote_owner(session_id)
+    if owner and _send(owner, "run.steer", {"session_id": session_id, "message": message}):
+        return True
     _steers.setdefault(session_id, []).append(message.strip()[:4000])
     return has_running_task(session_id)
 
@@ -668,6 +687,9 @@ def clear_candidate_inbox(session_id: str, organization_id: Optional[int] = None
 
 def request_compact(session_id: str) -> None:
     if session_id:
+        owner = _remote_owner(session_id)
+        if owner and _send(owner, "run.compact", {"session_id": session_id}):
+            return
         _compact_requested.add(session_id)
 
 
@@ -681,6 +703,9 @@ def consume_compact(session_id: Optional[str]) -> bool:
 def queue_load_brief(session_id: str, brief: str) -> None:
     if not session_id or not (brief or "").strip():
         return
+    owner = _remote_owner(session_id)
+    if owner and _send(owner, "run.load_brief", {"session_id": session_id, "brief": brief}):
+        return
     _load_briefs.setdefault(session_id, []).append(brief.strip()[:12000])
 
 
@@ -692,6 +717,9 @@ def drain_load_briefs(session_id: Optional[str]) -> List[str]:
 
 def set_price_limit(session_id: str, limit_usd: float) -> None:
     if session_id:
+        owner = _remote_owner(session_id)
+        if owner:
+            _send(owner, "run.price_limit", {"session_id": session_id, "limit_usd": float(limit_usd)})
         _price_limits[session_id] = float(limit_usd)
 
 
@@ -715,3 +743,95 @@ def clear_session_controls(session_id: str, organization_id: Optional[int] = Non
     _compact_requested.discard(session_id)
     _load_briefs.pop(session_id, None)
     _price_limits.pop(session_id, None)
+
+
+# ------------------------------------------------------- cross-process (G1)
+#
+# A run is owned by the process whose asyncio task runs it. register_run
+# claims ``run``/<session_id> in the coordination layer and unregister_run
+# releases it; an operator action that lands in another process (another API
+# replica, or the API while the autonomy worker runs the session) is sent to
+# the owner. With the memory backend nothing is ever remote, so every call
+# takes the local path exactly as before. Hot paths (is_stop_requested,
+# drain_steers) never leave the process.
+
+
+def _remote_owner(session_id: Optional[str]) -> Optional[str]:
+    try:
+        from app.services import coordination
+
+        return coordination.remote_owner("run", session_id)
+    except Exception:
+        return None
+
+
+def _send(process_id: str, op: str, payload: Dict[str, Any]) -> bool:
+    try:
+        from app.services import coordination
+
+        return coordination.get().send(process_id, op, payload)
+    except Exception:
+        logger.debug("run control: routing %s failed", op, exc_info=True)
+        return False
+
+
+def _claim(session_id: str, organization_id: Optional[int]) -> None:
+    try:
+        from app.services import coordination
+
+        coordination.get().claim("run", session_id, organization_id=organization_id)
+    except Exception:
+        logger.debug("run ownership claim failed", exc_info=True)
+
+
+def _release(session_id: str) -> None:
+    try:
+        from app.services import coordination
+
+        coordination.get().release("run", session_id)
+    except Exception:
+        logger.debug("run ownership release failed", exc_info=True)
+
+
+def _register_handlers() -> None:
+    from app.services.coordination import handler
+
+    @handler("run.stop", is_async=True)
+    async def _on_stop(payload: Dict[str, Any]) -> Dict[str, Any]:
+        from app.services.agent.kill_switch import stop_session
+
+        return await stop_session(str(payload.get("session_id") or ""), broadcast=False)
+
+    @handler("run.steer", is_async=True)
+    async def _on_steer(payload: Dict[str, Any]) -> bool:
+        session_id = str(payload.get("session_id") or "")
+        message = str(payload.get("message") or "").strip()
+        if not session_id or not message:
+            return False
+        _steers.setdefault(session_id, []).append(message[:4000])
+        return has_local_task(session_id)
+
+    @handler("run.compact", is_async=True)
+    async def _on_compact(payload: Dict[str, Any]) -> bool:
+        session_id = str(payload.get("session_id") or "")
+        if session_id:
+            _compact_requested.add(session_id)
+        return bool(session_id)
+
+    @handler("run.load_brief", is_async=True)
+    async def _on_load_brief(payload: Dict[str, Any]) -> bool:
+        session_id = str(payload.get("session_id") or "")
+        brief = str(payload.get("brief") or "").strip()
+        if session_id and brief:
+            _load_briefs.setdefault(session_id, []).append(brief[:12000])
+        return bool(session_id and brief)
+
+    @handler("run.price_limit", is_async=True)
+    async def _on_price_limit(payload: Dict[str, Any]) -> bool:
+        session_id = str(payload.get("session_id") or "")
+        if session_id:
+            _price_limits[session_id] = float(payload.get("limit_usd") or 0)
+        return bool(session_id)
+
+
+_register_handlers()

@@ -463,6 +463,10 @@ async def startup_event():
 
     ensure_default_admin()
     ensure_default_scan_profiles()
+    # G1: cross-process coordination (Redis when configured; a no-op in memory mode).
+    from app.services import coordination
+
+    coordination.start(asyncio.get_running_loop())
     # Agent checkpoint tables (AGENT_CHECKPOINTER=postgres). A no-op with the
     # default "memory"; a Postgres failure is logged and falls back to memory.
     from app.services.agent.checkpointer import init_checkpointer
@@ -522,6 +526,12 @@ async def shutdown_event():
         await close_shared_browsers()
     except Exception:
         logger.debug("shared browser shutdown failed", exc_info=True)
+    try:
+        from app.services import coordination
+
+        coordination.shutdown()
+    except Exception:
+        logger.debug("coordination shutdown failed", exc_info=True)
     logger.info("Shutting down application")
 
 
