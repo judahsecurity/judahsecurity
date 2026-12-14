@@ -403,6 +403,22 @@ class Settings(BaseSettings):
     # from concurrent specialists on one host run one at a time per run.
     AGENT_MUTATION_LEASES: bool = False
     AGENT_MUTATION_LEASE_WAIT_SECONDS: float = 90.0
+    # Engine depth (docs/parity/d2-engine-depth.md).
+    # Past the full run ceiling (wrap-up reserve spent), stop the run with no
+    # further model call and record why. Only acts with AGENT_HIERARCHICAL_BUDGET.
+    AGENT_BUDGET_HARD_BREAKER: bool = True
+    # Hold a host's mutation lease for a specialist's whole directive (intent),
+    # with heartbeat and TTL; needs AGENT_MUTATION_LEASES.
+    AGENT_INTENT_LEASES: bool = False
+    AGENT_MUTATION_LEASE_TTL_SECONDS: float = 900.0
+    # Refuse a mutation to a host until a 2xx/3xx GET/HEAD to it was recorded
+    # in the run; needs AGENT_MUTATION_LEASES.
+    AGENT_MUTATION_BASELINE_GATE: bool = False
+    # Constant-response gate depth: end a specialist after this many gate
+    # refusals (0 = never), and refuse a dispatch onto a gated route unless it
+    # cites hypothesis ids or a reopen_reason (strict).
+    AGENT_CONSTANT_GATE_SWEEP_ABORT: int = 0
+    AGENT_CONSTANT_GATE_STRICT: bool = False
     # Provider content refusal (stop_reason "refusal", finish_reason
     # "content_filter") fails over to the next model in the chain for that
     # call, without tripping the credential breaker.
@@ -695,6 +711,9 @@ class Settings(BaseSettings):
     # Replace collapsed trace blocks with model-written digests that
     # expand_digest can restore (originals kept in the run snapshot).
     AGENT_DIGEST_COMPACTION: bool = False
+    # Build digests in a background task and apply them on a later turn
+    # (needs AGENT_DIGEST_COMPACTION; d2).
+    AGENT_DIGEST_BACKGROUND: bool = False
     # Project the planner's tool list per turn by BM25 relevance to the
     # objective and recent steps, on top of phase gating (core tools kept).
     AGENT_TOOL_RAG: bool = False

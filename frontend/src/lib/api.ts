@@ -2122,6 +2122,10 @@ export interface RunGoal {
   waived_by: number | null;
   waiver_reason: string | null;
   waived_at: string | null;
+  /** Assets from the objective this goal covers (d2). */
+  scope?: { hosts?: string[]; urls?: string[]; asset_ids?: number[] };
+  /** Set when decomposition failed and the objective became the single goal (d2). */
+  warning?: string;
 }
 
 export interface RunOutcome {

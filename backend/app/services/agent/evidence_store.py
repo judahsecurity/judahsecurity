@@ -659,6 +659,12 @@ class EvidenceStore:
                 observe_exchange(self, clean, evidence_id=artifact_id)
             except Exception:
                 logger.debug("constant gate observe failed", exc_info=True)
+            try:
+                from app.services.agent.mutation_leases import observe_exchange as baseline_seen
+
+                baseline_seen(self, clean)
+            except Exception:
+                logger.debug("mutation baseline observe failed", exc_info=True)
         return artifact_id
 
     def search(self, query: str, *, kind: str = "http_exchange", limit: int = 5,

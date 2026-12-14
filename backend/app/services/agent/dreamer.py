@@ -50,12 +50,21 @@ LEASE_SECONDS = 300
 CALL_TIMEOUT_SECONDS = 120
 _WORKER_ID = f"{os.getpid()}-{os.urandom(4).hex()}"
 
+MIN_EXCERPT_CHARS = 12
+MAX_CITATIONS = 4
+
 SYSTEM_PROMPT = (
     "You review recent activity from an authorized security assessment and write down what "
     "it implies. You have no tools and cannot contact any system. Only use what the activity "
-    "shows; never invent endpoints, credentials or results. Reply with one JSON object: "
-    '{"facts":[{"summary":"...","outcome":"positive|negative|neutral","detail":"..."}],'
-    '"hints":[{"title":"next step worth trying","why":"which activity suggests it"}]}. '
+    "shows; never invent endpoints, credentials or results. Each activity line starts with "
+    "its source id in brackets, such as [trace:12] or [fact:7]. Reply with one JSON object: "
+    '{"facts":[{"summary":"...","outcome":"positive|negative|neutral","detail":"...",'
+    '"sources":[{"id":"trace:12","excerpt":"words copied exactly from that line"}]}],'
+    '"hints":[{"title":"next step worth trying","why":"which activity suggests it",'
+    '"sources":[{"id":"fact:7","excerpt":"words copied exactly from that line"}]}]}. '
+    "Every fact and hint must cite at least one source id from the activity, with an "
+    f"excerpt of at least {MIN_EXCERPT_CHARS} characters copied character for character from "
+    "that line; anything without a matching citation is discarded. "
     f"At most {MAX_OUT_FACTS} facts and {MAX_OUT_HINTS} hints; an empty list is fine. "
     "A negative only holds for the identity, method and path it was seen with: say so."
 )
@@ -239,25 +248,43 @@ def collect_activity(organization_id: int, session_id: str, *, cursor_trace_id: 
     from app.services.agent.fact_store import scope_phrase, to_dict as fact_dict
 
     lines: List[str] = []
+    sources: Dict[str, str] = {}
     for row in traces:
         label = row.tool if row.kind == "tool" else "REPORT"
         ok = "ok" if row.success else "failed"
         body = _redact(row.summary or row.error or "")[:EXCERPT_CHARS]
-        lines.append(f"[{row.specialist} {label} {ok}] {' '.join(body.split())}")
+        text = f"{row.specialist} {label} {ok}: {' '.join(body.split())}"
+        sources[f"trace:{row.id}"] = text
+        lines.append(f"[trace:{row.id}] {text}")
     for row in list(reversed(recent)) + list(new_facts):
         fact = fact_dict(row)
         scope = scope_phrase(fact)
-        lines.append(f"[fact {fact['outcome']}/{fact['source']}] "
-                     f"{_redact(fact['summary'])[:300]}{(' [' + scope + ']') if scope else ''}")
+        text = (f"{fact['outcome']}/{fact['source']}: "
+                f"{_redact(fact['summary'])[:300]}{(' [' + scope + ']') if scope else ''}")
+        sources[f"fact:{fact['id']}"] = text
+        lines.append(f"[fact:{fact['id']}] {text}")
     return {
         "lines": lines,
+        "sources": sources,
         "max_trace_id": traces[-1].id if traces else int(cursor_trace_id),
         "max_fact_id": new_facts[-1].id if new_facts else int(cursor_fact_id),
         "new_records": len(traces) + len(new_facts),
     }
 
 
-def parse_output(text: str) -> Dict[str, List[Dict[str, str]]]:
+def _sources_of(item: Dict[str, Any]) -> List[Dict[str, str]]:
+    raw = item.get("sources") or item.get("citations") or []
+    if isinstance(raw, dict):
+        raw = [raw]
+    out = []
+    for cite in raw[:MAX_CITATIONS * 2] if isinstance(raw, list) else []:
+        if isinstance(cite, dict) and cite.get("id"):
+            out.append({"id": str(cite.get("id"))[:40].strip().strip("[]"),
+                        "excerpt": str(cite.get("excerpt") or cite.get("quote") or "")[:400]})
+    return out
+
+
+def parse_output(text: str) -> Dict[str, List[Dict[str, Any]]]:
     """Pull the JSON object out of the model's reply; anything malformed is dropped."""
     raw = str(text or "")
     start, end = raw.find("{"), raw.rfind("}")
@@ -274,11 +301,45 @@ def parse_output(text: str) -> Dict[str, List[Dict[str, str]]]:
             facts.append({"summary": clip(item["summary"], 400),
                           "outcome": outcome if outcome in ("positive", "negative", "neutral")
                           else "neutral",
-                          "detail": clip(item.get("detail"), 1000)})
+                          "detail": clip(item.get("detail"), 1000),
+                          "sources": _sources_of(item)})
     for item in (data.get("hints") or [])[:MAX_OUT_HINTS] if isinstance(data, dict) else []:
         if isinstance(item, dict) and str(item.get("title") or "").strip():
-            hints.append({"title": clip(item["title"], 300), "why": clip(item.get("why"), 600)})
+            hints.append({"title": clip(item["title"], 300), "why": clip(item.get("why"), 600),
+                          "sources": _sources_of(item)})
     return {"facts": facts, "hints": hints}
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def verify_citations(output: Dict[str, Any], sources: Dict[str, str]) -> Dict[str, Any]:
+    """Keep only candidates with at least one citation whose excerpt is literally
+    in the cited source of this pass (whitespace and case folded).
+
+    Returns ``{"facts", "hints", "dropped": {"facts": n, "hints": n}}``; each
+    kept candidate's ``sources`` holds only its verified citations.
+    """
+    normalized = {key: _norm(value) for key, value in (sources or {}).items()}
+    kept: Dict[str, Any] = {"facts": [], "hints": [], "dropped": {"facts": 0, "hints": 0}}
+    for kind in ("facts", "hints"):
+        for item in output.get(kind) or []:
+            good = []
+            for cite in item.get("sources") or []:
+                body = normalized.get(cite.get("id", ""))
+                excerpt = _norm(cite.get("excerpt", ""))
+                if body is None or not excerpt:
+                    continue
+                if len(excerpt) < min(MIN_EXCERPT_CHARS, len(body)):
+                    continue
+                if excerpt in body:
+                    good.append({"id": cite["id"], "excerpt": clip(cite["excerpt"], 240)})
+            if good:
+                kept[kind].append({**item, "sources": good[:MAX_CITATIONS]})
+            else:
+                kept["dropped"][kind] += 1
+    return kept
 
 
 def _resolve_llm(organization_id: int) -> Any:
@@ -294,9 +355,13 @@ def publish(organization_id: int, session_id: str, output: Dict[str, Any]) -> Di
 
     written = {"facts": 0, "hints": 0}
     for fact in output.get("facts") or []:
+        cited = "; ".join(f"{c['id']} \"{c['excerpt']}\"" for c in fact.get("sources") or [])
+        detail = fact.get("detail", "")
+        if cited:
+            detail = (detail + "\n" if detail else "") + "Cites: " + cited
         try:
             fact_store.record_fact(organization_id, session_id, summary=fact["summary"],
-                                   outcome=fact["outcome"], detail=fact.get("detail", ""),
+                                   outcome=fact["outcome"], detail=detail,
                                    source="inference", origin="dreamer",
                                    origin_detail="dreamer")
             written["facts"] += 1
@@ -308,7 +373,8 @@ def publish(organization_id: int, session_id: str, output: Dict[str, Any]) -> Di
                 organization_id, session_id,
                 ref="hint:dreamer:" + engine_store.digest(hint["title"])[:20], kind="hint",
                 title=hint["title"], status="unverified", origin="dreamer",
-                payload={"why": hint.get("why", ""), "unverified": True})
+                payload={"why": hint.get("why", ""), "unverified": True,
+                         "citations": list(hint.get("sources") or [])})
             written["hints"] += 1
         except Exception:
             logger.debug("dreamer hint skipped", exc_info=True)
@@ -356,7 +422,12 @@ async def run_pass(organization_id: int, session_id: str, *, llm: Any = None) ->
         if isinstance(content, list):
             content = "".join(str(p.get("text", "")) if isinstance(p, dict) else str(p)
                               for p in content)
-        output = parse_output(str(content or ""))
+        candidates = parse_output(str(content or ""))
+        output = verify_citations(candidates, activity.get("sources") or {})
+        dropped = output.pop("dropped")
+        if dropped["facts"] or dropped["hints"]:
+            logger.info("dreamer %s: dropped %d fact(s) and %d hint(s) without a verified "
+                        "citation", session_id, dropped["facts"], dropped["hints"])
     except Exception as exc:
         logger.info("dreamer pass failed for %s: %s", session_id, type(exc).__name__)
         await asyncio.to_thread(_finish, error=f"model call failed: {type(exc).__name__}")
@@ -376,13 +447,15 @@ async def run_pass(organization_id: int, session_id: str, *, llm: Any = None) ->
                      cursor_trace_id=activity["max_trace_id"],
                      cursor_fact_id=activity["max_fact_id"],
                      output={"at": now().isoformat(), "written": written,
-                             "records": activity["new_records"]})
+                             "records": activity["new_records"],
+                             "dropped_uncited": dropped})
         return written
 
     written = await asyncio.to_thread(_commit)
     if written is None:
         return {"status": "discarded"}
-    return {"status": "ok", "written": written, "records": activity["new_records"]}
+    return {"status": "ok", "written": written, "records": activity["new_records"],
+            "dropped_uncited": dropped}
 
 
 def _eligible_sessions() -> List[tuple]:
@@ -409,4 +482,4 @@ async def dreamer_loop(poll_seconds: float = 60.0) -> None:
 
 
 __all__ = ["collect_activity", "daily_cap", "dreamer_loop", "enabled", "get_state",
-           "parse_output", "publish", "run_pass", "set_enabled"]
+           "parse_output", "publish", "run_pass", "set_enabled", "verify_citations"]

@@ -1898,19 +1898,64 @@ class AgentOrchestrator:
                                        compaction_archive)
         except Exception:
             logger.debug("digest archive restore skipped", exc_info=True)
-        if consume_compact(session_id) or should_auto_compact(compacted_trace):
-            compact_note = ""
+        digest_org = int(org_id) if org_id else None
+        compact_requested = consume_compact(session_id)
+        compact_due = compact_requested or should_auto_compact(compacted_trace)
+        compact_note = ""
+        deferred = False
+        open_ids: set = set()
+        if digest_compaction.enabled():
+            open_ids = {
+                str(h.get("id")) for h in ((state.get("engagement_brain") or {})
+                                           .get("hypotheses") or [])
+                if isinstance(h, dict) and h.get("status") in ("open", "in_progress")
+            }
+            if digest_compaction.graph_activity_enabled():
+                # Hot/cold by exploration-graph activity (d2): steps about a
+                # node touched in the last COLD_ROUNDS rounds stay hot.
+                try:
+                    open_ids |= await asyncio.to_thread(
+                        digest_compaction.observe_graph_round, digest_org,
+                        str(session_id or ""), compacted_trace[-8:])
+                except Exception:
+                    logger.debug("graph activity round skipped", exc_info=True)
+        if digest_compaction.background_enabled():
+            # A digest built in the background on an earlier turn (d2).
+            status, ready = digest_compaction.take_background(
+                digest_org, str(session_id or ""), compacted_trace)
+            if status == "ready" and ready is not None:
+                digested, ready_note, entry = ready
+                try:
+                    new_archive = digest_compaction.append_entry(
+                        compaction_archive, entry, digested)
+                    compacted_trace, compaction_archive = digested, new_archive
+                    archive_changed = True
+                    compact_note = ready_note
+                    digest_compaction.remember(digest_org, str(session_id or ""),
+                                               compaction_archive)
+                except Exception:
+                    logger.warning("background digest apply failed", exc_info=True)
+                    compact_note = ""
+                compact_due = compact_requested or (
+                    not compact_note and should_auto_compact(compacted_trace))
+            elif status == "pending" and not compact_requested:
+                deferred = True  # applied on a later turn
+            elif status in ("none", "stale"):
+                logger.info("background digest %s; compacting in line", status)
+            elif status == "absent" and compact_due and not compact_requested:
+                if digest_compaction.start_background(
+                        digest_org, str(session_id or ""), compacted_trace,
+                        open_hypothesis_ids=open_ids):
+                    deferred = True
+            if compact_requested and status == "pending":
+                digest_compaction.cancel_background(digest_org, str(session_id or ""))
+        if compact_due and not deferred and not compact_note:
             if digest_compaction.enabled():
                 # Graph-aware digest compaction (E22): hot steps stay, cold
                 # steps become a model digest, originals go to the archive.
                 try:
-                    open_ids = {
-                        str(h.get("id")) for h in ((state.get("engagement_brain") or {})
-                                                   .get("hypotheses") or [])
-                        if isinstance(h, dict) and h.get("status") in ("open", "in_progress")
-                    }
                     digested, compact_note, entry = await digest_compaction.digest_compact(
-                        compacted_trace, organization_id=int(org_id) if org_id else None,
+                        compacted_trace, organization_id=digest_org,
                         open_hypothesis_ids=open_ids)
                     if entry is not None:
                         # Build the new archive before touching the trace, then
@@ -1921,7 +1966,7 @@ class AgentOrchestrator:
                             compaction_archive, entry, digested)
                         compacted_trace, compaction_archive = digested, new_archive
                         archive_changed = True
-                        digest_compaction.remember(int(org_id) if org_id else None,
+                        digest_compaction.remember(digest_org,
                                                    str(session_id or ""), compaction_archive)
                 except Exception:
                     logger.warning("digest compaction failed; using deterministic compaction",
@@ -1929,13 +1974,13 @@ class AgentOrchestrator:
                     compact_note = ""
             if not compact_note:
                 compacted_trace, compact_note = compact_execution_trace(compacted_trace)
-            if compact_note:
-                compacted_brief = compact_note
-                await self._emit_status({
-                    "type": "compacted",
-                    "brief": compact_note[:500],
-                    "kept_steps": len(compacted_trace),
-                })
+        if compact_note:
+            compacted_brief = compact_note
+            await self._emit_status({
+                "type": "compacted",
+                "brief": compact_note[:500],
+                "kept_steps": len(compacted_trace),
+            })
 
         # Set tenant context for tools (including session_id for save_note/get_notes)
         if org_id:
@@ -4451,6 +4496,11 @@ class AgentOrchestrator:
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
         completion_reason = completion_reason or "Session ended"
+        # The run is in wrap-up from here: any specialist still drawing from
+        # the run budget sees it exhausted (run_budget.py, E19).
+        breaker = self._enter_budget_wrapup(state, completion_reason)
+        if breaker:
+            return await self._hard_budget_stop(state, breaker)
 
         if completion_reason == _PLAN_UNAVAILABLE_REASON:
             from app.services.agent.action_ledger import active_run_id, partial_report
@@ -4475,6 +4525,14 @@ class AgentOrchestrator:
         if settlement_brain is None:
             settlement_brain = verified_brain
         self._save_final_snapshot(state, settlement_brain)
+        # Verification and settlement may have spent the reserve: past the
+        # full ceiling the report model call is not made.
+        breaker = self._enter_budget_wrapup(state, completion_reason)
+        if breaker:
+            out = await self._hard_budget_stop(state, breaker)
+            if settlement_brain is not None:
+                out["engagement_brain"] = settlement_brain
+            return out
 
         report_prompt = FINAL_REPORT_PROMPT.format(
             objective=state.get("original_objective", ""),
@@ -4511,6 +4569,59 @@ class AgentOrchestrator:
         if settlement_brain is not None:
             out["engagement_brain"] = settlement_brain
         return out
+
+    def _enter_budget_wrapup(self, state: AgentState, reason: str) -> Optional[str]:
+        """Latch wrap-up on the live run budget; return the hard-breaker reason, if tripped.
+
+        Never raises.
+        """
+        try:
+            from app.services.agent.run_budget import (
+                current_run_budget,
+                hard_breaker_reason,
+            )
+
+            budget = current_run_budget(self.tool_manager)
+            if budget is not None:
+                budget.enter_wrapup(reason)
+            return hard_breaker_reason(
+                self.tool_manager, state.get("token_usage"),
+                price_limit_usd=state.get("price_limit_usd"),
+            )
+        except Exception:
+            logger.debug("run budget wrap-up skipped", exc_info=True)
+            return None
+
+    async def _hard_budget_stop(self, state: AgentState, breaker: str) -> Dict[str, Any]:
+        """Stop the run with no further model call: the whole ceiling is spent."""
+        from app.services.agent.action_ledger import active_run_id, partial_report
+
+        reason = f"Run stopped by the {breaker}"
+        logger.warning("Agent run %s: %s", state.get("session_id"), breaker)
+        try:
+            from app.services.agent.action_ledger import append_action_async
+
+            await append_action_async(
+                active_run_id.get(), uuid.uuid4().hex, "skipped", "budget_hard_breaker",
+                target=(state.get("target_info") or {}).get("primary_target") or "",
+                detail=breaker[:300],
+            )
+        except Exception:
+            logger.debug("hard breaker ledger row skipped", exc_info=True)
+        try:
+            answer = await asyncio.to_thread(partial_report, active_run_id.get(), reason)
+        except Exception:
+            answer = f"Assessment stopped: {reason}."
+        usage = state.get("token_usage")
+        if isinstance(usage, dict):
+            usage = {**usage, "budget_breaker": breaker}
+        self._save_final_snapshot(state)
+        return {
+            "messages": [AIMessage(content=answer)],
+            "task_complete": True,
+            "completion_reason": reason,
+            "token_usage": usage,
+        }
 
     async def _verify_before_stop(
         self, state: AgentState, completion_reason: str,
@@ -4946,7 +5057,9 @@ class AgentOrchestrator:
                 if goals_enabled():
                     goals = await ensure_goals(organization_id, session_id, question)
                     if goals:
-                        await self._emit_status({"type": "run_goals", "goals": goals})
+                        warning = next((g.get("warning") for g in goals if g.get("warning")), "")
+                        await self._emit_status({"type": "run_goals", "goals": goals,
+                                                 **({"warning": warning} if warning else {})})
             if mode != "pilot":
                 # The bounded pilot keeps its own Redis budget; every other run
                 # gets the operator's hard request ceiling, if one is set.

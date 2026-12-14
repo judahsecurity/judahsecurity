@@ -396,15 +396,22 @@ def test_dreamer_pass_is_lease_guarded_capped_and_labelled(factory, monkeypatch)
     class LLM:
         async def ainvoke(self, messages):
             seen.append(messages[1].content)
+            cite = [{"id": "trace:1", "excerpt": "user_b got user_a order 7"}]
             return SimpleNamespace(content=json.dumps({
-                "facts": [{"summary": "orders may lack owner checks", "outcome": "positive"}],
-                "hints": [{"title": "Try PUT /api/orders/7 as user_b", "why": "GET leaked"}]}))
+                "facts": [{"summary": "orders may lack owner checks", "outcome": "positive",
+                           "sources": cite},
+                          {"summary": "uncited guess", "outcome": "positive"}],
+                "hints": [{"title": "Try PUT /api/orders/7 as user_b", "why": "GET leaked",
+                           "sources": cite},
+                          {"title": "made-up quote", "sources": [
+                              {"id": "trace:1", "excerpt": "admin password is hunter2"}]}]}))
 
     assert asyncio.run(dreamer.run_pass(7, "s1", llm=LLM()))["status"] == "skipped"  # switch off
     dreamer.set_enabled(7, "s1", True, updated_by="ana")
     result = asyncio.run(dreamer.run_pass(7, "s1", llm=LLM()))
     assert result["status"] == "ok" and result["written"] == {"facts": 1, "hints": 1}
-    assert "abc.def.ghi" not in seen[0]
+    assert result["dropped_uncited"] == {"facts": 1, "hints": 1}
+    assert "abc.def.ghi" not in seen[0] and "[trace:1]" in seen[0]
     fact = fact_store.list_facts(7, "s1", origin="dreamer")[0]
     assert fact["verified"] is False and fact["confidence"] == "inferred"
     assert "dreamer-unverified" in fact_store.format_facts_for_prompt([fact])

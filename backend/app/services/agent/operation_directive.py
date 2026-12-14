@@ -59,6 +59,8 @@ class OperationDirective:
     # Run goal this directive serves (run_goals.py), e.g. "G2".
     goal_id: str = ""
     goal_title: str = ""
+    # Why work re-opens on a constant-response route (constant_gate strict mode).
+    reopen_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

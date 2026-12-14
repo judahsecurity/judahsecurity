@@ -129,6 +129,8 @@ def _view(row: Any) -> Dict[str, Any]:
         "evidence_ids": list(row.evidence_ids or []),
         "finding_ids": list(row.finding_ids or []),
         "note": row.note or "",
+        "scope": dict(getattr(row, "scope", None) or {}),
+        "warning": getattr(row, "warning", None) or "",
         "proven_at": row.proven_at.isoformat() if row.proven_at else None,
         "waived_by": row.waived_by,
         "waiver_reason": row.waiver_reason,
@@ -147,7 +149,7 @@ def list_goals(organization_id: int, session_id: str) -> List[Dict[str, Any]]:
 
 
 def store_goals(organization_id: int, session_id: str, goals: Iterable[Dict[str, Any]], *,
-                source: str = "model") -> List[Dict[str, Any]]:
+                source: str = "model", warning: str = "") -> List[Dict[str, Any]]:
     """Write goals once; an existing set for the session is returned unchanged."""
     model = _model()
     with _session() as db:
@@ -163,6 +165,8 @@ def store_goals(organization_id: int, session_id: str, goals: Iterable[Dict[str,
                         goal_key=f"G{index}", title=str(goal.get("title") or "")[:MAX_TITLE],
                         verify=str(goal.get("verify") or "")[:MAX_VERIFY], status=GOAL_OPEN,
                         source=source, evidence_ids=[], finding_ids=[], note="",
+                        scope=goal.get("scope") or None,
+                        warning=str(warning or "")[:1000] or None,
                         created_at=datetime.utcnow())
             db.add(row)
             rows.append(row)
@@ -239,36 +243,120 @@ def fallback_goals(objective: str) -> List[Dict[str, str]]:
              "verify": "Evidence or a confirmed finding from this run that answers the objective."}]
 
 
-async def decompose(objective: str, llm: Any) -> tuple:
-    """(goals, source) where source is ``model`` or ``fallback``. Never raises."""
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+# Second attempt: a fresh, stricter prompt (not a follow-up turn), so a model
+# that drifted into prose the first time starts again from the contract.
+STRICT_DECOMPOSE_SYSTEM = (
+    "Output exactly one JSON object and nothing else: no prose, no markdown, no code fence. "
+    'Its only key is "goals", a list of 1 to {max_goals} objects. Each object has exactly two '
+    'string keys: "title" (one checkable outcome of the request, keeping any host, URL or IP it '
+    'names) and "verify" (the evidence that would settle it). Titles must be distinct. Example: '
+    '{{"goals": [{{"title": "Show whether user B can read user A\'s orders on '
+    'https://shop.example.com", "verify": "two-identity request pair with the response"}}]}}'
+)
+
+
+def objective_scope(objective: str) -> Dict[str, List[Any]]:
+    """Hosts, URLs and asset ids the objective names (validated, de-duplicated)."""
+    from urllib.parse import urlsplit
+
+    text = str(objective or "")
+    urls: List[str] = []
+    hosts: List[str] = []
+
+    def _add_host(value: str) -> None:
+        host = str(value or "").strip().lower().rstrip(".")
+        if host and host not in hosts:
+            hosts.append(host)
+
+    for match in _URL.finditer(text):
+        url = match.group(0).rstrip(".,;:)]}>'\"")
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname or ""
+        except ValueError:
+            continue
+        if not host:
+            continue
+        clean = f"{parts.scheme}://{host}{(':' + str(parts.port)) if parts.port else ''}{parts.path}"
+        if clean not in urls:
+            urls.append(clean[:300])
+        _add_host(host)
+    stripped = _URL.sub(" ", text)
+    for match in _IPV4.finditer(stripped):
+        _add_host(match.group(0))
+    for match in _DOMAIN.finditer(stripped):
+        if match.group(0).rsplit(".", 1)[-1].lower() not in _NOT_DOMAIN_SUFFIX:
+            _add_host(match.group(0))
+    if _LOCALHOST.search(stripped):
+        _add_host("localhost")
+    asset_ids: List[int] = []
+    for match in _ASSET_ID.finditer(text):
+        digits = re.findall(r"\d+", match.group(0))
+        if digits and int(digits[-1]) not in asset_ids:
+            asset_ids.append(int(digits[-1]))
+    return {"hosts": hosts[:20], "urls": urls[:20], "asset_ids": asset_ids[:20]}
+
+
+def attach_scope(goals: List[Dict[str, Any]], objective: str) -> List[Dict[str, Any]]:
+    """Give each goal the objective's assets it names, or all of them when it names none."""
+    scope = objective_scope(objective)
+    if not any(scope.values()):
+        return [dict(g) for g in goals]
+    out = []
+    for goal in goals:
+        text = f"{goal.get('title', '')} {goal.get('verify', '')}".lower()
+        hosts = [h for h in scope["hosts"] if h in text]
+        if hosts:
+            own = {"hosts": hosts,
+                   "urls": [u for u in scope["urls"]
+                            if any(f"//{h}" in u for h in hosts)],
+                   "asset_ids": list(scope["asset_ids"])}
+        else:
+            own = {k: list(v) for k, v in scope.items()}
+        out.append({**goal, "scope": own})
+    return out
+
+
+async def decompose_detailed(objective: str, llm: Any) -> Dict[str, Any]:
+    """Decompose with one stricter retry; an explicit, recorded fallback after that.
+
+    Returns ``{"goals", "source", "warning", "attempts"}``; ``source`` is
+    ``model`` or ``fallback``, and a fallback always carries a ``warning``
+    that says why. Goals carry the objective's asset scope. Never raises.
+    """
+    from langchain_core.messages import HumanMessage, SystemMessage
 
     max_goals = _max_goals()
-    messages: list = [
-        SystemMessage(content=DECOMPOSE_SYSTEM.format(max_goals=max_goals)),
-        HumanMessage(content=f"<request>\n{str(objective or '')[:6000]}\n</request>"),
-    ]
+    request = HumanMessage(content=f"<request>\n{str(objective or '')[:6000]}\n</request>")
     if llm is None:
-        return fallback_goals(objective), "fallback"
-    for attempt in range(2):
+        return {"goals": attach_scope(fallback_goals(objective), objective), "source": "fallback",
+                "warning": "goal decomposition skipped: no model available; using the "
+                           "objective as a single goal", "attempts": 0}
+    problems: List[str] = []
+    prompts = (DECOMPOSE_SYSTEM, STRICT_DECOMPOSE_SYSTEM)
+    for attempt, system in enumerate(prompts, start=1):
+        messages = [SystemMessage(content=system.format(max_goals=max_goals)), request]
         try:
             response = await asyncio.wait_for(llm.ainvoke(messages), timeout=DECOMPOSE_TIMEOUT_SECONDS)
         except Exception as exc:
-            logger.warning("goal decomposition call failed: %s", type(exc).__name__)
-            break
-        content = getattr(response, "content", response)
-        goals = parse_goals(content, max_goals)
+            problems.append(f"attempt {attempt}: model call failed ({type(exc).__name__})")
+            continue
+        goals = parse_goals(getattr(response, "content", response), max_goals)
         if goals:
-            return goals, "model"
-        if attempt == 0:
-            messages = messages + [
-                AIMessage(content=str(content)[:4000]),
-                HumanMessage(content=(
-                    "That reply did not match the contract. Send only the JSON object "
-                    f'{{"goals": [...]}} with 1 to {max_goals} entries, each with a non-empty '
-                    "string title and a string verify. No other keys, no prose.")),
-            ]
-    return fallback_goals(objective), "fallback"
+            return {"goals": attach_scope(goals, objective), "source": "model", "warning": "",
+                    "attempts": attempt}
+        problems.append(f"attempt {attempt}: reply broke the JSON contract")
+    warning = ("goal decomposition failed (" + "; ".join(problems) + "); using the objective "
+               "as a single goal")
+    logger.warning("%s", warning)
+    return {"goals": attach_scope(fallback_goals(objective), objective), "source": "fallback",
+            "warning": warning, "attempts": len(prompts)}
+
+
+async def decompose(objective: str, llm: Any) -> tuple:
+    """(goals, source) where source is ``model`` or ``fallback``. Never raises."""
+    result = await decompose_detailed(objective, llm)
+    return result["goals"], result["source"]
 
 
 def _resolve_llm(organization_id: int) -> Any:
@@ -292,8 +380,9 @@ async def ensure_goals(organization_id: int, session_id: str, objective: str, *,
             except Exception:
                 logger.debug("goal decomposer model unavailable", exc_info=True)
                 llm = None
-        goals, source = await decompose(objective, llm)
-        return await asyncio.to_thread(store_goals, organization_id, session_id, goals, source=source)
+        result = await decompose_detailed(objective, llm)
+        return await asyncio.to_thread(store_goals, organization_id, session_id, result["goals"],
+                                       source=result["source"], warning=result["warning"])
     except Exception:
         logger.warning("goal setup failed for session %s", session_id, exc_info=True)
         return []
@@ -319,6 +408,11 @@ def goals_block(goals: List[Dict[str, Any]], *, audience: str = "commander") -> 
         line = f"- {goal['id']} [{status}] {_quote(goal.get('title'))}"
         if goal.get("verify") and status == GOAL_OPEN:
             line += f" | proof: {_quote(goal.get('verify'))}"
+        scope = goal.get("scope") or {}
+        if scope.get("hosts") or scope.get("asset_ids"):
+            assets = [*scope.get("hosts", [])[:6],
+                      *[f"asset {a}" for a in scope.get("asset_ids", [])[:6]]]
+            line += f" | scope: {_quote(', '.join(assets))}"
         lines.append(line)
     open_ids = [g["id"] for g in goals if (g.get("status") or GOAL_OPEN) == GOAL_OPEN]
     if open_ids and audience == "specialist":
@@ -333,6 +427,9 @@ def goals_block(goals: List[Dict[str, Any]], *, audience: str = "commander") -> 
         lines.append("The run cannot complete while a goal is open; only an operator can waive one.")
     else:
         lines.append("Every goal is proven or waived; write the final report.")
+    if any(g.get("warning") for g in goals):
+        lines.append("Note: the objective could not be split into goals; the single goal is "
+                     "the objective itself.")
     lines.append("Operator constraints above still apply and a deny rule wins over any goal.")
     lines.append("=== END RUN GOALS ===")
     return "\n".join(lines)
