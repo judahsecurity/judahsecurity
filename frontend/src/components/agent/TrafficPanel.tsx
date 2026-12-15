@@ -14,8 +14,10 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useT } from "@/i18n";
 import {
   api,
+  type AgentTcpCapturePreview,
   type AgentTrafficDetail,
   type AgentTrafficFilters,
   type AgentTrafficItem,
@@ -27,7 +29,7 @@ import {
 
 const PAGE = 50;
 const LIVE_MAX = 500;
-const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TCP"];
 const REPLAY_METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 const selectClass =
@@ -82,6 +84,7 @@ function MessageView({ title, headers, body, truncated }: {
 }
 
 function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
+  const t = useT();
   const ws = detail.websocket;
   if (!ws) return null;
   return (
@@ -90,6 +93,14 @@ function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
         {ws.frames.length} frames{ws.frames_dropped > 0 && ` (+${ws.frames_dropped} not kept)`}
         {ws.closed && " · closed"}{ws.error && ` · error: ${ws.error}`} · payloads capped at 4 KB, redacted
       </p>
+      {ws.origin === "sandbox" && (
+        <p className="text-muted-foreground">
+          {t("traffic.wsSandboxStats", {
+            up: ws.bytes_up ?? 0, down: ws.bytes_down ?? 0,
+            code: ws.close_code ?? "-", reason: ws.end_reason || "-",
+          })}
+        </p>
+      )}
       <div className="max-h-96 divide-y overflow-auto rounded border">
         {ws.frames.map((frame, index) => (
           <div key={index} className="flex gap-2 px-2 py-1 font-mono">
@@ -165,12 +176,84 @@ function RewriteTrace({ detail }: { detail: AgentTrafficDetail }) {
   );
 }
 
-function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
+function TcpDirection({ sessionId, evidenceId, direction }: {
+  sessionId: string; evidenceId: string; direction: "up" | "down";
+}) {
+  const t = useT();
+  const { toast } = useToast();
+  const [preview, setPreview] = useState<AgentTcpCapturePreview | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.getAgentTcpCapture(sessionId, evidenceId, direction)
+      .then((data) => { if (live) setPreview(data); })
+      .catch((err) => { if (live) setError(errorText(err)); });
+    return () => { live = false; };
+  }, [sessionId, evidenceId, direction]);
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <p className="font-medium">
+          {direction === "up" ? t("traffic.tcpClientToTarget") : t("traffic.tcpTargetToClient")}
+          {preview && <span className="ml-1 text-muted-foreground">({t("traffic.tcpBytes", { count: preview.bytes })})</span>}
+        </p>
+        <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={async () => {
+          try {
+            downloadBlob(await api.downloadAgentTcpCapture(sessionId, evidenceId, direction),
+              `${evidenceId}.${direction}.bin`);
+          } catch (err) {
+            toast({ title: t("traffic.tcpDownloadFailed"), description: errorText(err), variant: "destructive" });
+          }
+        }}>
+          <Download className="mr-1 h-3 w-3" />{t("traffic.tcpDownload")}
+        </Button>
+      </div>
+      {error && <p className="text-destructive">{error}</p>}
+      {preview && (
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/40 p-2 font-mono text-[11px]">
+          {preview.text ?? preview.hex}
+          {preview.truncated && <span className="text-amber-500"> … {t("traffic.tcpPreviewCut")}</span>}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function TcpStreamView({ detail, sessionId }: { detail: AgentTrafficDetail; sessionId?: string }) {
+  const t = useT();
+  const tcp = detail.tcp;
+  if (!tcp) return null;
+  const capture = tcp.capture;
+  return (
+    <div className="space-y-2 text-[11px]">
+      <p className="text-muted-foreground">
+        {t("traffic.tcpSummary", {
+          host: tcp.host, port: tcp.port, up: tcp.bytes_up, down: tcp.bytes_down,
+          seconds: tcp.duration_s ?? "?",
+        })}
+      </p>
+      {!capture && <p className="text-muted-foreground">{t("traffic.tcpNoCapture")}</p>}
+      {capture && !capture.available && <p className="text-amber-600">{t("traffic.tcpCaptureExpired")}</p>}
+      {capture && capture.available && sessionId && (
+        <>
+          <p className="text-muted-foreground">{t("traffic.tcpCaptureNote")}</p>
+          <TcpDirection sessionId={sessionId} evidenceId={detail.evidence_id} direction="up" />
+          <TcpDirection sessionId={sessionId} evidenceId={detail.evidence_id} direction="down" />
+        </>
+      )}
+    </div>
+  );
+}
+
+function ExchangeView({ detail, sessionId }: { detail: AgentTrafficDetail; sessionId?: string }) {
+  const t = useT();
   const ws = Boolean(detail.websocket);
   const sse = Boolean(detail.sse_events);
+  const tcp = Boolean(detail.tcp);
   return (
-    <Tabs defaultValue={ws ? "frames" : sse ? "events" : "response"}>
+    <Tabs defaultValue={tcp ? "tcp" : ws ? "frames" : sse ? "events" : "response"}>
       <TabsList className="h-8">
+        {tcp && <TabsTrigger value="tcp" className="text-xs">{t("traffic.tcpTab")}</TabsTrigger>}
         <TabsTrigger value="request" className="text-xs">Request</TabsTrigger>
         <TabsTrigger value="response" className="text-xs">
           Response {detail.response.status ?? ""}
@@ -178,6 +261,7 @@ function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
         {ws && <TabsTrigger value="frames" className="text-xs">Frames ({detail.websocket?.frames.length})</TabsTrigger>}
         {sse && <TabsTrigger value="events" className="text-xs">Events ({detail.sse_events?.length})</TabsTrigger>}
       </TabsList>
+      {tcp && <TabsContent value="tcp"><TcpStreamView detail={detail} sessionId={sessionId} /></TabsContent>}
       {ws && <TabsContent value="frames"><WebSocketFrames detail={detail} /></TabsContent>}
       {sse && <TabsContent value="events"><SseEvents detail={detail} /></TabsContent>}
       <TabsContent value="request">
@@ -198,6 +282,7 @@ function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
  * are the redacted record; replay credentials come from a registered identity.
  */
 export function TrafficPanel({ sessionId }: { sessionId: string }) {
+  const t = useT();
   const { toast } = useToast();
   const [draft, setDraft] = useState<AgentTrafficFilters>({});
   const [filters, setFilters] = useState<AgentTrafficFilters>({});
@@ -433,6 +518,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <option value="operator_capture">Operator capture</option>
           <option value="analyst_replay">Analyst replays</option>
           <option value="websocket">WebSocket</option>
+          <option value="socks_tcp">{t("traffic.sourceSocksTcp")}</option>
         </select>
         <select className={selectClass} value={draft.rewritten === undefined ? "" : String(draft.rewritten)}
           onChange={(e) => setDraft((d) => ({ ...d, rewritten: e.target.value === "" ? undefined : e.target.value === "true" }))}
@@ -680,7 +766,7 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
             )}
             {!editing ? (
               <>
-                <ExchangeView detail={detail} />
+                <ExchangeView detail={detail} sessionId={sessionId} />
                 <div className="flex justify-end">
                   <Button size="sm" onClick={() => setEditing(true)}>
                     <Repeat className="mr-1 h-3.5 w-3.5" />Edit and replay

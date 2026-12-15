@@ -874,6 +874,14 @@ class Settings(BaseSettings):
     # Sandbox results and the planner prompt carry a compact note of refused
     # egress (and hosts approved since, to retry). Additive.
     AGENT_EGRESS_DENIAL_NOTES: bool = True
+    # f7 (T14): let probe-egress tunnel WebSocket upgrades from sandbox tools
+    # (scope, never-list, method policy and request ceiling still apply) and
+    # record their frames as traffic. False: the relay strips Upgrade as before.
+    AGENT_SANDBOX_WEBSOCKET: bool = True
+    # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
+    # kept as evidence blobs when an org turns capture on in its traffic
+    # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.
+    AGENT_TCP_CAPTURE_MAX_BYTES: int = 256 * 1024
     # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
     # addresses of in-scope hosts in the allowlist (lab targets).
     AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False

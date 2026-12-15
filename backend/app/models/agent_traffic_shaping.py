@@ -137,6 +137,9 @@ class AgentTrafficSettings(Base):
     # d4: largest response body stored in full for the blob endpoint (bytes);
     # NULL = AGENT_TRAFFIC_FULL_BODY_MAX_BYTES.
     full_body_max_bytes = Column(Integer, nullable=True)
+    # f7 (T11): raw TCP (SOCKS) payload kept per direction as an evidence
+    # blob (bytes); NULL or 0 = off (byte counts and redacted first bytes only).
+    tcp_capture_bytes = Column(Integer, nullable=True)
     # {"tavily": key, "brave": key} encrypted with secret_box.
     search_keys_encrypted = Column(Text, nullable=True)
     updated_by = Column(String(200), nullable=True)

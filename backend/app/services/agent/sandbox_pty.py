@@ -27,6 +27,7 @@ reaps the shell's processes in probe-runner (D4 uid reaper).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -177,6 +178,8 @@ def _clean_result(data: Dict[str, Any]) -> Dict[str, Any]:
         out["tcp"] = data["tcp"]
     if isinstance(data.get("udp"), dict):
         out["udp"] = data["udp"]
+    if isinstance(data.get("websockets"), list) and data["websockets"]:
+        out["websockets"] = [w for w in data["websockets"][:20] if isinstance(w, dict)]
     if isinstance(data.get("bot_checkpoints"), list) and data["bot_checkpoints"]:
         out["bot_checkpoints"] = [c for c in data["bot_checkpoints"][:20] if isinstance(c, dict)]
     return out
@@ -266,6 +269,12 @@ async def open_shell(*, hosts: List[str], name: str = "", method_policy: Optiona
     }
     if method_policy is not None:
         payload["method_policy"] = method_policy
+    try:
+        from app.services.agent.sandbox_streams import job_fields
+
+        payload.update(await asyncio.to_thread(job_fields, org))
+    except Exception:
+        pass
     try:
         from app.services.agent import traffic_shaping
 
@@ -451,6 +460,9 @@ class SandboxPtyTools:
     """Mixed into ASMToolsManager; methods use its scope and evidence helpers."""
 
     def _pty_result(self, result: Dict[str, Any]) -> str:
+        from app.services.agent.sandbox_streams import record_sandbox_streams
+
+        record_sandbox_streams(self, result, tool="shell")
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = ("HTTP this shell sent is recorded under exchanges[].evidence_id; "

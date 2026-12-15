@@ -22,6 +22,7 @@ import {
 import {
   api, getApiErrorMessage, type AgentTrafficSettings, type UpstreamProxy, type UpstreamProxyInput,
 } from '@/lib/api';
+import { useT } from '@/i18n';
 import { useToast } from '@/hooks/use-toast';
 import { RewriteRulesCard, SigningHooksCard } from '@/components/settings/TrafficRulesCards';
 import { TargetGateCard } from '@/components/settings/TargetGateCard';
@@ -100,7 +101,11 @@ function EgressAndEvidenceCard({ settings, onSave }: {
   settings: AgentTrafficSettings; onSave: (patch: Partial<AgentTrafficSettings>) => Promise<void>;
 }) {
   const { toast } = useToast();
+  const t = useT();
   const [profile, setProfile] = useState(settings.egress_profile || '');
+  const [tcpKb, setTcpKb] = useState(
+    settings.tcp_capture_bytes ? String(Math.round(settings.tcp_capture_bytes / 1024)) : '');
+  const tcpMaxKb = Math.round((settings.tcp_capture_max || 0) / 1024);
   const [bodyMib, setBodyMib] = useState(
     settings.full_body_max_bytes != null ? String(settings.full_body_max_bytes / MIB) : '');
   const [purgeHost, setPurgeHost] = useState('');
@@ -114,6 +119,7 @@ function EgressAndEvidenceCard({ settings, onSave }: {
       await onSave({
         egress_profile: profile || null,
         full_body_max_bytes: bodyMib.trim() ? Math.round(Number(bodyMib) * MIB) : null,
+        tcp_capture_bytes: tcpKb.trim() ? Math.round(Number(tcpKb) * 1024) : null,
       });
     } finally {
       setBusy('');
@@ -180,6 +186,14 @@ function EgressAndEvidenceCard({ settings, onSave }: {
             In effect: <Badge variant="secondary">{settings.effective_egress_profile || 'passthrough'}</Badge>{' '}
             Bodies larger than the inline preview are stored in full up to this size (max {limitMib} MiB; 0 turns it off)
             and can be downloaded from the exchange.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="space-y-1"><Label>{t('trafficSettings.tcpCaptureLabel')}</Label>
+            <Input type="number" min={0} max={tcpMaxKb} value={tcpKb} onChange={(e) => setTcpKb(e.target.value)}
+              placeholder="0" /></div>
+          <p className="text-xs text-muted-foreground md:col-span-2">
+            {t('trafficSettings.tcpCaptureHelp', { max: tcpMaxKb })}
           </p>
         </div>
         <Button onClick={save} disabled={busy !== ''}>{busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
@@ -517,7 +531,7 @@ export default function TrafficSettingsPage() {
         {settings ? (
           <>
             <IdentificationCard key={`id-${settings.identification_user_agent}-${settings.retention_seconds}`} settings={settings} onSave={save} />
-            <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}`} settings={settings} onSave={save} />
+            <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}-${settings.tcp_capture_bytes}`} settings={settings} onSave={save} />
             <TargetGateCard />
             <AssetScopeRulesCard />
             <OobIntegrationCard />

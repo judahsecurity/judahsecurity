@@ -26,6 +26,7 @@ import base64
 import datetime
 import gzip
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -85,6 +86,12 @@ MAX_TCP_PER_JOB = int(os.environ.get("PROBE_MAX_TCP_PER_JOB", "4000"))
 # kept for at most MAX_STREAMS_PER_JOB connections.
 TCP_PREVIEW_BYTES = max(0, min(int(os.environ.get("PROBE_TCP_PREVIEW_BYTES", "256")), 4096))
 MAX_STREAMS_PER_JOB = 200
+# f7 (T11): optional raw payload per direction of each SOCKS stream, asked
+# for per job by the backend ("tcp_capture" bytes; 0 = off, the default) and
+# returned base64 for the backend to store as an evidence blob. Clamped here.
+TCP_CAPTURE_MAX = max(0, min(int(os.environ.get("PROBE_TCP_CAPTURE_MAX", str(1024 * 1024))),
+                             4 * 1024 * 1024))
+MAX_TCP_CAPTURE_PER_JOB = 16 * 1024 * 1024
 # UDP ASSOCIATE (DNS and other datagrams to in-scope hosts); off by default.
 SOCKS_UDP = os.environ.get("PROBE_SOCKS_UDP", "").lower() in ("1", "true", "yes")
 MAX_UDP_PER_JOB = int(os.environ.get("PROBE_MAX_UDP_PER_JOB", "2000"))
@@ -104,6 +111,16 @@ MAX_MESSAGE_BODY = 32 * 1024 * 1024       # relayed in full up to this size
 MAX_RECORDED_BODY = 256 * 1024             # stored per request or response body
 MAX_RECORDED_PER_JOB = 8 * 1024 * 1024     # stored across one job
 SOCKET_TIMEOUT = 20
+# f7 (T14): WebSocket upgrades through the HTTP proxy (plain and CONNECT/TLS)
+# are tunnelled and their frames recorded. Off: the Upgrade header is
+# stripped as before and the request goes out as a plain GET.
+WEBSOCKET_ENABLED = os.environ.get("PROBE_WEBSOCKET", "true").lower() not in ("0", "false", "no")
+WS_IDLE_SECONDS = max(5.0, min(float(os.environ.get("PROBE_WS_IDLE_SECONDS", "60")), 600.0))
+WS_MAX_SECONDS = max(10.0, min(float(os.environ.get("PROBE_WS_MAX_SECONDS", "300")), 3600.0))
+MAX_WS_PER_JOB = 20
+MAX_WS_FRAMES = 500              # recorded frames per connection (both directions)
+MAX_WS_FRAME_PAYLOAD = 4096      # recorded bytes per frame
+MAX_WS_RECORDED_BYTES = 256 * 1024  # recorded payload bytes per connection
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -759,8 +776,10 @@ def _read_chunked(rfile) -> tuple[bytes, bytes]:
             _bad("body too large")
 
 
-def read_message(rfile, *, response: bool = False, request_method: str = "GET") -> Message | None:
-    head = _read_head(rfile)
+def read_message(rfile, *, response: bool = False, request_method: str = "GET",
+                 head: tuple | None = None) -> Message | None:
+    """Read one message; ``head`` = an already read (start line, headers)."""
+    head = head if head is not None else _read_head(rfile)
     if head is None:
         return None
     start, headers = head
@@ -912,6 +931,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 return
             method, _, rest = request.start.partition(" ")
             target = rest.rsplit(" ", 1)[0] or "/"
+            self._client_sock = client
             self._exchange(job, entry, "https", host, port, addresses, method, target, request, wfile)
         finally:
             for handle in (wfile, rfile):
@@ -943,6 +963,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             target += "?" + parts.query
         request = Message(f"{self.command} {target} HTTP/1.1", list(self.headers.items()), body, body)
         self.close_connection = True
+        self._client_sock = self.connection
         self._exchange(job, entry, "http", parts.hostname, port, addresses, self.command, target,
                        request, self.wfile)
 
@@ -954,6 +975,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             entry.update(allowed=False, reason=why)
             self._deny(403, why, wfile)
             return
+        if websocket_requested(job, method, request.headers):
+            ok, why = websocket_allowed(job)
+            if not ok:
+                entry.update(allowed=False, reason=why)
+                self._deny(403, why, wfile)
+                return
+            entry["websocket"] = True
         admitted, _waited = pace_acquire(job, host)
         if not admitted:
             entry.update(allowed=False, reason="egress pacing: host cooling down")
@@ -966,7 +994,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             status_seen, retry_after = self._exchange_paced(
                 job, entry, scheme, host, port, addresses, method, target, request, wfile)
         finally:
-            if job.get("pace"):
+            if job.get("pace") and not entry.pop("pace_released", False):
                 pace_release(job, host, status_seen, retry_after)
 
     def _exchange_paced(self, job, entry, scheme, host, port, addresses, method, target,
@@ -1000,6 +1028,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 job.get("shaping"), host, method, target, request.headers)
             if not entry["rewritten_by"]:
                 entry.pop("rewritten_by")
+            if entry.get("websocket"):
+                return self._websocket(job, entry, scheme, host, port, method, target, request,
+                                       upstream, wfile, started)
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
                 response = read_message(upstream.makefile("rb"), response=True, request_method=method)
@@ -1065,6 +1096,359 @@ class ProxyHandler(BaseHTTPRequestHandler):
         entry.update(recorded=True, status=status)
 
 
+    def _websocket(self, job, entry, scheme, host, port, method, target, request, upstream,
+                   wfile, started):
+        """f7 (T14): pass a WebSocket upgrade through and record its frames.
+
+        Scope, the never-list, the method policy, pacing and the request
+        ceiling were all applied before this point, exactly as for any other
+        request. A non-101 answer is relayed and recorded like any exchange.
+        """
+        upstream.sendall(ws_request_head(method, target, request.headers))
+        try:
+            start, headers, leftover = read_raw_head(upstream)
+        except (ValueError, OSError) as exc:
+            entry["reason"] = f"bad upstream response: {exc}"
+            self._deny(502, "bad upstream response", wfile)
+            return None, ""
+        parts = start.split(" ", 2)
+        status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        if status != 101:
+            reader = io.BufferedReader(_PrefixedRaw(leftover, upstream))
+            try:
+                response = read_message(reader, response=True, request_method=method,
+                                        head=(start, headers))
+            except (ValueError, OSError) as exc:
+                entry["reason"] = f"bad upstream response: {exc}"
+                self._deny(502, "bad upstream response", wfile)
+                return None, ""
+            wfile.write(_serialize(response.start, response.headers, response.raw_body))
+            wfile.flush()
+            self._record(job, entry, scheme, host, port, method, target, request, response,
+                         time.monotonic() - started)
+            return status, response.header("Retry-After")
+        wfile.write(ws_response_head(start, headers))
+        wfile.flush()
+        # A tunnel can stay open for minutes: give the host's pacing slot back now.
+        if job.get("pace"):
+            pace_release(job, host, 101)
+            entry["pace_released"] = True
+        default = 443 if scheme == "https" else 80
+        authority = _norm_host(host) + ("" if port == default else f":{port}")
+        ws_scheme = "wss" if scheme == "https" else "ws"
+        record = ws_new_record(f"{ws_scheme}://{authority}{target}", request.headers, status,
+                               headers)
+        kept = ws_register(job, record)
+        entry.update(recorded=kept, status=101)
+        client = getattr(self, "_client_sock", None) or self.connection
+        ws_tunnel(client, upstream, record, job, initial_down=leftover)
+        return 101, ""
+
+
+# --------------------------------------------------------------------------
+# WebSocket tunnel and frame recording (f7, T14)
+# --------------------------------------------------------------------------
+
+def websocket_requested(job: dict, method: str, headers) -> bool:
+    """A GET asking for ``Upgrade: websocket`` while the relay and job allow it."""
+    if not WEBSOCKET_ENABLED or job.get("websocket") is False or str(method).upper() != "GET":
+        return False
+    upgrade = connection = ""
+    for name, value in headers:
+        lowered = str(name).lower()
+        if lowered == "upgrade":
+            upgrade += "," + str(value).lower()
+        elif lowered == "connection":
+            connection += "," + str(value).lower()
+    return "websocket" in upgrade and "upgrade" in connection
+
+
+def websocket_allowed(job: dict) -> tuple[bool, str]:
+    """Frames can carry writes: closed under an operator method policy that
+    forbids writes (the same rule as the raw TCP lane)."""
+    policy = job.get("policy")
+    if policy is not None and not policy.get("allow_writes"):
+        return False, "WebSocket is unavailable under the operator method policy"
+    return True, ""
+
+
+def ws_request_head(method: str, target: str, headers) -> bytes:
+    """The upgrade request for the server. Compression is not offered
+    (Sec-WebSocket-Extensions dropped) so recorded frames stay readable."""
+    lines = [f"{method} {target} HTTP/1.1"]
+    for name, value in headers:
+        lowered = str(name).lower()
+        if lowered in _HOP_BY_HOP or lowered in ("sec-websocket-extensions", "content-length",
+                                                 "transfer-encoding"):
+            continue
+        lines.append(f"{name}: {value}")
+    lines += ["Connection: Upgrade", "Upgrade: websocket"]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+
+def ws_response_head(start: str, headers) -> bytes:
+    lines = [start] + [f"{k}: {v}" for k, v in headers if str(k).lower() not in _HOP_BY_HOP]
+    lines += ["Connection: Upgrade", "Upgrade: websocket"]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+
+def read_raw_head(sock) -> tuple[str, list, bytes]:
+    """Read a response head straight from the socket: (start, headers, bytes after it).
+
+    The bytes after the head may already be WebSocket frames, so no buffered
+    reader may swallow them."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        if len(data) > MAX_HEAD_BYTES:
+            _bad("message head too large")
+        chunk = sock.recv(8192)
+        if not chunk:
+            _bad("truncated message head")
+        data += chunk
+    raw, _, rest = data.partition(b"\r\n\r\n")
+    lines = raw.decode("latin-1").split("\r\n")
+    headers = []
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if not sep:
+            _bad("malformed header line")
+        headers.append((name.strip(), value.strip()))
+    return lines[0], headers, rest
+
+
+class _PrefixedRaw(io.RawIOBase):
+    """Raw stream that yields already-read bytes first, then the socket."""
+
+    def __init__(self, prefix: bytes, sock) -> None:
+        super().__init__()
+        self._prefix, self._sock = prefix, sock
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        if self._prefix:
+            n = min(len(buffer), len(self._prefix))
+            buffer[:n] = self._prefix[:n]
+            self._prefix = self._prefix[n:]
+            return n
+        data = self._sock.recv(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+
+def ws_new_record(url: str, request_headers, status: int, response_headers) -> dict:
+    return {"url": url[:2000], "request_headers": dict(request_headers),
+            "status": status, "response_headers": dict(response_headers),
+            "frames": [], "frames_dropped": 0, "recorded_bytes": 0,
+            "bytes_up": 0, "bytes_down": 0, "frames_up": 0, "frames_down": 0,
+            "opened_at": round(time.time(), 3), "closed_at": None, "duration_s": 0.0,
+            "close_code": None, "closed": False, "end_reason": "", "compressed": False}
+
+
+def ws_register(job: dict, record: dict) -> bool:
+    with _jobs_lock:
+        sockets = job.setdefault("websockets", [])
+        if len(sockets) >= MAX_WS_PER_JOB:
+            job["websockets_dropped"] = job.get("websockets_dropped", 0) + 1
+            return False
+        sockets.append(record)
+        return True
+
+
+_WS_OPCODES = {0: "continuation", 1: "text", 2: "binary", 8: "close", 9: "ping", 10: "pong"}
+
+
+class WsFrameParser:
+    """Incremental RFC 6455 frame reader for one direction of a tunnel.
+
+    It only observes: bytes are forwarded unchanged by the caller. It keeps
+    the frame header and at most MAX_WS_FRAME_PAYLOAD unmasked payload bytes
+    per frame, so a large frame costs no memory."""
+
+    def __init__(self, record: dict, job: dict, direction: str, started: float) -> None:
+        self.record, self.job, self.direction, self.started = record, job, direction, started
+        self.head = b""
+        self.frame: dict | None = None
+        self.remaining = 0
+        self.mask = b""
+        self.offset = 0
+        self.kept = bytearray()
+        self.message_opcode = 1
+
+    def _head_size(self) -> int:
+        if len(self.head) < 2:
+            return 2
+        size = 2 + {126: 2, 127: 8}.get(self.head[1] & 0x7F, 0)
+        return size + (4 if self.head[1] & 0x80 else 0)
+
+    def feed(self, data: bytes) -> None:
+        i = 0
+        while i < len(data):
+            if self.frame is None:
+                need = self._head_size()
+                take = min(need - len(self.head), len(data) - i)
+                self.head += data[i:i + take]
+                i += take
+                if len(self.head) < 2 or len(self.head) < self._head_size():
+                    continue
+                self._start_frame()
+                if self.remaining == 0:
+                    self._finish()
+                continue
+            take = min(self.remaining, len(data) - i)
+            room = MAX_WS_FRAME_PAYLOAD - len(self.kept)
+            if room > 0:
+                chunk = data[i:i + min(take, room)]
+                if self.mask:
+                    chunk = bytes(b ^ self.mask[(self.offset + k) % 4] for k, b in enumerate(chunk))
+                self.kept += chunk
+            self.offset += take
+            self.remaining -= take
+            i += take
+            if self.remaining == 0:
+                self._finish()
+
+    def _start_frame(self) -> None:
+        b0, b1 = self.head[0], self.head[1]
+        length = b1 & 0x7F
+        pos = 2
+        if length == 126:
+            length = int.from_bytes(self.head[2:4], "big")
+            pos = 4
+        elif length == 127:
+            length = int.from_bytes(self.head[2:10], "big")
+            pos = 10
+        self.mask = self.head[pos:pos + 4] if b1 & 0x80 else b""
+        opcode = b0 & 0x0F
+        self.frame = {"fin": bool(b0 & 0x80), "rsv1": bool(b0 & 0x40), "opcode": opcode,
+                      "size": length}
+        self.remaining = length
+        self.offset = 0
+        self.kept = bytearray()
+
+    def _finish(self) -> None:
+        frame, kept = self.frame or {}, bytes(self.kept)
+        self.head, self.frame, self.mask, self.kept = b"", None, b"", bytearray()
+        opcode = frame.get("opcode", 0)
+        if opcode in (1, 2):
+            self.message_opcode = opcode
+        record, size = self.record, int(frame.get("size") or 0)
+        out = {"direction": self.direction, "opcode": opcode,
+               "type": _WS_OPCODES.get(opcode, f"reserved-{opcode}"), "fin": frame.get("fin"),
+               "size": size, "t_ms": int((time.monotonic() - self.started) * 1000),
+               "at": round(time.time(), 3), "truncated": size > len(kept)}
+        if frame.get("rsv1"):
+            out["compressed"] = True
+        textual = opcode == 1 or (opcode == 0 and self.message_opcode == 1)
+        if opcode == 8 and len(kept) >= 2:
+            out["close_code"] = int.from_bytes(kept[:2], "big")
+            out["payload"] = _ws_redact(kept[2:].decode("utf-8", "replace"))
+        elif textual and not frame.get("rsv1"):
+            out["payload"] = _ws_redact(kept.decode("utf-8", "replace"))
+        elif kept:
+            out["payload_b64"] = base64.b64encode(kept).decode("ascii")
+        cost = len(kept) + 96
+        with _jobs_lock:
+            key = "up" if self.direction == "sent" else "down"
+            record["frames_" + key] += 1
+            if opcode == 8:
+                record["close_code"] = out.get("close_code")
+            if frame.get("rsv1"):
+                record["compressed"] = True
+            if (len(record["frames"]) >= MAX_WS_FRAMES
+                    or record["recorded_bytes"] + cost > MAX_WS_RECORDED_BYTES
+                    or self.job.get("recorded_bytes", 0) + cost > MAX_RECORDED_PER_JOB):
+                record["frames_dropped"] += 1
+                return
+            record["recorded_bytes"] += cost
+            self.job["recorded_bytes"] = self.job.get("recorded_bytes", 0) + cost
+            record["frames"].append(out)
+
+
+def _ws_redact(text: str) -> str:
+    """Mask credentials in a text frame like SOCKS stream evidence; the
+    backend's evidence redaction runs again when the record is stored."""
+    for pattern, repl in _REDACTIONS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def ws_tunnel(client, upstream, record: dict, job: dict, *, initial_down: bytes = b"",
+              idle: float | None = None, max_seconds: float | None = None) -> None:
+    """Pipe frames both ways until a side closes, the job ends, or a limit hits."""
+    import select
+
+    idle = WS_IDLE_SECONDS if idle is None else idle
+    max_seconds = WS_MAX_SECONDS if max_seconds is None else max_seconds
+    started = time.monotonic()
+    parsers = {"sent": WsFrameParser(record, job, "sent", started),
+               "received": WsFrameParser(record, job, "received", started)}
+    reason = "closed"
+    try:
+        if initial_down:
+            parsers["received"].feed(initial_down)
+            with _jobs_lock:
+                record["bytes_down"] += len(initial_down)
+            client.sendall(initial_down)
+        sockets = [client, upstream]
+        last = time.monotonic()
+        while True:
+            now = time.monotonic()
+            if now - last > idle:
+                reason = "idle timeout"
+                break
+            if now - started > max_seconds:
+                reason = "duration limit"
+                break
+            if job.get("revoked") or job.get("done"):
+                reason = "job ended"
+                break
+            ready = [s for s in sockets if isinstance(s, ssl.SSLSocket) and s.pending()]
+            if not ready:
+                ready, _, errored = select.select(sockets, [], sockets, 1.0)
+                if errored:
+                    reason = "socket error"
+                    break
+            stop = False
+            for sock in ready:
+                try:
+                    data = sock.recv(65536)
+                except (ssl.SSLWantReadError, socket.timeout):
+                    continue
+                except OSError:
+                    data = b""
+                if not data:
+                    reason = "client closed" if sock is client else "server closed"
+                    stop = True
+                    break
+                direction = "sent" if sock is client else "received"
+                parsers[direction].feed(data)
+                with _jobs_lock:
+                    record["bytes_up" if direction == "sent" else "bytes_down"] += len(data)
+                try:
+                    (upstream if sock is client else client).sendall(data)
+                except OSError:
+                    reason = "write failed"
+                    stop = True
+                    break
+                last = time.monotonic()
+            if stop:
+                break
+    finally:
+        with _jobs_lock:
+            record.update(closed=True, end_reason=reason, closed_at=round(time.time(), 3),
+                          duration_s=round(time.monotonic() - started, 3))
+
+
+def ws_snapshot(job: dict) -> list:
+    """A copy of the job's WebSocket records, safe to serialize while tunnels run."""
+    import copy
+
+    with _jobs_lock:
+        return copy.deepcopy(job.get("websockets") or [])
+
+
 # --------------------------------------------------------------------------
 # SOCKS5 (raw TCP: nmap -sT, netcat, protocol clients via proxychains)
 # --------------------------------------------------------------------------
@@ -1107,13 +1491,39 @@ def stream_preview(data: bytes) -> dict:
     return {"bytes": len(data), "text": text}
 
 
+def tcp_capture_limit(job: dict) -> int:
+    """Per-direction capture the job asked for, clamped (0 = off)."""
+    try:
+        wanted = int(job.get("tcp_capture") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(wanted, TCP_CAPTURE_MAX))
+
+
 def _note_stream(job: dict, host: str, port: int, ip: str, stats: dict, started: float) -> None:
     record = {"host": host, "port": port, "ip": ip,
               "bytes_up": stats["up"], "bytes_down": stats["down"],
-              "duration_s": round(time.monotonic() - started, 3)}
+              "duration_s": round(time.monotonic() - started, 3),
+              "opened_at": round(time.time() - (time.monotonic() - started), 3)}
     if TCP_PREVIEW_BYTES:
         record["first_up"] = stream_preview(stats["first_up"])
         record["first_down"] = stream_preview(stats["first_down"])
+    up, down = bytes(stats.get("cap_up") or b""), bytes(stats.get("cap_down") or b"")
+    if up or down:
+        with _jobs_lock:
+            used = job.get("captured_bytes", 0)
+            fits = used + len(up) + len(down) <= MAX_TCP_CAPTURE_PER_JOB
+            if fits:
+                job["captured_bytes"] = used + len(up) + len(down)
+        if fits:
+            record["capture"] = {
+                "up_b64": base64.b64encode(up).decode("ascii"),
+                "down_b64": base64.b64encode(down).decode("ascii"),
+                "up_truncated": stats["up"] > len(up),
+                "down_truncated": stats["down"] > len(down),
+            }
+        else:
+            record["capture_dropped"] = "job capture budget exhausted"
     with _jobs_lock:
         if len(job["streams"]) < MAX_STREAMS_PER_JOB:
             job["streams"].append(record)
@@ -1140,14 +1550,16 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 def _relay_tcp(a: socket.socket, b: socket.socket, idle: float = 60.0,
-               preview: int = 0) -> dict:
+               preview: int = 0, capture: int = 0) -> dict:
     """Pipe a<->b until either side closes; return byte counts and first bytes.
 
-    ``a`` is the client: "up" is client -> target.
+    ``a`` is the client: "up" is client -> target. With ``capture`` the first
+    that many raw bytes per direction are kept too (``cap_up``/``cap_down``).
     """
     import select
 
-    stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b""}
+    stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b"",
+             "cap_up": bytearray(), "cap_down": bytearray()}
     sockets = [a, b]
     last = time.monotonic()
     while time.monotonic() - last < idle:
@@ -1166,6 +1578,9 @@ def _relay_tcp(a: socket.socket, b: socket.socket, idle: float = 60.0,
             first = "first_" + direction
             if preview and len(stats[first]) < preview:
                 stats[first] += data[: preview - len(stats[first])]
+            kept = stats["cap_" + direction]
+            if capture and len(kept) < capture:
+                kept += data[: capture - len(kept)]
             try:
                 (b if sock is a else a).sendall(data)
             except OSError:
@@ -1355,7 +1770,8 @@ class SocksHandler(socketserver.BaseRequestHandler):
             started = time.monotonic()
             stats = {"up": 0, "down": 0, "first_up": b"", "first_down": b""}
             try:
-                stats = _relay_tcp(client, upstream, preview=TCP_PREVIEW_BYTES)
+                stats = _relay_tcp(client, upstream, preview=TCP_PREVIEW_BYTES,
+                                   capture=tcp_capture_limit(job))
             finally:
                 upstream.close()
                 _note_stream(job, host, port, address, stats, started)
@@ -1766,6 +2182,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
                 raise ValueError("invalid workspace")
             browser = bool(req.get("browser")) and not command
+            # f7: the backend may switch WebSocket tunnelling off per job.
+            websocket = req.get("websocket") is not False
+            tcp_capture = max(0, min(int(req.get("tcp_capture") or 0), TCP_CAPTURE_MAX))
             ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             job_id = str(req.get("job_id") or "")
@@ -1793,7 +2212,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                "job_id": job_id, "session_key": session_key, "streams": [],
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
                "pace": pace, "checkpoints": [], "paced_wait": 0.0,
-               "adb": adb, "adb_log": []}
+               "adb": adb, "adb_log": [], "websocket": websocket, "websockets": [],
+               "tcp_capture": tcp_capture}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -1807,6 +2227,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         finally:
             with _jobs_lock:
                 _jobs.pop(token, None)
+                job["done"] = True
         result["egress"] = job["log"]
         result["exchanges"] = job["exchanges"]
         result["exchanges_dropped"] = job["dropped"]
@@ -1820,6 +2241,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             result["paced_wait_seconds"] = round(job["paced_wait"], 3)
         if job["udp_count"] or job["udp"]:
             result["udp"] = _udp_summary(job)
+        if job["websockets"]:
+            result["websockets"] = ws_snapshot(job)
+            result["websockets_dropped"] = int(job.get("websockets_dropped") or 0)
         if adb is not None:
             result["adb"] = {"endpoint": adb.endpoint, "endpoint_id": adb.endpoint_id,
                              "serial": adb.serial, "decisions": job["adb_log"][:200]}
@@ -1851,6 +2275,10 @@ def _drain_job(job: dict) -> dict:
         exchanges, job["exchanges"] = job["exchanges"], []
         dropped, job["dropped"] = job["dropped"], 0
         checkpoints, job["checkpoints"] = job["checkpoints"], []
+        # Open tunnels keep appending to their record: hand back only closed ones.
+        sockets = job.get("websockets") or []
+        closed = [w for w in sockets if w.get("closed")]
+        job["websockets"] = [w for w in sockets if not w.get("closed")]
         job["recorded_bytes"] = 0
     out = {"egress": log, "exchanges": exchanges, "exchanges_dropped": dropped,
            "requests_sent": int(job.get("sent") or 0), "tcp": _tcp_summary(job)}
@@ -1858,6 +2286,8 @@ def _drain_job(job: dict) -> dict:
         out["bot_checkpoints"] = checkpoints
     if job.get("udp_count") or job.get("udp"):
         out["udp"] = _udp_summary(job)
+    if closed:
+        out["websockets"] = closed
     return out
 
 
@@ -1890,6 +2320,7 @@ def shell_request(op: str, req: dict) -> tuple:
             max_requests = req.get("max_requests")
             max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
                             else max(0, min(int(max_requests), PTY_MAX_REQUESTS)))
+            tcp_capture = max(0, min(int(req.get("tcp_capture") or 0), TCP_CAPTURE_MAX))
         except (ValueError, TypeError):
             return 400, {"error": "invalid shell request"}
         if not allowed:
@@ -1903,7 +2334,9 @@ def shell_request(op: str, req: dict) -> tuple:
                "policy": policy, "max_requests": max_requests, "sent": 0,
                "job_id": job_id, "session_key": session_key, "streams": [],
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
-               "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True}
+               "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True,
+               "websocket": req.get("websocket") is not False, "websockets": [],
+               "tcp_capture": tcp_capture}
         with _jobs_lock:
             _jobs[token] = job
             _shells[job_id] = token
@@ -1945,6 +2378,7 @@ def shell_request(op: str, req: dict) -> tuple:
         with _jobs_lock:
             _jobs.pop(token, None)
             _shells.pop(job_id, None)
+            job["done"] = True  # ends the shell's open WebSocket tunnels
     if isinstance(payload, dict):
         payload = {**payload, **_drain_job(job)}
     return status, payload

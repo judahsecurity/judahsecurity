@@ -1021,6 +1021,7 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_scope_requests ADD COLUMN IF NOT EXISTS revoke_note TEXT",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS egress_profile VARCHAR(32)",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS full_body_max_bytes INTEGER",
+        "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS tcp_capture_bytes INTEGER",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS secrets_encrypted TEXT",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS hit_count INTEGER DEFAULT 0",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS last_hit_at TIMESTAMP",

@@ -13,7 +13,7 @@ import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast
 from sqlalchemy.orm import Session
@@ -272,6 +272,36 @@ async def traffic_full_body(
         "X-Content-Type-Options": "nosniff",
         "X-Prowl-Content-Type": re.sub(r"[^\x20-\x7e]", "", content_type)[:200],
         "X-Prowl-Body-Sha256": str(info.get("sha256") or ""),
+        "Cache-Control": "no-store",
+    })
+
+
+@router.get("/sessions/{session_id}/traffic/{evidence_id}/tcp-capture")
+async def traffic_tcp_capture(
+    session_id: str,
+    evidence_id: str,
+    direction: str = Query(..., pattern="^(up|down)$"),
+    download: bool = Query(False, description="The raw bytes as an attachment instead of a preview"),
+    current_user: User = Depends(require_viewer),
+    db: Session = Depends(get_db),
+):
+    """f7 (T11): captured raw TCP bytes of one direction of a SOCKS stream.
+
+    A JSON preview (text or hex, 64 KB) by default; ``download=true`` gives
+    the raw bytes as an attachment, never rendered inline."""
+    org_id = _session_org(db, current_user, session_id)
+    if not _EVIDENCE_ID.fullmatch(evidence_id):
+        raise HTTPException(status_code=404, detail="Exchange not found or expired")
+    try:
+        data = await asyncio.to_thread(
+            lambda: tw.tcp_capture(tw.session_store(org_id, session_id), evidence_id, direction))
+    except tw.TrafficError as exc:
+        raise _http(exc)
+    if not download:
+        return {"evidence_id": evidence_id, "direction": direction, **tw.capture_preview(data)}
+    return Response(content=data, media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{evidence_id}.{direction}.bin"',
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
     })
 

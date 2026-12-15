@@ -2385,6 +2385,7 @@ export interface AgentTrafficDetail {
   signed_by?: { hook: number; version: number }[];
   signing_errors?: { hook: number; version: number; error: string }[];
   websocket?: AgentWebSocketView | null;
+  tcp?: AgentTcpStreamView | null;
   sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
 }
 
@@ -2404,6 +2405,41 @@ export interface AgentWebSocketView {
   frames_dropped: number;
   closed: boolean;
   error: string;
+  // f7: sandbox tunnels (probe-egress) also report these.
+  end_reason?: string;
+  close_code?: number | null;
+  bytes_up?: number;
+  bytes_down?: number;
+  duration_s?: number | null;
+  origin?: string;
+}
+
+/** f7 (T11): a raw TCP (SOCKS) stream recorded as traffic. */
+export interface AgentTcpStreamView {
+  host: string;
+  port: number;
+  ip?: string;
+  bytes_up: number;
+  bytes_down: number;
+  duration_s?: number | null;
+  opened_at?: number | null;
+  tool?: string;
+  capture?: {
+    up_bytes: number;
+    down_bytes: number;
+    up_truncated: boolean;
+    down_truncated: boolean;
+    available: boolean;
+  };
+}
+
+export interface AgentTcpCapturePreview {
+  evidence_id: string;
+  direction: 'up' | 'down';
+  bytes: number;
+  truncated: boolean;
+  text?: string;
+  hex?: string;
 }
 
 // --- P11 traffic shaping and network controls ---------------------------
@@ -2549,6 +2585,9 @@ export interface AgentTrafficSettings {
   egress_profiles?: EgressProfileInfo[];
   full_body_max_bytes?: number | null;
   effective_full_body_max_bytes?: number;
+  tcp_capture_bytes?: number | null;
+  effective_tcp_capture_bytes?: number;
+  tcp_capture_max?: number;
   full_body_max_limit?: number;
 }
 
@@ -6199,6 +6238,22 @@ class ApiClient {
   /** Full stored response body of one exchange (may be larger than the inline preview). */
   async downloadAgentTrafficBody(sessionId: string, evidenceId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/body`, {
+      responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
+  /** f7 (T11): preview of one direction of a captured raw TCP stream. */
+  async getAgentTcpCapture(sessionId: string, evidenceId: string, direction: 'up' | 'down') {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/tcp-capture`, {
+      params: { direction },
+    });
+    return response.data as AgentTcpCapturePreview;
+  }
+
+  async downloadAgentTcpCapture(sessionId: string, evidenceId: string, direction: 'up' | 'down') {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/tcp-capture`, {
+      params: { direction, download: true },
       responseType: 'blob',
     });
     return response.data as Blob;

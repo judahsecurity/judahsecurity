@@ -1,7 +1,6 @@
 {
   "app.brand": "Judah Security",
   "app.platform": "ASM Platform",
-
   "common.loading": "Loading…",
   "common.close": "Close",
   "common.dismiss": "Dismiss",
@@ -20,20 +19,16 @@
   "common.previous": "Previous",
   "common.next": "Next",
   "common.noResults": "Nothing to show yet.",
-
   "pagination.pageOf": "Page {page} of {pages}",
   "pagination.range": "Showing {from}–{to} of {total}",
-
   "severity.critical": "Critical",
   "severity.high": "High",
   "severity.medium": "Medium",
   "severity.low": "Low",
   "severity.info": "Info",
   "severity.none": "None",
-
   "language.label": "Language",
   "language.description": "Interface language for this browser. Data, findings and agent output stay in their original language.",
-
   "shell.loading": "Loading…",
   "shell.collapseSidebar": "Collapse sidebar",
   "shell.expandSidebar": "Expand sidebar",
@@ -42,7 +37,6 @@
   "shell.notifications": "Notifications",
   "shell.updateAvailable": "A newer release is available: {latest} (running {current}).",
   "shell.releaseNotes": "Release notes",
-
   "nav.group.overview": "Overview",
   "nav.group.exposure": "Exposure",
   "nav.group.operations": "Operations",
@@ -74,7 +68,6 @@
   "nav.auditLog": "Audit Log",
   "nav.backendLogs": "Backend Logs",
   "nav.settings": "Settings",
-
   "login.platform": "Platform",
   "login.feature.discovery": "Attack Surface Discovery",
   "login.feature.scanning": "Continuous Vulnerability Scanning",
@@ -98,7 +91,6 @@
   "login.welcomeDetail": "Successfully logged in.",
   "login.failed": "Login failed",
   "login.invalidCredentials": "Invalid credentials",
-
   "dashboard.title": "Dashboard",
   "dashboard.subtitle": "Overview of your attack surface",
   "dashboard.loadingMap": "Loading map…",
@@ -191,7 +183,6 @@
   "dashboard.quick.runScan": "Run Scan",
   "dashboard.quick.assetDiscovery": "Asset Discovery",
   "dashboard.quick.screenshots": "Screenshots",
-
   "settings.title": "Settings",
   "settings.subtitle": "Configure API keys and platform settings",
   "settings.language.title": "Language and region",
@@ -393,7 +384,6 @@
   "settings.system.nucleiVersion": "Nuclei version",
   "settings.system.templates": "Templates",
   "settings.system.database": "Database",
-
   "approvalDepth.cancel": "Cancel",
   "approvalDepth.builtin.title": "Built-in deny rules",
   "approvalDepth.builtin.description": "These rules refuse irreversible actions (wiping disks or system paths, dropping databases, flushing firewalls, bulk deletes, archiving a whole filesystem to the network) whatever the policy, your rules, turbo, autonomous mode, the AI reviewer or the model judge say. They cannot be edited. An admin may disable one for this organization, with a reason; every change is audited.",
@@ -584,5 +574,20 @@
   "sideQuestions.cancelled": "Stopped.",
   "sideQuestions.interrupted": "Interrupted before it finished.",
   "sideQuestions.older": "Older questions",
-  "sideQuestions.memoryNote": "Older questions and answers are kept as a summary and still inform new answers."
+  "sideQuestions.memoryNote": "Older questions and answers are kept as a summary and still inform new answers.",
+  "traffic.sourceSocksTcp": "Raw TCP (SOCKS)",
+  "traffic.tcpTab": "TCP stream",
+  "traffic.tcpClientToTarget": "Client to target",
+  "traffic.tcpTargetToClient": "Target to client",
+  "traffic.tcpBytes": "{count} bytes captured",
+  "traffic.tcpDownload": "Raw bytes",
+  "traffic.tcpDownloadFailed": "Download failed",
+  "traffic.tcpPreviewCut": "preview cut at 64 KB; download the raw bytes for the rest",
+  "traffic.tcpSummary": "{host}:{port} · {up} bytes sent, {down} bytes received · {seconds} s",
+  "traffic.tcpNoCapture": "Only byte counts and the redacted first bytes were kept: raw TCP capture is off for this organization.",
+  "traffic.tcpCaptureExpired": "The captured bytes are no longer stored (retention or deletion).",
+  "traffic.tcpCaptureNote": "Raw bytes as sent and received, not redacted. Stored with the evidence (encrypted when encryption at rest is on) and pruned with the traffic retention.",
+  "traffic.wsSandboxStats": "Sandbox tunnel · {up} bytes sent, {down} bytes received · close code {code} · ended: {reason}",
+  "trafficSettings.tcpCaptureLabel": "Raw TCP capture per direction (KB)",
+  "trafficSettings.tcpCaptureHelp": "Keep the first bytes of each direction of every SOCKS connection from sandbox tools as an evidence blob, viewable in the traffic detail. Empty or 0 keeps only byte counts and redacted first bytes. Maximum {max} KB."
 }

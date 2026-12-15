@@ -8681,6 +8681,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
+    def _record_sandbox_streams(self, result: Dict[str, Any]) -> None:
+        """f7: WebSockets (T14) and captured raw TCP (T11) of a sandbox job become evidence."""
+        from app.services.agent.sandbox_streams import record_sandbox_streams
+
+        record_sandbox_streams(self, result, tool=str(result.get("execution") or "sandbox"))
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -8925,6 +8931,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             result["provenance"] = record_sandbox_exec(
                 kind="probe", command=source, scope_hosts=hosts,
                 runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
         oob_allowed = mode != "isolated" or bool(self._oob_callbacks_allowed)
@@ -8984,6 +8991,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             kind="shell", command=command,
             scope_hosts=self._probe_scope_hosts(allowed_hosts),
             runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = (
@@ -9036,6 +9044,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         result["provenance"] = record_sandbox_exec(
             kind="browser", command=script, scope_hosts=hosts,
             runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = (
