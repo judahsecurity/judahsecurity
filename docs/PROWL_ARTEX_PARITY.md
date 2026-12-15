@@ -150,7 +150,7 @@ accepts target approvals).
 | E14 | Hypothesis close reason / reopen gate | DONE | P5: close reason, reopen gate (flag) |
 | E15 | Capability ledger | DONE | P13a: `capability_ledger.py`; refusal with `AGENT_CAPABILITY_STRICT` |
 | E16 | Coverage ledger | HAVE | `coverage_cells.py` |
-| E17 | Coverage frontier across assets + waiver | DONE | P13a: `list_untested_assets` + audited coverage waivers |
+| E17 | Coverage frontier across assets + waiver | DONE | P13a: `list_untested_assets` + audited coverage waivers; f7: per-run asset set (`agent_run_assets`: scope, `add_asset`, traffic hosts, operator attach/detach, audited) widens the run's frontier (`AGENT_RUN_ASSET_SET`, on), Run assets tab |
 | E18 | Discovery gate | DONE | F3: `discovery_gate.py`: "route space exhausted" / "no more routes" / coverage-complete claims refused (record_fact), dropped (specialist reports) or inferred (hunt) until the run has a 50+ entry wordlist run or crawl + param discovery + method probe + JS/docs review (`AGENT_DISCOVERY_GATE`, on) |
 | E19 | Hierarchical budgets + admission | DONE | P4: `run_budget.py` clamp + admission (flag `AGENT_HIERARCHICAL_BUDGET`) |
 | E20 | Task clock and settle sequence | DONE | P4: final-round reserve; no wall-clock task clock |
@@ -223,10 +223,10 @@ accepts target approvals).
 | T8 | Traffic replay from UI | DONE | P2: analyst replay through scope/RoE + assessment transport |
 | T9 | Rewrite rules | DONE | P11: `rewrite_rules.py`, `rewritten_by` provenance + traffic filter |
 | T10 | Tamper hooks | DONE | P11: declarative signing DSL (HMAC/JWT/nonce), versions, dry run; no script VM |
-| T11 | SOCKS5 inbound | DONE | P12: per-connection byte counts + capped first bytes |
+| T11 | SOCKS5 inbound | DONE | P12: per-connection byte counts + capped first bytes; f7: optional raw TCP capture per stream (org `tcp_capture_bytes`, off unless set; ceiling `AGENT_TCP_CAPTURE_MAX_BYTES`), stored as a sealed evidence blob and listed as a `TCP` traffic row with up/down preview and download |
 | T12 | SOCKS5 UDP | DONE | P12: scope-checked UDP ASSOCIATE (`PROBE_SOCKS_UDP`) |
 | T13 | Transparent proxy | DONE | P14a: verified live; iptables REDIRECT + DNS resolver (`PROBE_TRANSPARENT`, `PROBE_DNS_RESOLVER`); no IPv6/DNS-over-TCP |
-| T14 | WebSocket/SSE recording | DONE | P11: WebSocket/SSE capture from the Playwright browser |
+| T14 | WebSocket/SSE recording | DONE | P11: WebSocket/SSE capture from the Playwright browser; f7: sandbox WebSockets tunnelled through the egress relay (plain and CONNECT/TLS), frames recorded with caps and redaction (`AGENT_SANDBOX_WEBSOCKET`, on; refused under a read-only method policy) |
 | T15 | Traffic retention controls | DONE | P11: per-org retention setting, bound evidence kept |
 | T16 | Traffic encrypted at rest | DONE | P11: AES-GCM evidence/index at rest, legacy plaintext readable |
 | T17 | Identity diff | HAVE | Agent-only |
@@ -281,6 +281,7 @@ accepts target approvals).
 | T66 | Built-in destructive deny rules | DONE | F2: 13 built-in deny rules (rm -rf of broad paths, mkfs/dd/shred of devices, fork bomb, power, kill -1, firewall flush, SQL DROP/TRUNCATE, Mongo drop, Redis FLUSHALL/CONFIG SET dir, bulk HTTP DELETE, archive of / or home to the network) read through `shell_split` on sandbox_shell, PTY lines, execute_* and custom tools; nothing overrides a match; admins may disable one per org with a reason (audited); sandbox_shell/shell_send default policy `risk` (high score asks) |
 | T67 | Government/education asset blocklist | DONE | F2: one-click RoE scope-out preset (.gov, .gov.cc, .mil, .edu, .edu.cc, .ac.cc), admin, audited, off by default (ARTEX blocks by default; not turned on for existing orgs). The agent tool guard already blocks .gov/.mil by default |
 | T68 | Read-only host mounts for workers (tool data, wordlists) | DONE | f1: `PROBE_WORKER_EXTRA_BINDS` under `PROBE_WORKER_EXTRA_BIND_ROOTS`, always read-only at `/mnt/extra/...`; refuses /proc, /sys, /dev, runtime sockets and symlink escapes (docker); kube hostPath readOnly, needs privileged PSS; Helm `sandbox.worker.extraBinds` |
+| T69 | Organization-wide traffic list across runs | DONE | f7: `GET /agent/traffic` (analyst, own organization only, 300 most recent sessions, 5000-row window) and the Traffic page under Agent |
 
 ## Inventory: platform and integrations (P)
 
@@ -355,6 +356,7 @@ accepts target approvals).
 | P67 | Run concurrency cap + FIFO queue | DONE | F4a: org `max_running_runs` + global `AGENT_MAX_RUNNING_RUNS` (both off); DB-backed FIFO queue (advisory lock + `SKIP LOCKED` on Postgres) for REST/WS/trigger/schedule/retarget/chat/MCP launches and reruns/revives; admitted on run end; visible and cancellable; emergency stop clears it |
 | P68 | Asset block/allow rules; agent asset inserts scope-checked | DONE | F6: org- and run-level rules (domain suffix, exact host, CIDR, safe regex), applied in `add_asset`, scan ingest, Android ingest and bbot import, fail closed, audited admin UI; `add_asset` outside the run's scope needs confirmation, out-of-scope hosts become facts; `docs/parity/f6-assets-oob-integrations.md` |
 | P69 | User-created chat assistants | DONE | F5: `AGENT_CUSTOM_ASSISTANTS` (off): analyst-owned assistants with own prompt, read-only tools/skills from an admin allowlist, chats separate from runs; `start_run` only by admin grant and for analysts; audited |
+| P70 | Workspace file write (operator and agent) | DONE | f7: `PUT /agent/sessions/{id}/workspace/file` (analyst; uploads/ and artifacts/) and `workspace_write_file` (artifacts/ only): no-follow, exclusive create, hard-link refusal, optional sha256 precondition, `AGENT_WORKSPACE_WRITE_MAX_BYTES` cap, audited |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in
