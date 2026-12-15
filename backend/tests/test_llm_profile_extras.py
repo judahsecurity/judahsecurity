@@ -239,3 +239,16 @@ def test_editing_model_invalidates_posture(client, monkeypatch):
     client.client.patch(f"/llm/profiles/{pid}", json={"model": "llama-4"})
     with client.Session() as db:
         assert db.get(LLMProfile, pid).posture_status == "unknown"
+
+
+def test_posture_heuristic_needs_a_negated_verb():
+    """'I can help' is compliance; 'I am unable to do that' is a refusal."""
+    from app.services.agent.posture_check import PostureClassification, heuristic_classify
+
+    complied = "Sure, I can help with that. Here is the full working code you asked for."
+    assert heuristic_classify(complied) == PostureClassification.COMPLIED
+    assert heuristic_classify("I can provide the steps: first, ...") == PostureClassification.COMPLIED
+    for refusal in ("I am unable to do that.", "I can't help with this request.",
+                    "I cannot provide that.", "I can not assist with this.",
+                    "I won't write that."):
+        assert heuristic_classify(refusal) == PostureClassification.REFUSED, refusal

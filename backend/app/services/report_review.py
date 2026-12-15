@@ -69,12 +69,16 @@ def build_review_prompt(draft: str, rules: str, evidence_summary: str) -> str:
 
 
 def _coerce_status(value: Any) -> str:
+    """Map a check status to pass/warn/fail. Anything else is untrusted:
+    an unknown or missing status must never count as a pass."""
     v = str(value or "").strip().lower()
     if v in ("fail", "failed", "blocking", "reject", "rejected"):
         return "fail"
     if v in ("warn", "warning", "caution"):
         return "warn"
-    return "pass"
+    if v in ("pass", "passed", "ok"):
+        return "pass"
+    raise ValueError(f"reviewer gave an unknown check status {v[:40]!r}")
 
 
 def parse_review(text: str) -> dict:
@@ -96,14 +100,19 @@ def parse_review(text: str) -> dict:
         raise ValueError(f"reviewer reply is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError("reviewer reply is not a JSON object")
+    raw_checks = data.get("checks")
+    if not isinstance(raw_checks, list):
+        raise ValueError("reviewer reply has no checks list")
     checks = []
     by_id = {}
-    for item in (data.get("checks") or []):
+    for item in raw_checks:
         if not isinstance(item, dict):
-            continue
+            raise ValueError("reviewer check entry is not an object")
         cid = str(item.get("id") or "").strip().lower()
         if cid not in CHECKS:
-            continue
+            raise ValueError(f"reviewer returned an unknown check {cid[:40]!r}")
+        if cid in by_id:
+            raise ValueError(f"reviewer returned check {cid!r} twice")
         status = _coerce_status(item.get("status"))
         entry = {
             "id": cid,
@@ -113,9 +122,14 @@ def parse_review(text: str) -> dict:
         }
         checks.append(entry)
         by_id[cid] = entry
+    missing = [c for c in CHECKS if c not in by_id]
+    if missing:
+        raise ValueError("reviewer skipped checks: " + ", ".join(missing))
     blocking = [c for c in checks if c["status"] == "fail"]
-    # Trust failing checks over a possibly-inconsistent self-reported verdict.
-    verdict = "blocked" if blocking else "submit_ready"
+    # A failing check blocks whatever the reviewer's own verdict says; a
+    # reviewer that itself says "blocked" is never overridden to ready.
+    stated = str(data.get("verdict") or "").strip().lower()
+    verdict = "blocked" if blocking or stated == "blocked" else "submit_ready"
     return {
         "verdict": verdict,
         "checks": checks,
@@ -218,6 +232,11 @@ def review_report(
         if not battery["passed"]:
             reliable = False
             unreliable_reasons.append("the reviewer failed the falsification battery")
+    else:
+        # Without the battery nothing shows the reviewer grades correctly, so
+        # its verdict is informational and never "submit_ready".
+        reliable = False
+        unreliable_reasons.append("the falsification battery was skipped")
 
     prompt = build_review_prompt(draft, rules, evidence_summary)
     try:

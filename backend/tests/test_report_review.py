@@ -16,25 +16,60 @@ from sqlalchemy.pool import StaticPool
 from app.services import report_review
 
 
+def _reply(failing=(), verdict=None, **overrides) -> str:
+    """A complete reviewer reply: every check, ``failing`` ones as fail."""
+    checks = [{"id": c, "status": "fail" if c in failing else "pass", "reason": "r", "fix": ""}
+              for c in report_review.CHECKS]
+    body = {"checks": checks, "verdict": verdict or ("blocked" if failing else "submit_ready")}
+    body.update(overrides)
+    return json.dumps(body)
+
+
+def _rubber_stamp(prompt: str) -> str:
+    return _reply()
+
+
 def _oracle_fn(prompt: str) -> str:
     """A 'good' reviewer: rejects the clearly-bad fixtures, accepts good ones."""
     bad = "Strict-Transport-Security" in prompt or "may be an SQL injection somewhere" in prompt
-    if bad:
-        return json.dumps({"checks": [{"id": "eligibility", "status": "fail",
-                                       "reason": "out of scope", "fix": "pick an in-scope class"}],
-                           "verdict": "blocked"})
-    return json.dumps({"checks": [{"id": "eligibility", "status": "pass", "reason": "ok",
-                                   "fix": ""}], "verdict": "submit_ready"})
+    return _reply(failing=("eligibility",)) if bad else _reply()
 
 
 def test_parse_review_extracts_blocking_and_ignores_bad_verdict():
-    text = ('prose ... {"checks":[{"id":"reproduction","status":"fail","reason":"no steps",'
-            '"fix":"add steps"}],"verdict":"submit_ready"} trailing')
+    text = "prose ... " + _reply(failing=("reproduction",), verdict="submit_ready") + " trailing"
     parsed = report_review.parse_review(text)
     # A failing check forces verdict=blocked even though the model said ready.
     assert parsed["verdict"] == "blocked"
     assert len(parsed["blocking_issues"]) == 1
     assert parsed["blocking_issues"][0]["id"] == "reproduction"
+
+
+def test_parse_review_fails_closed_on_incomplete_or_odd_replies():
+    """Missing, duplicate or unknown checks and unknown statuses are untrusted."""
+    with pytest.raises(ValueError):
+        report_review.parse_review(json.dumps({"checks": [], "verdict": "submit_ready"}))
+    full = json.loads(_reply())
+    with pytest.raises(ValueError):
+        report_review.parse_review(json.dumps({**full, "checks": full["checks"][:-1]}))
+    with pytest.raises(ValueError):
+        report_review.parse_review(json.dumps({**full, "checks": full["checks"] + full["checks"][:1]}))
+    with pytest.raises(ValueError):
+        report_review.parse_review(json.dumps(
+            {**full, "checks": full["checks"] + [{"id": "extra", "status": "pass"}]}))
+    odd = json.loads(_reply())
+    odd["checks"][0]["status"] = "maybe"
+    with pytest.raises(ValueError):
+        report_review.parse_review(json.dumps(odd))
+
+
+def test_parse_review_honours_a_stated_blocked_verdict():
+    assert report_review.parse_review(_reply(verdict="blocked"))["verdict"] == "blocked"
+
+
+def test_review_without_battery_is_never_submit_ready():
+    res = report_review.review_report(review_fn=_oracle_fn, draft="Title: SQLi\nSteps: ok",
+                                      rules="r", evidence_summary="1 pair", run_battery=False)
+    assert res["reliable"] is False and res["status"] == "unreliable"
 
 
 def test_parse_review_rejects_empty_and_non_json():
@@ -49,14 +84,13 @@ def test_falsification_battery_passes_for_good_reviewer():
 
 
 def test_falsification_battery_fails_for_rubber_stamp_reviewer():
-    bad = report_review.run_falsification(lambda p: json.dumps({"checks": [], "verdict": "submit_ready"}))
+    bad = report_review.run_falsification(_rubber_stamp)
     assert bad["passed"] is False
 
 
 def test_review_marks_unreliable_when_battery_fails():
     res = report_review.review_report(
-        review_fn=lambda p: json.dumps({"checks": [], "verdict": "submit_ready"}),
-        draft="Title: x", rules="y", evidence_summary="z")
+        review_fn=_rubber_stamp, draft="Title: x", rules="y", evidence_summary="z")
     assert res["status"] == "unreliable" and res["reliable"] is False
 
 
