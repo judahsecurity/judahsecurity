@@ -776,13 +776,21 @@ def _custom_preview(organization_id: Optional[int], tool_args: dict) -> Optional
         return None
 
 
+# The session's download ledger is read from the database on first use per
+# process; that I/O gets its own budget so a slow database does not eat the
+# time-box of the (pure, CPU-only) classification below.
+UNTRUSTED_LEDGER_BUDGET_S = 10.0
+
+
 def _untrusted_code_check(tool_name: str, tool_args: dict, organization_id: Optional[int],
-                          session_id: Optional[str], allowlist: Any) -> list:
+                          session_id: Optional[str], allowlist: Any,
+                          entries: Optional[list] = None) -> list:
     """n3 (T59): the target-supplied code this call would run or load, and
     record what it downloads in the session ledger. Blocking."""
     from app.services.agent import interception_store, untrusted_code
 
-    entries = interception_store.untrusted_artifacts_sync(session_id, organization_id)
+    if entries is None:
+        entries = interception_store.untrusted_artifacts_sync(session_id, organization_id)
     findings = untrusted_code.classify(
         tool_name, tool_args, ledger=untrusted_code.Ledger(entries),
         trusted=untrusted_code.TrustedSources.from_config(allowlist))
@@ -933,10 +941,17 @@ async def gate(
         runs_code = True
     if runs_code:
         try:
+            from app.services.agent import interception_store as _istore
+
+            ledger_entries = await asyncio.wait_for(
+                asyncio.to_thread(_istore.untrusted_artifacts_sync, session_id,
+                                  organization_id),
+                timeout=UNTRUSTED_LEDGER_BUDGET_S)
             untrusted_findings = await asyncio.wait_for(
                 asyncio.to_thread(_untrusted_code_check, tool_name, eval_args, organization_id,
                                   session_id, None if policy_unavailable
-                                  else policy_cfg.get(_untrusted.ALLOWLIST_KEY)),
+                                  else policy_cfg.get(_untrusted.ALLOWLIST_KEY),
+                                  ledger_entries),
                 timeout=RULE_EVAL_BUDGET_S)
         except Exception as exc:
             logger.warning("Target-supplied code check of %s failed (%s); asking a person",
