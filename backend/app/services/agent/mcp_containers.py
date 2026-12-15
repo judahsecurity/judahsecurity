@@ -40,6 +40,24 @@ class ProfileError(ValueError):
     pass
 
 
+# n7 (P52): ready-made profiles an admin can create from (the image is built
+# from deploy/<dir>/Dockerfile by the operator; nothing is pulled here).
+TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "rea": {
+        "name": "rea", "image": "prowl-mcp-rea:1", "command": [], "memory_mb": 2048,
+        "allowed_specialists": [],
+        "description": "jadx decompiler for APK / JAR / AAR / DEX (deploy/mcp-rea). Tools: upload, "
+                       "open, classes, decompile, search, manifest, close. Used by re_decompile.",
+        "dockerfile": "deploy/mcp-rea/Dockerfile",
+    },
+}
+
+
+def template(name: str) -> Optional[Dict[str, Any]]:
+    item = TEMPLATES.get(str(name or "").strip().lower())
+    return dict(item) if item else None
+
+
 def validate(name: Any, image: Any, command: Any, memory_mb: Any,
              allowed_specialists: Any) -> Dict[str, Any]:
     name = str(name or "").strip().lower()
