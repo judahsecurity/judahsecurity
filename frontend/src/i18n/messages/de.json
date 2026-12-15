@@ -6365,5 +6365,8 @@
   "llmCatalog.officialUrls": "Offiziell:",
   "llmCatalog.reportedLimits": "Der Anbieter meldet ein Kontextfenster von {context} und maximal {output} Ausgabe-Tokens.",
   "llmCatalog.advanced": "Erweiterte Einstellungen",
-  "llmCatalog.advancedHint": "Cache-Preise, Ratenlimits, Reasoning, Sitzungs-Header, zusätzliche Header und zusätzlicher Request-Body."
+  "llmCatalog.advancedHint": "Cache-Preise, Ratenlimits, Reasoning, Sitzungs-Header, zusätzliche Header und zusätzlicher Request-Body.",
+  "findings.copyId": "Befund-ID {id} kopieren",
+  "findings.idCopied": "Befund-ID {id} kopiert",
+  "findings.copyIdFailed": "Befund-ID konnte nicht kopiert werden"
 }

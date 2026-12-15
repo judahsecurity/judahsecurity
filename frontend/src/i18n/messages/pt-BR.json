@@ -6365,5 +6365,8 @@
   "llmCatalog.officialUrls": "Oficial:",
   "llmCatalog.reportedLimits": "O provedor informa uma janela de contexto de {context} e saída máxima de {output} tokens.",
   "llmCatalog.advanced": "Configurações avançadas",
-  "llmCatalog.advancedHint": "Preços de cache, limites de taxa, raciocínio, cabeçalhos de sessão, cabeçalhos extras e corpo de requisição extra."
+  "llmCatalog.advancedHint": "Preços de cache, limites de taxa, raciocínio, cabeçalhos de sessão, cabeçalhos extras e corpo de requisição extra.",
+  "findings.copyId": "Copiar o id do achado {id}",
+  "findings.idCopied": "Id do achado {id} copiado",
+  "findings.copyIdFailed": "Não foi possível copiar o id do achado"
 }

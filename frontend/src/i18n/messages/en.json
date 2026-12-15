@@ -6365,5 +6365,8 @@
   "llmCatalog.officialUrls": "Official:",
   "llmCatalog.reportedLimits": "Provider reports a context window of {context} and max output of {output} tokens.",
   "llmCatalog.advanced": "Advanced settings",
-  "llmCatalog.advancedHint": "Cache prices, rate limits, reasoning, session headers, extra headers and extra request body."
+  "llmCatalog.advancedHint": "Cache prices, rate limits, reasoning, session headers, extra headers and extra request body.",
+  "findings.copyId": "Copy finding id {id}",
+  "findings.idCopied": "Copied finding id {id}",
+  "findings.copyIdFailed": "Could not copy the finding id"
 }

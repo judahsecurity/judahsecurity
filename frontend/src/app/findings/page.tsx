@@ -1864,6 +1864,15 @@ export default function FindingsPage() {
     }
   };
 
+  const copyFindingId = async (id: number) => {
+    try {
+      await navigator.clipboard.writeText(String(id));
+      toast({ title: tl('findings.idCopied', { id }) });
+    } catch {
+      toast({ variant: 'destructive', title: tl('findings.copyIdFailed') });
+    }
+  };
+
   const handleExport = () => {
     if (filteredFindings.length === 0) {
       toast({
@@ -1921,6 +1930,7 @@ export default function FindingsPage() {
     .filter((f) => {
       const searchLower = searchQuery.toLowerCase();
       const matchesSearch =
+        `#${f.id}` === searchLower.trim() ||
         (f.title || f.name || '').toLowerCase().includes(searchLower) ||
         (f.host || '').toLowerCase().includes(searchLower) ||
         (f.template_id || '').toLowerCase().includes(searchLower) ||
@@ -2492,16 +2502,30 @@ export default function FindingsPage() {
                       'sticky left-[44px] z-10 border-r border-border/70 bg-card group-hover:bg-secondary/40',
                       selectedFindingIds.has(finding.id) && 'bg-primary/[0.07]'
                     )}>
-                      <button
-                        type="button"
-                        className="w-full break-words text-left font-medium leading-5 text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          handleSelectFinding(finding);
-                        }}
-                      >
-                        {finding.title || finding.name || finding.template_id}
-                      </button>
+                      <div className="flex items-start gap-2">
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 break-words text-left font-medium leading-5 text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleSelectFinding(finding);
+                          }}
+                        >
+                          {finding.title || finding.name || finding.template_id}
+                        </button>
+                        <button
+                          type="button"
+                          className="shrink-0 rounded px-1 font-mono text-xs leading-5 text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          title={tl('findings.copyId', { id: finding.id })}
+                          aria-label={tl('findings.copyId', { id: finding.id })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            copyFindingId(finding.id);
+                          }}
+                        >
+                          #{finding.id}
+                        </button>
+                      </div>
                     </TableCell>
                     <TableCell>
                       {finding.host ? (

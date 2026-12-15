@@ -6365,5 +6365,8 @@
   "llmCatalog.officialUrls": "官方：",
   "llmCatalog.reportedLimits": "提供方报告的上下文窗口为 {context}，最大输出为 {output} 个令牌。",
   "llmCatalog.advanced": "高级设置",
-  "llmCatalog.advancedHint": "缓存价格、速率限制、推理、会话标头、额外标头和额外请求体。"
+  "llmCatalog.advancedHint": "缓存价格、速率限制、推理、会话标头、额外标头和额外请求体。",
+  "findings.copyId": "复制发现 ID {id}",
+  "findings.idCopied": "已复制发现 ID {id}",
+  "findings.copyIdFailed": "无法复制发现 ID"
 }

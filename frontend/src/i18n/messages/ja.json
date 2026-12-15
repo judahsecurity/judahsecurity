@@ -6365,5 +6365,8 @@
   "llmCatalog.officialUrls": "公式：",
   "llmCatalog.reportedLimits": "プロバイダーの報告：コンテキストウィンドウ {context}、最大出力 {output} トークン。",
   "llmCatalog.advanced": "詳細設定",
-  "llmCatalog.advancedHint": "キャッシュ価格、レート制限、推論、セッションヘッダー、追加ヘッダー、追加リクエスト本文。"
+  "llmCatalog.advancedHint": "キャッシュ価格、レート制限、推論、セッションヘッダー、追加ヘッダー、追加リクエスト本文。",
+  "findings.copyId": "検出結果 ID {id} をコピー",
+  "findings.idCopied": "検出結果 ID {id} をコピーしました",
+  "findings.copyIdFailed": "検出結果 ID をコピーできませんでした"
 }
