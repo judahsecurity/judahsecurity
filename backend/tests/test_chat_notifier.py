@@ -48,6 +48,10 @@ def test_no_token_skips_without_db_lookup(monkeypatch):
     def boom(_org):
         raise AssertionError("config must not be loaded without a bot token")
 
+    from app.core.config import settings
+
+    # A deployment that allows only Telegram, with no bot token: nothing can deliver.
+    monkeypatch.setattr(settings, "NOTIFICATION_CHANNELS", "telegram", raising=False)
     monkeypatch.setattr(chat_notifier, "default_notifier", lambda: None)
     monkeypatch.setattr(chat_notifier, "org_config", boom)
     assert notify_finding(1, finding_id=1, title="t", severity="critical", asset="a",
@@ -148,4 +152,4 @@ def test_finish_run_triggers_notification(monkeypatch):
                         lambda org, **kw: calls.append((org, kw)))
     action_ledger.finish_run("run-1", "completed", "done")
     assert calls == [(5, {"objective": "https://app.example.com", "status": "completed",
-                          "reason": "done", "session_id": "sess-1"})]
+                          "reason": "done", "session_id": "sess-1", "mode": "assist"})]

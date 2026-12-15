@@ -414,13 +414,21 @@ def default_notifications_config():
     """Chat notifications (chat_notifier.py). Summaries only, never evidence.
 
     telegram_chat_ids: numeric chat IDs (groups are negative) or @channel names.
+    Channels: Telegram, Slack, email (SMTP_* env) and a signed JSON webhook.
     Only org admins can change this module (it routes the org's findings).
     """
     return {
         "telegram_enabled": False,
         "telegram_chat_ids": [],
+        # Slack incoming webhook and generic webhook URLs/secrets are stored
+        # encrypted (*_encrypted keys) and never returned to the browser.
+        "slack_enabled": False,
+        "email_enabled": False,
+        "email_addresses": [],
+        "webhook_enabled": False,
         "notify_findings": True,
         "notify_run_finished": True,
+        "notify_needs_input": True,
         "min_severity": "high",
     }
 

@@ -73,7 +73,12 @@ def make_callback(forward: Optional[StatusCallback], db_factory: Callable[[], Se
             intent_id = current_intent.get()[0]
             db = db_factory()
             try:
-                requested(db, intent_id, msg)
+                run_id = requested(db, intent_id, msg)
+                if run_id:
+                    from app.services.agent.david import notify
+
+                    notify.needs_input(db, run_id, kind="approval",
+                                       detail=f"Tool: {str(msg.get('tool_name') or '')[:80]}")
             except Exception:
                 logger.warning("david: recording an approval request failed", exc_info=True)
                 db.rollback()

@@ -420,6 +420,8 @@ class Settings(BaseSettings):
     AUDIT_ENABLED: bool = True
     AUDIT_RETENTION_DAYS: int = 365
     TELEGRAM_BOT_TOKEN: str = ""
+    # Notification channels this deployment allows (each org still opts in).
+    NOTIFICATION_CHANNELS: str = "telegram,slack,email,webhook"
     # Base URL of the web app, used for links in notifications (optional).
     PUBLIC_APP_URL: str = ""
     AGENT_TOOL_GUARD_ENABLED: bool = True

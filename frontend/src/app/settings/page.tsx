@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
-import { TelegramNotificationsCard } from '@/components/settings/TelegramNotificationsCard';
+import { NotificationsCard } from '@/components/settings/NotificationsCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
 import { useToast } from '@/hooks/use-toast';
 
@@ -1019,7 +1019,7 @@ export default function SettingsPage() {
         </Card>
 
         {/* Chat notifications */}
-        <TelegramNotificationsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
+        <NotificationsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
         <ApprovalReviewerCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
 
         {/* Severity evaluation: organization default factor weights */}

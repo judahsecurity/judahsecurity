@@ -252,10 +252,20 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # AUDIT_ENABLED=true
 # AUDIT_RETENTION_DAYS=365
 
-# Telegram notifications (agent run finished / new finding). Create a bot with
-# @BotFather, put the token in your secret store (never commit it). Each org then
-# enables Telegram and lists its chat IDs under Settings -> Telegram Notifications.
+# Notifications (agent run finished / new finding / agent needs input). Channels
+# this deployment allows; each org then enables its own under Settings ->
+# Notifications. Slack and webhook URLs and the webhook signing secret are
+# entered there by an org admin, stored encrypted, and never shown again.
+# NOTIFICATION_CHANNELS=telegram,slack,email,webhook
+# Telegram: create a bot with @BotFather, put the token in your secret store
+# (never commit it); orgs list their chat IDs.
 # TELEGRAM_BOT_TOKEN=
+# Email (STARTTLS); orgs list their recipients.
+# SMTP_HOST=smtp.example.com
+# SMTP_PORT=587
+# SMTP_USER=
+# SMTP_PASSWORD=
+# SMTP_FROM=notifications@example.com
 # Web app URL used for links in notifications (optional)
 # PUBLIC_APP_URL=https://prowl.example.com
 

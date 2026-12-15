@@ -1,6 +1,7 @@
 """Organization routes."""
 
 import ipaddress
+import re
 
 from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
@@ -529,9 +530,18 @@ def get_all_project_settings(
     """Get all project settings for an organization (per-org scan/agent config)."""
     _check_org_access(db, org_id, current_user)
     return {
-        module: ProjectSettings.get_config(db, org_id, module)
+        module: _public_module_config(module, ProjectSettings.get_config(db, org_id, module))
         for module in ALL_MODULES
     }
+
+
+def _public_module_config(module: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Notification secrets never leave the server: replace them with flags."""
+    if module != MODULE_NOTIFICATIONS:
+        return config
+    from app.services.chat_notifier import public_config
+
+    return public_config(config)
 
 
 @router.get("/{org_id}/settings/{module}", response_model=Dict[str, Any])
@@ -547,7 +557,7 @@ def get_project_settings_module(
     if module not in ALL_MODULES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown module: {module}")
     response.headers["ETag"] = ProjectSettings.config_version(db, org_id, module)
-    return ProjectSettings.get_config(db, org_id, module)
+    return _public_module_config(module, ProjectSettings.get_config(db, org_id, module))
 
 
 class ProjectSettingsUpdate(BaseModel):
@@ -600,9 +610,10 @@ def update_project_settings_module(
     from app.services.platform_audit import record as audit
 
     audit("settings.update", user=current_user, organization_id=org_id, target=module,
-          detail={"changed": body.config})
+          detail={"changed": _public_module_config(module, body.config) if module == MODULE_NOTIFICATIONS
+                  else body.config})
     response.headers["ETag"] = ProjectSettings.config_version(db, org_id, module)
-    return ProjectSettings.get_config(db, org_id, module)
+    return _public_module_config(module, ProjectSettings.get_config(db, org_id, module))
 
 
 _APPROVAL_POLICY_PREFIXES = ("tool_confirmation", "ai_reviewer", "agent_autonomous_auto_approve")
@@ -633,6 +644,43 @@ def _validate_notifications_config(config: Dict[str, Any]) -> None:
     if "min_severity" in config and str(config["min_severity"]).lower() not in SEVERITY_RANK:
         raise HTTPException(status_code=422, detail="min_severity must be one of "
                             + ", ".join(SEVERITY_RANK))
+    from app.services.chat_notifier import (SECRET_KEYS, SLACK_WEBHOOK, encrypt_secret,
+                                            valid_emails, webhook_url_refusal)
+
+    for key in [*SECRET_KEYS, "slack_configured", "webhook_configured", "webhook_secret_configured"]:
+        config.pop(key, None)  # server-managed; never taken from a client
+    for key in ("telegram_enabled", "slack_enabled", "email_enabled", "webhook_enabled",
+                "notify_findings", "notify_run_finished", "notify_needs_input"):
+        if key in config and not isinstance(config[key], bool):
+            raise HTTPException(status_code=422, detail=f"{key} must be true or false")
+    if "email_addresses" in config:
+        raw = config["email_addresses"]
+        items = raw if isinstance(raw, list) else [p for p in re.split(r"[\s,;]+", str(raw or "")) if p]
+        valid = valid_emails(items)
+        if len(valid) != len([i for i in items if str(i).strip()]):
+            raise HTTPException(status_code=422, detail=(
+                "email_addresses must be valid addresses, at most 10, no duplicates"))
+        config["email_addresses"] = valid
+    if "slack_webhook_url" in config:
+        url = str(config.pop("slack_webhook_url") or "").strip()
+        if url and not SLACK_WEBHOOK.match(url):
+            raise HTTPException(status_code=422, detail=(
+                "slack_webhook_url must be a Slack incoming webhook (https://hooks.slack.com/services/...)"))
+        config["slack_webhook_encrypted"] = encrypt_secret(url) if url else ""
+    if "webhook_url" in config:
+        url = str(config.pop("webhook_url") or "").strip()
+        if url:
+            if len(url) > 2000:
+                raise HTTPException(status_code=422, detail="webhook_url is too long")
+            why = webhook_url_refusal(url)
+            if why:
+                raise HTTPException(status_code=422, detail=f"webhook_url refused: {why}")
+        config["webhook_url_encrypted"] = encrypt_secret(url) if url else ""
+    if "webhook_secret" in config:
+        secret = str(config.pop("webhook_secret") or "")
+        if secret and not 16 <= len(secret) <= 256:
+            raise HTTPException(status_code=422, detail="webhook_secret must be 16 to 256 characters")
+        config["webhook_secret_encrypted"] = encrypt_secret(secret) if secret else ""
 
 
 @router.post("/{org_id}/notifications/test")
@@ -641,21 +689,32 @@ def send_test_notification(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Send a test message to this org's configured chats; returns per-chat results."""
+    """Send a test message to every channel this org enabled; returns per-channel results.
+
+    Telegram results are keyed by chat ID; the others by channel name.
+    """
     _check_org_access(db, org_id, current_user)
     _require_org_admin(current_user, target="notifications.test")
-    from app.services.chat_notifier import default_notifier, dispatch, valid_chat_ids
+    from app.services.chat_notifier import _other_channels, default_notifier, dispatch, valid_chat_ids
 
-    if default_notifier() is None:
-        raise HTTPException(status_code=409, detail="TELEGRAM_BOT_TOKEN is not configured on the server")
     config = ProjectSettings.get_config(db, org_id, MODULE_NOTIFICATIONS)
-    if not config.get("telegram_enabled") or not valid_chat_ids(config.get("telegram_chat_ids")):
-        raise HTTPException(status_code=409, detail="Enable Telegram and add at least one chat ID first")
-    results = dispatch(org_id, "test", "Prowl notifications are connected for this organization.",
-                       background=False, config={**config, "notify_test": True})
+    test_text = "Judah notifications are connected for this organization."
+    telegram_ready = (default_notifier() is not None and bool(config.get("telegram_enabled"))
+                      and bool(valid_chat_ids(config.get("telegram_chat_ids"))))
+    others = _other_channels(config, "test", test_text, {"organization_id": org_id})
+    if not telegram_ready and not others:
+        if default_notifier() is None and config.get("telegram_enabled"):
+            detail = "TELEGRAM_BOT_TOKEN is not configured on the server"
+        else:
+            detail = ("No channel can deliver yet: enable Telegram (with chat IDs), Slack, email "
+                      "(needs SMTP_HOST on the server) or a webhook first")
+        raise HTTPException(status_code=409, detail=detail)
+    results = dispatch(org_id, "test", test_text, background=False,
+                       config={**config, "notify_test": True}, channels=others,
+                       data={"test": True})
     from app.services.platform_audit import record as audit
 
-    audit("notifications.test", user=current_user, organization_id=org_id, target="telegram",
+    audit("notifications.test", user=current_user, organization_id=org_id, target="notifications",
           detail={"results": results or {}})
     return {"results": results or {}}
 

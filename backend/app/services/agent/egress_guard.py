@@ -166,15 +166,16 @@ async def checked_address(host: str, port: int, allowed_ips: Optional[Set[str]] 
 class GuardedBackend:
     """httpcore network backend that connects only to checked, pinned addresses."""
 
-    def __init__(self, inner: Any) -> None:
+    def __init__(self, inner: Any, *, always: bool = False) -> None:
         self._inner = inner
+        self._always = always
 
     async def connect_tcp(self, host: str, port: int, timeout: Optional[float] = None,
                           local_address: Optional[str] = None, socket_options: Any = None) -> Any:
-        if not is_active():
+        if not self._always and not is_active():
             return await self._inner.connect_tcp(host, port, timeout=timeout, local_address=local_address,
                                                  socket_options=socket_options)
-        address = await checked_address(host, port)
+        address = await checked_address(host, port, set() if self._always and not is_active() else None)
         return await self._inner.connect_tcp(address, port, timeout=timeout, local_address=local_address,
                                              socket_options=socket_options)
 
@@ -186,7 +187,7 @@ class GuardedBackend:
         await self._inner.sleep(seconds)
 
 
-def guard_transport(transport: Any) -> Any:
+def guard_transport(transport: Any, *, always: bool = False) -> Any:
     """Install the guarded backend on an httpx transport's direct connection pool."""
     pool = getattr(transport, "_pool", None)
     backend = getattr(pool, "_network_backend", None)
@@ -196,7 +197,7 @@ def guard_transport(transport: Any) -> Any:
         # Through a proxy the pool connects to the proxy, not the target; the
         # request hook pre-checks the target instead.
         return transport
-    pool._network_backend = GuardedBackend(backend)
+    pool._network_backend = GuardedBackend(backend, always=always)
     return transport
 
 

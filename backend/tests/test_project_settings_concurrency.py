@@ -127,3 +127,49 @@ def test_approval_policy_keys_are_admin_only(client):
     assert client.put(url, json={"config": {"tool_confirmation_reviewer": "robot"}}).status_code == 422
     ok = client.put(url, json={"config": {"tool_confirmation_reviewer": "ai"}})
     assert ok.status_code == 200 and ok.json()["tool_confirmation_reviewer"] == "ai"
+
+
+def test_notification_secrets_are_encrypted_and_never_returned(client, monkeypatch):
+    from app.services import chat_notifier
+
+    _as(client, "ADMIN")
+    hook = "https://hooks.slack.com/services/T000/B000/abcdefghijkl"
+    assert client.put(NOTIFY, json={"config": {"slack_webhook_url": "https://evil.test/x"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"webhook_url": "https://127.0.0.1/hook"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"webhook_url": "http://example.com/hook"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"webhook_secret": "short"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"email_addresses": "a@b.co, not-an-email"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"slack_enabled": "yes"}}).status_code == 422
+    monkeypatch.setattr(chat_notifier, "webhook_url_refusal", lambda url: "")
+    ok = client.put(NOTIFY, json={"config": {
+        "slack_enabled": True, "slack_webhook_url": hook,
+        "webhook_enabled": True, "webhook_url": "https://hooks.example.com/judah",
+        "webhook_secret": "s" * 32, "email_addresses": "sec@example.com; ops@example.com",
+        "webhook_url_encrypted": "client-forged"}})
+    assert ok.status_code == 200
+    body = ok.json()
+    text = str(body) + str(client.get(NOTIFY).json()) + str(client.get("/organizations/1/settings").json())
+    assert hook not in text and "hooks.example.com" not in text and "s" * 32 not in text
+    assert not any(k.endswith("_encrypted") for k in body)
+    assert body["slack_configured"] and body["webhook_configured"] and body["webhook_secret_configured"]
+    assert body["email_addresses"] == ["sec@example.com", "ops@example.com"]
+
+    from app.models.project_settings import MODULE_NOTIFICATIONS
+
+    db = next(client.app.dependency_overrides[organizations.get_db]())
+    stored = ProjectSettings.get_config(db, 1, MODULE_NOTIFICATIONS)
+    assert chat_notifier.decrypt_secret(stored["slack_webhook_encrypted"]) == hook
+    assert chat_notifier.decrypt_secret(stored["webhook_url_encrypted"]) == "https://hooks.example.com/judah"
+
+    sent = []
+    monkeypatch.setattr(chat_notifier, "default_notifier", lambda: None)
+    monkeypatch.setattr(chat_notifier.SlackNotifier, "send", lambda self, text: sent.append(("slack", self._url)))
+    monkeypatch.setattr(chat_notifier.WebhookNotifier, "send",
+                        lambda self, event, text, data: sent.append(("webhook", event)))
+    response = client.post("/organizations/1/notifications/test")
+    assert response.status_code == 200
+    assert response.json() == {"results": {"slack": "sent", "webhook": "sent"}}
+    assert ("slack", hook) in sent and ("webhook", "test") in sent
+
+    cleared = client.put(NOTIFY, json={"config": {"slack_webhook_url": ""}}).json()
+    assert cleared["slack_configured"] is False

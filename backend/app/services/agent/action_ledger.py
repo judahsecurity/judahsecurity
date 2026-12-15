@@ -108,12 +108,12 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         row.reason = reason[:500]
         row.ended_at = datetime.utcnow()
         db.commit()
-        notify = (row.organization_id, row.objective, row.session_id)
+        notify = (row.organization_id, row.objective, row.session_id, row.mode)
     try:
         from app.services.chat_notifier import notify_run_finished
 
         notify_run_finished(notify[0], objective=notify[1], status=status,
-                            reason=reason[:300], session_id=notify[2])
+                            reason=reason[:300], session_id=notify[2], mode=str(notify[3] or ""))
     except Exception:
         logger.debug("run-finished notification skipped", exc_info=True)
 

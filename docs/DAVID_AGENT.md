@@ -934,6 +934,34 @@ DAVID_PG_TEST_URL=postgresql://postgres@localhost:55432/david_test pytest tests/
 Claiming is a compare-and-swap on `(state, unclaim_token)` taken from a
 plain-value snapshot, so it is safe across threads and processes.
 
+## Notifications
+
+David's events go out through the platform's notification channels
+(`services/chat_notifier.py`): Telegram, Slack (incoming webhook), email
+(SMTP_* on the server) and a generic JSON webhook. Each org enables its
+channels under Settings -> Notifications; `NOTIFICATION_CHANNELS` limits which
+channels a deployment allows at all.
+
+| Event | When | Toggle |
+|---|---|---|
+| `needs_input` | a worker asks the operator a question, hands the live browser over (CAPTCHA, one-time code), or a tool call waits for approval | `notify_needs_input` |
+| `findings` | a verified finding, when the run does not publish to the platform (publishing notifies through the platform's own path); `min_severity` applies | `notify_findings` |
+| `run_finished` | the run ends; the message says "David run" | `notify_run_finished` |
+
+Messages carry a summary only: the objective, the kind of wait, the question
+(300 characters), a finding's title, severity and asset. Never evidence,
+requests or responses. `david/notify.py` swallows every failure, so a broken
+channel never breaks a run.
+
+The webhook POSTs `{"event", "text", "data", "sent_at"}` with `X-Judah-Event`
+and, when a signing secret is set, `X-Judah-Signature: sha256=<HMAC-SHA256 of
+the raw body>`. The URL must be https with a public address (checked when
+saved, and the connection is pinned to a checked public address when sent,
+through the egress guard); redirects are not followed. Slack and webhook URLs
+and the secret are stored encrypted (`*_encrypted` keys), are never returned
+by the settings API (it returns `slack_configured`, `webhook_configured`,
+`webhook_secret_configured`), and a client cannot write the encrypted keys.
+
 ## Configuration
 
 | Setting | Default | Meaning |
@@ -1035,6 +1063,7 @@ backend/app/services/agent/david/
   dedup.py        advisory duplicate check across the organization's runs
   scope.py        scope growth to discovered subdomains; worker CLI scope check
   browser.py      the run's persistent browser, human-check handoff, operator takeover
+  notify.py       needs-input and unpublished verified-finding notifications
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop

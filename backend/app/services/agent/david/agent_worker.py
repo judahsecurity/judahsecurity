@@ -722,11 +722,16 @@ async def report_finding(r: _Run, spec: Dict[str, Any], cfg: GenericWorkerConfig
             # Proven against bound traffic, but the platform refused it: the
             # worker is told why and may report again with what was missing.
             return f"finding NOT recorded: {submit_note or 'platform refused the candidate'}"
-    gs.add_node(
+    node = gs.add_node(
         r.db, r.run_id, kind=S.KIND_FINDING, state="confirmed", payload=payload.to_dict(),
         origin="worker", vuln_class=payload.vuln_class, priority=8,
         parents=[r.intent.id], parent_edge=S.EDGE_YIELDS,
     )
+    if ok and cfg.submit_candidate is None:
+        from app.services.agent.david import notify
+
+        notify.verified_finding(r.db, r.run_id, node_id=str(getattr(node, "id", "")), title=payload.title,
+                                severity=payload.severity, target=payload.target)
     r.report.findings_written += 1
     r.report.key_findings.append(f"{payload.title} ({'verified' if ok else 'unverified: ' + why})")
     return ("finding recorded: " + r.report.key_findings[-1] + (f"; {submit_note}" if submit_note else "")
@@ -897,6 +902,9 @@ async def _apply_reply(r: _Run, reply: Dict[str, Any], allowed: List[str], cfg: 
                     extra = {"browser_handoff": live_browser.human_check or "requested",
                              "browser_url": live_browser.status().get("url", "")}
                 gs.patch_payload(db, run_id, intent.id, {"question": q, **extra})
+                from app.services.agent.david import notify
+
+                notify.needs_input(db, run_id, kind="browser" if extra else "question", detail=q)
         elif isinstance(a.get("finish"), dict):
             fin = a["finish"]
             refusal = _retest_control_refusal(r, fin)
