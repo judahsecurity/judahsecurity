@@ -250,3 +250,47 @@ def test_custom_template_refine_recheck_scoped(t, monkeypatch):
     assert t.client.post(url, json={**body, "target": OTHER_ORG, "recheck": False},
                          headers=ha).status_code == 200
     assert t.sent == [IN_SCOPE]
+
+
+# ---------------------------------------------------------------------------
+# other launchers: scans, scan schedules, tool test, port verify
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("module", ["scans", "scan_schedules"])
+def test_scan_launch_guard_scopes_targets(t, module):
+    import importlib
+
+    from fastapi import HTTPException
+
+    mod = importlib.import_module(f"app.api.routes.{module}")
+    with t.client.app.dependency_overrides[mod.get_db]().__next__() as db:
+        mod.enforce_rules_of_engagement(db, t.org_a.id, ["org-a.test", "10.20.0.0/28",
+                                                         "https://www.org-a.test/"], "nuclei")
+        for target, host in (("unrelated.test", "unrelated.test"),
+                             ("169.254.169.254", "169.254.169.254"),
+                             ("portal.org-b.test", "portal.org-b.test")):
+            with pytest.raises(HTTPException) as exc:
+                mod.enforce_rules_of_engagement(db, t.org_a.id, ["org-a.test", target], "nuclei")
+            assert exc.value.status_code == 403 and host in exc.value.detail
+
+
+def test_tool_test_and_port_verify_scoped(t, monkeypatch):
+    import subprocess
+
+    from app.api.routes import ports, tools
+
+    t.client.app.include_router(tools.router, prefix="/api/v1")
+    t.client.app.include_router(ports.router, prefix="/api/v1")
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    ha = t.h(t.user_a)
+    for target in ("example.com", "169.254.169.254", "portal.org-b.test"):
+        _refused(t.client.post(f"/api/v1/tools/nmap/test?target={target}", headers=ha), target)
+        if target[0].isdigit():
+            _refused(t.client.post("/api/v1/ports/verify",
+                                   json={"ip": target, "port": 80}, headers=ha), target)
+    _refused(t.client.post("/api/v1/ports/verify", json={"ip": "10.20.9.9", "port": 80},
+                           headers=ha), "10.20.9.9")
+    r = t.client.post("/api/v1/ports/verify", json={"ip": "10.20.0.9", "port": 80}, headers=ha)
+    assert r.status_code != 403 and ran
