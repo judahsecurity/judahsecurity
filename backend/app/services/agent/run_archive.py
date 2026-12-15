@@ -498,6 +498,7 @@ def view(row: Any) -> Dict[str, Any]:
         "created_by": row.created_by,
         "created_at": _iso(row.created_at), "verified_at": _iso(row.verified_at),
         "restored_at": _iso(row.restored_at),
+        "hold": bool(getattr(row, "hold", False)),
     }
 
 
@@ -553,7 +554,10 @@ def archive_session(organization_id: int, session_id: str, *, created_by: str,
         manifest_bytes_sha = None
         sha = sha256_bytes(package)
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id)[:64]
-        name = f"{int(organization_id)}/{safe}-{datetime.utcnow():%Y%m%dT%H%M%S}-{sha[:12]}.tar.gz"
+        # f4a: a random part keeps two archives of identical bytes (same second)
+        # in separate objects, so deleting one never removes the other's package.
+        name = (f"{int(organization_id)}/{safe}-{datetime.utcnow():%Y%m%dT%H%M%S}-{sha[:12]}"
+                f"-{uuid.uuid4().hex[:8]}.tar.gz")
         row = AgentRunArchive(organization_id=int(organization_id), session_id=session_id,
                               storage=store.kind, location="", sha256=sha, size_bytes=len(package),
                               manifest={}, status="archived", trimmed=False,
@@ -663,6 +667,8 @@ def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> D
 
         restored: Dict[str, Any] = {"conversation": None, "runs": 0, "receipts": 0,
                                     "snapshot": False, "goals": 0, "evidence_records": 0}
+        if run_is_live(db, organization_id, row.session_id):
+            raise ArchiveConflict("The run is live; stop it before restoring an archive")
         conv_data = load("conversation.json", {})
         conv = db.query(AgentConversation).filter(AgentConversation.session_id == row.session_id).first()
         if conv is not None and conv.organization_id != int(organization_id):
@@ -674,15 +680,23 @@ def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> D
             conv = AgentConversation(session_id=row.session_id, organization_id=int(organization_id),
                                      user_id=int(owner) if owner_ok else int(user_id))
             db.add(conv)
+            for field in ("title", "mode", "current_phase", "messages", "execution_summary",
+                          "todo_list", "engagement_replay", "token_usage", "cost_usd", "llm_chain"):
+                if field in conv_data:
+                    setattr(conv, field, conv_data[field])
+            conv.is_active = False
+            conv.archived_at = None
             restored["conversation"] = "recreated"
-        else:
+        elif conv.archived_at is not None:
+            # f4a: refill only a transcript that archiving trimmed, and merge:
+            # messages added after the trim (a continued run) are kept.
             restored["conversation"] = "refilled"
-        for field in ("title", "mode", "current_phase", "messages", "execution_summary", "todo_list",
-                      "engagement_replay", "token_usage", "cost_usd", "llm_chain"):
-            if field in conv_data:
-                setattr(conv, field, conv_data[field])
-        conv.is_active = False
-        conv.archived_at = None
+            restored["messages_kept_newer"] = _refill_conversation(conv, conv_data)
+            conv.archived_at = None
+        else:
+            # The live row was never trimmed (or was already restored): it is
+            # at least as new as the package, so the transcript stays as is.
+            restored["conversation"] = "kept"
         ledger = load("ledger.json", {})
         for run in ledger.get("runs") or []:
             if db.get(AgentRunLedger, run["id"]) is not None:
@@ -729,6 +743,56 @@ def restore_archive(organization_id: int, archive_id: int, *, user_id: int) -> D
         row.restored_at = datetime.utcnow()
         db.commit()
         return {"restored": restored, "archive": view(row)}
+
+
+def _is_trim_marker(message: Any) -> bool:
+    return (isinstance(message, dict) and message.get("role") == "system"
+            and "Restore it to see them." in str(message.get("content") or "")
+            and str(message.get("content") or "").startswith("Earlier messages of this run are in archive #"))
+
+
+def merge_messages(archived: List[Any], current: List[Any]) -> Tuple[List[Any], int]:
+    """Archived transcript plus whatever the live row gained after the trim.
+
+    The live row holds trim markers and the archive's last messages, then any
+    message added since. The longest suffix of the archive that the live row
+    starts with is the overlap; everything after it is newer and kept."""
+    tail = [m for m in current if not _is_trim_marker(m)]
+    overlap = 0
+    for size in range(min(len(archived), len(tail)), 0, -1):
+        if archived[-size:] == tail[:size]:
+            overlap = size
+            break
+    newer = tail[overlap:]
+    return list(archived) + newer, len(newer)
+
+
+def _refill_conversation(conv: Any, data: Dict[str, Any]) -> int:
+    """Put a trimmed row's transcript back without losing newer state.
+
+    Messages are merged (``merge_messages``); cost and token totals never go
+    down; other fields are filled only where the live row is empty."""
+    messages, newer = merge_messages(list(data.get("messages") or []), list(conv.messages or []))
+    conv.messages = messages
+    if not conv.engagement_replay and data.get("engagement_replay"):
+        conv.engagement_replay = data["engagement_replay"]
+    for field in ("title", "mode", "current_phase", "execution_summary", "todo_list", "llm_chain"):
+        if field in data and not getattr(conv, field, None):
+            setattr(conv, field, data[field])
+    try:
+        conv.cost_usd = max(float(conv.cost_usd or 0), float(data.get("cost_usd") or 0))
+    except (TypeError, ValueError):
+        pass
+    archived_tokens = data.get("token_usage") if isinstance(data.get("token_usage"), dict) else {}
+    tokens = dict(conv.token_usage or {})
+    for key, value in archived_tokens.items():
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            current = tokens.get(key)
+            tokens[key] = max(current, value) if isinstance(current, (int, float)) else value
+        elif key not in tokens:
+            tokens[key] = value
+    conv.token_usage = tokens
+    return newer
 
 
 def _restore_workspace(organization_id: int, session_id: str, members: Dict[str, bytes]) -> int:
@@ -783,23 +847,44 @@ def _restore_evidence(organization_id: int, session_id: str, members: Dict[str, 
 # ---------------------------------------------------------------------------
 
 
-def batch_archive(organization_id: Optional[int], *, older_than_days: int, trim: bool,
-                  created_by: str, limit: int = BATCH_LIMIT) -> Dict[str, Any]:
-    """Archive finished, not yet archived runs untouched for N days (admin)."""
+def batch_archive(organization_id: Optional[int], *, older_than_days: Optional[int] = None,
+                  trim: bool, created_by: str, limit: int = BATCH_LIMIT,
+                  session_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Archive finished, not yet archived runs (admin).
+
+    Either the runs untouched for ``older_than_days`` days, or (f4a) the
+    runs named in ``session_ids`` (org-checked; unknown ids are skipped)."""
     from app.models.agent_conversation import AgentConversation
     from app.models.agent_run_objects import AgentRunArchive
 
-    cutoff = datetime.utcnow() - timedelta(days=max(1, int(older_than_days)))
+    if not session_ids and not older_than_days:
+        raise ValueError("give older_than_days or session_ids")
+    cutoff = None
+    skipped: List[Dict[str, Any]] = []
     with _session() as db:
         archived = {sid for (sid,) in db.query(AgentRunArchive.session_id).filter(
             AgentRunArchive.status == "verified").all()}
-        query = db.query(AgentConversation.organization_id, AgentConversation.session_id).filter(
-            AgentConversation.updated_at < cutoff, AgentConversation.archived_at.is_(None))
+        query = db.query(AgentConversation.organization_id, AgentConversation.session_id)
         if organization_id is not None:
             query = query.filter(AgentConversation.organization_id == int(organization_id))
-        candidates = [(o, s) for o, s in query.order_by(AgentConversation.updated_at).limit(limit * 4).all()
-                      if s not in archived][:max(1, min(int(limit), 200))]
-    done, skipped, failed = [], [], []
+        if session_ids:
+            wanted = list(dict.fromkeys(str(s) for s in session_ids if s))[:200]
+            found = dict((s, o) for o, s in query.filter(AgentConversation.session_id.in_(wanted)).all())
+            candidates = []
+            for sid in wanted:
+                if sid not in found:
+                    skipped.append({"session_id": sid, "reason": "not found"})
+                elif sid in archived:
+                    skipped.append({"session_id": sid, "reason": "already archived"})
+                else:
+                    candidates.append((found[sid], sid))
+        else:
+            cutoff = datetime.utcnow() - timedelta(days=max(1, int(older_than_days)))
+            query = query.filter(AgentConversation.updated_at < cutoff,
+                                 AgentConversation.archived_at.is_(None))
+            candidates = [(o, s) for o, s in query.order_by(AgentConversation.updated_at).limit(limit * 4).all()
+                          if s not in archived][:max(1, min(int(limit), 200))]
+    done, failed = [], []
     for org, sid in candidates:
         try:
             done.append(archive_session(org, sid, created_by=created_by, trim=trim))
@@ -807,7 +892,111 @@ def batch_archive(organization_id: Optional[int], *, older_than_days: int, trim:
             skipped.append({"session_id": sid, "reason": str(exc)})
         except Exception as exc:
             failed.append({"session_id": sid, "error": str(exc)[:300]})
-    return {"archived": done, "skipped": skipped, "failed": failed, "cutoff": cutoff.isoformat()}
+    return {"archived": done, "skipped": skipped, "failed": failed,
+            "cutoff": cutoff.isoformat() if cutoff else None}
+
+
+# ---------------------------------------------------------------------------
+# Get / hold / delete / retention (f4a)
+# ---------------------------------------------------------------------------
+
+
+class ArchiveHeld(ArchiveConflict):
+    """The archive is under legal hold."""
+
+
+def get_archive(db: Any, organization_id: int, archive_id: int) -> Dict[str, Any]:
+    from app.models.agent_run_objects import AgentRunArchive
+
+    row = db.query(AgentRunArchive).filter(AgentRunArchive.id == int(archive_id),
+                                           AgentRunArchive.organization_id == int(organization_id)).first()
+    if row is None:
+        raise LookupError("Archive not found")
+    out = view(row)
+    out["manifest_files"] = [{"path": f.get("path"), "size": f.get("size")}
+                             for f in (row.manifest or {}).get("files") or []
+                             if isinstance(f, dict)][:500]
+    return out
+
+
+def set_hold(organization_id: int, archive_id: int, hold: bool) -> Dict[str, Any]:
+    from app.models.agent_run_objects import AgentRunArchive
+
+    with _session() as db:
+        row = db.query(AgentRunArchive).filter(AgentRunArchive.id == int(archive_id),
+                                               AgentRunArchive.organization_id == int(organization_id)).first()
+        if row is None:
+            raise LookupError("Archive not found")
+        row.hold = bool(hold)
+        db.commit()
+        return view(row)
+
+
+def _delete_row(db: Any, row: Any) -> Dict[str, Any]:
+    """Remove the stored package, then the row. A store failure keeps the row."""
+    from app.models.agent_run_objects import AgentRunArchive
+
+    out = {"id": row.id, "session_id": row.session_id, "sha256": row.sha256}
+    shared = row.location and db.query(AgentRunArchive.id).filter(
+        AgentRunArchive.location == row.location, AgentRunArchive.storage == row.storage,
+        AgentRunArchive.id != row.id).first() is not None
+    if row.location and not shared:  # older rows may share one object
+        try:
+            get_store(row.storage).delete(row.location)  # a missing package is not an error
+        except Exception as exc:
+            raise ArchiveError(f"stored package could not be deleted: {exc}") from exc
+    db.delete(row)
+    return out
+
+
+def delete_archives(organization_id: int, archive_ids: List[int]) -> Dict[str, Any]:
+    """Delete archives of the org by id: package first, then the row.
+
+    Held archives are refused. A run whose transcript is still trimmed by the
+    deleted archive keeps its marker (the earlier messages are then gone);
+    callers are told so in ``trimmed_runs``."""
+    from app.models.agent_run_objects import AgentRunArchive
+
+    ids = list(dict.fromkeys(int(i) for i in archive_ids))[:200]
+    deleted, refused = [], []
+    with _session() as db:
+        rows = {r.id: r for r in db.query(AgentRunArchive).filter(
+            AgentRunArchive.id.in_(ids), AgentRunArchive.organization_id == int(organization_id)).all()}
+        for archive_id in ids:
+            row = rows.get(archive_id)
+            if row is None:
+                refused.append({"id": archive_id, "reason": "not found"})
+                continue
+            if getattr(row, "hold", False):
+                refused.append({"id": archive_id, "reason": "under legal hold"})
+                continue
+            try:
+                item = _delete_row(db, row)
+                item["trimmed_run"] = bool(row.trimmed)
+                db.commit()
+                deleted.append(item)
+            except Exception as exc:
+                db.rollback()
+                refused.append({"id": archive_id, "reason": str(exc)[:300]})
+    return {"deleted": deleted, "refused": refused}
+
+
+def purge_expired(organization_id: int, retention_days: int, *, limit: int = 200,
+                  now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Retention: delete the org's archives older than N days that are not held."""
+    from app.models.agent_run_objects import AgentRunArchive
+
+    if int(retention_days or 0) <= 0:
+        return {"deleted": [], "refused": [], "cutoff": None}
+    cutoff = (now or datetime.utcnow()) - timedelta(days=int(retention_days))
+    with _session() as db:
+        ids = [r[0] for r in db.query(AgentRunArchive.id).filter(
+            AgentRunArchive.organization_id == int(organization_id),
+            AgentRunArchive.created_at < cutoff,
+            AgentRunArchive.hold.is_(False)).order_by(AgentRunArchive.id).limit(int(limit)).all()]
+    result = delete_archives(organization_id, ids) if ids else {"deleted": [], "refused": []}
+    result["cutoff"] = cutoff.isoformat()
+    return result
 
 
 def list_archives(db: Any, organization_id: int, session_id: Optional[str] = None) -> List[Dict[str, Any]]:

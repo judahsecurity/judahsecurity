@@ -17,6 +17,12 @@ A pass, for each due organization:
 3. records the result, sets ``next_run_at`` and releases the lease (only if
    it still holds it);
 4. writes ``agent.run.archive_scheduled`` to the platform audit log.
+
+Retention (f4a): ``retention_days`` (0 = off, the default) deletes the org's
+archives older than N days in the same lease-guarded pass, package first and
+then the row (``run_archive.purge_expired``). Archives under legal hold are
+never purged. An org with retention on but archiving off is still due, and
+only purges.
 """
 
 from __future__ import annotations
@@ -33,9 +39,10 @@ logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 3600
 WORKER_ID = f"{socket.gethostname()[:32]}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-LIMITS = {"older_than_days": (1, 3650), "interval_hours": (1, 24 * 30), "max_per_pass": (1, 200)}
+LIMITS = {"older_than_days": (1, 3650), "interval_hours": (1, 24 * 30), "max_per_pass": (1, 200),
+          "retention_days": (0, 36500)}
 DEFAULTS = {"enabled": False, "older_than_days": 30, "trim": False, "interval_hours": 24,
-            "max_per_pass": 25}
+            "max_per_pass": 25, "retention_days": 0}
 
 
 def _session():
@@ -67,6 +74,7 @@ def view(row: Any, organization_id: Optional[int] = None) -> Dict[str, Any]:
         "organization_id": row.organization_id, "enabled": bool(row.enabled),
         "older_than_days": row.older_than_days, "trim": bool(row.trim),
         "interval_hours": row.interval_hours, "max_per_pass": row.max_per_pass,
+        "retention_days": int(getattr(row, "retention_days", 0) or 0),
         "next_run_at": _iso(row.next_run_at), "last_run_at": _iso(row.last_run_at),
         "last_result": row.last_result,
         "running": bool(row.lease_until and row.lease_until > now),
@@ -85,6 +93,7 @@ def save(db: Any, organization_id: int, data: Dict[str, Any], *, by: str) -> Dic
     if row is None:
         row = model(organization_id=int(organization_id), **DEFAULTS)
         db.add(row)
+    retention_before = int(getattr(row, "retention_days", 0) or 0)
     for key, (low, high) in LIMITS.items():
         if key in data and data[key] is not None:
             try:
@@ -101,6 +110,8 @@ def save(db: Any, organization_id: int, data: Dict[str, Any], *, by: str) -> Dic
         row.enabled = bool(data["enabled"])
         if enabling:
             row.next_run_at = datetime.utcnow()  # first pass at the next worker tick
+    if retention_before <= 0 < int(row.retention_days or 0):
+        row.next_run_at = datetime.utcnow()
     row.updated_by = str(by)[:64]
     row.updated_at = datetime.utcnow()
     db.commit()
@@ -118,7 +129,7 @@ def due_organizations(now: Optional[datetime] = None) -> List[int]:
     now = now or datetime.utcnow()
     with _session() as db:
         rows = db.query(model.organization_id).filter(
-            model.enabled.is_(True),
+            (model.enabled.is_(True)) | (model.retention_days > 0),
             (model.next_run_at.is_(None)) | (model.next_run_at <= now),
             (model.lease_until.is_(None)) | (model.lease_until < now)).all()
     return [int(r[0]) for r in rows]
@@ -132,7 +143,7 @@ def acquire(organization_id: int, now: Optional[datetime] = None,
     with _session() as db:
         changed = (db.query(model)
                    .filter(model.organization_id == int(organization_id),
-                           model.enabled.is_(True),
+                           (model.enabled.is_(True)) | (model.retention_days > 0),
                            (model.next_run_at.is_(None)) | (model.next_run_at <= now),
                            (model.lease_until.is_(None)) | (model.lease_until < now))
                    .update({"lease_owner": worker_id,
@@ -144,7 +155,8 @@ def acquire(organization_id: int, now: Optional[datetime] = None,
         row = db.get(model, int(organization_id))
         return {"organization_id": row.organization_id, "older_than_days": row.older_than_days,
                 "trim": bool(row.trim), "interval_hours": row.interval_hours,
-                "max_per_pass": row.max_per_pass}
+                "max_per_pass": row.max_per_pass, "enabled": bool(row.enabled),
+                "retention_days": int(row.retention_days or 0)}
 
 
 def release(organization_id: int, result: Dict[str, Any], *, interval_hours: int,
@@ -181,22 +193,37 @@ def run_org(organization_id: int, *, now: Optional[datetime] = None,
     if lease is None:
         return None
     try:
-        batch = run_archive.batch_archive(
-            organization_id, older_than_days=lease["older_than_days"], trim=lease["trim"],
-            created_by="system:archive-scheduler", limit=lease["max_per_pass"])
+        if lease.get("enabled", True):
+            batch = run_archive.batch_archive(
+                organization_id, older_than_days=lease["older_than_days"], trim=lease["trim"],
+                created_by="system:archive-scheduler", limit=lease["max_per_pass"])
+        else:
+            batch = {}
         summary = _summary(batch)
         outcome = "success" if not summary["failed"] else "partial"
     except Exception as exc:
         logger.exception("scheduled archive pass failed for org %s", organization_id)
         summary = {"archived": 0, "skipped": 0, "failed": 0, "error": str(exc)[:300]}
         outcome = "failure"
+    if lease.get("retention_days"):
+        try:
+            purged = run_archive.purge_expired(organization_id, lease["retention_days"])
+            summary["purged"] = len(purged["deleted"])
+            summary["purge_refused"] = purged["refused"][:10]
+            if purged["refused"]:
+                outcome = "partial" if outcome == "success" else outcome
+        except Exception as exc:
+            logger.exception("archive retention purge failed for org %s", organization_id)
+            summary["purge_error"] = str(exc)[:300]
+            outcome = "partial" if outcome == "success" else outcome
     release(organization_id, summary, interval_hours=lease["interval_hours"], now=now,
             worker_id=worker_id)
     try:
         platform_audit.record(
             "agent.run.archive_scheduled", organization_id=organization_id,
             actor="system:archive-scheduler", target=f"older than {lease['older_than_days']}d",
-            outcome=outcome, detail={**summary, "trim": lease["trim"], "worker": worker_id})
+            outcome=outcome, detail={**summary, "trim": lease["trim"], "worker": worker_id,
+                    "retention_days": lease.get("retention_days", 0)})
     except Exception:
         logger.debug("archive schedule audit failed", exc_info=True)
     return summary

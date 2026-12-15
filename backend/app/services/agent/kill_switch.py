@@ -278,6 +278,15 @@ async def engage(organization_id: int, *, actor: str, reason: str = "", user: An
     remote = await _broadcast("estop.engage", {"organization_id": int(organization_id),
                                                "reason": reason or ""})
     effect = await _local_engage(organization_id)
+    try:
+        # f4a: queued launches of the org are dropped, not started later.
+        from app.services.agent.run_queue import cancel_org
+
+        effect["queued_cancelled"] = await asyncio.to_thread(
+            cancel_org, organization_id, by=actor[:64], reason="emergency stop engaged",
+            session_factory=_db)
+    except Exception:
+        logger.warning("emergency stop: run queue clear failed", exc_info=True)
     session_ids = set(effect["session_ids"])
     for item in remote:
         result = item.get("result") if item.get("ok") else None

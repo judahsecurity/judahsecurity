@@ -274,7 +274,13 @@ async def launch_scheduled_runs(db: Any, schedule: Any, targets: List[str], oper
         from app.api.routes.agent import query_agent
 
         async def start_run(request, user, session):
-            return await query_agent(request, current_user=user, db=session)
+            from app.services.agent.run_queue import launch_kind
+
+            token = launch_kind.set("schedule")  # f4a: labels the queue entry
+            try:
+                return await query_agent(request, current_user=user, db=session)
+            finally:
+                launch_kind.reset(token)
 
     limit = max(1, min(int(cfg.get("max_targets") or 1), 10))
     from app.services.agent.scheduled_hunt import web_targets

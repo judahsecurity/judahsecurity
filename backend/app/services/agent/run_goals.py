@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 GOAL_OPEN = "open"
 GOAL_PROVEN = "proven"
 GOAL_WAIVED = "waived"
+GOAL_WITHDRAWN = "withdrawn"  # f4a: removed by an operator (kept for the record)
+MAX_GOALS_TOTAL = 12  # model goals plus operator goals, withdrawn ones included
 MAX_TITLE = 300
 MAX_VERIFY = 600
 MAX_NOTE = 2000
@@ -400,6 +402,7 @@ def _quote(text: str) -> str:
 
 
 def goals_block(goals: List[Dict[str, Any]], *, audience: str = "commander") -> str:
+    goals = [g for g in goals or [] if (g.get("status") or GOAL_OPEN) != GOAL_WITHDRAWN]
     if not goals:
         return ""
     lines = ["=== RUN GOALS (anchor) ==="]
@@ -559,7 +562,7 @@ def prove_goal(organization_id: int, session_id: str, goal_id: str, *,
         remaining = (db.query(model.id)
                      .filter(model.organization_id == int(organization_id),
                              model.session_id == str(session_id),
-                             model.status != GOAL_PROVEN).count())
+                             model.status.notin_([GOAL_PROVEN, GOAL_WITHDRAWN])).count())
     if remaining == 0:
         # d3: every goal of the run is proven (waived goals do not count).
         try:
@@ -611,3 +614,96 @@ def completion_block(organization_id: Optional[int], session_id: Optional[str]) 
         "from this run, or keep working toward it. Only an operator can waive a goal; "
         "completion text cannot."
     )
+
+
+# ---------------------------------------------------------------------------
+# Operator goal CRUD (f4a)
+# ---------------------------------------------------------------------------
+
+
+def clean_scope(scope: Any) -> Optional[Dict[str, List[Any]]]:
+    """``{"hosts", "urls", "asset_ids"}`` from operator input, or None when empty."""
+    if not scope:
+        return None
+    if not isinstance(scope, dict):
+        raise ValueError("scope must be an object with hosts, urls and asset_ids")
+    hosts = [str(h).strip().lower().rstrip(".")[:253] for h in scope.get("hosts") or [] if str(h).strip()]
+    urls = [str(u).strip()[:300] for u in scope.get("urls") or [] if str(u).strip()]
+    for url in urls:
+        if not re.match(r"^https?://[^\s/]+", url, re.I):
+            raise ValueError(f"not an http(s) URL: {url[:80]}")
+    try:
+        asset_ids = [int(a) for a in scope.get("asset_ids") or []]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("asset_ids must be integers") from exc
+    out = {"hosts": list(dict.fromkeys(hosts))[:20], "urls": list(dict.fromkeys(urls))[:20],
+           "asset_ids": list(dict.fromkeys(asset_ids))[:20]}
+    return out if any(out.values()) else None
+
+
+def _goal_row(db: Any, organization_id: int, session_id: str, goal_id: str) -> Any:
+    model = _model()
+    row = (db.query(model)
+           .filter(model.organization_id == int(organization_id),
+                   model.session_id == str(session_id),
+                   model.goal_key == str(goal_id or "").strip().upper()).first())
+    if row is None:
+        raise LookupError(f"no goal {goal_id!r} in this run")
+    return row
+
+
+def add_goal(organization_id: int, session_id: str, *, title: str, verify: str = "",
+             scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    title = re.sub(r"\s+", " ", str(title or "")).strip()
+    if len(title) < 3:
+        raise ValueError("a goal needs a title (at least 3 characters)")
+    model = _model()
+    with _session() as db:
+        rows = (db.query(model)
+                .filter(model.organization_id == int(organization_id),
+                        model.session_id == str(session_id)).all())
+        if len(rows) >= MAX_GOALS_TOTAL:
+            raise ValueError(f"a run has at most {MAX_GOALS_TOTAL} goals")
+        numbers = [int(r.goal_key[1:]) for r in rows if re.fullmatch(r"G\d+", r.goal_key or "")]
+        row = model(organization_id=int(organization_id), session_id=str(session_id),
+                    goal_key=f"G{max(numbers, default=0) + 1}", title=title[:MAX_TITLE],
+                    verify=str(verify or "").strip()[:MAX_VERIFY], status=GOAL_OPEN,
+                    source="operator", evidence_ids=[], finding_ids=[], note="",
+                    scope=scope or None, created_at=datetime.utcnow())
+        db.add(row)
+        db.commit()
+        return _view(row)
+
+
+def update_goal(organization_id: int, session_id: str, goal_id: str, *,
+                changes: Dict[str, Any]) -> Dict[str, Any]:
+    """Edit an open goal's title, proof text or scope."""
+    with _session() as db:
+        row = _goal_row(db, organization_id, session_id, goal_id)
+        if row.status != GOAL_OPEN:
+            raise ValueError(f"goal {row.goal_key} is {row.status}; only open goals can be edited")
+        if "title" in changes and changes["title"] is not None:
+            title = re.sub(r"\s+", " ", str(changes["title"])).strip()
+            if len(title) < 3:
+                raise ValueError("a goal needs a title (at least 3 characters)")
+            row.title = title[:MAX_TITLE]
+        if "verify" in changes and changes["verify"] is not None:
+            row.verify = str(changes["verify"]).strip()[:MAX_VERIFY]
+        if "scope" in changes:
+            row.scope = changes["scope"] or None
+        db.commit()
+        return _view(row)
+
+
+def withdraw_goal(organization_id: int, session_id: str, goal_id: str, *, by: str,
+                  reason: str = "") -> Dict[str, Any]:
+    """Withdraw an open goal: it no longer blocks completion or appears in prompts."""
+    with _session() as db:
+        row = _goal_row(db, organization_id, session_id, goal_id)
+        if row.status != GOAL_OPEN:
+            raise ValueError(f"goal {row.goal_key} is already {row.status}")
+        row.status = GOAL_WITHDRAWN
+        note = f"withdrawn by {by}" + (f": {reason.strip()}" if (reason or "").strip() else "")
+        row.note = ((row.note + "\n") if row.note else "") + note[:MAX_NOTE]
+        db.commit()
+        return _view(row)

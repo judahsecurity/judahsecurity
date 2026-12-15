@@ -752,6 +752,14 @@ class Settings(BaseSettings):
     AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS: int = 300
     # Event triggers worker. Each trigger is created disabled.
     AGENT_RUN_TRIGGERS_ENABLED: bool = True
+    # f4a run concurrency queue. The worker only admits queued launches; nothing
+    # is queued unless a cap is set (org max_running_runs or the global cap).
+    AGENT_RUN_QUEUE_WORKER: bool = True
+    # Global cap on running runs across all orgs (0 = off).
+    AGENT_MAX_RUNNING_RUNS: int = 0
+    AGENT_RUN_QUEUE_POLL_SECONDS: float = 10.0
+    # Queued launches older than this are expired (never started).
+    AGENT_RUN_QUEUE_MAX_WAIT_HOURS: int = 24
     # G3 (docs/parity/g3-functional.md).
     # ScopeSentry scheduled sync worker. Off by default; each connection also
     # needs its own sync_interval_minutes (NULL = on demand only).

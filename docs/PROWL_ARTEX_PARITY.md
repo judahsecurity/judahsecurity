@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 72 | 16 | 54 | 0 | 0 | 2 |
+| Agent engine | 73 | 16 | 55 | 0 | 0 | 2 |
 | Traffic, evidence, control | 67 | 14 | 53 | 0 | 0 | 0 |
-| Platform, integrations | 66 | 11 | 54 | 1 | 0 | 0 |
-| **Total** | **205** | **41** | **161** | **1** | **0** | **2** |
+| Platform, integrations | 67 | 11 | 55 | 1 | 0 | 0 |
+| **Total** | **207** | **41** | **163** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -202,6 +202,7 @@ accepts target approvals).
 | E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
 | E71 | Experimental `noa` context compression | SKIP | Experimental upstream; Prowl uses digest compaction (E22) |
 | E72 | `edr-bypass-re` skill | SKIP | EDR evasion is out of product scope |
+| E73 | Operator goal CRUD (add/edit/withdraw goals of a run) | DONE | F4a: `POST/PATCH/DELETE /agent/sessions/{id}/goals`, in-scope goal scope, each change steers the planner; optional revive of an ended run (through the run queue); withdrawn goals never block completion |
 
 ## Inventory: traffic, evidence, control (T)
 
@@ -251,7 +252,7 @@ accepts target approvals).
 | T42 | Shared browser live view / take-over | DONE | P10: shared Playwright context, screencast, take-over/hand-back (`AGENT_SHARED_BROWSER`) |
 | T43 | `ask_operator` from any worker | DONE | P5: specialist ask_operator (flag) |
 | T44 | Task credentials tab | DONE | P5: encrypted per-session test identities, approval for agent-proposed ones |
-| T45 | Task archives (+ S3) | DONE | P9: run archive packages, local or S3, restore, verify CLI |
+| T45 | Task archives (+ S3) | DONE | P9: run archive packages, local or S3, restore, verify CLI. F4a: restore refuses live runs and merges (never drops newer messages or lowers cost/token totals); get/delete/batch delete (package + row), legal hold, archive by run ids, opt-in retention purge |
 | T46 | Scanner UA per engagement | DONE | P11: per-engagement identification UA/header, in scope only |
 | T47 | OOB / SSRF verification | HAVE | Interactsh |
 | T48 | Noise status endpoint | DONE | P11: noise status endpoint + card |
@@ -314,9 +315,9 @@ accepts target approvals).
 | P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset |
 | P34 | Event triggers | DONE | P9: event triggers with cooldown, created disabled |
 | P35 | Task templates | DONE | P9: run templates in the launch dialog |
-| P36 | Task categories, batch control | DONE | P9: categories + batch control |
+| P36 | Task categories, batch control | DONE | P9: categories + batch control. F4a: batch set category and batch archive by run ids from the sidebar batch bar; bulk `report_state` on findings |
 | P37 | Task relations | DONE | P9: parent/child run relations |
-| P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving |
+| P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving. F4a: safe restore (409 while live, merge on refill), delete + batch delete with legal `hold`, per-org retention (`retention_days`, off) in the scheduled pass; see `docs/parity/f4a-runs-archives-queue.md` |
 | P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |
 | P40 | bbot ingest | DONE | P13b: bbot NDJSON import, scope-filtered |
 | P41 | Async enrichment | HAVE | — |
@@ -345,6 +346,7 @@ accepts target approvals).
 | P64 | Audit log | HAVE | `api/routes/audit.py` |
 | P65 | Advisory review | HAVE | `cve_impact`, vuln-intel feeds |
 | P66 | Secret rotation | DONE | G2: key ring + `/admin/key-rotation` |
+| P67 | Run concurrency cap + FIFO queue | DONE | F4a: org `max_running_runs` + global `AGENT_MAX_RUNNING_RUNS` (both off); DB-backed FIFO queue (advisory lock + `SKIP LOCKED` on Postgres) for REST/WS/trigger/schedule/retarget/chat/MCP launches and reruns/revives; admitted on run end; visible and cancellable; emergency stop clears it |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in

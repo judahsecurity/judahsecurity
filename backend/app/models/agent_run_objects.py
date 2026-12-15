@@ -178,6 +178,8 @@ class AgentRunArchive(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     verified_at = Column(DateTime, nullable=True)
     restored_at = Column(DateTime, nullable=True)
+    # f4a: legal hold; a held archive is never deleted (by hand or by retention).
+    hold = Column(Boolean, nullable=False, default=False)
 
 
 class AgentRunArchiveSchedule(Base):
@@ -192,6 +194,8 @@ class AgentRunArchiveSchedule(Base):
     trim = Column(Boolean, nullable=False, default=False)
     interval_hours = Column(Integer, nullable=False, default=24)
     max_per_pass = Column(Integer, nullable=False, default=25)
+    # f4a: delete archives older than N days (0 = keep forever); held ones stay.
+    retention_days = Column(Integer, nullable=False, default=0)
     next_run_at = Column(DateTime, nullable=True)
     last_run_at = Column(DateTime, nullable=True)
     # {"archived", "skipped", "failed", "errors": [...], "cutoff"}
