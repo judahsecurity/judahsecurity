@@ -81,6 +81,8 @@ jobs:
 
 The SARIF upload is limited to same-repository PRs. Fork PRs still run the source scan without repository secrets; the artifact remains available. Pin the Semgrep version and action commit SHAs before making this a required check. Do not use `pull_request_target` to execute PR code with privileged credentials. See [GitHub's SARIF upload guide](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file).
 
+This example dogfoods Prowl in the Judah repository. Customer pipeline scanning also needs a reusable runner or CLI, a repository connection, per-tenant configuration, and a stable result API; a workflow committed only to Judah's repository does not provide that product capability.
+
 ### Stage 2: Lavi verifies a deployed build (requires implementation)
 
 Start this only after a trusted build has been deployed to an authorized staging target. A CI service identity submits the commit SHA, Prowl source snapshot, exact target origin, scope policy, and scan budget. Lavi creates a durable work item, runs scoped recon and specialists, independently verifies candidates, and emits a final result. The pipeline polls that result rather than holding one HTTP request open.
