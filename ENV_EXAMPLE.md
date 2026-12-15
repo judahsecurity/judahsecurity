@@ -286,8 +286,9 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Models that cannot bind tools keep answering in text.
 # AGENT_NATIVE_DECISION=false
 # Planner reads each tool's output in its next decision instead of a separate
-# analysis model call: one model call per tool step instead of two. Pilot mode
-# keeps its separate analysis.
+# analysis model call: one model call per tool step instead of two. On by
+# default; pilot mode keeps its separate analysis. Set false to restore the
+# separate analysis call.
 # AGENT_FOLD_OUTPUT_ANALYSIS=false
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of

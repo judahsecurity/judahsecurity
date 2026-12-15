@@ -548,8 +548,10 @@ class Settings(BaseSettings):
     # tool binding fall back to the text format.
     AGENT_NATIVE_DECISION: bool = False
     # Read each tool's output in the planner's next decision instead of a
-    # separate analysis model call, so a tool step costs one call, not two.
-    AGENT_FOLD_OUTPUT_ANALYSIS: bool = False
+    # separate analysis model call, so a tool step costs one call, not two
+    # (how ARTEX's planner works). On by default; pilot mode keeps its
+    # separate analysis. Set False to restore the extra analysis call.
+    AGENT_FOLD_OUTPUT_ANALYSIS: bool = True
     # Tool guard (tool_guard.py): regex block-list checked before any tool
     # runs, on top of the scope allow-list. The default rule blocks
     # government/military domains; disable it only for engagements that are

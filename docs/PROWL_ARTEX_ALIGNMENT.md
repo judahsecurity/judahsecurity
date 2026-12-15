@@ -52,7 +52,7 @@ graph changes. This doc maps that shape onto what Prowl already has.
    workers don't share one rate limit.
 6. **Commander analysis ran on the flagship model.** Addressed by
    judahsecurity/judahsecurity#219 (`AGENT_ANALYZE_TASK`, and
-   `AGENT_FOLD_OUTPUT_ANALYSIS` to drop the separate analysis call).
+   `AGENT_FOLD_OUTPUT_ANALYSIS`, on by default, to drop the separate analysis call).
 
 ## Phases
 
