@@ -599,6 +599,52 @@ export interface AgentInterceptionRule {
   timeout_action?: 'deny';
 }
 
+/** Built-in destructive deny rule (backend: services/agent/builtin_rules.py, f2). */
+export interface BuiltinInterceptionRule {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  action: 'deny';
+  builtin: true;
+  enabled: boolean;
+  override: { enabled: boolean; reason: string; by: string; at: string } | null;
+}
+
+/** Interception model judge config (backend: services/agent/intercept_judge.py, f2). */
+export interface InterceptJudgeConfig {
+  mode: 'off' | 'freeform' | 'closed';
+  policy_text: string;
+  timeout_s: number;
+  flag_enabled: boolean;
+  active: boolean;
+  policy_max_chars: number;
+  arg_cap_bytes: number;
+  questions: Array<{ id: string; text: string; on_yes: 'deny' | 'ask' }>;
+}
+
+export interface InterceptJudgeUsageDay {
+  day?: string;
+  calls: number;
+  allowed: number;
+  asked: number;
+  denied: number;
+  failures: number;
+  over_cap: number;
+  input_chars: number;
+  output_chars: number;
+}
+
+/** Rules of Engagement scope-out preset (backend: services/roe_service.py, f2). */
+export interface RoeScopePreset {
+  id: string;
+  name: string;
+  description: string;
+  rules: string[];
+  applied: boolean;
+  missing_rules: string[];
+}
+
 /** Engine memory (backend: api/routes/agent_engine_memory.py). */
 export interface AgentGraphNode {
   id: number;
@@ -6171,6 +6217,53 @@ class ApiClient {
       rendered_request?: Record<string, unknown> | null;
       untrusted?: UntrustedCodeSummary | null;
     };
+  }
+
+  async getBuiltinInterceptionRules() {
+    const response = await this.client.get('/agent/interception/builtin-rules');
+    return response.data as { rules: BuiltinInterceptionRule[]; note: string };
+  }
+
+  async setBuiltinInterceptionRule(ruleId: string, enabled: boolean, reason = '') {
+    const response = await this.client.put(
+      `/agent/interception/builtin-rules/${encodeURIComponent(ruleId)}`, { enabled, reason });
+    return response.data as { rule: BuiltinInterceptionRule };
+  }
+
+  async getInterceptJudge() {
+    const response = await this.client.get('/agent/interception/judge');
+    return response.data as InterceptJudgeConfig;
+  }
+
+  async setInterceptJudge(config: Pick<InterceptJudgeConfig, 'mode' | 'policy_text' | 'timeout_s'>) {
+    const response = await this.client.put('/agent/interception/judge', config);
+    return response.data as InterceptJudgeConfig;
+  }
+
+  async getInterceptJudgeUsage(days = 30) {
+    const response = await this.client.get('/agent/interception/judge/usage', { params: { days } });
+    return response.data as { days: InterceptJudgeUsageDay[]; totals: InterceptJudgeUsageDay };
+  }
+
+  async getBaselineExemptions() {
+    const response = await this.client.get('/agent/interception/baseline-exemptions');
+    return response.data as { exemptions: string[]; invalid_stored_list: boolean; gate_enabled: boolean };
+  }
+
+  async setBaselineExemptions(exemptions: string[]) {
+    const response = await this.client.put('/agent/interception/baseline-exemptions', { exemptions });
+    return response.data as { exemptions: string[] };
+  }
+
+  async getRoePresets(organizationId: number) {
+    const response = await this.client.get(`/roe/${organizationId}/presets`);
+    return response.data as { presets: RoeScopePreset[]; roe_enabled: boolean };
+  }
+
+  async applyRoePreset(organizationId: number, presetId: string, applied: boolean) {
+    const response = await this.client.post(
+      `/roe/${organizationId}/presets/${encodeURIComponent(presetId)}`, { applied });
+    return response.data as { presets: RoeScopePreset[]; changed: string[]; scope_out: string[]; roe_enabled: boolean };
   }
 
   async getAgentTrustedSources() {

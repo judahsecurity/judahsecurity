@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 51 | 0 | 0 | 1 |
-| Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
+| Traffic, evidence, control | 67 | 14 | 53 | 0 | 0 | 0 |
 | Platform, integrations | 66 | 11 | 53 | 2 | 0 | 0 |
-| **Total** | **201** | **44** | **154** | **2** | **0** | **1** |
+| **Total** | **203** | **43** | **157** | **2** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -43,6 +43,10 @@ T62 (mocked HTTP only).
 The `e24929d` re-audit added 36 rows; a depth check of DONE rows found
 narrower or fail-open behaviour in about 20 of them, fixed in
 `docs/parity/d1-*.md` to `d4-*.md`.
+
+`docs/parity/f2-approval-depth.md` deepens approvals: built-in destructive
+deny rules (T66), the model judge (T31), the stateful guard on by default
+(T52/E29) and an opt-in government/education scope-out preset (T67).
 
 Container features were verified against a live Docker daemon (P14a) and the
 Kubernetes backend on k3s (P15).
@@ -152,7 +156,7 @@ accepts target approvals).
 | E26 | Tool RAG | DONE | P13a: BM25 tool-doc projection (`AGENT_TOOL_RAG`); all tools still callable |
 | E27 | Worker projection | HAVE | Lead packets, brain slice |
 | E28 | Task brief (who holds what) | DONE | P4: lease holders block in specialist context |
-| E29 | Per-host mutation leases | DONE | P4: per-host mutation leases at tool level (flag `AGENT_MUTATION_LEASES`) |
+| E29 | Per-host mutation leases | DONE | P4: per-host mutation leases at tool level (flag `AGENT_MUTATION_LEASES`). F2: leases and the baseline-GET-before-mutation gate on by default as in ARTEX; login/token POSTs, URLs the auth tooling used and an audited per-org exemption list need no baseline. See `docs/parity/f2-approval-depth.md` |
 | E30 | Worker trace tools (persisted) | DONE | P13a: persisted specialist traces + search/get/list tools |
 | E31 | Planning continuations / waits | DONE | P13a: `record_planning_wait` + open checkpoints in planner block |
 | E32 | Constant-response gate | DONE | P4: `constant_gate.py` (flag `AGENT_CONSTANT_RESPONSE_GATE`) |
@@ -229,7 +233,7 @@ accepts target approvals).
 | T28 | Always allow | DONE | P1 |
 | T29 | Batch decide + pending summary | DONE | P1 |
 | T30 | `decided_by` + durable history | DONE | P1 |
-| T31 | Model judge for approvals | HAVE | AI reviewer |
+| T31 | Model judge for approvals | DONE | AI reviewer (never reviews truncated args: over its cap goes to a person) + f2 opt-in model judge for calls no rule matched (`AGENT_INTERCEPT_JUDGE`, off; org mode off/freeform/closed): closed mode asks fixed yes/no questions and code decides, failure/timeout/>256 KiB asks, never allows never-auto/custom/untrusted-code/built-in-deny calls, admin policy text, per-org usage, `decided_by_kind=model_judge` |
 | T32 | Deterministic risk score | DONE | P1 |
 | T33 | Turbo mode per run | DONE | P1 (RoE stays human) |
 | T34 | Target gate approval flow | DONE | P11: `request_network_access` + approval queue; RoE exclusions never approvable |
@@ -250,7 +254,7 @@ accepts target approvals).
 | T49 | Retarget | DONE | P9: retarget with host mapping and RoE re-check |
 | T50 | Native HTTP receipt | HAVE | `proof_receipt.py` |
 | T51 | Target fingerprint | HAVE | Kickoff |
-| T52 | Stateful guard (mutation lease) | DONE | P4: see E29 |
+| T52 | Stateful guard (mutation lease) | DONE | P4: see E29. F2: on by default (`AGENT_MUTATION_LEASES`, `AGENT_MUTATION_BASELINE_GATE`), auth endpoints and org exemptions skip the baseline read, clearer refusal |
 | T53 | Persistence-tool approvals always human | DONE | P1: never turbo/always-allow; autonomous auto-approve still applies, see note |
 | T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
 | T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
@@ -264,6 +268,8 @@ accepts target approvals).
 | T63 | Global asset blocklist | HAVE | RoE exclusions |
 | T64 | CORS proof validation | HAVE | `response_probe.probe_cors`, `independent_verify` |
 | T65 | Cross-run finding dedup | HAVE | `finding_deduplication_service` |
+| T66 | Built-in destructive deny rules | DONE | F2: 13 built-in deny rules (rm -rf of broad paths, mkfs/dd/shred of devices, fork bomb, power, kill -1, firewall flush, SQL DROP/TRUNCATE, Mongo drop, Redis FLUSHALL/CONFIG SET dir, bulk HTTP DELETE, archive of / or home to the network) read through `shell_split` on sandbox_shell, PTY lines, execute_* and custom tools; nothing overrides a match; admins may disable one per org with a reason (audited); sandbox_shell/shell_send default policy `risk` (high score asks) |
+| T67 | Government/education asset blocklist | DONE | F2: one-click RoE scope-out preset (.gov, .gov.cc, .mil, .edu, .edu.cc, .ac.cc), admin, audited, off by default (ARTEX blocks by default; not turned on for existing orgs). The agent tool guard already blocks .gov/.mil by default |
 
 ## Inventory: platform and integrations (P)
 

@@ -124,6 +124,13 @@ READONLY_TOOLS = {
     "workspace_write_file",
 }
 
+# f2: shell tools are "auto" unless the risk score is high (>= 60), then they
+# ask. Applies when the org's policy has no entry naming the tool; an entry
+# (auto, confirm, deny or "risk") wins. shell_send lines are gated as
+# sandbox_shell.
+RISK_GATED_TOOLS = frozenset({"sandbox_shell", "shell_send"})
+RISK_CONFIRM_SCORE = 60
+
 # Tools that write platform data (assets) without target traffic: they ask a
 # person unless the org's policy names them explicitly (G3, import_bbot_output).
 CONFIRM_BY_DEFAULT_TOOLS = {
@@ -215,6 +222,11 @@ def preview_tool_args(tool_args: dict) -> dict:
 
 
 UNTRUSTED_CODE_CLASS = "target_supplied_code"
+# f2: a call a built-in deny rule *possibly* matches (the line could not be
+# read with confidence) waits for a person; like target-supplied code, only a
+# human may approve it.
+BUILTIN_HOLD_CLASS = "builtin_deny_possible"
+PERSON_ONLY_CLASSES = frozenset({UNTRUSTED_CODE_CLASS, BUILTIN_HOLD_CLASS})
 SHARED_POLL_SECONDS = 2.0
 _SHARED_KEEP_SECONDS = 3600
 _share_pool = None
@@ -484,10 +496,10 @@ class ConfirmationStore:
             if not pc:
                 return None
             if (approved and kind != "human" and pc.status == "pending"
-                    and pc.reason_class == UNTRUSTED_CODE_CLASS):
+                    and pc.reason_class in PERSON_ONLY_CLASSES):
                 # n3 (T59): target-supplied code is approved by a person only;
                 # a rule, turbo, the system or a model may not, whatever path
-                # reaches this store.
+                # reaches this store. f2: the same for a possible built-in deny.
                 logger.warning("Refused a %s approval of target-supplied code (%s)", kind,
                                pc.tool_name)
                 return None
@@ -704,7 +716,7 @@ def _explicit_decision(policy_map: dict, name: str) -> Optional[str]:
     for pattern, decision in policy_map.items():
         if fnmatch(name, pattern) and len(pattern) > best[0]:
             best = (len(pattern), decision)
-    return best[1] if best[1] in ("auto", "confirm", "deny") else None
+    return best[1] if best[1] in ("auto", "confirm", "deny", "risk") else None
 
 
 def _is_bounded_nuclei_recon(tool_name: str, tool_args: Optional[dict]) -> bool:
@@ -821,6 +833,75 @@ def _with_untrusted_risk(risk: Optional[dict], summary: dict) -> Optional[dict]:
     return risk
 
 
+_JUDGE_KIND = "model_judge"
+
+
+def _seed_target() -> str:
+    try:
+        from app.services.agent.tools import current_seed_target
+
+        return current_seed_target.get() or ""
+    except Exception:
+        return ""
+
+
+def _record_refusal(tool_name: str, tool_args: Any, organization_id: Optional[int],
+                    session_id: Optional[str], *, kind: str, by: str, reason: str,
+                    rule_id: Optional[str] = None, risk: Optional[dict] = None) -> None:
+    """Keep a refused call in the approval history (never blocks)."""
+    try:
+        store = get_store()
+        sanitized = {k: v for k, v in (tool_args or {}).items() if k != "_confirm_token"}
+        pc = store.create(tool_name=tool_name, tool_args=sanitized,
+                          organization_id=organization_id, session_id=session_id,
+                          rule_id=rule_id, risk=risk, shared=False)
+        store.decide(pc.token, approved=False, decided_by=by, reason=reason, kind=kind)
+    except Exception:
+        logger.debug("could not record refused call", exc_info=True)
+
+
+def _builtin_denial(tool_name: str, tool_args: Any, organization_id: Optional[int],
+                    session_id: Optional[str], hit: Any) -> dict:
+    reason = (f"Tool '{tool_name}' is refused by the built-in rule '{hit.rule.name}' "
+              f"({hit.detail[:160]}). Built-in rules guard against irreversible damage; "
+              "do not try to reach the same effect another way. If the engagement really "
+              "needs this, ask the operator: an organization admin can disable this one "
+              "built-in rule, with a reason.")
+    _record_refusal(tool_name, tool_args, organization_id, session_id, kind="rule",
+                    by=hit.rule.id, reason=reason[:600], rule_id=hit.rule.id,
+                    risk={"score": 100, "level": "high", "factors": [f"built-in deny: {hit.rule.name}"],
+                          "builtin": hit.to_dict()})
+    return {"decision": "deny", "reason": reason, "rule_id": hit.rule.id,
+            "builtin": hit.to_dict()}
+
+
+def _judge_denial(tool_name: str, tool_args: Any, organization_id: Optional[int],
+                  session_id: Optional[str], verdict: Any) -> dict:
+    reason = (f"Tool '{tool_name}' is refused by the organization's model judge. "
+              f"{verdict.reason_text()}")
+    _record_refusal(tool_name, tool_args, organization_id, session_id, kind=_JUDGE_KIND,
+                    by="model-judge", reason=reason[:600],
+                    risk={"score": 60, "level": "high", "factors": ["model judge: deny"],
+                          "judge": verdict.to_dict()})
+    return {"decision": "deny", "reason": reason, "decided_by_kind": _JUDGE_KIND,
+            "judge": verdict.to_dict()}
+
+
+def _audit_judge(organization_id: Optional[int], session_id: Optional[str], tool_name: str,
+                 verdict: Any) -> None:
+    try:
+        from app.services.agent.interception_store import _executor
+        from app.services.platform_audit import record as audit
+
+        # The audit write runs on the approval-history thread, off the event loop.
+        _executor().submit(audit, "agent.intercept_judge_" + verdict.decision,
+                           actor="model-judge", organization_id=organization_id,
+                           target=tool_name,
+                           detail={"session_id": session_id, **verdict.to_dict()})
+    except Exception:
+        logger.debug("judge audit skipped", exc_info=True)
+
+
 async def gate(
     tool_name: str,
     tool_args: dict,
@@ -903,6 +984,29 @@ async def gate(
         if rendered is not None:
             eval_args = {**(tool_args or {}), "rendered_request": rendered}
 
+    # f2: built-in destructive deny rules come first. Nothing overrides a
+    # definite match (no rule, policy, turbo, autonomous mode, reviewer or
+    # judge; not even tool_confirmation_enabled=false). A possible match (a
+    # line that could not be read with confidence) waits for a person.
+    from app.services.agent import builtin_rules as _builtin
+
+    builtin_hit = None
+    builtin_hold = False
+    try:
+        disabled = set() if policy_unavailable else _builtin.disabled_ids(policy_cfg)
+        builtin_hit = await asyncio.wait_for(
+            asyncio.to_thread(_builtin.check, tool_name, eval_args, disabled),
+            timeout=RULE_EVAL_BUDGET_S)
+    except Exception as exc:
+        logger.warning("Built-in deny rules for %s could not be checked (%s)", tool_name,
+                       type(exc).__name__)
+        if tool_name not in READONLY_TOOLS:
+            builtin_hold = True
+    if builtin_hit is not None and builtin_hit.status == _builtin.MATCH:
+        return _builtin_denial(tool_name, tool_args, organization_id, session_id, builtin_hit)
+    if builtin_hit is not None:
+        builtin_hold = True
+
     # Operator regexes run off the event loop with a time budget (each search
     # is also bounded by safe_regex). If the budget runs out, the call waits
     # for a person rather than running on an unevaluated rule set.
@@ -965,24 +1069,24 @@ async def gate(
     fail_closed = policy_unavailable or (controls_unknown and tool_name not in READONLY_TOOLS)
     if policy_unavailable and tool_name in READONLY_TOOLS:
         fail_closed = False
-    rule_confirm = (rules_timed_out or fail_closed
+    rule_confirm = (rules_timed_out or fail_closed or builtin_hold
                     or (matched_rule is not None and matched_rule.action == "confirm"))
 
     # Never-auto and custom tools need a person (or an explicit admin policy
     # entry for custom:<name>): no allow rule and no turbo answers for them,
     # even a rule stored before validate_rule refused such patterns.
-    person_only = needs_person(tool_name) or custom_call or untrusted
+    person_only = needs_person(tool_name) or custom_call or untrusted or builtin_hold
 
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
             and not login_crawl and not delete_request and not rule_confirm
-            and not custom_call and not untrusted):
+            and not custom_call and not untrusted and not builtin_hold):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
     if (readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action and not rule_confirm
-            and not untrusted):
+            and not untrusted and not builtin_hold):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
@@ -994,6 +1098,14 @@ async def gate(
         decision = _resolve_decision(policy_map, tool_name)
         if tool_name in CONFIRM_BY_DEFAULT_TOOLS and _explicit_decision(policy_map, tool_name) is None:
             decision = "confirm"
+        if tool_name in RISK_GATED_TOOLS and _explicit_decision(policy_map, tool_name) is None:
+            decision = "risk"
+    # f2: "risk" runs the call unattended unless its risk score is high.
+    risk_escalated = False
+    if decision == "risk":
+        score = (_risk_of(tool_name, eval_args) or {}).get("score")
+        decision = "confirm" if score is None or int(score) >= RISK_CONFIRM_SCORE else "auto"
+        risk_escalated = decision == "confirm"
 
     nuclei_recon = _is_bounded_nuclei_recon(tool_name, tool_args)
 
@@ -1014,6 +1126,44 @@ async def gate(
         decision = "confirm"
     if untrusted and decision != "deny":
         decision = "confirm"
+
+    # f2 (T31): the model judge, opt-in per org (AGENT_INTERCEPT_JUDGE), on a
+    # call no built-in or operator rule matched. It may deny, send the call to
+    # a person, or allow it; an allow never stands for a person-only call, and
+    # Rules of Engagement, pilot, login-crawl and DELETE approvals below still
+    # apply. Read-only and light-recon tools are not judged.
+    judge_verdict = None
+    judge_asked = judge_allowed = False
+    if (decision in ("auto", "confirm") and not existing_token and matched_rule is None
+            and not builtin_hold and not untrusted and not fail_closed and not rules_timed_out
+            and not policy_unavailable and not delete_request and not pilot_network_action
+            and not login_crawl and tool_name not in READONLY_TOOLS
+            and tool_name not in SAFE_RECON_TOOLS and not nuclei_recon):
+        from app.services.agent import intercept_judge as _judge
+
+        judge_cfg = _judge.normalize_config(policy_cfg.get(_judge.CONFIG_KEY))
+        if _judge.active(judge_cfg):
+            judge_verdict = await _judge.judge(
+                tool_name, preview_tool_args(eval_args), organization_id=organization_id,
+                cfg=judge_cfg, target=_seed_target())
+            if (judge_verdict.decision == "allow"
+                    and not _judge.may_allow(tool_name, person_only=person_only)):
+                judge_verdict.decision, judge_verdict.clamped = "ask", True
+                judge_verdict.reasons = (judge_verdict.reasons + [
+                    "this tool always needs a person's approval"])[:3]
+            _judge.record_usage(organization_id, judge_verdict)
+            _audit_judge(organization_id, session_id, tool_name, judge_verdict)
+            if judge_verdict.decision == "deny":
+                return _judge_denial(tool_name, tool_args, organization_id, session_id,
+                                     judge_verdict)
+            if judge_verdict.decision == "ask":
+                decision = "confirm"
+                judge_asked = True
+            elif decision == "confirm":
+                decision = "auto"
+                judge_allowed = True
+            else:
+                judge_allowed = True
 
     # RoE escalates "auto" -> "confirm" for non-readonly tools when enabled,
     # but keep SAFE_RECON_TOOLS auto so httpx/dns fingerprinting can start.
@@ -1067,6 +1217,10 @@ async def gate(
     if decision == "auto" and rule_allowed:
         return _auto_decided("rule", matched_rule.id,
                              f"Allowed by interception rule '{matched_rule.name or matched_rule.id}'.")
+    if decision == "auto" and judge_allowed and judge_verdict is not None:
+        out_auto = _auto_decided(_JUDGE_KIND, "model-judge", judge_verdict.reason_text())
+        out_auto["judge"] = judge_verdict.to_dict()
+        return out_auto
 
     # Turbo: the operator switched this session to accept its approval
     # requests automatically. Same limits as ARTEX's turbo: Rules of
@@ -1078,6 +1232,7 @@ async def gate(
         and not roe_escalated
         and not person_only
         and not fail_closed
+        and not judge_asked
         and controls.get("turbo")
         # An RoE that requires agent confirmation is a compliance control:
         # turbo never answers for it, whichever rule raised the request.
@@ -1101,6 +1256,8 @@ async def gate(
         and not roe_escalated
         and not fail_closed
         and not untrusted
+        and not builtin_hold
+        and not judge_asked
         and not (person_only and _autonomous_never_auto_human())
         and tool_name not in {"run_intruder_batch"}
         and policy_cfg.get("agent_autonomous_auto_approve", False)
@@ -1153,6 +1310,18 @@ async def gate(
     risk = _risk_of(tool_name, eval_args)
     if untrusted:
         risk = _with_untrusted_risk(risk, untrusted_summary)
+    if builtin_hold:
+        risk = dict(risk or {"score": 60, "level": "high", "factors": []})
+        hold = (builtin_hit.to_dict() if builtin_hit is not None
+                else {"rule_id": "builtin:unchecked", "name": "built-in deny rules could not be "
+                      "checked", "status": "possible", "detail": ""})
+        risk["factors"] = list(risk.get("factors") or []) + [
+            f"possible built-in deny: {hold['name']} ({hold['detail'][:120]})"[:300]]
+        risk["score"], risk["level"] = max(int(risk.get("score") or 0), 60), "high"
+        risk["builtin"] = hold
+    if judge_verdict is not None:
+        risk = dict(risk or {"score": 10, "level": "low", "factors": []})
+        risk["judge"] = judge_verdict.to_dict()
     pc = store.create(
         tool_name=tool_name,
         tool_args=sanitized,
@@ -1161,7 +1330,8 @@ async def gate(
         timeout_seconds=timeout_seconds,
         rule_id=matched_rule.id if rule_confirm and matched_rule is not None else None,
         risk=risk,
-        reason_class=UNTRUSTED_CODE_CLASS if untrusted else None,
+        reason_class=(UNTRUSTED_CODE_CLASS if untrusted
+                      else BUILTIN_HOLD_CLASS if builtin_hold else None),
         untrusted=untrusted_summary,
     )
     logger.info(
@@ -1191,8 +1361,25 @@ async def gate(
         # and so does a request raised because policy or rules were unreadable.
         # For target-supplied code the reviewer only recommends (advisory).
         "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
-                      and not fail_closed and ai_eligible(tool_name, policy_cfg)),
+                      and not fail_closed and not builtin_hold and not judge_asked
+                      and ai_eligible(tool_name, policy_cfg)),
     }
+    if builtin_hold:
+        out.update({
+            "reason_class": BUILTIN_HOLD_CLASS,
+            "builtin": risk.get("builtin"),
+            "message": (f"Tool '{tool_name}' may hit the built-in deny rule "
+                        f"'{risk['builtin']['name']}': the command could not be fully read. "
+                        "Only a person can approve it."),
+        })
+    elif judge_asked and judge_verdict is not None:
+        out.update({"judge": judge_verdict.to_dict(),
+                    "message": (f"Tool '{tool_name}' needs operator approval: "
+                                f"{judge_verdict.reason_text()}")})
+    elif risk_escalated:
+        out["message"] = (f"Tool '{tool_name}' requires operator approval: its risk score is "
+                          f"{(pc.risk or {}).get('score')} ("
+                          + ", ".join((pc.risk or {}).get("factors") or [])[:300] + ").")
     if untrusted:
         out.update({
             "reason_class": UNTRUSTED_CODE_CLASS,

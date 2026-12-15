@@ -3589,9 +3589,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                       detail="constant_response_gate")
             return refusal
         try:
-            from app.services.agent.mutation_leases import baseline_refusal
+            from app.services.agent.mutation_leases import baseline_refusal_async
 
-            baseline = baseline_refusal(self, tool_name, tool_args)
+            baseline = await baseline_refusal_async(self, tool_name, tool_args,
+                                                    get_tenant_context()[1])
         except Exception:
             logger.debug("mutation baseline check failed", exc_info=True)
             baseline = None

@@ -140,7 +140,7 @@ def test_released_on_error():
     assert _run(main()) == ["https://h.test:443"]
 
 
-def test_off_by_default_flag(monkeypatch):
+def test_flag_off_disables_leases(monkeypatch):
     monkeypatch.setattr(settings, "AGENT_MUTATION_LEASES", False, raising=False)
 
     async def main():
@@ -164,6 +164,8 @@ def test_tools_manager_execute_refuses_when_busy(monkeypatch):
 
     manager._execute_shared = shared
     monkeypatch.setattr(settings, "AGENT_MUTATION_LEASE_WAIT_SECONDS", 0.01, raising=False)
+    # f2: the baseline gate is on by default; this test is about the lease.
+    monkeypatch.setattr(settings, "AGENT_MUTATION_BASELINE_GATE", False, raising=False)
     args = {"url": "https://h.test/a", "method": "POST"}
 
     async def main():

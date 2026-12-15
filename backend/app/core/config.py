@@ -438,7 +438,9 @@ class Settings(BaseSettings):
     AGENT_BUDGET_WRAPUP_RESERVE: float = 0.1
     # Per-host mutation leases (mutation_leases.py): state-changing tool calls
     # from concurrent specialists on one host run one at a time per run.
-    AGENT_MUTATION_LEASES: bool = False
+    # f2 (T52/E29): on by default since f2, as in ARTEX. Set false to let
+    # concurrent specialists change state on one host at the same time.
+    AGENT_MUTATION_LEASES: bool = True
     AGENT_MUTATION_LEASE_WAIT_SECONDS: float = 90.0
     # Engine depth (docs/parity/d2-engine-depth.md).
     # Past the full run ceiling (wrap-up reserve spent), stop the run with no
@@ -449,8 +451,13 @@ class Settings(BaseSettings):
     AGENT_INTENT_LEASES: bool = False
     AGENT_MUTATION_LEASE_TTL_SECONDS: float = 900.0
     # Refuse a mutation to a host until a 2xx/3xx GET/HEAD to it was recorded
-    # in the run; needs AGENT_MUTATION_LEASES.
-    AGENT_MUTATION_BASELINE_GATE: bool = False
+    # in the run; needs AGENT_MUTATION_LEASES. On by default since f2: login
+    # and auth endpoints, and the org's exemption list, do not need a baseline
+    # (docs/parity/f2-approval-depth.md).
+    AGENT_MUTATION_BASELINE_GATE: bool = True
+    # f2 (T31): model judge for calls no interception rule matched. Each org
+    # also opts in (intercept_judge.mode: freeform | closed). Default off.
+    AGENT_INTERCEPT_JUDGE: bool = False
     # Constant-response gate depth: end a specialist after this many gate
     # refusals (0 = never), and refuse a dispatch onto a gated route unless it
     # cites hypothesis ids or a reopen_reason (strict).

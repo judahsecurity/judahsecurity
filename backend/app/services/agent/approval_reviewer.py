@@ -8,6 +8,9 @@ anything it is unsure about) and it never sees:
 * tools in ``NEVER_AI_TOOLS`` (state-changing, custom code, broad scans),
 * approvals required by Rules of Engagement, login crawls, or a bounded pilot.
 
+Arguments longer than ``REVIEW_ARG_CAP`` are never truncated for review: the
+call is escalated to a person (f2).
+
 On target-supplied code (n3, T59) it only recommends: its verdict is shown to
 the person (``ai_review.advisory``) and nothing is decided.
 
@@ -25,6 +28,9 @@ from typing import Any, Dict, Iterable, Optional
 logger = logging.getLogger(__name__)
 
 AI_REVIEWER = "ai-reviewer"
+# The largest serialized arguments the reviewer is shown. Larger calls are
+# escalated to a person, never cut (f2, T31).
+REVIEW_ARG_CAP = 16_000
 
 # Default tools an AI reviewer may approve: bounded scanners and crawlers.
 DEFAULT_AI_TOOLS = frozenset({
@@ -93,7 +99,13 @@ async def review(llm, *, tool_name: str, tool_args: Dict[str, Any], scope: Itera
                  objective: str) -> Dict[str, str]:
     from langchain_core.messages import HumanMessage
 
-    args = json.dumps(tool_args or {}, default=str)[:4000]
+    args = json.dumps(tool_args or {}, default=str)
+    if len(args) > REVIEW_ARG_CAP:
+        # f2 (T31): never review a truncated call; the part cut off could be
+        # the part that matters. A person decides.
+        return {"decision": "escalate", "oversized": True,
+                "reason": (f"Arguments are {len(args)} characters, over the reviewer's "
+                           f"{REVIEW_ARG_CAP}-character cap: a person must review the full call.")}
     prompt = REVIEW_PROMPT.format(scope=", ".join(sorted(scope)) or "(none recorded)",
                                   objective=(objective or "")[:500], tool=tool_name, args=args)
     response = await llm.ainvoke([HumanMessage(content=prompt)])

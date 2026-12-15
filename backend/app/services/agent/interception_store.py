@@ -31,7 +31,7 @@ _cache_lock = threading.Lock()
 _writer: Optional[ThreadPoolExecutor] = None
 _writer_lock = threading.Lock()
 
-DECIDER_KINDS = ("human", "rule", "model", "system", "turbo")
+DECIDER_KINDS = ("human", "rule", "model", "model_judge", "system", "turbo")
 
 
 def _session():
