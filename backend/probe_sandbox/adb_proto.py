@@ -96,12 +96,12 @@ def endpoint_address_problem(ip: str, *, allow_loopback: bool = False) -> str:
         addr = addr.ipv4_mapped
     if str(addr) in ("169.254.169.254", "169.254.170.2", "fd00:ec2::254", "100.100.100.200"):
         return "cloud metadata address"
+    if addr.is_loopback:
+        return "" if allow_loopback else "loopback address (allowed only for a registered lab endpoint)"
     if addr.is_unspecified or addr.is_multicast or addr.is_reserved:
         return "unspecified, multicast or reserved address"
     if addr.is_link_local:
         return "link-local address"
-    if addr.is_loopback and not allow_loopback:
-        return "loopback address (allowed only for a registered lab endpoint)"
     return ""
 
 

@@ -36,7 +36,7 @@ _sessions: "OrderedDict[str, _Ledger]" = OrderedDict()
 
 class _Ledger:
     __slots__ = ("denials", "hosts", "allowlist", "allowlist_at", "retry_notified",
-                 "noted_seq", "seq", "organization_id")
+                 "noted_seq", "seq", "organization_id", "adb")
 
     def __init__(self) -> None:
         self.denials: deque = deque(maxlen=MAX_DENIALS)
@@ -47,6 +47,8 @@ class _Ledger:
         self.noted_seq = 0
         self.seq = 0
         self.organization_id: Optional[int] = None
+        # n7 (T57): ADB broker decisions (allow_adb / deny_adb), newest last.
+        self.adb: deque = deque(maxlen=MAX_DENIALS)
 
 
 def _norm(host: Any) -> str:
@@ -157,6 +159,39 @@ def record_allowed(session_id: Optional[str], host: str, count: int = 1,
     _dirty(session_id)
 
 
+def record_adb(session_id: Optional[str], *, endpoint: str, decision: str, kind: str = "",
+               request: str = "", reason: str = "", serial: str = "", source: str = "adb_broker",
+               organization_id: Optional[int] = None, at: Optional[float] = None) -> None:
+    """One ADB decision (n7, T57). A deny also counts as an egress denial of
+    the endpoint, so it shows on the egress card and in the agent note."""
+    session_id = session_id or _current_session()
+    if not session_id or decision not in ("allow_adb", "deny_adb"):
+        return
+    ledger = _ledger(session_id)
+    with _lock:
+        ledger.adb.append({"at": round(float(at or time.time()), 3), "decision": decision,
+                           "endpoint": str(endpoint)[:200], "kind": str(kind)[:40],
+                           "request": str(request)[:240], "reason": str(reason)[:200],
+                           "serial": str(serial)[:128], "source": source})
+        if organization_id and ledger.organization_id is None:
+            ledger.organization_id = organization_id
+    host = "adb:" + str(endpoint).split(" ", 1)[0]
+    if decision == "deny_adb":
+        record_denial(session_id, host, reason=f"deny_adb: {reason}"[:200], source=source,
+                      organization_id=organization_id)
+    else:
+        record_allowed(session_id, host, source=source)
+    _dirty(session_id)
+
+
+def adb_decisions(session_id: str) -> List[Dict[str, Any]]:
+    ledger = _ledger(session_id, create=False)
+    if ledger is None:
+        return []
+    with _lock:
+        return [dict(item) for item in reversed(ledger.adb)]
+
+
 def note_allowlist(session_id: Optional[str], hosts: Iterable[str]) -> None:
     """Remember the session's effective allowlist (scope hosts) as last used."""
     session_id = session_id or _current_session()
@@ -235,6 +270,7 @@ def snapshot(session_id: str, allowlist: Optional[Iterable[str]] = None) -> Dict
             "allowlist": sorted(current),
             "allowlist_at": ledger.allowlist_at,
             "denials": denials,
+            "adb": [dict(item) for item in reversed(ledger.adb)],
             "hosts": hosts,
             "totals": {"denied": sum(r["denied"] for r in hosts),
                        "allowed": sum(r["allowed"] for r in hosts),

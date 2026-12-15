@@ -613,6 +613,7 @@ from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 from app.services.agent.engine_memory_tools import ENGINE_MEMORY_TOOLS, EngineMemoryTools
 from app.services.agent.android_tools import ANDROID_TOOLS, AndroidSurfaceTools
 from app.services.agent.sandbox_pty import PTY_TOOLS, SandboxPtyTools
+from app.services.agent.device_re_tools import DeviceReTools
 
 
 
@@ -631,7 +632,7 @@ def _in_worker_thread(func):
     return wrapper
 
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
-                      AndroidSurfaceTools, SandboxPtyTools):
+                      AndroidSurfaceTools, SandboxPtyTools, DeviceReTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -1011,6 +1012,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent import sandbox_pty
         if sandbox_pty.enabled():
             tools.update({name: getattr(self, name) for name in PTY_TOOLS})
+        # n7: adb (AGENT_ADB_ACCESS) and reverse-engineering tools (AGENT_RE_TOOLS).
+        from app.services.agent import device_re_tools
+        tools.update({name: getattr(self, name) for name in device_re_tools.tool_names()})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
@@ -4102,6 +4106,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 from app.services.agent.sandbox_pty import gate_view
                 _view = gate_view(tool_name, tool_args)
                 _gate_name, _gate_args = _view if _view is not None else (None, {})
+            # n7 (T57): an adb call is gated as what it runs on the device
+            # (adb_shell {"command"} / adb_install / adb); the broker then
+            # accepts only that exact command for the job.
+            elif tool_name == "adb":
+                from app.services.agent.adb_access import gate_view as _adb_gate_view
+                _gate_name, _gate_args = _adb_gate_view(tool_name, tool_args)
             gate_result = (await _gate_tool(_gate_name, _gate_args, org_id, _sess)
                            if _gate_name else {"decision": "auto"})
             if gate_result.get("decision") == "deny":

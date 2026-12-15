@@ -698,6 +698,10 @@ These tools implement specialized offensive test workflows and require the explo
     from app.services.agent import sandbox_pty
     tools += sandbox_pty.tool_docs()
 
+    # n7 device access (AGENT_ADB_ACCESS) and reverse engineering (AGENT_RE_TOOLS).
+    from app.services.agent import device_re_tools
+    tools += device_re_tools.tool_docs()
+
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
     from app.core.config import settings
@@ -1067,6 +1071,11 @@ TOOL_PHASE_MAP = {
     "shell_read": ["informational", "exploitation", "post_exploitation"],
     "shell_close": ["informational", "exploitation", "post_exploitation"],
     "shell_list": ["informational", "exploitation", "post_exploitation"],
+    # n7: registered-device adb (gated per device command) and static RE
+    "adb": ["informational", "exploitation", "post_exploitation"],
+    "re_archive": ["informational", "exploitation", "post_exploitation"],
+    "re_sourcemap": ["informational", "exploitation", "post_exploitation"],
+    "re_decompile": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
     "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],

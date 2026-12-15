@@ -695,6 +695,8 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
            if isinstance(result.get("paced_wait_seconds"), (int, float))
            and result["paced_wait_seconds"] else {}),
         **({"udp": result["udp"]} if isinstance(result.get("udp"), dict) else {}),
+        # n7 (T57): the ADB broker's allow_adb / deny_adb decisions.
+        **({"adb": result["adb"]} if isinstance(result.get("adb"), dict) else {}),
         **({"cancelled": True} if result.get("cancelled") else {}),
         "requests_sent": result.get("requests_sent")
             if isinstance(result.get("requests_sent"), int) else None,
