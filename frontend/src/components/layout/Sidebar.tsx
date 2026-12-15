@@ -33,6 +33,7 @@ import {
   ScrollText,
   KeyRound,
   Activity,
+  ArrowLeftRight,
   Terminal,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -87,6 +88,7 @@ const navigationGroups: NavGroup[] = [
       { label: 'nav.discovery', href: '/discovery', icon: Search },
       { label: 'nav.agents', href: '/agent', icon: MessageSquare },
       { label: 'nav.toolAnalytics', href: '/agent/analytics', icon: Activity },
+      { label: 'nav.orgTraffic', href: '/agent/traffic', icon: ArrowLeftRight },
       { label: 'nav.pentest', href: '/pentest', icon: Crosshair },
       { label: 'nav.integrations', href: '/integrations', icon: Plug },
     ],
@@ -172,7 +174,7 @@ export function Sidebar() {
             <div className="space-y-1">
               {group.items.map((item) => {
                 const isActive = pathname === item.href
-                  || (pathname.startsWith(`${item.href}/`) && !(item.href === '/agent' && pathname.startsWith('/agent/analytics')))
+                  || (pathname.startsWith(`${item.href}/`) && !(item.href === '/agent' && (pathname.startsWith('/agent/analytics') || pathname.startsWith('/agent/traffic'))))
                   || (item.href === '/agent' && (pathname === '/prowl' || pathname === '/oracle'));
                 return (
                   <Link

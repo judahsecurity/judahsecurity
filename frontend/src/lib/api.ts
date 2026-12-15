@@ -2358,6 +2358,21 @@ export interface AgentTrafficPage {
   offset: number;
 }
 
+/** f7: one row of the organization-wide traffic list. */
+export interface OrgTrafficItem extends Omit<AgentTrafficItem, 'cursor'> {
+  session_id: string;
+  session_title: string;
+}
+
+export interface OrgTrafficPage {
+  total: number;
+  items: OrgTrafficItem[];
+  limit: number;
+  offset: number;
+  sessions_searched: number;
+  sessions_truncated: boolean;
+}
+
 export interface AgentTrafficMessage {
   headers: Record<string, string>;
   body: string;
@@ -6221,6 +6236,12 @@ class ApiClient {
       params: { ...(opts.host ? { host: opts.host } : {}), ...(opts.force ? { force: true } : {}) },
     });
     return response.data as { deleted: number; kept: string[]; kept_count: number; matched: number; host: string | null };
+  }
+
+  /** f7: traffic across every session of the caller's organization (analyst). */
+  async listOrgTraffic(filters: AgentTrafficFilters & { session_id?: string } = {}, limit = 50, offset = 0) {
+    const response = await this.client.get('/agent/traffic', { params: { ...filters, limit, offset } });
+    return response.data as OrgTrafficPage;
   }
 
   /** Admin: purge one host's traffic across every session of the organization. */

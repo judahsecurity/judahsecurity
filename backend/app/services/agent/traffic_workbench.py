@@ -200,6 +200,51 @@ def list_exchanges(store: Optional[EvidenceStore], *, limit: int = 50, offset: i
     return {**page, "cursor": index.latest_cursor()}
 
 
+ORG_LIST_MAX_SESSIONS = 300
+ORG_LIST_MAX_WINDOW = 5000
+
+
+def org_list(organization_id: int, sessions: List[Dict[str, Any]], *, limit: int = 50,
+             offset: int = 0, **filters: Any) -> Dict[str, Any]:
+    """f7: traffic of every session of one organization, newest first.
+
+    ``sessions`` must come from a query filtered by the caller's
+    organization id (the route does that); each session's store is opened
+    under that same organization (namespace and at-rest key), so nothing of
+    another tenant can be read even for a session id that exists elsewhere.
+    Rows carry their ``session_id`` and the session title. Pages are merged
+    from each session's index (bounded: ``ORG_LIST_MAX_SESSIONS`` most recent
+    sessions, offset + limit at most ``ORG_LIST_MAX_WINDOW``)."""
+    clean = _clean_filters(filters)
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
+    window = offset + limit
+    if window > ORG_LIST_MAX_WINDOW:
+        raise TrafficError(422, f"offset + limit may not exceed {ORG_LIST_MAX_WINDOW}; narrow the filters")
+    total = 0
+    merged: List[Dict[str, Any]] = []
+    searched = 0
+    for session in sessions[:ORG_LIST_MAX_SESSIONS]:
+        session_id = str(session.get("session_id") or "")
+        if not session_id:
+            continue
+        store = session_store(organization_id, session_id)
+        if store is None:
+            continue
+        searched += 1
+        page = store.index().browse(limit=window, offset=0, **clean)
+        total += int(page["total"])
+        for row in page["items"]:
+            row.pop("cursor", None)
+            row["session_id"] = session_id
+            row["session_title"] = str(session.get("title") or "")[:200]
+            merged.append(row)
+    merged.sort(key=lambda r: (float(r.get("created_at") or 0), r.get("evidence_id") or ""),
+                reverse=True)
+    return {"total": total, "items": merged[offset:window], "sessions_searched": searched,
+            "sessions_truncated": len(sessions) > ORG_LIST_MAX_SESSIONS}
+
+
 def tail(store: Optional[EvidenceStore], cursor: int, *, limit: int = 100,
          **filters: Any) -> Dict[str, Any]:
     """Exchanges indexed after ``cursor``, oldest first, and the new cursor."""
