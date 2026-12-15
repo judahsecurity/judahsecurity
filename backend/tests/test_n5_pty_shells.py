@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -130,7 +131,15 @@ def test_ring_buffer_drops_oldest_and_strips_ansi():
     manager.open("pty-ring-000001", KEY, {})
     manager.send("pty-ring-000001", KEY, "i=0; while [ $i -lt 400 ]; do echo line-$i-padpadpadpad; "
                                          "i=$((i+1)); done; echo DONE")
-    time.sleep(1.0)
+    # Wait (without consuming output) until the loop has finished, so a
+    # loaded machine does not cut the output short.
+    shell = manager._get("pty-ring-000001", KEY)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        with shell.cond:
+            if re.search(rb"\nDONE\r?\n", bytes(shell.buf)):
+                break
+        time.sleep(0.05)
     result = manager.read("pty-ring-000001", KEY, wait_ms=2000, max_bytes=65536)
     assert result["dropped_bytes"] > 0
     assert "DONE" in result["output"] and "line-0-" not in result["output"]
