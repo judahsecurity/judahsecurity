@@ -229,7 +229,7 @@ accepts target approvals).
 | T15 | Traffic retention controls | DONE | P11: per-org retention setting, bound evidence kept |
 | T16 | Traffic encrypted at rest | DONE | P11: AES-GCM evidence/index at rest, legacy plaintext readable |
 | T17 | Identity diff | HAVE | Agent-only |
-| T18 | Surface inventory from traffic | HAVE | `coverage_from_traffic.py` |
+| T18 | Surface inventory from traffic | DONE | g1: `traffic_surface` tool (`traffic_surface.py`): per host, method + route template, count, statuses, content types, query/body parameter names, credential header names, actors, sample id; names only, capped (2000 rows scanned, 200 routes). `coverage_from_traffic.py` only settles coverage cells, it is not an inventory |
 | T19 | Human bind/unbind evidence | DONE | P3: evidence panel, bind/unbind/edit/reorder API |
 | T20 | Batch evidence ZIP, proof strength in exports | DONE | P3: batch evidence ZIP, proof fields in CSV/PDF/DOCX |
 | T21 | POE level + quote check in bound body | DONE | P3: indicator check at bind, POE 0-4 |

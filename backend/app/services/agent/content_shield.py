@@ -330,6 +330,8 @@ TARGET_CONTENT_TOOLS = frozenset({
     "execute_retirejs", "probe_registry_anonymous", "run_oob_callback_workflow",
     "discover_parameters", "independent_verify", "run_hunt_engine",
     "query_prior_sessions", "search_memory", "search_knowledge_base", "load_prior_hunt",
+    # g1: analyzers over recorded traffic (names, ids and snippets of target text)
+    "traffic_surface", "ai_surface", "object_flow", "blind_diff",
 })
 _TARGET_PREFIXES = ("execute_", "scoped_", "test_", "ghidra_", "re_", "shell_")
 

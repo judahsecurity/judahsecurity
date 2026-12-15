@@ -1,0 +1,59 @@
+"""Agent tools over already-recorded traffic (g1). Mixed into ``ASMToolsManager``.
+
+Every tool here reads this session's evidence store and traffic index
+(organization- and session-scoped, see ``traffic_analyzers.py``), runs in a
+worker thread, sends no traffic and returns bounded JSON. The output is
+framed as untrusted data by ``content_shield`` like any other tool result
+that carries target-derived text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, Dict
+
+TRAFFIC_ANALYZER_TOOLS = (
+    "traffic_surface",
+)
+
+TOOL_DOCS = """
+- **traffic_surface**: Route inventory of one host from traffic this session already recorded (backend and sandbox): per method + route template the count, statuses, content types, query/body parameter names, credential header names, actors and a sample evidence id. Args: **host** (bare host, host:port or URL; subdomains included), limit (default 50, max 200). Names only, no values; sends no traffic.
+"""
+
+_NO_SESSION = json.dumps({"ok": False, "error": "no agent session in context"})
+_MAX_OUTPUT = 30000
+
+
+def _dump(value: Dict[str, Any]) -> str:
+    text = json.dumps(value, default=str)
+    if len(text) <= _MAX_OUTPUT:
+        return text
+    return json.dumps({"ok": value.get("ok", True), "truncated": True,
+                       "preview": text[:_MAX_OUTPUT]})
+
+
+class TrafficAnalyzerTools:
+    """Read-only analyzers; ``self`` is the ASMToolsManager."""
+
+    def _analyzer_store(self):
+        from app.services.agent.tools import current_organization_id, current_session_id
+
+        if not current_organization_id.get() or not current_session_id.get():
+            return None
+        from app.services.agent.evidence_store import evidence_store
+
+        return evidence_store(self)
+
+    async def traffic_surface(self, host: str = "", limit: int = 50, **_: Any) -> str:
+        """Per-host route inventory (methods, templates, statuses, types, parameter names)."""
+        from app.services.agent.traffic_surface import traffic_surface
+
+        store = self._analyzer_store()
+        if store is None:
+            return _NO_SESSION
+        result = await asyncio.to_thread(traffic_surface, store, host, limit=limit)
+        return _dump(result)
+
+
+__all__ = ["TOOL_DOCS", "TRAFFIC_ANALYZER_TOOLS", "TrafficAnalyzerTools"]

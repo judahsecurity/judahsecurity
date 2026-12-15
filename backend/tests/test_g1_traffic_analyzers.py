@@ -1,0 +1,168 @@
+"""g1: read-only analyzers over recorded traffic (surface, AI surface, object
+flow, blind diff), the traffic index duration column and actor fingerprints."""
+
+import asyncio
+import json
+
+import pytest
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from app.services.agent.evidence_store import EvidenceStore
+
+    monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
+    return EvidenceStore(namespace="g1-analyzers")
+
+
+def rec(store, method, url, *, status=200, body="", req_body="", headers=None,
+        resp_headers=None, identity="anonymous", elapsed=0.05, test_type="", source=None,
+        preview_only=False):
+    response = {"status": status, "headers": resp_headers or {}, "length": len(body),
+                "elapsed_s": elapsed}
+    if preview_only:
+        response["body_preview"] = body
+    else:
+        response["body"] = body
+    payload = {"request": {"method": method, "url": url, "headers": headers or {},
+                           "body": req_body},
+               "response": response}
+    if source:
+        payload["source"] = source
+    return store.record("http_exchange", payload, target=url, identity=identity,
+                        test_type=test_type)
+
+
+# ------------------------------------------------------------ index + actors
+
+
+def test_index_records_elapsed_ms_and_skips_streams(store):
+    a = rec(store, "GET", "https://a.test/x", elapsed=1.234)
+    ws = rec(store, "GET", "wss://a.test/ws", elapsed=9.0, test_type="websocket")
+    durations = store.index().elapsed_ms([a, ws])
+    assert durations[a] == 1234 and durations[ws] is None
+
+
+def test_index_scan_includes_subdomains_only(store):
+    rec(store, "GET", "https://a.test/one")
+    rec(store, "GET", "https://api.a.test/two")
+    rec(store, "GET", "https://evil-a.test/three")
+    rows = store.index().scan("a.test")["rows"]
+    assert sorted(r["host"] for r in rows) == ["a.test", "api.a.test"]
+    capped = store.index().scan("a.test", limit=1)
+    assert capped["truncated"] is True and len(capped["rows"]) == 1
+
+
+def test_actor_fingerprint_is_keyed_and_never_holds_the_value(store):
+    from app.services.agent.traffic_analyzers import actor_fingerprint, record_actor
+
+    token = "Bearer " + "t" * 30
+    one = rec(store, "GET", "https://a.test/me", headers={"Authorization": token})
+    two = rec(store, "GET", "https://a.test/me", headers={"Authorization": token})
+    other = rec(store, "GET", "https://a.test/me", headers={"Authorization": "Bearer " + "u" * 30})
+    anon = rec(store, "GET", "https://a.test/me")
+    named = rec(store, "GET", "https://a.test/me", identity="alice",
+                headers={"Cookie": "sid=abc"})
+    r = {i: store._get_record(i) for i in (one, two, other, anon, named)}
+    assert r[one]["actor_fp"] == r[two]["actor_fp"] != r[other]["actor_fp"]
+    assert r[one]["actor_fp"].startswith("cred:")
+    assert "t" * 30 not in json.dumps(r[one])
+    assert record_actor(r[anon]) == "anonymous"
+    assert record_actor(r[named]) == "id:alice"
+    assert actor_fingerprint({"Authorization": token}, "ns1") != actor_fingerprint(
+        {"Authorization": token}, "ns2")
+
+
+def test_peek_record_does_not_grow_the_cache(store):
+    first = rec(store, "GET", "https://a.test/a")
+    store._records.clear()
+    assert store.peek_record(first)["id"] == first
+    assert first not in store._records
+    assert store.peek_record("not-an-id") is None
+
+
+# ------------------------------------------------------------ traffic surface
+
+
+def test_traffic_surface_groups_routes_names_only(store):
+    from app.services.agent.traffic_surface import traffic_surface
+
+    rec(store, "GET", "https://a.test/api/orders/17?page=2&sort=asc",
+        resp_headers={"Content-Type": "application/json"}, body='{"id": 17}')
+    rec(store, "GET", "https://a.test/api/orders/18?q=secretvalue", status=404,
+        headers={"Authorization": "Bearer " + "z" * 20},
+        resp_headers={"Content-Type": "application/json; charset=utf-8"})
+    rec(store, "POST", "https://api.a.test/login", req_body="user=bob&password=hunter2",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        resp_headers={"Content-Type": "text/html"})
+    rec(store, "POST", "https://a.test/api/items", req_body=json.dumps({"name": "x", "qty": 3}),
+        resp_headers={"Content-Type": "application/json"}, status=201)
+    out = traffic_surface(store, "https://a.test/")
+    assert out["ok"] and out["scanned"] == 4 and out["route_count"] == 3 + 0
+    by = {(r["method"], r["template"]): r for r in out["routes"]}
+    orders = by[("GET", "/api/orders/{id}")]
+    assert orders["count"] == 2 and orders["statuses"] == [200, 404]
+    assert orders["query_params"] == ["page", "q", "sort"]
+    assert orders["content_types"] == ["application/json"]
+    assert orders["auth_headers"] == ["authorization"]
+    assert by[("POST", "/login")]["body_params"] == ["password", "user"]
+    assert by[("POST", "/api/items")]["body_params"] == ["name", "qty"]
+    text = json.dumps(out)
+    assert "secretvalue" not in text and "hunter2" not in text and "z" * 20 not in text
+    assert set(out["hosts"]) == {"a.test", "api.a.test"}
+    assert traffic_surface(store, "")["ok"] is False
+
+
+def test_traffic_surface_limit(store):
+    from app.services.agent.traffic_surface import traffic_surface
+
+    for i in range(5):
+        rec(store, "GET", f"https://a.test/p{i}")
+    out = traffic_surface(store, "a.test", limit=2)
+    assert len(out["routes"]) == 2 and out["routes_truncated"] is True
+
+
+# ------------------------------------------------------------ tool wiring
+
+
+def _ctx(session_id="g1s"):
+    from app.services.agent.tools import set_tenant_context
+
+    set_tenant_context(1, 7, session_id=session_id)
+
+
+def test_analyzer_tools_registered_documented_framed():
+    from app.services.agent.content_shield import TARGET_CONTENT_TOOLS, INTERNAL_STATE_TOOLS
+    from app.services.agent.prompts import TOOL_PHASE_MAP, all_tool_docs
+    from app.services.agent.tools import ASMToolsManager
+    from app.services.agent.traffic_analyzer_tools import TRAFFIC_ANALYZER_TOOLS
+
+    tools = ASMToolsManager().tools
+    docs = all_tool_docs()
+    for name in TRAFFIC_ANALYZER_TOOLS:
+        assert name in tools, name
+        assert "informational" in TOOL_PHASE_MAP[name], name
+        assert name in docs, name
+        assert name in TARGET_CONTENT_TOOLS and name not in INTERNAL_STATE_TOOLS
+
+
+def test_traffic_surface_tool_needs_session(tmp_path, monkeypatch):
+    from app.services.agent.tools import ASMToolsManager, current_session_id
+
+    monkeypatch.setenv("AEGIS_EVIDENCE_DIR", str(tmp_path))
+
+    async def _go():
+        current_session_id.set(None)
+        manager = ASMToolsManager()
+        refused = json.loads(await manager.traffic_surface(host="a.test"))
+        _ctx()
+        manager = ASMToolsManager()
+        from app.services.agent.evidence_store import evidence_store
+
+        rec(evidence_store(manager), "GET", "https://a.test/x")
+        ok = json.loads(await manager.traffic_surface(host="a.test"))
+        return refused, ok
+
+    refused, ok = asyncio.run(_go())
+    assert refused["ok"] is False
+    assert ok["ok"] and ok["routes"][0]["template"] == "/x"

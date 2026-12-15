@@ -614,6 +614,7 @@ from app.services.agent.engine_memory_tools import ENGINE_MEMORY_TOOLS, EngineMe
 from app.services.agent.android_tools import ANDROID_TOOLS, AndroidSurfaceTools
 from app.services.agent.sandbox_pty import PTY_TOOLS, SandboxPtyTools
 from app.services.agent.device_re_tools import DeviceReTools
+from app.services.agent.traffic_analyzer_tools import TRAFFIC_ANALYZER_TOOLS, TrafficAnalyzerTools
 
 
 
@@ -638,7 +639,7 @@ def _discovery_refusal(manager: Any, text: str) -> str:
 
 
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
-                      AndroidSurfaceTools, SandboxPtyTools, DeviceReTools):
+                      AndroidSurfaceTools, SandboxPtyTools, DeviceReTools, TrafficAnalyzerTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -1010,6 +1011,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         # P13a engine memory: facts, exploration graph, worker traces, planning
         # waits, capabilities, frontier, knowledge, identity diff, scan ingest.
         tools.update({name: getattr(self, name) for name in ENGINE_MEMORY_TOOLS})
+        # g1: read-only analyzers over recorded traffic (surface, AI surface,
+        # object flow, blind diff). No target traffic.
+        tools.update({name: getattr(self, name) for name in TRAFFIC_ANALYZER_TOOLS})
         # N2 Android static surface (workspace APKs only, no target traffic).
         from app.services.agent import android_tools
         if android_tools.enabled():

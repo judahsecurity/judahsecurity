@@ -690,6 +690,10 @@ These tools implement specialized offensive test workflows and require the explo
     if ghidra_tools.tool_map():
         tools += "\n### Static binary analysis (Ghidra sidecar)" + ghidra_tools.TOOL_DOCS
 
+    # g1 read-only traffic analyzers (no target traffic).
+    from app.services.agent import traffic_analyzer_tools
+    tools += "\n### Recorded-traffic analyzers (no target traffic)" + traffic_analyzer_tools.TOOL_DOCS
+
     # N2 Android static surface (AGENT_ANDROID_SURFACE_TOOLS).
     from app.services.agent import android_tools
     tools += android_tools.tool_docs()
@@ -1061,6 +1065,8 @@ TOOL_PHASE_MAP = {
     "ingest_scan_output": ["informational", "exploitation", "post_exploitation"],
     "import_bbot_output": ["informational", "exploitation", "post_exploitation"],
     "expand_digest": ["informational", "exploitation", "post_exploitation"],
+    # g1 read-only analyzers over recorded traffic
+    "traffic_surface": ["informational", "exploitation", "post_exploitation"],
     # N2 Android static surface: workspace APK analysis, no target traffic
     "android_surface": ["informational", "exploitation", "post_exploitation"],
     "ingest_android_surface": ["informational", "exploitation", "post_exploitation"],

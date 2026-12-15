@@ -436,6 +436,22 @@ class EvidenceStore:
                     return record
         return None
 
+    def peek_record(self, artifact_id: str) -> dict | None:
+        """A record without caching it (g1 analyzers scan up to 2000 rows and
+        must not evict the run's working set). Same validation as
+        ``_get_record``; the result must not be mutated."""
+        artifact_id = str(artifact_id or "")
+        if not re_full_artifact_id(artifact_id):
+            return None
+        with self._lock:
+            record = self._records.get(artifact_id)
+            if record is not None:
+                return record
+            path = self._persisted_path(artifact_id)
+        if path is None or not path.exists():
+            return None
+        return self._load_file(path, artifact_id)
+
     def _load_persisted(self) -> None:
         root = self._root()
         if root is None or not root.exists():
@@ -703,6 +719,18 @@ class EvidenceStore:
         success: bool = True,
     ) -> str:
         run = verification_run.get()
+        actor_fp = ""
+        if kind == "http_exchange" and isinstance(payload, dict):
+            # g1: keyed fingerprint of the credential header values, taken
+            # before redaction blanks them, so the traffic analyzers can tell
+            # actors apart without ever holding a credential.
+            try:
+                from app.services.agent.traffic_analyzers import actor_fingerprint
+
+                request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+                actor_fp = actor_fingerprint(request.get("headers"), self.namespace)
+            except Exception:
+                actor_fp = ""
         clean = redact_artifact(payload)
         encoded = json.dumps(clean, default=str, sort_keys=True)
         truncated = len(encoded.encode()) > 2 * 1024 * 1024
@@ -729,6 +757,7 @@ class EvidenceStore:
             "proof_escalation_id": proof_escalation_id,
             "verifier_run_id": verifier_run_id or (run.id if run else ""),
             "finding_id": str(finding_id or ""),
+            **({"actor_fp": actor_fp} if actor_fp else {}),
             "success": bool(success),
             "created_at": time.time(),
             "run_id": run.id if run else "",

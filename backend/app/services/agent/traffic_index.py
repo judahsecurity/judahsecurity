@@ -59,6 +59,30 @@ def _phrase(words: List[str]) -> str:
     return '"' + " ".join(w.replace('"', '""') for w in words) + '"'
 
 
+STREAM_TEST_TYPES = frozenset({"websocket", "socks_tcp", "raw_tcp", "raw_udp"})
+
+
+def exchange_elapsed_ms(record: Dict[str, Any]) -> Optional[int]:
+    """Recorded duration of one exchange in milliseconds, or None.
+
+    Backend and sandbox-relay exchanges both record ``response.elapsed_s``
+    (time on the wire, after the egress governor's pacing wait). Streams
+    (WebSocket, raw TCP) have no single request/response duration and are
+    skipped, as are negative or absurd values."""
+    if str(record.get("test_type") or "").lower() in STREAM_TEST_TYPES:
+        return None
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    if str(payload.get("source") or "").lower() in STREAM_TEST_TYPES:
+        return None
+    response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+    value = response.get("elapsed_s")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0 or value > 24 * 3600:
+        return None
+    return int(round(float(value) * 1000))
+
+
 class TrafficIndex:
     def __init__(self, path: Optional[Path] = None, cipher: Any = None):
         """``cipher`` (evidence_crypto.FieldCipher) turns on encryption at rest
@@ -92,6 +116,11 @@ class TrafficIndex:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}
         if "rewritten" not in columns:
             self._db.execute("ALTER TABLE exchanges ADD COLUMN rewritten INTEGER DEFAULT 0")
+        if "elapsed_ms" not in columns:
+            # g1: recorded duration (ms) of a request/response exchange, the
+            # transport's own timing after egress pacing; NULL when not timed
+            # (streams, legacy rows).
+            self._db.execute("ALTER TABLE exchanges ADD COLUMN elapsed_ms INTEGER")
         self._db.execute("CREATE INDEX IF NOT EXISTS ix_host_path ON exchanges(host, path)")
         self._db.execute("CREATE INDEX IF NOT EXISTS ix_body ON exchanges(body_hash)")
         schema = ""
@@ -178,6 +207,7 @@ class TrafficIndex:
             meta = "\n".join([url, _text(request.get("body"))[:MAX_INDEXED_TEXT],
                               _headers(response.get("headers"))[:8000]])
             rewritten = 1 if (payload.get("rewritten_by") or payload.get("signed_by")) else 0
+            elapsed_ms = exchange_elapsed_ms(record)
             row_id = record["id"]
             with self._lock:
                 exists = bool(self._db.execute("SELECT 1 FROM exchanges WHERE id=?",
@@ -191,14 +221,15 @@ class TrafficIndex:
                                       else url[:4000])
                         self._db.execute(
                             "INSERT INTO exchanges (id, created_at, method, url, host, path, "
-                            "status, length, identity, source, test_type, body_hash, rewritten) "
-                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            "status, length, identity, source, test_type, body_hash, rewritten, "
+                            "elapsed_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (row_id, float(record.get("created_at") or 0),
                              _text(request.get("method") or "GET").upper(), stored_url, host,
                              path[:2000], status if isinstance(status, int) else None,
                              int(response.get("length") or len(body)),
                              _text(record.get("identity")), _text(payload.get("source")),
-                             _text(record.get("test_type")), body_hash, rewritten))
+                             _text(record.get("test_type")), body_hash, rewritten,
+                             elapsed_ms))
                     self._db.execute("INSERT INTO meta (id, content) VALUES (?, ?)",
                                      (row_id, meta))
                     if body_hash and self.body_fts and not self._db.execute(
@@ -467,3 +498,48 @@ class TrafficIndex:
                 "SELECT DISTINCT identity FROM exchanges WHERE identity != '' "
                 "ORDER BY identity LIMIT 100").fetchall()
         return [r[0] for r in rows]
+
+    # -- read-only analyzers (g1) ---------------------------------------------
+
+    def scan(self, host: str = "", *, subdomains: bool = True, oldest_first: bool = False,
+             limit: int = 2000) -> Dict[str, Any]:
+        """Index rows for one host (and its subdomains), at most ``limit``.
+
+        Used by the read-only traffic analyzers (surface, AI surface, object
+        flow). Returns {"rows": [...], "truncated": bool}; each row has id,
+        created_at, method, url, host, path, status, identity, source,
+        test_type, elapsed_ms."""
+        limit = max(1, int(limit or 1))
+        args: List[Any] = []
+        clause = ""
+        name = _text(host).strip().lower().rstrip(".")
+        if name:
+            if subdomains:
+                clause = "WHERE (host = ? OR host LIKE ? ESCAPE '\\')"
+                escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                args.extend([name, "%." + escaped])
+            else:
+                clause = "WHERE host = ?"
+                args.append(name)
+        order = "created_at ASC, rowid ASC" if oldest_first else "created_at DESC, rowid DESC"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, created_at, method, url, host, path, status, identity, source, "
+                f"test_type, elapsed_ms FROM exchanges {clause} ORDER BY {order} LIMIT ?",
+                [*args, limit + 1]).fetchall()
+        out = [{"id": r[0], "created_at": r[1], "method": r[2] or "GET",
+                "url": self._url_out(r[0], r[3]), "host": r[4] or "", "path": r[5] or "",
+                "status": r[6], "identity": r[7] or "", "source": r[8] or "",
+                "test_type": r[9] or "", "elapsed_ms": r[10]} for r in rows[:limit]]
+        return {"rows": out, "truncated": len(rows) > limit}
+
+    def elapsed_ms(self, ids: Iterable[str]) -> Dict[str, Optional[int]]:
+        """Recorded duration per exchange id (None when not timed)."""
+        wanted = [str(i) for i in ids or [] if i][:500]
+        if not wanted:
+            return {}
+        marks = ",".join("?" * len(wanted))
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id, elapsed_ms FROM exchanges WHERE id IN ({marks})", wanted).fetchall()
+        return {r[0]: r[1] for r in rows}
