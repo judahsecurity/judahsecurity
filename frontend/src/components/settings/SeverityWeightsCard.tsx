@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
-import { useI18n, tr } from '@/i18n';
+import { useI18n, tr, type MessageKey } from '@/i18n';
 
 interface OrgWeight {
   weight: number;
@@ -15,22 +15,22 @@ interface OrgWeight {
   source: 'organization' | 'default';
 }
 
-const GROUPS: { title: string; keys: [string, string][] }[] = [
+const GROUPS: { title: string; keys: [string, MessageKey][] }[] = [
   {
     get title() { return tr('common.impact'); },
     keys: [
-      ['business_impact', 'Business Impact'],
-      ['network_location', 'Network Location'],
-      ['vulnerability_severity', 'Vulnerability Severity'],
+      ['business_impact', 'riskFactorTriagePanel.businessImpact'],
+      ['network_location', 'riskFactorTriagePanel.networkLocation'],
+      ['vulnerability_severity', 'riskFactorTriagePanel.vulnerabilitySeverity'],
     ],
   },
   {
     get title() { return tr('common.likelihood'); },
     keys: [
-      ['skill_level', 'Skill Level'],
-      ['ease_of_discovery', 'Ease of Discovery'],
-      ['ease_of_exploit', 'Ease of Exploit'],
-      ['awareness', 'Awareness'],
+      ['skill_level', 'riskFactorTriagePanel.skillLevel'],
+      ['ease_of_discovery', 'riskFactorTriagePanel.easeOfDiscovery'],
+      ['ease_of_exploit', 'riskFactorTriagePanel.easeOfExploit'],
+      ['awareness', 'riskFactorTriagePanel.awareness'],
     ],
   },
 ];
@@ -108,9 +108,9 @@ export function SeverityWeightsCard() {
                 const custom = current(key) !== w?.platform_default;
                 return (
                   <div key={key} className="flex items-center gap-3 text-sm flex-wrap">
-                    <span className="w-48 shrink-0">{label}</span>
+                    <span className="w-48 shrink-0">{t(label)}</span>
                     <select
-                      aria-label={t('severityWeightsCard.defaultWeight', { label })}
+                      aria-label={t('severityWeightsCard.defaultWeight', { label: t(label) })}
                       className={cn(
                         'h-8 rounded-md border bg-background px-2 text-xs',
                         custom && 'border-blue-500/40 text-blue-400',

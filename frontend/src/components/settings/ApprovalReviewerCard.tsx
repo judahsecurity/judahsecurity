@@ -41,7 +41,7 @@ export function ApprovalReviewerCard({ orgId }: { orgId: number | null }) {
       });
       toast({ title: t('common.saved'), description: t('approvalReviewerCard.approvalReviewerUpdated') });
     } catch (error) {
-      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSave')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }

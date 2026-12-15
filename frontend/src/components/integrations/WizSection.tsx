@@ -486,10 +486,10 @@ export function WizSection() {
             </details>
             <div className="space-y-2">
               {[
-                ['wiz-assets', 'Import assets', 'Creates or enriches VM and application endpoint assets; endpoint records are always retained in the Wiz inventory.', 'import_assets'],
-                ['wiz-vulns', 'Import vulnerability findings', 'Imports Wiz findings linked to issues on the selected VMs, including CVEs, scores, severity, versions, and remediation.', 'import_vulnerabilities'],
-                ['wiz-exposed', 'Internet-exposed VMs only', 'Imports VMs Wiz marks internet accessible and keeps matching findings.', 'internet_exposed_only'],
-                ['wiz-sync', 'Automatically re-sync', 'Keeps Wiz endpoints and findings current in the background.', 'continuous_sync_enabled'],
+                ['wiz-assets', t('wizSection.importAssets'), t('wizSection.importAssetsHelp'), 'import_assets'],
+                ['wiz-vulns', t('wizSection.importVulnerabilityFindings'), t('wizSection.importVulnerabilityFindingsHelp'), 'import_vulnerabilities'],
+                ['wiz-exposed', t('wizSection.internetExposedOnly'), t('wizSection.internetExposedOnlyHelp'), 'internet_exposed_only'],
+                ['wiz-sync', t('common.automaticallyResync'), t('wizSection.resyncHelp'), 'continuous_sync_enabled'],
               ].map(([id, title, description, key]) => (
                 <div key={id} className="flex items-start gap-3 rounded-lg border border-border p-3">
                   <Checkbox id={id} checked={Boolean(form[key as keyof WizForm])} onCheckedChange={(checked) => setForm({ ...form, [key]: Boolean(checked) })} className="mt-0.5" />

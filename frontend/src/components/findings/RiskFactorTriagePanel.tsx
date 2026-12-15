@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
-import { useI18n, tr } from '@/i18n';
+import { useI18n, tr, type MessageKey } from '@/i18n';
 
 type FactorSource = 'auto' | 'assumed' | 'agent' | 'analyst';
 
@@ -56,32 +56,32 @@ export interface RiskFactorsView {
   likelihood_uncapped?: number;
 }
 
-const GROUPS: { title: string; keys: [string, string][] }[] = [
+const GROUPS: { title: string; keys: [string, MessageKey][] }[] = [
   {
     get title() { return tr('common.impact'); },
     keys: [
-      ['business_impact', 'Business Impact'],
-      ['network_location', 'Network Location'],
-      ['vulnerability_severity', 'Vulnerability Severity'],
+      ['business_impact', 'riskFactorTriagePanel.businessImpact'],
+      ['network_location', 'riskFactorTriagePanel.networkLocation'],
+      ['vulnerability_severity', 'riskFactorTriagePanel.vulnerabilitySeverity'],
     ],
   },
   {
     get title() { return tr('common.likelihood'); },
     keys: [
-      ['skill_level', 'Skill Level'],
-      ['ease_of_discovery', 'Ease of Discovery'],
-      ['ease_of_exploit', 'Ease of Exploit'],
-      ['awareness', 'Awareness'],
+      ['skill_level', 'riskFactorTriagePanel.skillLevel'],
+      ['ease_of_discovery', 'riskFactorTriagePanel.easeOfDiscovery'],
+      ['ease_of_exploit', 'riskFactorTriagePanel.easeOfExploit'],
+      ['awareness', 'riskFactorTriagePanel.awareness'],
     ],
   },
 ];
 
-const REALISM_TIERS: [string, string][] = [
-  ['confirmed', 'Confirmed — exploit proven on this asset'],
-  ['likely', 'Likely — feature live, conditions met'],
-  ['unverified', 'Unverified — version match only'],
-  ['conditional', 'Conditional — needs foothold / creds / victim'],
-  ['blocked', 'Blocked — required condition not met here'],
+const REALISM_TIERS: [string, MessageKey][] = [
+  ['confirmed', 'riskFactorTriagePanel.tierConfirmed'],
+  ['likely', 'riskFactorTriagePanel.tierLikely'],
+  ['unverified', 'riskFactorTriagePanel.tierUnverified'],
+  ['conditional', 'riskFactorTriagePanel.tierConditional'],
+  ['blocked', 'riskFactorTriagePanel.tierBlocked'],
 ];
 
 const LEVEL_STYLE: Record<string, string> = {
@@ -353,7 +353,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
                 className={cn('rounded-md border p-2 space-y-1.5', needs && 'border-amber-500/40 bg-amber-500/5')}
               >
                 <div className="flex items-center gap-2 flex-wrap text-xs">
-                  <span className="font-medium w-40 shrink-0">{label}</span>
+                  <span className="font-medium w-40 shrink-0">{tl(label)}</span>
                   {f ? (
                     <>
                       <span className="font-semibold">{f.score}</span>
@@ -446,7 +446,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
               <option value="">{tl('common.keep')}</option>
               {REALISM_TIERS.map(([tier, label]) => (
                 <option key={tier} value={tier}>
-                  {label}
+                  {tl(label)}
                 </option>
               ))}
               {realism?.source === 'analyst' && <option value="auto">{tl('common.useAutomatic')}</option>}

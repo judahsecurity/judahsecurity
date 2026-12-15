@@ -335,7 +335,7 @@ function TemplateDetail({
         }
         toast({ title: tl('common.validationFailed'), description: detail.message, variant: 'destructive' });
       } else {
-        const msg = typeof detail === 'string' ? detail : (detail?.message || 'Failed to activate');
+        const msg = typeof detail === 'string' ? detail : (detail?.message || tl('nucleiTemplates.failedToActivate'));
         toast({ title: tl('nucleiTemplates.failedToActivate'), description: msg, variant: 'destructive' });
       }
     } finally { setToggling(false); }

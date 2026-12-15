@@ -139,7 +139,7 @@ export function CrowdStrikeSection() {
               {item.last_test_ok === false && <Badge variant="outline" className="text-red-400"><AlertCircle className="h-3 w-3 mr-1" />{t('common.accessIssue')}</Badge>}
             </div>
             <p className="text-xs text-muted-foreground">
-              {[item.import_external_assets && 'External assets', item.import_hosts && 'Hosts', item.import_spotlight && 'Spotlight'].filter(Boolean).join(' · ')}
+              {[item.import_external_assets && t('crowdStrikeSection.externalAssets'), item.import_hosts && t('crowdStrikeSection.hosts'), item.import_spotlight && 'Spotlight'].filter(Boolean).join(' · ')}
               {item.last_sync_at && ' ' + t('crowdStrikeSection.lastSync', { value: new Date(item.last_sync_at).toLocaleString() })}
             </p>
             {item.last_sync_ok && item.last_sync_stats && <p className="text-xs text-muted-foreground">{t('crowdStrikeSection.newAssetsRemovedFromThe', { value: item.last_sync_stats.assets_created || 0, value2: item.last_sync_stats.assets_retired || 0, value3: item.last_sync_stats.vulns_created || 0 })}</p>}
@@ -189,10 +189,10 @@ export function CrowdStrikeSection() {
               <Input aria-label={t('common.clientSecret')} type="password" placeholder={editing ? t('crowdStrikeSection.clientSecretLeaveBlankTo') : t('common.clientSecret')} value={form.client_secret} onChange={(e) => setForm({ ...form, client_secret: e.target.value })} />
             </div>
             {([
-              ['import_external_assets', 'External assets and services'],
-              ['import_hosts', 'Falcon managed hosts'],
-              ['import_spotlight', 'Spotlight vulnerability findings'],
-              ['continuous_sync_enabled', 'Automatically re-sync'],
+              ['import_external_assets', t('crowdStrikeSection.externalAssetsAndServices')],
+              ['import_hosts', t('crowdStrikeSection.falconManagedHosts')],
+              ['import_spotlight', t('crowdStrikeSection.spotlightFindings')],
+              ['continuous_sync_enabled', t('common.automaticallyResync')],
             ] as const).map(([key, label]) => (
               <div key={key} className="flex items-center gap-3">
                 <Checkbox id={`cs-${key}`} checked={form[key]} onCheckedChange={(checked) => setForm({ ...form, [key]: Boolean(checked), ...(key === 'import_hosts' && !checked ? { import_spotlight: false } : {}), ...(key === 'import_spotlight' && checked ? { import_hosts: true } : {}) })} />

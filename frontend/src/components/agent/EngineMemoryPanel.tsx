@@ -23,7 +23,7 @@ import {
   AgentSpecialistRun,
   AgentSpecialistTrace,
 } from "@/lib/api";
-import { useI18n } from '@/i18n';
+import { useI18n, tr } from '@/i18n';
 
 const KIND_ORDER = ["goal", "hint", "intent", "wait", "capability", "fact", "finding"];
 const KIND_COLOR: Record<string, string> = {
@@ -41,7 +41,7 @@ const MAX_PER_COLUMN = 40;
 
 function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === "string" ? detail : "Request failed";
+  return typeof detail === "string" ? detail : tr("common.requestFailed");
 }
 
 function when(value: string | null | undefined): string {

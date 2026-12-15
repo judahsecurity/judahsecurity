@@ -164,7 +164,7 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
       setTestResult(result);
       await load();
     } catch (err) {
-      setTestResult({ ok: false, message: getApiErrorMessage(err, 'Test failed') });
+      setTestResult({ ok: false, message: getApiErrorMessage(err, t('errors.testFailed')) });
     } finally {
       setTesting(false);
     }

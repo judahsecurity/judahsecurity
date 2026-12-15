@@ -48,7 +48,7 @@ export function NotificationEventsCard({ orgId }: { orgId: number | null }) {
       await api.updateProjectSettingsModule(orgId, 'notifications', { [key]: checked });
     } catch (error) {
       setValues((v) => ({ ...v, [key]: previous }));
-      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save notification setting'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSaveNotificationSetting')), variant: 'destructive' });
     } finally {
       setSaving(null);
     }

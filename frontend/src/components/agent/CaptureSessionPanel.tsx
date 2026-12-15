@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
-import { useI18n } from '@/i18n';
+import { useI18n, tr } from '@/i18n';
 
 /**
  * Hand Prowl a logged-in session the agent cannot create itself (captcha,
@@ -37,7 +37,7 @@ export function CaptureSessionPanel({ sessionId }: { sessionId: string }) {
 
   const errorText = (err: unknown) => {
     const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-    return typeof detail === "string" ? detail : "Request failed";
+    return typeof detail === "string" ? detail : tr("common.requestFailed");
   };
 
   const issueToken = async () => {

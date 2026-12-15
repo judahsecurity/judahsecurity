@@ -125,11 +125,11 @@ const effortConfig: Record<string, { color: string; label: string }> = {
 };
 
 const accessConfig: Record<string, string> = {
-  read_only: 'Read Only',
-  operator: 'Operator',
-  admin: 'Admin',
-  infrastructure: 'Infrastructure',
-  security_team: 'Security Team',
+  get read_only() { return tr('remediationPanel.accessReadOnly'); },
+  get operator() { return tr('remediationPanel.accessOperator'); },
+  get admin() { return tr('remediationPanel.accessAdmin'); },
+  get infrastructure() { return tr('remediationPanel.accessInfrastructure'); },
+  get security_team() { return tr('remediationPanel.accessSecurityTeam'); },
 };
 
 export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, className }: RemediationPanelProps) {

@@ -23,12 +23,12 @@ export function assetDslErrorFrom(error: unknown): AssetDslError | null {
 }
 
 const EXAMPLES: { query: string; meaning: string }[] = [
-  { query: 'tech=nginx && port>=8000', meaning: 'nginx with an open port 8000 or above' },
-  { query: 'title="log in" || title=signin', meaning: 'page title contains either phrase' },
-  { query: '(type==subdomain || type==domain) && status_code>=400', meaning: 'hosts answering with an error' },
-  { query: 'tag==prod && risk>70', meaning: 'production assets with a high risk score' },
-  { query: 'service=ssh && in_scope=true', meaning: 'in-scope assets exposing SSH' },
-  { query: 'host=staging tech!=cloudflare', meaning: 'staging hosts not behind Cloudflare (space = AND)' },
+  { query: 'tech=nginx && port>=8000', get meaning() { return tr('assetDslInput.exNginxPort'); } },
+  { query: 'title="log in" || title=signin', get meaning() { return tr('assetDslInput.exTitleEither'); } },
+  { query: '(type==subdomain || type==domain) && status_code>=400', get meaning() { return tr('assetDslInput.exHostsError'); } },
+  { query: 'tag==prod && risk>70', get meaning() { return tr('assetDslInput.exProdHighRisk'); } },
+  { query: 'service=ssh && in_scope=true', get meaning() { return tr('assetDslInput.exInScopeSsh'); } },
+  { query: 'host=staging tech!=cloudflare', get meaning() { return tr('assetDslInput.exStagingNotCloudflare'); } },
 ];
 
 const FIELDS =

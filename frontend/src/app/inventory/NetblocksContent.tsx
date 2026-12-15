@@ -139,7 +139,7 @@ export default function NetblocksContent() {
       toast({ title: tl('inventoryNetblocksContent.cidrAddedToInventory') });
       void fetchData();
     } catch (error) {
-      toast({ title: tl('inventoryNetblocksContent.couldNotAddCidr'), description: getApiErrorMessage(error, 'Try again.'), variant: 'destructive' });
+      toast({ title: tl('inventoryNetblocksContent.couldNotAddCidr'), description: getApiErrorMessage(error, tl('errors.tryAgain')), variant: 'destructive' });
     } finally {
       setAddingCidr(false);
     }

@@ -124,10 +124,10 @@ const sourceConfig: Record<string, {
   name: string;
   colorClass: string;
 }> = {
-  manual: { icon: Globe, name: 'Manual Entry', colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
-  seed: { icon: Globe, name: 'Seed Domain', colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
+  manual: { icon: Globe, get name() { return tr('discoveryPath.srcManualEntry'); }, colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
+  seed: { icon: Globe, get name() { return tr('discoveryPath.srcSeedDomain'); }, colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
   whoxy: { icon: Mail, name: 'Whoxy Reverse WHOIS', colorClass: 'bg-purple-500/10 text-purple-500 border-purple-500/20' },
-  crtsh: { icon: Lock, name: 'Certificate Transparency', colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
+  crtsh: { icon: Lock, get name() { return tr('discoveryPath.srcCertificateTransparency'); }, colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
   crt_name: { icon: Lock, name: 'crt.name Index', colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
   shodan_ctl: { icon: Lock, name: 'Shodan CTL', colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
   subfaster: { icon: Radar, name: 'Subfaster', colorClass: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20' },
@@ -136,14 +136,14 @@ const sourceConfig: Record<string, {
   wayback: { icon: FileText, name: 'Wayback Machine', colorClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20' },
   rapiddns: { icon: Search, name: 'RapidDNS', colorClass: 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20' },
   subfinder: { icon: Radar, name: 'Subfinder', colorClass: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20' },
-  m365: { icon: Building, name: 'Microsoft 365 Federation', colorClass: 'bg-blue-600/10 text-blue-600 border-blue-600/20' },
+  m365: { icon: Building, get name() { return tr('discoveryPath.srcM365Federation'); }, colorClass: 'bg-blue-600/10 text-blue-600 border-blue-600/20' },
   commoncrawl: { icon: Database, name: 'Common Crawl', colorClass: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20' },
-  sni_ip_ranges: { icon: Cloud, name: 'SNI/Cloud Discovery', colorClass: 'bg-pink-500/10 text-pink-500 border-pink-500/20' },
-  dns_enumeration: { icon: Globe, name: 'DNS Resolution', colorClass: 'bg-teal-500/10 text-teal-500 border-teal-500/20' },
-  subdomain_resolution: { icon: Server, name: 'Subdomain Resolution', colorClass: 'bg-lime-500/10 text-lime-500 border-lime-500/20' },
-  ssl_certificate: { icon: Lock, name: 'SSL Certificate SAN', colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
+  sni_ip_ranges: { icon: Cloud, get name() { return tr('discoveryPath.srcSniCloud'); }, colorClass: 'bg-pink-500/10 text-pink-500 border-pink-500/20' },
+  dns_enumeration: { icon: Globe, get name() { return tr('discoveryPath.srcDnsResolution'); }, colorClass: 'bg-teal-500/10 text-teal-500 border-teal-500/20' },
+  subdomain_resolution: { icon: Server, get name() { return tr('discoveryPath.srcSubdomainResolution'); }, colorClass: 'bg-lime-500/10 text-lime-500 border-lime-500/20' },
+  ssl_certificate: { icon: Lock, get name() { return tr('discoveryPath.srcSslCertificateSan'); }, colorClass: 'bg-green-500/10 text-green-500 border-green-500/20' },
   whoisxml: { icon: Building, name: 'WhoisXML API', colorClass: 'bg-violet-500/10 text-violet-500 border-violet-500/20' },
-  default: { icon: Search, name: 'External Discovery', colorClass: 'bg-gray-500/10 text-gray-400 border-gray-500/20' },
+  default: { icon: Search, get name() { return tr('discoveryPath.srcExternalDiscovery'); }, colorClass: 'bg-gray-500/10 text-gray-400 border-gray-500/20' },
 };
 
 // Attribution chain node component
@@ -228,7 +228,7 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
     chain.push({
       entityType: 'parent_company',
       entityValue: props.parentOrganization,
-      relationship: 'Parent organization'
+      relationship: tr('discoveryPath.parentOrganization')
     });
   }
   
@@ -237,15 +237,15 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
       entityType: props.parentOrganization ? 'subsidiary' : 'organization',
       entityValue: props.organizationName,
       relationship: props.parentOrganization 
-        ? `Subsidiary of ${props.parentOrganization}`
-        : 'Target organization'
+        ? tr('discoveryPath.subsidiaryOf', { name: props.parentOrganization })
+        : tr('discoveryPath.targetOrganization')
     });
   }
   
   // 2. Add root domain if different from current asset
   if (props.rootDomain && props.rootDomain !== props.value) {
     // Determine relationship based on discovery source
-    let relationship = 'Primary domain for organization';
+    let relationship = tr('discoveryPath.primaryDomainForOrganization');
     if (props.discoveryChain?.length) {
       const domainStep = props.discoveryChain.find(s => 
         s.entity_value === props.rootDomain || s.match_value === props.rootDomain
@@ -253,7 +253,7 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
       if (domainStep?.relationship) {
         relationship = domainStep.relationship;
       } else if (domainStep?.source === 'whoxy') {
-        relationship = `Domain registered by ${props.organizationName || 'organization'}`;
+        relationship = props.organizationName ? tr('discoveryPath.domainRegisteredBy', { name: props.organizationName }) : tr('discoveryPath.domainRegisteredByOrganization');
       }
     }
     
@@ -271,17 +271,17 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
       s.source === 'ssl_certificate' || s.source === 'crtsh' || s.source === 'crt_name' || s.source === 'shodan_ctl'
     );
     
-    let relationship = `Subdomain of ${props.rootDomain || 'parent domain'}`;
+    let relationship = props.rootDomain ? tr('discoveryPath.subdomainOf', { domain: props.rootDomain }) : tr('discoveryPath.subdomainOfParentDomain');
     if (certSource) {
       if (certSource.match_value && certSource.match_value !== props.value) {
-        relationship = `Listed as alternative name in SSL certificate of ${certSource.match_value}`;
+        relationship = tr('discoveryPath.listedInSslCertificateOf', { value: certSource.match_value });
       } else {
-        relationship = 'Discovered via Certificate Transparency logs';
+        relationship = tr('discoveryPath.discoveredViaCtLogs');
       }
     } else if (props.discoverySource === 'subfinder') {
-      relationship = 'Discovered via passive subdomain enumeration';
+      relationship = tr('discoveryPath.discoveredViaPassiveEnum');
     } else if (props.discoverySource === 'dns_enumeration') {
-      relationship = 'Discovered via DNS brute-force enumeration';
+      relationship = tr('discoveryPath.discoveredViaDnsBruteForce');
     }
     
     chain.push({
@@ -294,19 +294,19 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
   
   // 4. For domains (not subdomains), add the domain itself
   if (props.assetType === 'domain' && props.value !== props.rootDomain) {
-    let relationship = 'Related domain';
+    let relationship = tr('discoveryPath.relatedDomain');
     const domainStep = props.discoveryChain?.find(s => s.entity_value === props.value);
     if (domainStep?.relationship) {
       relationship = domainStep.relationship;
     } else if (props.discoverySource === 'whoxy') {
       const matchInfo = props.discoveryChain?.find(s => s.match_type);
       if (matchInfo?.match_type === 'email') {
-        relationship = `Found via Whoxy reverse WHOIS - matched registrant email '${matchInfo.match_value}'`;
+        relationship = tr('discoveryPath.whoxyMatchedEmail', { value: matchInfo.match_value ?? '' });
       } else if (matchInfo?.match_type === 'company') {
-        relationship = `Found via Whoxy reverse WHOIS - matched company name '${matchInfo.match_value}'`;
+        relationship = tr('discoveryPath.whoxyMatchedCompany', { value: matchInfo.match_value ?? '' });
       }
     } else if (props.discoverySource === 'm365') {
-      relationship = `Found via Microsoft 365 federation from ${props.rootDomain}`;
+      relationship = tr('discoveryPath.foundViaM365From', { domain: props.rootDomain ?? '' });
     }
     
     chain.push({
@@ -325,23 +325,23 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
         entityType: props.resolvedFrom.includes('.') && props.resolvedFrom.split('.').length > 2 ? 'subdomain' : 'domain',
         entityValue: props.resolvedFrom,
         relationship: props.rootDomain && props.resolvedFrom !== props.rootDomain 
-          ? `Subdomain of ${props.rootDomain}` 
-          : 'Domain for organization'
+          ? tr('discoveryPath.subdomainOf', { domain: props.rootDomain }) 
+          : tr('discoveryPath.domainForOrganization')
       });
     }
     
     // Then show the IP with hosting info
-    let ipRelationship = 'IP address discovered via DNS resolution';
+    let ipRelationship = tr('discoveryPath.ipViaDnsResolution');
     if (props.hostingType === 'owned') {
-      ipRelationship = 'IP is within owned CIDR blocks - static infrastructure';
+      ipRelationship = tr('discoveryPath.ipWithinOwnedCidr');
     } else if (props.hostingType === 'cloud') {
-      ipRelationship = `IP hosted on ${props.hostingProvider?.toUpperCase() || 'cloud'} - ephemeral, may change`;
+      ipRelationship = props.hostingProvider ? tr('discoveryPath.ipHostedOn', { provider: props.hostingProvider.toUpperCase() }) : tr('discoveryPath.ipHostedOnCloud');
     } else if (props.hostingType === 'cdn') {
-      ipRelationship = `IP behind ${props.hostingProvider?.toUpperCase() || 'CDN'} - shared infrastructure`;
+      ipRelationship = tr('discoveryPath.ipBehind', { provider: props.hostingProvider?.toUpperCase() || 'CDN' });
     }
     
     if (props.resolvedFrom) {
-      ipRelationship = `Resolved from ${props.resolvedFrom} via DNS A record. ${ipRelationship}`;
+      ipRelationship = tr('discoveryPath.resolvedFromViaA', { host: props.resolvedFrom, detail: ipRelationship });
     }
     
     chain.push({
@@ -357,7 +357,7 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
     chain.push({
       entityType: props.assetType || 'default',
       entityValue: props.value,
-      relationship: props.associationReason || 'Asset discovered during enumeration',
+      relationship: props.associationReason || tr('discoveryPath.assetDiscoveredDuringEnum'),
       confidence: props.associationConfidence
     });
   }

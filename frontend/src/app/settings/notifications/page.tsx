@@ -161,7 +161,7 @@ function ChannelDialog({
       toast({ title: tl('common.saved'), description: tl('settingsNotifications.channelSaved', { name: d.name }) });
       onSaved();
     } catch (error) {
-      toast({ title: tl('settingsNotifications.couldNotSaveChannel'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('settingsNotifications.couldNotSaveChannel'), description: getApiErrorMessage(error, tl('errors.checkTheFields')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -452,7 +452,7 @@ function ChatBridgeCard() {
       }));
       toast({ title: t('common.saved'), description: t('settingsNotifications.chatBotSettingsUpdated') });
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -466,7 +466,7 @@ function ChatBridgeCard() {
         ? { title: t('common.tokenWorks'), description: t('settingsNotifications.bot', { bot_username: result.bot_username }) }
         : { title: t('settingsNotifications.tokenCheckFailed'), description: result.error, variant: 'destructive' });
     } catch (error) {
-      toast({ title: t('settingsNotifications.tokenCheckFailed'), description: getApiErrorMessage(error, 'No token'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.tokenCheckFailed'), description: getApiErrorMessage(error, t('errors.noToken')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -573,7 +573,7 @@ export default function NotificationsPage() {
       setChannels(list);
       setDeliveries(log);
     } catch (error) {
-      toast({ title: t('settingsNotifications.couldNotLoadNotifications'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotLoadNotifications'), description: getApiErrorMessage(error, t('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -591,7 +591,7 @@ export default function NotificationsPage() {
         : { title: t('common.testFailed'), description: result.error, variant: 'destructive' });
       load();
     } catch (error) {
-      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -605,7 +605,7 @@ export default function NotificationsPage() {
       });
       load();
     } catch (error) {
-      toast({ title: t('settingsNotifications.couldNotUpdateChannel'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotUpdateChannel'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -615,7 +615,7 @@ export default function NotificationsPage() {
       await api.deleteNotificationChannel(channel.id);
       load();
     } catch (error) {
-      toast({ title: t('settingsNotifications.couldNotDeleteChannel'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotDeleteChannel'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -625,7 +625,7 @@ export default function NotificationsPage() {
       toast({ title: t('common.queued'), description: t('settingsNotifications.theDeliveryWillBeSent') });
       load();
     } catch (error) {
-      toast({ title: t('settingsNotifications.couldNotRetry'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotRetry'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 

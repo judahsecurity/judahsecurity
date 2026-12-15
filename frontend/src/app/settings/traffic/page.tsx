@@ -130,7 +130,7 @@ function EgressAndEvidenceCard({ settings, onSave }: {
       const result = await api.runTrafficRetention();
       toast({ title: t('common.retentionApplied'), description: t('settingsTraffic.expiredExchangeSRemoved', { removed: result.removed }) });
     } catch (error) {
-      toast({ title: t('settingsTraffic.retentionRunFailed'), description: getApiErrorMessage(error, 'Admin access is required'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.retentionRunFailed'), description: getApiErrorMessage(error, t('errors.adminAccessIsRequired')), variant: 'destructive' });
     } finally {
       setBusy('');
     }
@@ -145,12 +145,13 @@ function EgressAndEvidenceCard({ settings, onSave }: {
       const result = await api.purgeOrgTrafficHost(host);
       toast({
         title: t('settingsTraffic.purged', { host }),
-        description: `${result.deleted} exchange(s) deleted in ${result.sessions} session(s)`
-          + (result.kept_count ? `; ${result.kept_count} bound to findings kept` : ''),
+        description: result.kept_count
+          ? t('settingsTraffic.purgedDeletedKept', { deleted: result.deleted, sessions: result.sessions, kept: result.kept_count })
+          : t('settingsTraffic.purgedDeleted', { deleted: result.deleted, sessions: result.sessions }),
       });
       setPurgeHost('');
     } catch (error) {
-      toast({ title: t('common.purgeFailed'), description: getApiErrorMessage(error, 'Admin access is required'), variant: 'destructive' });
+      toast({ title: t('common.purgeFailed'), description: getApiErrorMessage(error, t('errors.adminAccessIsRequired')), variant: 'destructive' });
     } finally {
       setBusy('');
     }
@@ -232,7 +233,7 @@ function ProxyPoolCard({ settings, onSave }: {
     try {
       setProxies(await api.listUpstreamProxies());
     } catch (error) {
-      toast({ title: t('settingsTraffic.couldNotLoadProxies'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.couldNotLoadProxies'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     }
   }, [toast, t]);
 
@@ -247,7 +248,7 @@ function ProxyPoolCard({ settings, onSave }: {
       setEditing(null);
       load();
     } catch (error) {
-      toast({ title: t('settingsTraffic.couldNotSaveTheProxy'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.couldNotSaveTheProxy'), description: getApiErrorMessage(error, t('errors.checkTheFields')), variant: 'destructive' });
     }
   };
 
@@ -263,7 +264,7 @@ function ProxyPoolCard({ settings, onSave }: {
       });
       load();
     } catch (error) {
-      toast({ title: t('common.checkFailed'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('common.checkFailed'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -275,7 +276,7 @@ function ProxyPoolCard({ settings, onSave }: {
       await api.deleteUpstreamProxy(proxy.id);
       load();
     } catch (error) {
-      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, 'It may be in use'), variant: 'destructive' });
+      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, t('errors.itMayBeInUse')), variant: 'destructive' });
     }
   };
 
@@ -415,7 +416,7 @@ function WebSearchCard({ settings, onSave }: {
         variant: result.ok ? undefined : 'destructive',
       });
     } catch (error) {
-      toast({ title: t('settingsTraffic.searchTestFailed'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.searchTestFailed'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     } finally {
       setTesting(false);
     }
@@ -471,7 +472,7 @@ function CaCertificatesCard() {
       link.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      toast({ title: t('settingsTraffic.certificateNotAvailable'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.certificateNotAvailable'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     }
   };
 
@@ -504,7 +505,7 @@ export default function TrafficSettingsPage() {
     try {
       setSettings(await api.getAgentTrafficSettings());
     } catch (error) {
-      toast({ title: t('settingsTraffic.couldNotLoadTrafficSettings'), description: getApiErrorMessage(error, 'Admin access is required'), variant: 'destructive' });
+      toast({ title: t('settingsTraffic.couldNotLoadTrafficSettings'), description: getApiErrorMessage(error, t('errors.adminAccessIsRequired')), variant: 'destructive' });
     }
   }, [toast, t]);
 
@@ -515,7 +516,7 @@ export default function TrafficSettingsPage() {
       setSettings(await api.updateAgentTrafficSettings(patch));
       toast({ title: t('common.saved') });
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Check the values'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.checkTheValues')), variant: 'destructive' });
     }
   }, [toast, t]);
 

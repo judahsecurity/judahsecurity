@@ -56,7 +56,7 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
       setChatIds((data.telegram_chat_ids || []).join(', '));
       toast({ title: t('common.saved'), description: t('telegramNotificationsCard.notificationSettingsUpdated') });
     } catch (error) {
-      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save notification settings'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSaveNotificationSettings')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -72,7 +72,7 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
         ? { title: t('telegramNotificationsCard.someChatsFailed'), description: failed.map(([id, why]) => `${id}: ${why}`).join('; '), variant: 'destructive' }
         : { title: t('common.testSent'), description: t('telegramNotificationsCard.deliveredToChatS', { resultsCount: Object.keys(results).length }) });
     } catch (error) {
-      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, 'Could not send a test message'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, t('errors.couldNotSendATestMessage')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }

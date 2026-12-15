@@ -90,7 +90,7 @@ import {
 } from '@/components/ui/select';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { JiraProjectPicker } from '@/components/integrations/JiraProjectPicker';
-import { useI18n, tr } from '@/i18n';
+import { useI18n, tr, type MessageKey } from '@/i18n';
 
 type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
@@ -387,26 +387,26 @@ function globalEvidenceSummary(evidence?: Record<string, any>): string[] {
   if (!evidence) return [];
   const lines: string[] = [];
   const kev = Array.isArray(evidence.in_kev_sources) ? evidence.in_kev_sources : [];
-  if (kev.length) lines.push(`Known exploited: ${kev.join(', ')}`);
-  if (evidence.ransomware_associated) lines.push('Associated with ransomware activity');
-  if (evidence.breach_confirmed) lines.push(`Confirmed breach evidence${evidence.breach_incident_count ? ` (${evidence.breach_incident_count})` : ''}`);
-  if (evidence.vulncheck_reported_exploited) lines.push('VulnCheck reports exploitation in the wild');
-  if (evidence.metasploit_available) lines.push('Metasploit module available');
-  if (evidence.public_poc_found) lines.push(`Public proof of concept${evidence.public_poc_count ? ` (${evidence.public_poc_count})` : ''}`);
-  if (evidence.attacker_discoverability_tier) lines.push(`Attacker discoverability: ${String(evidence.attacker_discoverability_tier).replace(/_/g, ' ')}`);
+  if (kev.length) lines.push(tr('findings.evKnownExploited', { sources: kev.join(', ') }));
+  if (evidence.ransomware_associated) lines.push(tr('findings.evRansomware'));
+  if (evidence.breach_confirmed) lines.push(evidence.breach_incident_count ? tr('findings.evBreachCount', { count: evidence.breach_incident_count }) : tr('findings.evBreach'));
+  if (evidence.vulncheck_reported_exploited) lines.push(tr('findings.evVulnCheck'));
+  if (evidence.metasploit_available) lines.push(tr('findings.evMetasploit'));
+  if (evidence.public_poc_found) lines.push(evidence.public_poc_count ? tr('findings.evPublicPocCount', { count: evidence.public_poc_count }) : tr('findings.evPublicPoc'));
+  if (evidence.attacker_discoverability_tier) lines.push(tr('findings.evDiscoverability', { tier: String(evidence.attacker_discoverability_tier).replace(/_/g, ' ') }));
   return lines;
 }
 
 const componentStateFields: Array<[
   'installed' | 'enabled' | 'used' | 'idle_on_demand' | 'executing' | 'attacker_reachable',
-  string,
+  MessageKey,
 ]> = [
-  ['installed', 'Installed'],
-  ['enabled', 'Enabled'],
-  ['used', 'Used'],
-  ['idle_on_demand', 'On demand'],
-  ['executing', 'Executing'],
-  ['attacker_reachable', 'Reachable'],
+  ['installed', 'findings.csInstalled'],
+  ['enabled', 'findings.csEnabled'],
+  ['used', 'findings.csUsed'],
+  ['idle_on_demand', 'findings.csOnDemand'],
+  ['executing', 'findings.csExecuting'],
+  ['attacker_reachable', 'findings.csReachable'],
 ];
 
 function OracleBadge({ oracle, compact = false }: { oracle?: OracleEnrichment; compact?: boolean }) {
@@ -493,7 +493,7 @@ function OracleEnrichmentPanel({
           : t('findings.phaseAAnalysisFetchedNo'),
       });
     } catch (err: any) {
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Oracle is unavailable.';
+      const msg = err?.response?.data?.detail ?? err?.message ?? t('common.oracleIsUnavailable');
       setError(msg);
       toast({ variant: 'destructive', title: t('findings.oracleEnrichmentFailed'), description: msg });
     } finally {
@@ -627,7 +627,7 @@ function OracleEnrichmentPanel({
                               value == null && 'border-muted-foreground/20 text-muted-foreground',
                             )}
                           >
-                            {label}: {value === true ? t('common.yes2') : value === false ? t('common.no2') : t('common.unknown2')}
+                            {t(label)}: {value === true ? t('common.yes2') : value === false ? t('common.no2') : t('common.unknown2')}
                           </Badge>
                         );
                       })}
@@ -1379,7 +1379,7 @@ export default function FindingsPage() {
       console.error('Failed to update status:', err);
       toast({
         title: tl('common.error'),
-        description: `Failed to update status: ${err.message || 'Unknown error'}`,
+        description: tl('common.failedToUpdateStatusError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1546,7 +1546,7 @@ export default function FindingsPage() {
     const logic =
       detectionIssueText.trim() ||
       validationResult?.template_logic_issue ||
-      'Detection template produced a false positive under active re-testing.';
+      tl('findings.templateFalsePositiveDefault');
     setLoggingIssue(true);
     try {
       const fb = await api.createDetectionFeedback(selectedFinding.id, {
@@ -1618,7 +1618,7 @@ export default function FindingsPage() {
       });
       toast({
         title: tl('findings.refinedTemplateCreated'),
-        description: `${resp.data?.template_id}: ${resp.data?.refinement_note || 'Saved as draft — review before activating.'}`,
+        description: `${resp.data?.template_id}: ${resp.data?.refinement_note || tl('findings.savedAsDraftReview')}`,
       });
     } catch (err: any) {
       toast({
@@ -1668,7 +1668,7 @@ export default function FindingsPage() {
       console.error('Failed to bulk update:', err);
       toast({
         title: tl('common.error'),
-        description: `Failed to bulk update: ${err.message || 'Unknown error'}`,
+        description: tl('findings.failedToBulkUpdateError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1723,7 +1723,7 @@ export default function FindingsPage() {
       console.error('Failed to assign:', err);
       toast({
         title: tl('common.error'),
-        description: `Failed to assign: ${err.message || 'Unknown error'}`,
+        description: tl('findings.failedToAssignError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1749,7 +1749,7 @@ export default function FindingsPage() {
     } catch (err: any) {
       toast({
         title: tl('common.error'),
-        description: `Failed to update assignment: ${err.message || 'Unknown error'}`,
+        description: tl('findings.failedToUpdateAssignmentError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     }
@@ -1802,7 +1802,7 @@ export default function FindingsPage() {
     } catch (err: any) {
       console.error('Failed to fetch findings:', err);
       // Provide more specific error message
-      const errorMessage = err.response?.data?.detail || err.message || 'Failed to fetch findings';
+      const errorMessage = err.response?.data?.detail || err.message || tl('errors.failedToFetchFindings');
       setError(errorMessage);
       toast({
         title: tl('common.error'),
@@ -1857,7 +1857,7 @@ export default function FindingsPage() {
         }
       }
     } catch (err: any) {
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Oracle is unavailable.';
+      const msg = err?.response?.data?.detail ?? err?.message ?? tl('common.oracleIsUnavailable');
       toast({ variant: 'destructive', title: tl('findings.oracleBatchFailed'), description: msg });
     } finally {
       setOracleBatchBusy(false);

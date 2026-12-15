@@ -45,7 +45,7 @@ export function EngagementReplay({
   steps,
   tokenUsage,
   costUsd,
-  title = "Engagement replay",
+  title,
 }: {
   steps?: ReplayStep[] | null;
   tokenUsage?: TokenUsage | null;
@@ -62,7 +62,7 @@ export function EngagementReplay({
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
           <Brain className="h-4 w-4" />
-          {title}
+          {title ?? t('engagementReplay.title')}
           {cost != null && (
             <Badge variant="outline" className="ml-auto text-xs font-normal gap-1">
               <DollarSign className="h-3 w-3" />

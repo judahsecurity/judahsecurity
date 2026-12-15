@@ -296,7 +296,7 @@ export function FindingEvidencePanel({ findingId, canEdit = true }: { findingId:
     const order = view.bindings.map(b => b.snapshot_sha256);
     const target = index + delta;
     [order[index], order[target]] = [order[target], order[index]];
-    void run(() => api.reorderFindingEvidence(findingId, order), 'Evidence reordered');
+    void run(() => api.reorderFindingEvidence(findingId, order), t('findingEvidencePanel.evidenceReordered'));
   };
 
   const download = async () => {
@@ -348,12 +348,12 @@ export function FindingEvidencePanel({ findingId, canEdit = true }: { findingId:
 
     {view.count === 0 && <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">{t('findingEvidencePanel.noRequestResponseSnapshotsAre')}</p>}
     {view.bindings.map((binding, index) => <BindingCard key={binding.snapshot_sha256} binding={binding} index={index} total={view.bindings.length} busy={busy || !canEdit}
-      onEdit={changes => run(() => api.editFindingEvidence(findingId, binding.snapshot_sha256, changes), 'Binding updated')}
-      onUnbind={reason => run(() => api.unbindFindingEvidence(findingId, binding.snapshot_sha256, reason), 'Snapshot unbound')}
+      onEdit={changes => run(() => api.editFindingEvidence(findingId, binding.snapshot_sha256, changes), t('findingEvidencePanel.bindingUpdated'))}
+      onUnbind={reason => run(() => api.unbindFindingEvidence(findingId, binding.snapshot_sha256, reason), t('findingEvidencePanel.snapshotUnbound'))}
       onMove={delta => move(index, delta)} />)}
 
     {canEdit && <BindForm findingId={findingId} defaultSession={view.session_id} busy={busy}
-      onBind={body => run(() => api.bindFindingEvidence(findingId, body), 'Evidence bound')} />}
+      onBind={body => run(() => api.bindFindingEvidence(findingId, body), t('findingEvidencePanel.evidenceBound'))} />}
 
     {view.evidence_digest && <p className="text-[11px] text-muted-foreground break-all">{t('findingEvidencePanel.evidenceDigestAlsoInThe')} <span className="font-mono">{view.evidence_digest}</span></p>}
 

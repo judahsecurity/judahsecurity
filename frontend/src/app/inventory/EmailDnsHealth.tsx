@@ -74,7 +74,7 @@ export default function EmailDnsHealth({ domains, organizationId, canCheck }: {
       });
       setSnapshots((previous) => ({ ...previous, ...response.data.snapshots }));
     } catch (e) {
-      setError(getApiErrorMessage(e, 'Could not check email DNS.'));
+      setError(getApiErrorMessage(e, t('emailDnsHealth.couldNotCheck')));
     } finally {
       setPending([]);
     }

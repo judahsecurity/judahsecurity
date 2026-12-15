@@ -151,7 +151,7 @@ export function AddFindingDialog({
     } catch (error) {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, 'Failed to create finding'),
+        description: getApiErrorMessage(error, t('errors.failedToCreateFinding')),
         variant: 'destructive',
       });
     } finally {

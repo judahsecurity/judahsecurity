@@ -125,9 +125,9 @@ function statusClass(status?: number | null) {
 }
 
 function accessLabel(access?: string | null) {
-  if (access === 'auth_required') return 'Auth Required';
-  if (access === 'no_auth') return 'No Auth';
-  return 'Unknown';
+  if (access === 'auth_required') return tr('sitemapInventory.authRequired');
+  if (access === 'no_auth') return tr('sitemapInventory.noAuth');
+  return tr('common.unknown');
 }
 
 function relativeCaptured(iso?: string | null) {
@@ -686,14 +686,14 @@ function ImportEvidenceButton({ assetId, onImported }: { assetId: number; onImpo
         logins += res.login_pages || 0;
         secrets += res.secrets || 0;
       } catch (err: any) {
-        errors.push(`${file.name}: ${err?.response?.data?.detail || err?.message || 'failed'}`);
+        errors.push(`${file.name}: ${err?.response?.data?.detail || err?.message || t('common.failed')}`);
       }
     }
     setBusy(false);
     if (input.current) input.current.value = '';
     setMessage(
       [
-        ok ? `Imported ${ok} capture${ok === 1 ? '' : 's'} · ${logins} login page${logins === 1 ? '' : 's'} · ${secrets} secret match${secrets === 1 ? '' : 'es'}` : '',
+        ok ? t('sitemapInventory.importedSummary', { ok, logins, secrets }) : '',
         ...errors,
       ].filter(Boolean).join(' — '),
     );

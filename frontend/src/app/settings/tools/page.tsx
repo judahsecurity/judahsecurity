@@ -95,7 +95,7 @@ export default function ToolsPage() {
       setTools(list);
       setCatalog(cat);
     } catch (error) {
-      toast({ title: tl('settingsTools.couldNotLoadTools'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('settingsTools.couldNotLoadTools'), description: getApiErrorMessage(error, tl('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -140,7 +140,7 @@ export default function ToolsPage() {
       toast({ title: tl('common.saved'), description: tl('settingsTools.toolSaved', { name: saved.name }) });
       load();
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -152,7 +152,7 @@ export default function ToolsPage() {
       await api.deleteCustomTool(tool.id);
       load();
     } catch (error) {
-      toast({ title: tl('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -171,7 +171,7 @@ export default function ToolsPage() {
       setTesting({ ...testing, result: JSON.stringify(result, null, 2) });
       load();
     } catch (error) {
-      setTesting({ ...testing, result: getApiErrorMessage(error, 'Test failed') });
+      setTesting({ ...testing, result: getApiErrorMessage(error, tl('errors.testFailed')) });
     } finally {
       setSaving(false);
     }
@@ -183,7 +183,7 @@ export default function ToolsPage() {
       toast({ title: tl('common.policyUpdated'), description: `${entry.name}: ${value === 'default' ? 'pattern default' : value}` });
       load();
     } catch (error) {
-      toast({ title: tl('settingsTools.couldNotUpdatePolicy'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsTools.couldNotUpdatePolicy'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 

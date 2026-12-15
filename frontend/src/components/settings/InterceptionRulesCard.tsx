@@ -71,11 +71,11 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
         setTrusted({ remotes: data.remotes.join('\n'), registries: data.registries.join('\n'),
                      images: data.images.join('\n') });
         setTrustedNote(data.invalid_stored_list
-          ? 'The stored list is invalid, so nothing is trusted until it is saved again.'
+          ? t('interceptionRulesCard.storedListInvalid')
           : '');
       })
       .catch(() => setTrusted({ remotes: '', registries: '', images: '' }));
-  }, [orgId]);
+  }, [orgId, t]);
 
   const lines = (text: string) => text.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean);
 
@@ -90,7 +90,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       setTrustedNote('');
       toast({ title: t('common.saved'), description: t('interceptionRulesCard.trustedSourcesUpdated') });
     } catch (error) {
-      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save trusted sources'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSaveTrustedSources')), variant: 'destructive' });
     } finally {
       setSavingTrusted(false);
     }
@@ -106,7 +106,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       setRules((data.rules || []).map(toDraft));
       toast({ title: t('common.saved'), description: t('interceptionRulesCard.interceptionRulesUpdated') });
     } catch (error) {
-      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save rules'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSaveRules')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -117,7 +117,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       const args = testArgs.trim() ? JSON.parse(testArgs) : {};
       setTestResult(await api.testAgentInterceptionRule(testTool.trim(), args));
     } catch (error) {
-      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, 'Arguments must be JSON'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, t('errors.argumentsMustBeJson')), variant: 'destructive' });
     }
   };
 

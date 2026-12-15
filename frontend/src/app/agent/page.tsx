@@ -1013,9 +1013,9 @@ function AgentPageContent() {
       })
       .catch((err: unknown) => {
         setAgentAvailable(false);
-        setAgentStatusHint(getApiErrorMessage(err as Error, 'Could not reach agent status.'));
+        setAgentStatusHint(getApiErrorMessage(err as Error, tl('agent.couldNotReachAgentStatus')));
       });
-  }, []);
+  }, [tl]);
 
   useEffect(() => {
     if (mode !== 'pilot') { setPilotStatus(null); return; }
@@ -1169,14 +1169,14 @@ function AgentPageContent() {
     } else if (msgType === 'steered') {
       toast({
         title: tl('common.steerQueued'),
-        description: String(data.message || 'Operator instruction will apply on the next think turn.'),
+        description: String(data.message || tl('agent.operatorInstructionNextTurn')),
       });
     } else if (msgType === 'specialist_question') {
       // A specialist paused on ask_operator: same flow as the lead agent's questions.
       setRunPanelTab('control');
       toast({
-        title: `${String(data.specialist || 'A specialist')} is waiting for you`,
-        description: String(data.question || 'Answer it in Run control.'),
+        title: data.specialist ? tl('agent.specialistIsWaiting', { specialist: String(data.specialist) }) : tl('agent.aSpecialistIsWaiting'),
+        description: String(data.question || tl('agent.answerItInRunControl')),
       });
     } else if (msgType === 'shared_browser') {
       // P10: a human-verification step or a change of browser control.
@@ -1190,7 +1190,7 @@ function AgentPageContent() {
     } else if (msgType === 'compacted') {
       toast({
         title: tl('common.contextCompacted'),
-        description: String(data.brief || 'Older steps were summarized to keep the hunt in-window.'),
+        description: String(data.brief || tl('agent.olderStepsSummarized')),
       });
     } else if (msgType === 'response') {
       setLiveSteps([]); setLoading(false);
@@ -1220,7 +1220,7 @@ function AgentPageContent() {
       if (sid) api.getAgentSessionChain(sid, true).then(setChainData).catch(() => {});
     } else if (msgType === 'cancelled') {
       setLiveSteps([]); setLoading(false);
-      const msg = (data.message as string) || 'Stopped by operator.';
+      const msg = (data.message as string) || tl('agent.stoppedByOperator');
       toast({ title: tl('common.stopped'), description: msg });
       setMessages((prev) => {
         if (prev.some((m) => typeof m.content === 'string' && m.content.startsWith('Stopped by operator'))) {
@@ -1233,12 +1233,12 @@ function AgentPageContent() {
     } else if (msgType === 'queued') {
       // f4a: past the org's running-run limit; the run starts when a slot frees.
       setLoading(false);
-      toast({ title: 'Run queued', description: (data.message as string) || undefined });
+      toast({ title: tl('agent.runQueued'), description: (data.message as string) || undefined });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
-      const errMsg = (data.message as string) || 'Unknown error';
+      const errMsg = (data.message as string) || tl('common.unknownError');
       toast({ variant: 'destructive', title: tl('common.agentError'), description: errMsg });
       appendAgentMessage({ answer: `Error: ${errMsg}` });
     }
@@ -1294,7 +1294,7 @@ function AgentPageContent() {
             description: tl('agent.thePageStoppedWaitingReview'),
           });
           appendAgentMessage({
-            answer: 'The page stopped waiting after the configured run limit. Review Work performed for saved actions and the run status.',
+            answer: tl('agent.pageStoppedWaiting'),
           });
           return;
         }
@@ -1309,7 +1309,7 @@ function AgentPageContent() {
           description: tl('agent.noLiveUpdateFor20'),
         });
         appendAgentMessage({
-          answer: 'No live update for 20 minutes. Review Work performed for saved actions and the run status.',
+          answer: tl('agent.noLiveUpdate20Minutes'),
         });
       }, 15_000);
     } else if (loadingTimeoutRef.current) {
@@ -1406,7 +1406,7 @@ function AgentPageContent() {
         /* keep polling — conversation row may lag the insert */
       }
     }
-    throw new Error('The agent passed its configured run limit. Review Work performed for saved actions.');
+    throw new Error(tl('agent.agentPassedRunLimit'));
   };
 
   const [planning, setPlanning] = useState(false);
@@ -1453,7 +1453,7 @@ function AgentPageContent() {
     } catch (err: unknown) {
       setMessages((prev) => [...prev, {
         id: `plan-err-${Date.now()}`, role: 'agent',
-        content: `Could not draft a workflow plan: ${getApiErrorMessage(err as Error)}`,
+        content: tl('agent.couldNotDraftWorkflowPlan', { error: getApiErrorMessage(err as Error) }),
       }]);
     } finally {
       setPlanning(false);
@@ -1476,7 +1476,7 @@ function AgentPageContent() {
         setAttachments((prev) => [...prev.filter((a) => a.path !== saved.path), saved]);
       }
     } catch (err: unknown) {
-      toast({ variant: 'destructive', title: tl('common.uploadRefused'), description: getApiErrorMessage(err as Error, 'Upload failed') });
+      toast({ variant: 'destructive', title: tl('common.uploadRefused'), description: getApiErrorMessage(err as Error, tl('errors.uploadFailed')) });
     } finally {
       setUploading(false);
       if (uploadInputRef.current) uploadInputRef.current.value = '';
@@ -1681,14 +1681,14 @@ function AgentPageContent() {
           return;
         } catch (pollErr: unknown) {
           setLoading(false);
-          const msg = getApiErrorMessage(pollErr as Error, 'Hunt did not finish');
+          const msg = getApiErrorMessage(pollErr as Error, tl('errors.huntDidNotFinish'));
           toast({ variant: 'destructive', title: tl('common.error'), description: msg });
           appendAgentMessage({ answer: `Error: ${msg}` });
           return;
         }
       }
       setLoading(false);
-      const msg = getApiErrorMessage(err as Error, 'Failed to send');
+      const msg = getApiErrorMessage(err as Error, tl('errors.failedToSend'));
       toast({ variant: 'destructive', title: tl('common.error'), description: msg });
       appendAgentMessage({ answer: `Error: ${msg}` });
     }
@@ -1998,15 +1998,15 @@ function AgentPageContent() {
   const handleCveLookup = async () => {
     const raw = cveLookupId.trim().toUpperCase();
     if (!raw) return;
-    if (!/^CVE-\d{4}-\d{4,7}$/.test(raw)) { setCveLookupError('Please enter a CVE id in the form CVE-YYYY-NNNN.'); return; }
-    setCveLookupError(null); setCveLookupLoading(true); setCveLookupStatus('Fetching CVE intelligence…');
-    const slowTimer = setTimeout(() => setCveLookupStatus('Ingesting this CVE on demand (first lookup may take 30–60s)…'), 5000);
+    if (!/^CVE-\d{4}-\d{4,7}$/.test(raw)) { setCveLookupError(tl('agent.enterCveIdInForm')); return; }
+    setCveLookupError(null); setCveLookupLoading(true); setCveLookupStatus(tl('agent.fetchingCveIntelligence'));
+    const slowTimer = setTimeout(() => setCveLookupStatus(tl('agent.ingestingCveOnDemand')), 5000);
     try {
       const data = await api.oracleCveLookup(raw);
       setCveLookup(data);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        ?? (err as { message?: string })?.message ?? 'Oracle is unavailable.';
+        ?? (err as { message?: string })?.message ?? tl('common.oracleIsUnavailable');
       setCveLookupError(msg); setCveLookup(null);
       toast({ variant: 'destructive', title: tl('agent.cveLookupFailed'), description: msg });
     } finally {
@@ -2028,12 +2028,12 @@ function AgentPageContent() {
       const result = await api.oracleChat(text, history);
       setOpesMessages((current) => [...current, {
         id: crypto.randomUUID(), role: 'assistant',
-        content: result.answer?.trim() || 'OPES did not return an answer. Please try again.',
+        content: result.answer?.trim() || tl('agent.opesNoAnswer'),
       }]);
     } catch (err) {
       setOpesMessages((current) => [...current, {
         id: crypto.randomUUID(), role: 'assistant', error: true,
-        content: getApiErrorMessage(err, 'OPES is unavailable right now. Please try again.'),
+        content: getApiErrorMessage(err, tl('agent.opesUnavailable')),
       }]);
     } finally {
       setOpesLoading(false);
@@ -2454,10 +2454,10 @@ function AgentPageContent() {
               </div>
               <div className="flex flex-wrap gap-2 justify-center max-w-lg">
                 {[
-                  'Run a full recon on our primary domain',
-                  'What are our highest risk open ports?',
-                  'Scan for critical vulnerabilities',
-                  'Show exposed subdomains',
+                  tl('agent.suggestFullRecon'),
+                  tl('agent.suggestRiskyPorts'),
+                  tl('agent.suggestCriticalVulns'),
+                  tl('agent.suggestExposedSubdomains'),
                 ].map((prompt) => (
                   <button
                     key={prompt}
@@ -3062,9 +3062,9 @@ function AgentPageContent() {
               </div>
               <div className="flex flex-wrap justify-center gap-2">
                 {[
-                  'Which open findings should we prioritize first?',
-                  'Why are our highest OPES findings ranked that way?',
-                  'Which findings have unknown exploit preconditions?',
+                  tl('agent.suggestPrioritizeFindings'),
+                  tl('agent.suggestWhyOpesRanked'),
+                  tl('agent.suggestUnknownPreconditions'),
                 ].map((prompt) => (
                   <Button key={prompt} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-left" onClick={() => sendOpesQuestion(prompt)} disabled={opesLoading}>
                     {prompt}

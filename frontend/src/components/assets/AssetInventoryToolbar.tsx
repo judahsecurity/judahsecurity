@@ -69,7 +69,7 @@ export function AssetInventoryToolbar({
       download(data, `assets.${format}`, format === 'csv' ? 'text/csv'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     } catch (error) {
-      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error, 'Export failed'), variant: 'destructive' });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error, t('errors.exportFailed')), variant: 'destructive' });
     }
   };
 
@@ -87,7 +87,7 @@ export function AssetInventoryToolbar({
         onImported();
       }
     } catch (error) {
-      toast({ title: t('common.importFailed'), description: getApiErrorMessage(error, 'Import failed'), variant: 'destructive' });
+      toast({ title: t('common.importFailed'), description: getApiErrorMessage(error, t('errors.importFailed')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
@@ -100,7 +100,7 @@ export function AssetInventoryToolbar({
       setViewName('');
       loadViews();
     } catch (error) {
-      toast({ title: t('assetInventoryToolbar.couldNotSaveView'), description: getApiErrorMessage(error, 'Save failed'), variant: 'destructive' });
+      toast({ title: t('assetInventoryToolbar.couldNotSaveView'), description: getApiErrorMessage(error, t('errors.saveFailed')), variant: 'destructive' });
     }
   };
 
@@ -221,7 +221,7 @@ export function BulkEditButton({ assetIds, organizationId, onDone }: {
       setOpen(false);
       onDone();
     } catch (error) {
-      toast({ title: tl('common.updateFailed'), description: getApiErrorMessage(error, 'Bulk update failed'), variant: 'destructive' });
+      toast({ title: tl('common.updateFailed'), description: getApiErrorMessage(error, tl('errors.bulkUpdateFailed')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }

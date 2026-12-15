@@ -13,25 +13,25 @@ const VERDICTS: { key: Verdict; label: string; meaning: string; className: strin
   {
     key: "confirmed",
     get label() { return tr('common.truePositive'); },
-    meaning: "The independent verifier reproduced it with fresh requests.",
+    get meaning() { return tr('findingValidationPanel.meaningConfirmed'); },
     className: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
   },
   {
     key: "refuted",
     get label() { return tr('common.falsePositive'); },
-    meaning: "The verifier's controls showed the signal was not a vulnerability.",
+    get meaning() { return tr('findingValidationPanel.meaningRefuted'); },
     className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   },
   {
     key: "inconclusive",
     get label() { return tr('common.inconclusive'); },
-    meaning: "Verification could not prove or disprove it.",
+    get meaning() { return tr('findingValidationPanel.meaningInconclusive'); },
     className: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   },
   {
     key: "pending",
     get label() { return tr('findingValidationPanel.notYetVerified'); },
-    meaning: "Waiting for the verifier; a lead, not a finding.",
+    get meaning() { return tr('findingValidationPanel.meaningPending'); },
     className: "border-border bg-muted text-muted-foreground",
   },
 ];

@@ -829,7 +829,7 @@ export default function ThreatIntelPage() {
     } catch (err: any) {
       const timedOut = err?.code === 'ECONNABORTED' || String(err?.message || '').toLowerCase().includes('timeout');
       const message = timedOut
-        ? 'Request timed out while aggregating intel feeds. Retry or narrow the date window.'
+        ? tl('common.intelFeedsTimedOut')
         : (err?.response?.data?.detail || err.message);
       setLoadError(message);
       toast({
@@ -873,7 +873,7 @@ export default function ThreatIntelPage() {
     try {
       const resp = await api.post(`/threat-intel/analyze/${cveId}`, {});
       setOracleResults(prev => ({ ...prev, [cveId]: resp.data }));
-      toast({ title: tl('vulnerabilityIntel.oracleAnalysisComplete'), description: `${cveId}: ${resp.data.attack_path_class || resp.data.opes_category || 'Analysis stored'}` });
+      toast({ title: tl('vulnerabilityIntel.oracleAnalysisComplete'), description: `${cveId}: ${resp.data.attack_path_class || resp.data.opes_category || tl('common.analysisStored')}` });
     } catch (err: any) {
       toast({ title: tl('vulnerabilityIntel.oracleAnalysisFailed'), description: err?.response?.data?.detail || err.message, variant: 'destructive' });
     } finally {

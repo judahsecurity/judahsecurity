@@ -36,7 +36,7 @@ function errorText(err: unknown): string {
   if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object" && "message" in detail) return String((detail as { message: unknown }).message);
   if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
-  return "Request failed";
+  return tr("common.requestFailed");
 }
 
 function duration(seconds: number): string {
@@ -108,7 +108,7 @@ export function RunObjectsPanel({
       toast({ title: t('runObjectsPanel.goalWaived', { goalId }) });
       refresh();
     } catch (err) {
-      fail("Waive goal", err);
+      fail(t('runObjectsPanel.failWaiveGoal'), err);
     } finally {
       setBusy(null);
     }
@@ -121,7 +121,7 @@ export function RunObjectsPanel({
       toast({ title: t('common.runArchived'), description: t('runObjectsPanel.filesVerifiedSha256', { files: row.files, value: row.sha256.slice(0, 12) }) });
       refresh();
     } catch (err) {
-      fail("Archive", err);
+      fail(t('runObjectsPanel.failArchive'), err);
     } finally {
       setBusy(null);
     }
@@ -135,7 +135,7 @@ export function RunObjectsPanel({
         ? { title: t('common.archiveVerified'), description: t('runObjectsPanel.everyFileMatchesItsRecorded') }
         : { title: t('runObjectsPanel.archiveDoesNotVerify'), description: res.error, variant: "destructive" });
     } catch (err) {
-      fail("Verify", err);
+      fail(t('runObjectsPanel.failVerify'), err);
     } finally {
       setBusy(null);
     }
@@ -148,7 +148,7 @@ export function RunObjectsPanel({
       toast({ title: t('common.archiveRestored'), description: t('runObjectsPanel.reloadTheConversationToSee') });
       refresh();
     } catch (err) {
-      fail("Restore", err);
+      fail(t('runObjectsPanel.failRestore'), err);
     } finally {
       setBusy(null);
     }
@@ -161,7 +161,7 @@ export function RunObjectsPanel({
       setIdentityOptions(res.identities);
       setIdentityMap({});
     } catch (err) {
-      fail("Identities", err);
+      fail(t('runObjectsPanel.failIdentities'), err);
     } finally {
       setBusy(null);
     }
@@ -178,7 +178,7 @@ export function RunObjectsPanel({
       });
       toast({
         title: t('runObjectsPanel.retargetedRunCreated'),
-        description: `${res.cloned.hypotheses} hypotheses, ${res.cloned.constraints} constraints, ${res.cloned.goals} goals cloned, ${res.cloned.identities ?? 0} identities mapped${res.started ? "; run started" : ""}.`,
+        description: t(res.started ? 'runObjectsPanel.retargetClonedStarted' : 'runObjectsPanel.retargetCloned', { hypotheses: res.cloned.hypotheses, constraints: res.cloned.constraints, goals: res.cloned.goals, identities: res.cloned.identities ?? 0 }),
       });
       setOldHost("");
       setNewHost("");
@@ -187,7 +187,7 @@ export function RunObjectsPanel({
       refresh();
       onOpenSession?.(res.session_id);
     } catch (err) {
-      fail("Retarget", err);
+      fail(t('runObjectsPanel.failRetarget'), err);
     } finally {
       setBusy(null);
     }

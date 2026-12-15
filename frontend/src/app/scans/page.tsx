@@ -277,7 +277,7 @@ export default function ScansPage() {
 
       const selectedScanType = scanTypes[formData.scan_type];
       if (selectedScanType?.requires_targets && targets.length === 0) {
-        throw new Error(`${selectedScanType.name} requires at least one target.`);
+        throw new Error(tl('scans.requiresAtLeastOneTarget', { name: selectedScanType.name }));
       }
       const requestData = {
         name: formData.name.trim(),

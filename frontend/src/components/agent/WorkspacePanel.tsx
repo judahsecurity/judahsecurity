@@ -90,7 +90,7 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
       if (selected?.path === path) setSelected(null);
       load();
     } catch (error) {
-      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, t('errors.analystAccessRequired')), variant: 'destructive' });
     }
   };
 

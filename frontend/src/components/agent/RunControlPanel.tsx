@@ -22,7 +22,7 @@ import {
   AgentRunControlView,
   AgentSessionCredential,
 } from "@/lib/api";
-import { useI18n } from '@/i18n';
+import { useI18n, tr } from '@/i18n';
 
 const SELECT = "h-8 rounded-md border bg-background px-2 text-xs";
 
@@ -30,7 +30,7 @@ function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
-  return "Request failed";
+  return tr("common.requestFailed");
 }
 
 /**

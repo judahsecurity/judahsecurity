@@ -81,7 +81,7 @@ export default function SkillsPage() {
       setUsage(used.skills);
       setGaps(missing.gaps);
     } catch (error) {
-      toast({ title: t('settingsSkills.couldNotLoadSkills'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: t('settingsSkills.couldNotLoadSkills'), description: getApiErrorMessage(error, t('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -114,7 +114,7 @@ export default function SkillsPage() {
       toast({ title: t('common.saved'), description: t('settingsSkills.skillSaved', { name: saved.name }) });
       load();
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -129,7 +129,7 @@ export default function SkillsPage() {
       });
       load();
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -139,7 +139,7 @@ export default function SkillsPage() {
       await api.deleteOrgSkill(skill.id);
       load();
     } catch (error) {
-      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -150,7 +150,7 @@ export default function SkillsPage() {
       toast({ title: t('common.imported3'), description: t('settingsSkills.skillWithFileS', { name: saved.name, file_count: saved.file_count }) });
       load();
     } catch (error) {
-      toast({ title: t('common.importRefused'), description: getApiErrorMessage(error, 'Invalid skill zip'), variant: 'destructive' });
+      toast({ title: t('common.importRefused'), description: getApiErrorMessage(error, t('errors.invalidSkillZip')), variant: 'destructive' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
     }

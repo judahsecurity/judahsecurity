@@ -200,12 +200,12 @@ function AttacksPageInner() {
           <div className="border-b border-border px-6">
             <TabsList className="h-11 w-full justify-start gap-1 rounded-none bg-transparent p-0">
               {[
-                ['paths', 'Attack Paths'],
-                ['capabilities', 'Capabilities'],
-                ['signatures', 'Signatures'],
-                ['red-team', 'Red Team'],
-                ['phishing', 'Phishing'],
-                ['juicy', 'Juicy Fruit'],
+                ['paths', t('attacks.tabAttackPaths')],
+                ['capabilities', t('attacks.tabCapabilities')],
+                ['signatures', t('attacks.tabSignatures')],
+                ['red-team', t('attacks.tabRedTeam')],
+                ['phishing', t('attacks.tabPhishing')],
+                ['juicy', t('attacks.tabJuicyFruit')],
               ].map(([value, label]) => (
                 <TabsTrigger
                   key={value}

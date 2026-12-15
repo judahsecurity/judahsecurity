@@ -28,7 +28,7 @@ export function JiraProjectPicker({
   value,
   onChange,
   disabled,
-  placeholder = 'Search projects by name or key…',
+  placeholder,
   enabled = true,
 }: JiraProjectPickerProps) {
   const { t } = useI18n();
@@ -93,7 +93,7 @@ export function JiraProjectPicker({
         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
         <Input
           className="pl-8"
-          placeholder={placeholder}
+          placeholder={placeholder ?? t('jiraProjectPicker.searchProjects')}
           value={open ? query : (selected ? `${selected.key} — ${selected.name}` : value)}
           disabled={disabled}
           onFocus={() => {

@@ -172,7 +172,7 @@ const FREQUENCIES = [
   { value: 'monthly', get label() { return tr('common.monthly'); } },
 ];
 
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const WEEKDAY_KEYS = ['common.monday', 'common.tuesday', 'common.wednesday', 'common.thursday', 'common.friday', 'common.saturday', 'common.sunday'] as const;
 
 const STEPS = [
   { key: 'details', get title() { return tr('dashboard.breakdown.group.organization'); }, icon: Building2 },
@@ -211,7 +211,7 @@ function errorMessage(error: any): string {
       .map((d: any) => String(d?.msg || d).replace(/^Value error, /, ''))
       .join('; ');
   }
-  return 'Failed to create organization';
+  return tr('errors.failedToCreateOrganization');
 }
 
 // ---------------------------------------------------------------------------
@@ -303,14 +303,14 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
   const stepError = (index: number): string | null => {
     switch (STEPS[index].key) {
       case 'details':
-        return name.trim().length < 2 ? 'Enter an organization name (at least 2 characters).' : null;
+        return name.trim().length < 2 ? tl('organizationSetupWizard.enterNameMin2') : null;
       case 'domains':
         return domains.invalid.length
-          ? `Fix or remove: ${domains.invalid.slice(0, 3).join(', ')}${domains.invalid.length > 3 ? '…' : ''}`
+          ? tl('organizationSetupWizard.fixOrRemove', { items: `${domains.invalid.slice(0, 3).join(', ')}${domains.invalid.length > 3 ? '…' : ''}` })
           : null;
       case 'ips':
         return ips.invalid.length
-          ? `Fix or remove: ${ips.invalid.slice(0, 3).join(', ')}${ips.invalid.length > 3 ? '…' : ''}`
+          ? tl('organizationSetupWizard.fixOrRemove', { items: `${ips.invalid.slice(0, 3).join(', ')}${ips.invalid.length > 3 ? '…' : ''}` })
           : null;
       default:
         return null;
@@ -376,9 +376,9 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
   const scheduleSummary = () => {
     const freq = FREQUENCIES.find((f) => f.value === frequency)?.label || frequency;
     const time = `${runAtHour.padStart(2, '0')}:00 ${timezone}`;
-    if (frequency === 'weekly') return `${freq}, ${WEEKDAYS[Number(weekday)]} at ${time}`;
-    if (frequency === 'monthly') return `${freq}, day ${monthDay} at ${time}`;
-    if (frequency === 'daily') return `${freq} at ${time}`;
+    if (frequency === 'weekly') return tl('organizationSetupWizard.scheduleWeekly', { freq, day: tl(WEEKDAY_KEYS[Number(weekday)]), time });
+    if (frequency === 'monthly') return tl('organizationSetupWizard.scheduleMonthly', { freq, day: monthDay, time });
+    if (frequency === 'daily') return tl('organizationSetupWizard.scheduleDaily', { freq, time });
     return freq;
   };
 
@@ -660,8 +660,8 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                           <Select value={weekday} onValueChange={setWeekday}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
-                              {WEEKDAYS.map((d, i) => (
-                                <SelectItem key={d} value={String(i)}>{d}</SelectItem>
+                              {WEEKDAY_KEYS.map((d, i) => (
+                                <SelectItem key={d} value={String(i)}>{tl(d)}</SelectItem>
                               ))}
                             </SelectContent>
                           </Select>

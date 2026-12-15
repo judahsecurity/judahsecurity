@@ -35,7 +35,7 @@ export default function RolesPage() {
       setCatalog(roles);
       setUsers(Array.isArray(people) ? people : people?.items || []);
     } catch (error) {
-      toast({ title: t('roles.couldNotLoadRoles'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('roles.couldNotLoadRoles'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   }, [toast, t]);
 
@@ -56,7 +56,7 @@ export default function RolesPage() {
       setDraft(EMPTY);
       await load();
     } catch (error) {
-      toast({ title: t('common.saveFailed'), description: getApiErrorMessage(error, 'Could not save role'), variant: 'destructive' });
+      toast({ title: t('common.saveFailed'), description: getApiErrorMessage(error, t('errors.couldNotSaveRole')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
@@ -69,7 +69,7 @@ export default function RolesPage() {
       if (draft.id === role.id) setDraft(EMPTY);
       await load();
     } catch (error) {
-      toast({ title: t('common.deleteFailed'), description: getApiErrorMessage(error, 'Could not delete role'), variant: 'destructive' });
+      toast({ title: t('common.deleteFailed'), description: getApiErrorMessage(error, t('errors.couldNotDeleteRole')), variant: 'destructive' });
     }
   };
 
@@ -78,7 +78,7 @@ export default function RolesPage() {
       await api.assignRole(userId, value === 'none' ? null : Number(value));
       await load();
     } catch (error) {
-      toast({ title: t('common.assignmentFailed'), description: getApiErrorMessage(error, 'Could not assign role'), variant: 'destructive' });
+      toast({ title: t('common.assignmentFailed'), description: getApiErrorMessage(error, t('errors.couldNotAssignRole')), variant: 'destructive' });
     }
   };
 

@@ -2984,7 +2984,7 @@ export default function IntegrationsPage() {
       setTestResult(result);
       await loadIntegration();
     } catch (err) {
-      setTestResult({ ok: false, message: getApiErrorMessage(err, 'Test failed') });
+      setTestResult({ ok: false, message: getApiErrorMessage(err, tl('errors.testFailed')) });
     } finally {
       setTesting(false);
     }

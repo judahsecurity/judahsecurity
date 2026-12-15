@@ -177,8 +177,7 @@ export default function SchedulesPage() {
     const blocked = run ? [run] : autonomyRuns.filter((r) => r.status === 'blocked');
     const reconcile = blocked.some(needsReconciliation);
     if (reconcile && !window.confirm(
-      'Some of this work was blocked because a turn died mid-flight or its spend/snapshot is unknown. '
-      + 'Confirm you reconciled its action ledger and spend before running it again.')) {
+      tl('schedules.confirmReconciledBeforeRerun'))) {
       return;
     }
     const body = JSON.stringify({ acknowledge_reconciliation: reconcile, extra_turns: 1 });

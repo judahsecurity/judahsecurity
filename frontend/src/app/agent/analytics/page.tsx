@@ -57,7 +57,7 @@ export default function AgentAnalyticsPage() {
     try {
       setStats(await api.getAgentToolStats({ days: Number(days), period, all_orgs: allOrgs || undefined }));
     } catch (error) {
-      toast({ title: tl('agentAnalytics.couldNotLoadToolStats'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('agentAnalytics.couldNotLoadToolStats'), description: getApiErrorMessage(error, tl('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -75,7 +75,7 @@ export default function AgentAnalyticsPage() {
       setHistoryTools(data.tools);
       setOffset(nextOffset);
     } catch (error) {
-      toast({ title: tl('agentAnalytics.couldNotLoadCommandHistory'), description: getApiErrorMessage(error, 'Failed'), variant: 'destructive' });
+      toast({ title: tl('agentAnalytics.couldNotLoadCommandHistory'), description: getApiErrorMessage(error, tl('errors.failed')), variant: 'destructive' });
     }
   }, [days, tool, status, target, sessionId, allOrgs, toast, tl]);
 
@@ -114,7 +114,7 @@ export default function AgentAnalyticsPage() {
 
         {stats && (
           <div className="grid gap-4 md:grid-cols-4">
-            {[['Tool calls', stats.totals.calls], ['Errors', stats.totals.errors], ['Distinct tools', stats.totals.tools], ['Runs', stats.totals.runs]].map(([label, value]) => (
+            {[[tl('agentAnalytics.toolCalls'), stats.totals.calls], [tl('agentAnalytics.errors'), stats.totals.errors], [tl('agentAnalytics.distinctTools'), stats.totals.tools], [tl('agentAnalytics.runs'), stats.totals.runs]].map(([label, value]) => (
               <Card key={String(label)} className="p-4"><p className="text-2xl font-bold">{value}</p><p className="text-xs text-muted-foreground">{label}</p></Card>
             ))}
           </div>

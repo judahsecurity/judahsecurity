@@ -56,11 +56,11 @@ interface FunnelStage {
 }
 
 const FUNNEL_STAGES: FunnelStage[] = [
-  { key: 'open_critical_high', get label() { return tr('valueFunnelCard.scannerCriticalHigh'); }, source: 'Every scanner and agent alert', color: '#475569', zone: 'scan' },
-  { key: 'likely_exploitable', get label() { return tr('common.exploitationPossible'); }, source: 'Known exploitation, EPSS, public exploits', color: '#3b82f6', zone: 'intel' },
-  { key: 'prioritized', get label() { return tr('valueFunnelCard.onBusinessCriticalAssets'); }, source: 'Asset importance and exposure', color: '#6366f1', zone: 'intel' },
-  { key: 'agent_tested', get label() { return tr('valueFunnelCard.attackedByJudahAgent'); }, source: 'Safe exploitation attempts', color: '#a855f7', zone: 'agent' },
-  { key: 'proven', get label() { return tr('common.provenExploitable'); }, source: 'Verified on the live target', color: '#ef4444', zone: 'agent' },
+  { key: 'open_critical_high', get label() { return tr('valueFunnelCard.scannerCriticalHigh'); }, get source() { return tr('valueFunnelCard.srcEveryAlert'); }, color: '#475569', zone: 'scan' },
+  { key: 'likely_exploitable', get label() { return tr('common.exploitationPossible'); }, get source() { return tr('valueFunnelCard.srcKnownExploitation'); }, color: '#3b82f6', zone: 'intel' },
+  { key: 'prioritized', get label() { return tr('valueFunnelCard.onBusinessCriticalAssets'); }, get source() { return tr('valueFunnelCard.srcAssetImportance'); }, color: '#6366f1', zone: 'intel' },
+  { key: 'agent_tested', get label() { return tr('valueFunnelCard.attackedByJudahAgent'); }, get source() { return tr('valueFunnelCard.srcSafeExploitation'); }, color: '#a855f7', zone: 'agent' },
+  { key: 'proven', get label() { return tr('common.provenExploitable'); }, get source() { return tr('valueFunnelCard.srcVerifiedLive'); }, color: '#ef4444', zone: 'agent' },
 ];
 
 /** Log-scaled band thickness so 1 stays visible next to 137,000. */
@@ -121,13 +121,13 @@ export function ExploitFunnelView({ funnel }: { funnel: ValueFunnel }) {
     funnel.proven === 1 && funnel.proven_finding_ids[0] ? `/findings?id=${funnel.proven_finding_ids[0]}` : '/attacks';
 
   const notes: Partial<Record<FunnelStage['key'], React.ReactNode>> = {
-    likely_exploitable: funnel.not_scored ? `${fmt(funnel.not_scored)} have no CVE and are kept` : null,
+    likely_exploitable: funnel.not_scored ? t('valueFunnelCard.noCveKept', { value: fmt(funnel.not_scored) }) : null,
     agent_tested: notTested ? (
       <Link href="/agent" className="text-amber-400 hover:underline">
         {t('valueFunnelCard.stillToAttack', { notTested: fmt(notTested) })}
       </Link>
     ) : null,
-    proven: funnel.proven_outside_priority ? `+${fmt(funnel.proven_outside_priority)} proven below priority` : null,
+    proven: funnel.proven_outside_priority ? t('valueFunnelCard.provenBelowPriority', { value: fmt(funnel.proven_outside_priority) }) : null,
   };
 
   const zoneHeader = (

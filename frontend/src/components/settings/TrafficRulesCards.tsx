@@ -123,7 +123,7 @@ export function RewriteRulesCard() {
     try {
       setRules(await api.listTrafficRules());
     } catch (error) {
-      toast({ title: tl('trafficRulesCards.couldNotLoadRewriteRules'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: tl('trafficRulesCards.couldNotLoadRewriteRules'), description: getApiErrorMessage(error, tl('errors.tryAgain')), variant: 'destructive' });
     }
   }, [toast, tl]);
 
@@ -154,7 +154,7 @@ export function RewriteRulesCard() {
       setEditing(null);
       load();
     } catch (error) {
-      toast({ title: tl('trafficRulesCards.couldNotSaveTheRule'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('trafficRulesCards.couldNotSaveTheRule'), description: getApiErrorMessage(error, tl('errors.checkTheFields')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -172,14 +172,14 @@ export function RewriteRulesCard() {
         response_body: '<html>sample</html>',
       });
       setTestResult(result.matched
-        ? `${result.applied ? 'Applied' : 'Matched, nothing changed'} → ${result.after.method} ${result.after.url}\n`
+        ? `${result.applied ? tl('trafficRulesCards.applied') : tl('trafficRulesCards.matchedNothingChanged')} → ${result.after.method} ${result.after.url}\n`
           + result.after.headers.map(([k, v]) => `${k}: ${v}`).join('\n')
           + (result.trace?.length
-            ? '\n\nTrace:\n' + result.trace.map((t) => `${t.phase} ${t.part}: ${shortHash(t.before_sha256)} -> ${shortHash(t.after_sha256)}`).join('\n')
+            ? `\n\n${tl('trafficRulesCards.traceLabel')}\n` + result.trace.map((t) => `${t.phase} ${t.part}: ${shortHash(t.before_sha256)} -> ${shortHash(t.after_sha256)}`).join('\n')
             : '')
-        : 'Does not match the sample.');
+        : tl('trafficRulesCards.doesNotMatchSample'));
     } catch (error) {
-      setTestResult(getApiErrorMessage(error, 'Invalid rule'));
+      setTestResult(getApiErrorMessage(error, tl('trafficRulesCards.invalidRule')));
     }
   };
 
@@ -188,7 +188,7 @@ export function RewriteRulesCard() {
       await api.updateTrafficRule(rule.id!, { ...rule, enabled });
       load();
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, tl('errors.tryAgain')), variant: 'destructive' });
     }
   };
 
@@ -335,7 +335,7 @@ export function SigningHooksCard() {
     try {
       setHooks(await api.listSigningHooks());
     } catch (error) {
-      toast({ title: t('trafficRulesCards.couldNotLoadSigningHooks'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('trafficRulesCards.couldNotLoadSigningHooks'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     }
   }, [toast, t]);
 
@@ -379,7 +379,7 @@ export function SigningHooksCard() {
       setEditing(null);
       load();
     } catch (error) {
-      toast({ title: t('trafficRulesCards.couldNotSaveTheHook'), description: getApiErrorMessage(error, 'Check the spec'), variant: 'destructive' });
+      toast({ title: t('trafficRulesCards.couldNotSaveTheHook'), description: getApiErrorMessage(error, t('errors.checkTheSpec')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -393,7 +393,7 @@ export function SigningHooksCard() {
       setPreview(await api.previewSigningHook({ spec: body.spec, secrets: body.secrets, hook_id: editing.id,
         sample: { method: sample.method, url: sample.url, body: sample.body } }));
     } catch (error) {
-      setPreview({ ok: false, error: getApiErrorMessage(error, 'Preview failed') });
+      setPreview({ ok: false, error: getApiErrorMessage(error, t('errors.previewFailed')) });
     }
   };
 
@@ -406,7 +406,7 @@ export function SigningHooksCard() {
       open(full);
       load();
     } catch (error) {
-      toast({ title: t('common.rollbackFailed'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('common.rollbackFailed'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     }
   };
 
@@ -415,7 +415,7 @@ export function SigningHooksCard() {
       await api.updateSigningHook(hook.id!, { ...hook, enabled });
       load();
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, t('errors.tryAgain')), variant: 'destructive' });
     }
   };
 

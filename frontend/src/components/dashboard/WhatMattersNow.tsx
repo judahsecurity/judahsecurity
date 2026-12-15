@@ -194,7 +194,7 @@ export function WhatMattersNow({
 
       <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
         <div>
-          <SectionTitle icon={Radar} title={t('whatMattersNow.topAttackPaths')} hint={t('whatMattersNow.byProofAndImpact')} href="/attacks" cta="All paths" />
+          <SectionTitle icon={Radar} title={t('whatMattersNow.topAttackPaths')} hint={t('whatMattersNow.byProofAndImpact')} href="/attacks" cta={t('whatMattersNow.allPaths')} />
           {loading ? (
             <p className="py-6 text-center text-xs text-muted-foreground">{t('common.loading')}</p>
           ) : top.length === 0 ? (
@@ -225,7 +225,7 @@ export function WhatMattersNow({
         </div>
 
         <div>
-          <SectionTitle icon={Clock} title={t('common.happeningNow')} hint={t('whatMattersNow.newFindingsAndEngagements')} href="/findings" cta="All findings" />
+          <SectionTitle icon={Clock} title={t('common.happeningNow')} hint={t('whatMattersNow.newFindingsAndEngagements')} href="/findings" cta={t('whatMattersNow.allFindings')} />
           {loading ? (
             <p className="py-6 text-center text-xs text-muted-foreground">{t('common.loading')}</p>
           ) : feed.length === 0 ? (

@@ -61,7 +61,7 @@ export default function McpServersPage() {
     try {
       setServers(await api.listMcpServers());
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotLoadMcpServers'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotLoadMcpServers'), description: getApiErrorMessage(error, tl('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -90,7 +90,7 @@ export default function McpServersPage() {
       if (!saved.tools.length) await refresh(saved);
       else load();
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, tl('errors.checkTheFields')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -102,7 +102,7 @@ export default function McpServersPage() {
       const updated = await api.refreshMcpServer(server.id);
       toast({ title: tl('common.toolsRefreshed'), description: tl('settingsMcpServers.toolSOn', { toolsCount: updated.tools.length, name: updated.name }) });
     } catch (error) {
-      toast({ title: tl('settings.delphi.refreshFailed'), description: getApiErrorMessage(error, 'Could not reach the server'), variant: 'destructive' });
+      toast({ title: tl('settings.delphi.refreshFailed'), description: getApiErrorMessage(error, tl('errors.couldNotReachTheServer')), variant: 'destructive' });
     } finally {
       setBusyId(null);
       load();
@@ -114,7 +114,7 @@ export default function McpServersPage() {
       await api.updateMcpServer(server.id, toInput(server, { enabled }));
       load();
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -124,7 +124,7 @@ export default function McpServersPage() {
       await api.deleteMcpServer(server.id);
       load();
     } catch (error) {
-      toast({ title: tl('settingsMcpServers.couldNotRemove'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotRemove'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 

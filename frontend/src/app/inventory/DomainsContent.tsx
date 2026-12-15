@@ -491,7 +491,7 @@ function OrganizationDomains({ organizationId, canWrite }: { organizationId: num
       }
     } catch (error: any) {
       console.error('Error probing assets:', error);
-      const message = error?.response?.data?.detail || error?.message || 'Failed to probe assets';
+      const message = error?.response?.data?.detail || error?.message || t('errors.failedToProbeAssets');
       toast({
         title: t('common.error'),
         description: message,
@@ -536,7 +536,7 @@ function OrganizationDomains({ organizationId, canWrite }: { organizationId: num
       console.error('Error adding domains:', error);
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, 'Failed to add domains'),
+        description: getApiErrorMessage(error, t('errors.failedToAddDomains')),
         variant: 'destructive',
       });
     } finally {

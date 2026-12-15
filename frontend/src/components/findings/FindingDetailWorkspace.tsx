@@ -58,12 +58,12 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
       // Load the evidence and its review version from the same response. A conflict
       // reload must never authorize saving while the analyst still sees old evidence.
       const full = await api.getVulnerability(finding.id);
-      if (!full.analyst_triage) throw new Error('Analyst review is unavailable. Update the backend to enable triage.');
+      if (!full.analyst_triage) throw new Error(t('findingDetailWorkspace.reviewUnavailable'));
       refreshFinding.current(full);
       setTriage(full.analyst_triage); setConflict(false);
     } catch (cause) { setLoadError(getApiErrorMessage(cause)); }
     finally { setLoading(false); }
-  }, [finding.id]);
+  }, [finding.id, t]);
 
   useEffect(() => { void loadReview(); }, [loadReview]);
   useEffect(() => { onDirtyChange(dirty || saving); }, [dirty, saving, onDirtyChange]);
@@ -81,7 +81,7 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
   const cite = (reference: string) => {
     const next = Array.from(new Set([...draft.evidence_references, reference]));
     edit({ evidence_references: next.slice(0, 20) });
-    setSaved('Evidence reference added to this decision.');
+    setSaved(t('findingDetailWorkspace.evidenceReferenceAdded'));
   };
   const chooseItem = (id: string) => {
     setItemId(id); setSaved(''); setSaveError('');
@@ -91,9 +91,9 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
     if (!triage || saving || loading || conflict) return;
     const references = draft.evidence_references.map(value => value.trim()).filter(Boolean);
     if (state === 'reviewed') {
-      if (!draft.decision || !draft.rationale.trim()) { setSaveError('Choose a decision and add its rationale.'); return; }
-      if (draft.decision === 'correct' && !draft.correction.trim()) { setSaveError('Describe the corrected assessment.'); return; }
-      if (draft.decision !== 'needs_evidence' && !references.length) { setSaveError('Cite supporting evidence before completing this review item.'); return; }
+      if (!draft.decision || !draft.rationale.trim()) { setSaveError(t('findingDetailWorkspace.chooseDecisionRationale')); return; }
+      if (draft.decision === 'correct' && !draft.correction.trim()) { setSaveError(t('findingDetailWorkspace.describeCorrection')); return; }
+      if (draft.decision !== 'needs_evidence' && !references.length) { setSaveError(t('findingDetailWorkspace.citeEvidenceFirst')); return; }
     }
     setSaving(true); setSaveError(''); setSaved('');
     const savingItem = itemId;
@@ -104,7 +104,7 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
       });
       setTriage(data);
       setDrafts(previous => { const copy = { ...previous }; delete copy[savingItem]; return copy; });
-      setSaved(state === 'draft' ? 'Draft saved. This item remains open.' : draft.decision === 'needs_evidence' ? 'Decision saved. This item still needs evidence.' : 'Review decision saved. Remediation status is unchanged.');
+      setSaved(state === 'draft' ? t('findingDetailWorkspace.draftSaved') : draft.decision === 'needs_evidence' ? t('findingDetailWorkspace.decisionSavedNeedsEvidence') : t('findingDetailWorkspace.reviewDecisionSaved'));
       if (next) {
         const index = data.items.findIndex(item => item.id === savingItem);
         const remaining = [...data.items.slice(index + 1), ...data.items.slice(0, index)].find(item => !item.reviewed);
@@ -207,7 +207,7 @@ export function FindingDetailWorkspace<T extends FindingRecord>({ finding, overv
       <TabsContent value="assets" className="pt-4"><FindingAssetContext finding={finding} onOpenFinding={onOpenFinding} /></TabsContent>
       <TabsContent value="activity" className="space-y-5 pt-4">
         <h3 className="text-sm font-semibold">{t('findingDetailWorkspace.detectionAndReviewHistory')}</h3>
-        <dl className="grid gap-3 sm:grid-cols-2 text-sm">{[['First detected', finding.first_detected || finding.created_at], ['Last detected', finding.last_detected], ['Last validated', finding.last_validated_at], ['Resolved', finding.resolved_at]].map(([label, date]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{date ? formatDate(date) : t('common.notRecorded')}</dd></div>)}</dl>
+        <dl className="grid gap-3 sm:grid-cols-2 text-sm">{[[t('findingDetailWorkspace.firstDetected'), finding.first_detected || finding.created_at], [t('findingDetailWorkspace.lastDetected'), finding.last_detected], [t('findingDetailWorkspace.lastValidated'), finding.last_validated_at], [t('findingDetailWorkspace.resolved'), finding.resolved_at]].map(([label, date]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{date ? formatDate(date) : t('common.notRecorded')}</dd></div>)}</dl>
         {loadError && <p role="alert" className="text-sm text-destructive">{t('findingDetailWorkspace.reviewHistoryUnavailable', { loadError })}</p>}
         {triage?.history.length === 0 && <p className="text-sm text-muted-foreground">{t('findingDetailWorkspace.noAnalystDecisionsRecordedYet')}</p>}
         {triage?.history.slice().reverse().map((entry, index) => <details key={`${entry.saved_at}-${index}`} className="rounded-md border p-3">

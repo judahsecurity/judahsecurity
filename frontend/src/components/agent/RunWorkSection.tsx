@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { api, AgentRunWorkItem, AgentRunWorkView } from "@/lib/api";
-import { useI18n } from '@/i18n';
+import { useI18n, tr } from '@/i18n';
 
 const SHOWN_STATES = new Set(["blocked", "exhausted", "delayed"]);
 
@@ -14,7 +14,7 @@ function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
-  return "Request failed";
+  return tr("common.requestFailed");
 }
 
 function formatRemaining(seconds: number): string {
@@ -58,8 +58,7 @@ export function RunWorkSection({ sessionId, runActive, readOnly }: {
     let acknowledge = false;
     if (item.recovery_required) {
       acknowledge = window.confirm(
-        `${item.title}\n\nThis item stopped with a tool in flight. Check the run ledger first. ` +
-        "Confirm its effect was reconciled and rerun it?");
+        `${item.title}\n\n${t('runWorkSection.confirmRerunInFlight')}`);
       if (!acknowledge) return;
     }
     setBusy(item.id);

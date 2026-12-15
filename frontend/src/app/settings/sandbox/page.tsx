@@ -80,7 +80,7 @@ export default function SandboxSafetyPage() {
       toast({ title: t('settingsSandbox.emergencyStopEngaged'),
         description: t('settingsSandbox.sessionSAndSandboxJob', { value: Number(effect.sessions ?? 0), value2: Number(effect.sandbox_jobs ?? 0) }) });
     } catch (error) {
-      toast({ title: t('settingsSandbox.couldNotEngage'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsSandbox.couldNotEngage'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -93,7 +93,7 @@ export default function SandboxSafetyPage() {
       notifyBanner();
       toast({ title: t('settingsSandbox.emergencyStopCleared'), description: t('settingsSandbox.agentRunsMayStartAgain') });
     } catch (error) {
-      toast({ title: t('settingsSandbox.couldNotClear'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsSandbox.couldNotClear'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -150,7 +150,7 @@ export default function SandboxSafetyPage() {
       setDraft({ name: '', image: '', command: '', memory_mb: 256, specialists: '' });
       setProfiles(await api.listMcpContainerProfiles());
     } catch (error) {
-      toast({ title: t('nmapScanConfigurator.couldNotSaveProfile'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: t('nmapScanConfigurator.couldNotSaveProfile'), description: getApiErrorMessage(error, t('errors.checkTheFields')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }

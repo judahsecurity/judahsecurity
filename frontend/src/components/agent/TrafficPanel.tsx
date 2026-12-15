@@ -26,7 +26,7 @@ import {
   type AgentTrafficHeaderChange,
   type AgentTrafficReplayEntry,
 } from "@/lib/api";
-import { useI18n } from '@/i18n';
+import { useI18n, tr } from '@/i18n';
 
 const PAGE = 50;
 const LIVE_MAX = 500;
@@ -39,7 +39,7 @@ const selectClass =
 function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   if (typeof detail === "string") return detail;
-  return err instanceof Error ? err.message : "Request failed";
+  return err instanceof Error ? err.message : tr("common.requestFailed");
 }
 
 function statusVariant(status: number | null): "default" | "secondary" | "destructive" | "outline" {

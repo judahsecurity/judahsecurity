@@ -21,7 +21,7 @@ function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail) && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
-  return "Request failed";
+  return tr("common.requestFailed");
 }
 
 function modifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): string[] {
@@ -159,8 +159,8 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
       setNote("");
       if (next.answered_questions || next.answered_commander) {
         const parts = [];
-        if (next.answered_questions) parts.push(`answered ${next.answered_questions} specialist question(s)`);
-        if (next.answered_commander) parts.push("your note answered the commander's question; the run resumes");
+        if (next.answered_questions) parts.push(t('browserPanel.answeredSpecialistQuestions', { count: next.answered_questions }));
+        if (next.answered_commander) parts.push(t('browserPanel.noteAnsweredCommander'));
         toast({ title: t('common.handedBack'), description: parts.join("; ") + "." });
       }
     } catch (err) {

@@ -156,7 +156,7 @@ export default function AgentAutomationPage() {
       setEditing(null);
       load();
     } catch (err) {
-      fail('Template', err);
+      fail(tl('agentAutomation.failTemplate'), err);
     } finally {
       setBusy(false);
     }
@@ -189,7 +189,7 @@ export default function AgentAutomationPage() {
       toast({ title: tl('common.triggerCreated'), description: tl('agentAutomation.itIsDisabledUntilYou') });
       load();
     } catch (err) {
-      fail('Trigger', err);
+      fail(tl('agentAutomation.failTrigger'), err);
     } finally {
       setBusy(false);
     }
@@ -200,7 +200,7 @@ export default function AgentAutomationPage() {
       await api.updateRunTrigger(t.id, { enabled });
       load();
     } catch (err) {
-      fail('Trigger', err);
+      fail(tl('agentAutomation.failTrigger'), err);
     }
   };
 
@@ -208,7 +208,7 @@ export default function AgentAutomationPage() {
     try {
       setFires({ trigger: t, rows: await api.getRunTriggerFires(t.id) });
     } catch (err) {
-      fail('Trigger history', err);
+      fail(tl('agentAutomation.failTriggerHistory'), err);
     }
   };
 
@@ -219,7 +219,7 @@ export default function AgentAutomationPage() {
       await api.updateRunCategory(c.id, { name: name.trim(), color: c.color });
       load();
     } catch (err) {
-      fail('Category', err);
+      fail(tl('agentAutomation.failCategory'), err);
     }
   };
 
@@ -234,7 +234,7 @@ export default function AgentAutomationPage() {
       });
       load();
     } catch (err) {
-      fail('Batch archive', err);
+      fail(tl('agentAutomation.failBatchArchive'), err);
     } finally {
       setBusy(false);
     }
@@ -244,7 +244,7 @@ export default function AgentAutomationPage() {
     try {
       setSchedule(await api.updateRunArchiveSchedule(patch));
     } catch (err) {
-      fail('Archive schedule', err);
+      fail(tl('agentAutomation.failArchiveSchedule'), err);
     }
   };
 
@@ -262,7 +262,7 @@ export default function AgentAutomationPage() {
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      fail('Signing key (admin)', err);
+      fail(tl('agentAutomation.signingKeyAdmin'), err);
     }
   };
 
@@ -307,7 +307,7 @@ export default function AgentAutomationPage() {
                         <Button variant="ghost" size="icon" onClick={() => setEditing(draftFrom(t))}><Pencil className="h-4 w-4" /></Button>
                         <Button variant="ghost" size="icon" onClick={async () => {
                           if (!window.confirm(tl('agentAutomation.deleteTemplate', { name: t.name }))) return;
-                          try { await api.deleteRunTemplate(t.id); load(); } catch (err) { fail('Template', err); }
+                          try { await api.deleteRunTemplate(t.id); load(); } catch (err) { fail(tl('agentAutomation.failTemplate'), err); }
                         }}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
@@ -357,7 +357,9 @@ export default function AgentAutomationPage() {
                       </TableCell>
                       <TableCell className="text-xs">{templateName(t.template_id)}</TableCell>
                       <TableCell className="text-xs">
-                        {tl('agentAutomation.cooldownMDay', { value: Math.round(t.cooldown_seconds / 60), value2: t.concurrency_policy ?? 'parallel', value3: (t.concurrency_policy ?? 'parallel') === 'parallel' ? ` · ${t.max_concurrent} at once` : '', max_per_day: t.max_per_day })}
+                        {(t.concurrency_policy ?? 'parallel') === 'parallel'
+                          ? tl('agentAutomation.cooldownPolicyAtOnce', { minutes: Math.round(t.cooldown_seconds / 60), policy: t.concurrency_policy ?? 'parallel', max_concurrent: t.max_concurrent, max_per_day: t.max_per_day })
+                          : tl('agentAutomation.cooldownPolicy', { minutes: Math.round(t.cooldown_seconds / 60), policy: t.concurrency_policy ?? 'parallel', max_per_day: t.max_per_day })}
                       </TableCell>
                       <TableCell className="text-xs">{t.last_fired_at ? new Date(t.last_fired_at + 'Z').toLocaleString() : '—'}</TableCell>
                       <TableCell><Switch checked={t.enabled} onCheckedChange={(v) => toggleTrigger(t, v)} /></TableCell>
@@ -365,7 +367,7 @@ export default function AgentAutomationPage() {
                         <Button variant="ghost" size="sm" onClick={() => showFires(t)}>{tl('common.history')}</Button>
                         <Button variant="ghost" size="icon" onClick={async () => {
                           if (!window.confirm(tl('agentAutomation.deleteTrigger', { name: t.name }))) return;
-                          try { await api.deleteRunTrigger(t.id); load(); } catch (err) { fail('Trigger', err); }
+                          try { await api.deleteRunTrigger(t.id); load(); } catch (err) { fail(tl('agentAutomation.failTrigger'), err); }
                         }}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
@@ -390,7 +392,7 @@ export default function AgentAutomationPage() {
                   <Button variant="ghost" size="icon" onClick={() => renameCategory(c)}><Pencil className="h-4 w-4" /></Button>
                   <Button variant="ghost" size="icon" onClick={async () => {
                     if (!window.confirm(tl('agentAutomation.deleteCategoryRunsKeepWorking', { name: c.name }))) return;
-                    try { await api.deleteRunCategory(c.id); load(); } catch (err) { fail('Category', err); }
+                    try { await api.deleteRunCategory(c.id); load(); } catch (err) { fail(tl('agentAutomation.failCategory'), err); }
                   }}><Trash2 className="h-4 w-4" /></Button>
                 </div>
               ))}

@@ -51,7 +51,7 @@ export default function AuditPage() {
       setTotal(data.total);
       setOffset(nextOffset);
     } catch (error) {
-      toast({ title: t('audit.couldNotLoadAuditLog'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('audit.couldNotLoadAuditLog'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -71,7 +71,7 @@ export default function AuditPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (error) {
-      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error, 'Export failed'), variant: 'destructive' });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error, t('errors.exportFailed')), variant: 'destructive' });
     }
   };
 

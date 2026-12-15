@@ -9,16 +9,16 @@ import {
 } from '@/components/ui/dialog';
 import { api, getApiErrorMessage, type BbotImportResult } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
-import { useI18n } from '@/i18n';
+import { useI18n, type MessageKey } from '@/i18n';
 
-const COUNTS: [keyof BbotImportResult, string][] = [
-  ['assets_created', 'Hosts created'],
-  ['assets_updated', 'Hosts merged'],
-  ['ports_created', 'Ports created'],
-  ['urls_created', 'URLs created'],
-  ['technologies_linked', 'Technologies linked'],
-  ['findings_created', 'Findings created'],
-  ['findings_duplicate', 'Findings already known'],
+const COUNTS: [keyof BbotImportResult, MessageKey][] = [
+  ['assets_created', 'bbotImportButton.hostsCreated'],
+  ['assets_updated', 'bbotImportButton.hostsMerged'],
+  ['ports_created', 'bbotImportButton.portsCreated'],
+  ['urls_created', 'bbotImportButton.urlsCreated'],
+  ['technologies_linked', 'bbotImportButton.technologiesLinked'],
+  ['findings_created', 'bbotImportButton.findingsCreated'],
+  ['findings_duplicate', 'bbotImportButton.findingsAlreadyKnown'],
 ];
 
 /**
@@ -44,7 +44,7 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
         onImported();
       }
     } catch (error) {
-      toast({ title: tl('bbotImportButton.bbotImportFailed'), description: getApiErrorMessage(error, 'Import failed'), variant: 'destructive' });
+      toast({ title: tl('bbotImportButton.bbotImportFailed'), description: getApiErrorMessage(error, tl('errors.importFailed')), variant: 'destructive' });
       if (dryRun) setFile(null);
     } finally {
       setBusy(false);
@@ -95,7 +95,7 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
               </div>
               <div className="grid grid-cols-2 gap-x-6 gap-y-1">
                 {COUNTS.map(([key, label]) => (
-                  <div key={key} className="flex justify-between"><span className="text-muted-foreground">{label}</span><span>{String(result[key] ?? 0)}</span></div>
+                  <div key={key} className="flex justify-between"><span className="text-muted-foreground">{tl(label)}</span><span>{String(result[key] ?? 0)}</span></div>
                 ))}
               </div>
               {Object.keys(result.unsupported).length > 0 && (

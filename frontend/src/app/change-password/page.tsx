@@ -54,7 +54,7 @@ export default function ChangePasswordPage() {
       const { getApiErrorMessage } = await import('@/lib/api');
       toast({
         title: t('changePassword.couldNotChangePassword'),
-        description: getApiErrorMessage(error, 'Please check your current password and try again.'),
+        description: getApiErrorMessage(error, t('changePassword.checkCurrentPassword')),
         variant: 'destructive',
       });
     } finally {

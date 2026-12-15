@@ -38,7 +38,7 @@ export default function PromptsPage() {
       setVariables(data.variables);
       setEnabled(data.enabled);
     } catch (error) {
-      toast({ title: t('settingsPrompts.couldNotLoadPrompts'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsPrompts.couldNotLoadPrompts'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   }, [toast, t]);
 
@@ -70,15 +70,14 @@ export default function PromptsPage() {
 
   const save = async () => {
     if (mode === 'replace' && !window.confirm(
-      'Replace mode swaps the built-in instructions for this role. Code-owned safety and proof rules still apply, '
-      + 'but the agent may lose its decision format or methodology. Continue?')) return;
+      t('settingsPrompts.confirmReplaceMode'))) return;
     setBusy(true);
     try {
       await api.savePrompt(role, mode, text);
       toast({ title: t('common.overrideSaved'), description: `${role}: ${mode}` });
       await Promise.all([loadRoles(), loadRole(role)]);
     } catch (error) {
-      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
@@ -92,7 +91,7 @@ export default function PromptsPage() {
       toast({ title: t('common.reset'), description: t('settingsPrompts.usesTheDefaultPrompt', { role }) });
       await Promise.all([loadRoles(), loadRole(role)]);
     } catch (error) {
-      toast({ title: t('settingsPrompts.couldNotReset'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsPrompts.couldNotReset'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }

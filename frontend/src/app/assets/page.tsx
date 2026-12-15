@@ -325,7 +325,7 @@ export default function AssetsPage() {
       }
       console.error('Failed to fetch assets:', error);
       // Extract meaningful error message
-      let errorMessage = 'Failed to fetch assets';
+      let errorMessage = tl('errors.failedToFetchAssets');
       const detail = error?.response?.data?.detail;
       if (typeof detail === 'string') {
         errorMessage = detail;
@@ -528,7 +528,9 @@ export default function AssetsPage() {
       
       toast({
         title: tl('common.scopeUpdated'),
-        description: `Updated ${selectedAssets.size} assets to ${inScope ? 'in scope' : 'out of scope'}.`,
+        description: inScope
+          ? tl('assets.updatedAssetsInScope', { count: selectedAssets.size })
+          : tl('assets.updatedAssetsOutOfScope', { count: selectedAssets.size }),
       });
       setSelectedAssets(new Set());
       fetchData();

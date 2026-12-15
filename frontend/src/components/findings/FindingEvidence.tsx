@@ -58,9 +58,9 @@ export function FindingScreenshot({ finding, onCite }: { finding: FindingRecord;
       const { data } = await api.post(`/screenshots/capture/asset/${finding.asset_id}`, undefined, { params: { url: target } });
       const result: Screenshot = data;
       setShots(previous => [result, ...previous]);
-      if (result.status !== 'success') throw new Error(result.error_message || 'Capture did not produce an image.');
+      if (result.status !== 'success') throw new Error(result.error_message || t('findingEvidence.captureNoImage'));
       setSelectedId(result.id);
-    } catch (cause) { setError(getApiErrorMessage(cause, 'Could not capture this endpoint.')); }
+    } catch (cause) { setError(getApiErrorMessage(cause, t('findingEvidence.couldNotCaptureEndpoint'))); }
     finally { setCapturing(false); }
   };
 
@@ -86,7 +86,7 @@ export function FindingScreenshot({ finding, onCite }: { finding: FindingRecord;
         <img src={api.getScreenshotImageUrl(shot.id)} alt={shot.page_title || t('findingEvidence.captureOf', { url: shot.url })} onError={() => setImageFailed(true)} className="max-h-80 w-full object-contain" />
       </button>
       <div className="space-y-1 border-t p-3 text-xs text-muted-foreground">
-        <p className="break-all">URL: {shot.url}</p><p>Captured: {shot.captured_at ? formatDate(shot.captured_at) : t('common.notRecorded')} {t('common.http')} {shot.http_status ?? t('common.unknown2')}</p>
+        <p className="break-all">{t('findingEvidence.urlLabel', { url: shot.url })}</p><p>{t('findingEvidence.capturedLabel')} {shot.captured_at ? formatDate(shot.captured_at) : t('common.notRecorded')} {t('common.http')} {shot.http_status ?? t('common.unknown2')}</p>
         <p>{t('findingEvidence.loginStateNotRecorded')}</p><p>{sameEndpoint ? t('findingEvidence.matchesTheFindingEndpoint') : t('findingEvidence.assetContextNotVerifiedAgainst')}</p>
       </div>
     </div> : !loading && <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -140,11 +140,11 @@ export function FindingTechnicalEvidence({ finding, onCite }: { finding: Finding
       </div>
       <p className="text-sm">{finding.netbrain_exposure.analysis || finding.netbrain_exposure.reason || t('findingEvidence.noAnalysisWasReturned')}</p>
       <p className="text-xs text-muted-foreground">
-        Device: {finding.netbrain_exposure.device_hostname || finding.netbrain_exposure.device_management_ip || t('common.unmatched2')} {t('common.configuration')} {finding.netbrain_exposure.configuration_time ? formatDate(finding.netbrain_exposure.configuration_time) : t('common.notAvailable')}
+        {t('findingEvidence.deviceLabel')} {finding.netbrain_exposure.device_hostname || finding.netbrain_exposure.device_management_ip || t('common.unmatched2')} {t('common.configuration')} {finding.netbrain_exposure.configuration_time ? formatDate(finding.netbrain_exposure.configuration_time) : t('common.notAvailable')}
       </p>
       {!!finding.netbrain_exposure.relevant_configuration?.length && <pre className="rounded-md bg-muted/30 p-3 text-xs whitespace-pre-wrap">{finding.netbrain_exposure.relevant_configuration.join('\n')}</pre>}
       {onCite && <Button size="sm" variant="outline" onClick={() => onCite(`NetBrain prerequisite analysis for ${finding.netbrain_exposure?.device_hostname || finding.host || 'device'}: ${finding.netbrain_exposure?.verdict || 'unknown'}; configuration ${finding.netbrain_exposure?.configuration_time || 'undated'}`)}>{t('findingEvidence.citeNetbrainEvidence')}</Button>}
     </section>}
-    {[['Recorded evidence', finding.evidence], ['Proof of concept', finding.proof_of_concept], ['Steps to reproduce', finding.steps_to_reproduce], ['Not demonstrated', finding.agent_detection?.not_demonstrated]].map(([label, content]) => content ? <section key={label} className="space-y-2"><h5 className="text-sm font-medium">{label}</h5><pre className="max-h-96 overflow-auto rounded-md border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words">{content}</pre></section> : null)}
+    {[[t('findingEvidence.recordedEvidence'), finding.evidence], [t('findingEvidence.proofOfConcept'), finding.proof_of_concept], [t('findingEvidence.stepsToReproduce'), finding.steps_to_reproduce], [t('common.notDemonstrated'), finding.agent_detection?.not_demonstrated]].map(([label, content]) => content ? <section key={label} className="space-y-2"><h5 className="text-sm font-medium">{label}</h5><pre className="max-h-96 overflow-auto rounded-md border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words">{content}</pre></section> : null)}
   </div>;
 }

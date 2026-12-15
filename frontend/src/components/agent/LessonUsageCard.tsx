@@ -30,7 +30,7 @@ export function LessonUsageCard() {
     try {
       setData(await api.getAgentLessonUsage(sid.trim() || undefined));
     } catch (error) {
-      toast({ title: t('lessonUsageCard.couldNotLoadLessonUsage'), description: getApiErrorMessage(error, 'Failed'), variant: 'destructive' });
+      toast({ title: t('lessonUsageCard.couldNotLoadLessonUsage'), description: getApiErrorMessage(error, t('errors.failed')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }

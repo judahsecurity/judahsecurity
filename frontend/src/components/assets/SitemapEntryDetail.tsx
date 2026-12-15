@@ -357,14 +357,14 @@ function LoginSection({ login }: { login: LoginAnalysis }) {
       right={login.page_type ? <Badge variant="secondary">{PAGE_TYPE_LABEL[login.page_type] || login.page_type}</Badge> : null}
     >
       <div className="space-y-1">
-        {login.title && <KV k="Page title" v={login.title} />}
-        <KV k="CAPTCHA" v={login.captcha ? (
+        {login.title && <KV k={t('sitemapEntryDetail.pageTitle')} v={login.title} />}
+        <KV k={t('sitemapEntryDetail.captcha')} v={login.captcha ? (
           <span>
             {login.captcha.provider}
             {login.captcha.site_key && <span className="ml-2 font-mono text-muted-foreground">{login.captcha.site_key}</span>}
           </span>
-        ) : 'None detected'} />
-        <KV k="SSO providers" v={login.sso_providers.length ? login.sso_providers.join(', ') : 'None detected'} />
+        ) : t('sitemapEntryDetail.noneDetected')} />
+        <KV k={t('sitemapEntryDetail.ssoProviders')} v={login.sso_providers.length ? login.sso_providers.join(', ') : t('sitemapEntryDetail.noneDetected')} />
       </div>
       {login.forms.map((form, idx) => (
         <div key={idx} className="space-y-2 rounded-md border border-border p-3">
@@ -432,17 +432,17 @@ function SecretCard({ s }: { s: SecretFinding }) {
         </Link>
       </div>
       <div className="space-y-1">
-        {s.rule_id && <KV k="Rule ID" v={s.rule_id} mono />}
-        {s.finding && <KV k="Finding" v={s.finding} mono />}
+        {s.rule_id && <KV k={t('sitemapEntryDetail.ruleId')} v={s.rule_id} mono />}
+        {s.finding && <KV k={t('common.finding')} v={s.finding} mono />}
         {s.source_url && (
-          <KV k="Source" mono v={
+          <KV k={t('common.source')} mono v={
             <a href={s.source_url} target="_blank" rel="noopener noreferrer" className="hover:underline">
               {s.source_url}{s.line ? `:${s.line}` : ''}
             </a>
           } />
         )}
-        <KV k="First seen" v={fmtDate(s.first_seen)} />
-        <KV k="Last seen" v={fmtDate(s.last_seen)} />
+        <KV k={t('sitemapEntryDetail.firstSeen')} v={fmtDate(s.first_seen)} />
+        <KV k={t('sitemapEntryDetail.lastSeen')} v={fmtDate(s.last_seen)} />
       </div>
       {s.snippet && (
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-2 font-mono text-[11px]">
@@ -504,14 +504,14 @@ export function SitemapEntryDetail({
 
             <Section title={t('nav.group.overview')} icon={FileText}>
               <div className="space-y-1">
-                <KV k="Response" v={entry.http_status ?? '—'} mono />
-                {entry.response_title && <KV k="Title" v={entry.response_title} />}
-                <KV k="Discovered by" v={(entry.sources || []).join(', ') || entry.source || '—'} />
+                <KV k={t('common.response')} v={entry.http_status ?? '—'} mono />
+                {entry.response_title && <KV k={t('common.title')} v={entry.response_title} />}
+                <KV k={t('sitemapEntryDetail.discoveredBy')} v={(entry.sources || []).join(', ') || entry.source || '—'} />
                 {entry.parameters && entry.parameters.length > 0 && (
                   <KV k={`Parameters (${entry.parameters.length})`} v={entry.parameters.join(', ')} mono />
                 )}
-                <KV k="First seen" v={fmtDate(detail?.entry.first_seen)} />
-                <KV k="Last seen" v={fmtDate(detail?.entry.last_seen)} />
+                <KV k={t('sitemapEntryDetail.firstSeen')} v={fmtDate(detail?.entry.first_seen)} />
+                <KV k={t('sitemapEntryDetail.lastSeen')} v={fmtDate(detail?.entry.last_seen)} />
               </div>
             </Section>
 

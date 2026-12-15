@@ -135,7 +135,7 @@ export default function CveIncidentPage() {
     api
       .get(`/threat-intel/cve/${encodeURIComponent(cve)}/impact`)
       .then((r: any) => live && setImpact(r?.data ?? r))
-      .catch((e: any) => live && setImpactError(e?.response?.data?.detail || 'Could not load impact'));
+      .catch((e: any) => live && setImpactError(e?.response?.data?.detail || tr('threatIntelCve.couldNotLoadImpact')));
     api
       .get(`/threat-intel/cve/${encodeURIComponent(cve)}`, {}, { timeout: 30000 })
       .then((r: any) => live && setDetail(r?.data ?? r))

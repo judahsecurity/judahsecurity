@@ -7,7 +7,16 @@ import { api, getApiErrorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { AssetContextRow, FindingRecord, findingType } from './finding-record';
-import { useI18n } from '@/i18n';
+import { useI18n, type MessageKey } from '@/i18n';
+
+// findingType() returns these English values; they are filter keys, shown through the catalogue.
+const FINDING_TYPE_KEYS: Record<string, MessageKey> = {
+  'CVE vulnerability': 'findingAssetContext.typeCve',
+  'TLS / certificate': 'findingAssetContext.typeTls',
+  'Service exposure': 'findingAssetContext.typeServiceExposure',
+  'Misconfiguration': 'findingAssetContext.typeMisconfiguration',
+  'Other finding': 'findingAssetContext.typeOther',
+};
 
 export function FindingAssetContext({ finding, onCite, onOpenFinding }: {
   finding: FindingRecord;
@@ -97,14 +106,14 @@ export function FindingAssetContext({ finding, onCite, onOpenFinding }: {
       <h4 className="text-sm font-semibold">{t('findingAssetContext.otherFindingsOnThisAsset')}</h4>
       <div className="grid grid-cols-2 gap-2">
         <label className="text-xs text-muted-foreground">{t('common.findingType')}<select className={selectClass} value={type} onChange={event => setType(event.target.value)}>
-          <option value="all">{t('common.allTypes2')}</option>{['CVE vulnerability', 'TLS / certificate', 'Service exposure', 'Misconfiguration', 'Other finding'].map(value => <option key={value}>{value}</option>)}
+          <option value="all">{t('common.allTypes2')}</option>{Object.keys(FINDING_TYPE_KEYS).map(value => <option key={value} value={value}>{t(FINDING_TYPE_KEYS[value])}</option>)}
         </select></label>
         <label className="text-xs text-muted-foreground">{t('common.status')}<select className={selectClass} value={status} onChange={event => setStatus(event.target.value)}><option value="open">{t('findingAssetContext.openInProgress')}</option><option value="all">{t('common.allStatuses')}</option></select></label>
       </div>
       {relatedError && <div role="alert" className="text-sm text-destructive">{t('findingAssetContext.couldNotLoadAssetFindings')} <Button variant="link" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</Button></div>}
       {visible.map(item => <button key={item.id} type="button" className="w-full border-b py-3 text-left hover:bg-muted/50" onClick={() => onOpenFinding(item.id)}>
         <div className="flex gap-2 items-start"><Badge variant="outline" className="capitalize shrink-0">{item.severity}</Badge><span className="text-sm">{item.title}</span></div>
-        <p className="mt-1 text-xs text-muted-foreground">{findingType(item)} · {item.status?.replaceAll('_', ' ') || t('common.open')} · {item.detected_by || t('common.unknownSource2')}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{FINDING_TYPE_KEYS[findingType(item)] ? t(FINDING_TYPE_KEYS[findingType(item)]) : findingType(item)} · {item.status?.replaceAll('_', ' ') || t('common.open')} · {item.detected_by || t('common.unknownSource2')}</p>
       </button>)}
       {loading && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{t('common.loadingFindings')}</p>}
       {!loading && !relatedError && !visible.length && <p className="text-sm text-muted-foreground">{t('findingAssetContext.noOtherFindingsMatchThese')}{more ? ' ' + t('findingAssetContext.inTheLoadedResults') : ''}.</p>}

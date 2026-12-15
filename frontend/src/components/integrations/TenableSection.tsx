@@ -341,9 +341,9 @@ export function TenableSection() {
             </div>
             <div className="space-y-2">
               {[
-                ['tenable-assets', 'Import Assets', 'Imports external assets Tenable assessed in the last 30 days, named by FQDN or IPv4. Private, internal, and cloud-provider addresses are skipped.', 'import_assets'],
-                ['tenable-vulns', 'Import Vulnerabilities', 'Imports open and reopened Low–Critical findings from the last 30 days, and their associated assets, rated by CVSSv3.', 'import_vulnerabilities'],
-                ['tenable-sync', 'Automatically re-sync', 'Keeps Tenable assets and findings current in the background.', 'continuous_sync_enabled'],
+                ['tenable-assets', t('tenableSection.importAssets'), t('tenableSection.importAssetsHelp'), 'import_assets'],
+                ['tenable-vulns', t('tenableSection.importVulnerabilities'), t('tenableSection.importVulnerabilitiesHelp'), 'import_vulnerabilities'],
+                ['tenable-sync', t('common.automaticallyResync'), t('tenableSection.resyncHelp'), 'continuous_sync_enabled'],
               ].map(([id, title, description, key]) => (
                 <div key={id} className="flex items-start gap-3 rounded-lg border border-border p-3">
                   <Checkbox id={id} checked={Boolean(form[key as keyof TenableForm])} onCheckedChange={(checked) => setForm({ ...form, [key]: Boolean(checked) })} className="mt-0.5" />

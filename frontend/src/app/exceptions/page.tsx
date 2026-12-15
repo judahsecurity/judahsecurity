@@ -209,7 +209,7 @@ export default function ExceptionsPage() {
     } catch (err: any) {
       toast({
         title: t('common.error'),
-        description: `Failed to create exception: ${err.message || 'Unknown error'}`,
+        description: t('exceptions.failedToCreateError', { error: err.message || t('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -229,7 +229,7 @@ export default function ExceptionsPage() {
     } catch (err: any) {
       toast({
         title: t('common.error'),
-        description: `Failed to delete: ${err.message || 'Unknown error'}`,
+        description: t('exceptions.failedToDeleteError', { error: err.message || t('common.unknownError') }),
         variant: 'destructive',
       });
     }
