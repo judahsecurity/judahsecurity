@@ -9,8 +9,10 @@ import { Label } from '@/components/ui/label';
 import { useAuth } from '@/store/auth';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api';
+import { useI18n } from '@/i18n';
 
 export default function ChangePasswordPage() {
+  const { t } = useI18n();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -34,11 +36,11 @@ export default function ChangePasswordPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 8) {
-      toast({ title: 'Password too short', description: 'Use at least 8 characters.', variant: 'destructive' });
+      toast({ title: t('changePassword.passwordTooShort'), description: t('changePassword.useAtLeast8Characters'), variant: 'destructive' });
       return;
     }
     if (newPassword !== confirmPassword) {
-      toast({ title: 'Passwords do not match', description: 'Re-enter the new password.', variant: 'destructive' });
+      toast({ title: t('changePassword.passwordsDoNotMatch'), description: t('changePassword.reEnterTheNewPassword'), variant: 'destructive' });
       return;
     }
     setIsLoading(true);
@@ -46,12 +48,12 @@ export default function ChangePasswordPage() {
       await api.changePassword(currentPassword, newPassword);
       // Refresh user so must_change_password clears, then continue into the app.
       await checkAuth();
-      toast({ title: 'Password updated', description: 'Your password has been changed.' });
+      toast({ title: t('common.passwordUpdated'), description: t('changePassword.yourPasswordHasBeenChanged') });
       router.push('/dashboard');
     } catch (error: any) {
       const { getApiErrorMessage } = await import('@/lib/api');
       toast({
-        title: 'Could not change password',
+        title: t('changePassword.couldNotChangePassword'),
         description: getApiErrorMessage(error, 'Please check your current password and try again.'),
         variant: 'destructive',
       });
@@ -68,18 +70,18 @@ export default function ChangePasswordPage() {
             <KeyRound className="h-5 w-5 text-primary" />
           </div>
           <div className="space-y-1 text-center">
-            <h1 className="text-2xl font-bold tracking-tight">Set a new password</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{t('changePassword.setANewPassword')}</h1>
             <p className="text-sm text-muted-foreground">
               {forced
-                ? 'Your account uses a temporary password. Choose a new one to continue.'
-                : 'Update your account password.'}
+                ? t('changePassword.yourAccountUsesATemporary')
+                : t('changePassword.updateYourAccountPassword')}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
           <div className="space-y-2">
-            <Label htmlFor="current">Current password</Label>
+            <Label htmlFor="current">{t('common.currentPassword')}</Label>
             <Input
               id="current"
               type="password"
@@ -93,11 +95,11 @@ export default function ChangePasswordPage() {
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="new">New password</Label>
+            <Label htmlFor="new">{t('common.newPassword')}</Label>
             <Input
               id="new"
               type="password"
-              placeholder="At least 8 characters"
+              placeholder={t('changePassword.atLeast8Characters')}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               required
@@ -107,7 +109,7 @@ export default function ChangePasswordPage() {
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="confirm">Confirm new password</Label>
+            <Label htmlFor="confirm">{t('changePassword.confirmNewPassword')}</Label>
             <Input
               id="confirm"
               type="password"
@@ -127,7 +129,7 @@ export default function ChangePasswordPage() {
                 Updating...
               </>
             ) : (
-              'Update Password'
+              t('common.updatePassword')
             )}
           </Button>
         </form>

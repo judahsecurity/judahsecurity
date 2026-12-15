@@ -39,6 +39,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import { useAuth } from '@/store/auth';
 import { useRouter } from 'next/navigation';
+import { useI18n } from '@/i18n';
 
 interface User {
   id: number;
@@ -52,6 +53,7 @@ interface User {
 }
 
 export default function UsersPage() {
+  const { t } = useI18n();
   const [users, setUsers] = useState<User[]>([]);
   const [organizations, setOrganizations] = useState<{ id: number; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,8 +97,8 @@ export default function UsersPage() {
       setUsers(data);
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to fetch users',
+        title: t('common.error'),
+        description: t('users.failedToFetchUsers'),
         variant: 'destructive',
       });
     } finally {
@@ -107,8 +109,8 @@ export default function UsersPage() {
   const handleCreate = async () => {
     if (!formData.email || !formData.username || !formData.password || !formData.full_name) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields',
+        title: t('common.error'),
+        description: t('schedules.pleaseFillInAllRequired'),
         variant: 'destructive',
       });
       return;
@@ -131,18 +133,18 @@ export default function UsersPage() {
       }
       await api.createUser(payload);
       toast({
-        title: 'Success',
+        title: t('common.success'),
         description: formData.must_change_password
-          ? 'User created. They will be required to set a new password at first login.'
-          : 'User created successfully',
+          ? t('users.userCreatedTheyWillBe')
+          : t('users.userCreatedSuccessfully'),
       });
       setCreateDialogOpen(false);
       setFormData({ email: '', username: '', password: '', full_name: '', role: 'analyst', organization_id: '', must_change_password: true });
       fetchUsers();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create user',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('users.failedToCreateUser'),
         variant: 'destructive',
       });
     } finally {
@@ -155,14 +157,14 @@ export default function UsersPage() {
     try {
       await api.forcePasswordReset(user.id);
       toast({
-        title: 'Password reset required',
-        description: `${user.full_name || user.email} must set a new password on their next request.`,
+        title: t('users.passwordResetRequired'),
+        description: t('users.mustSetANewPassword', { value: user.full_name || user.email }),
       });
       fetchUsers();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to force password reset',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('users.failedToForcePasswordReset'),
         variant: 'destructive',
       });
     } finally {
@@ -185,14 +187,14 @@ export default function UsersPage() {
 
   return (
     <MainLayout>
-      <Header title="Users" subtitle="Manage user accounts and permissions" />
+      <Header title={t('nav.users')} subtitle={t('users.manageUserAccountsAndPermissions')} />
 
       <div className="p-6">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2">
             <Users className="h-5 w-5 text-muted-foreground" />
             <span className="text-muted-foreground">
-              {users.length} user{users.length !== 1 ? 's' : ''}
+              {t('users.user', { usersCount: users.length })}
             </span>
           </div>
 
@@ -200,28 +202,28 @@ export default function UsersPage() {
             <DialogTrigger asChild>
               <Button>
                 <Plus className="h-4 w-4 mr-2" />
-                Add User
+                {t('common.addUser')}
               </Button>
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle>Create User</DialogTitle>
-                <DialogDescription>Add a new user to the platform.</DialogDescription>
+                <DialogTitle>{t('common.createUser')}</DialogTitle>
+                <DialogDescription>{t('users.addANewUserTo')}</DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4 py-4">
                 <div className="space-y-2">
-                  <Label htmlFor="full_name">Full Name</Label>
+                  <Label htmlFor="full_name">{t('common.fullName')}</Label>
                   <Input
                     id="full_name"
-                    placeholder="John Doe"
+                    placeholder={t('common.johnDoe')}
                     value={formData.full_name}
                     onChange={(e) => setFormData({ ...formData, full_name: e.target.value })}
                   />
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="username">Username</Label>
+                  <Label htmlFor="username">{t('login.username')}</Label>
                   <Input
                     id="username"
                     placeholder="johndoe"
@@ -231,7 +233,7 @@ export default function UsersPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="email">Email</Label>
+                  <Label htmlFor="email">{t('common.email')}</Label>
                   <Input
                     id="email"
                     type="email"
@@ -242,7 +244,7 @@ export default function UsersPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="password">Initial Password</Label>
+                  <Label htmlFor="password">{t('common.initialPassword')}</Label>
                   <Input
                     id="password"
                     type="password"
@@ -262,16 +264,16 @@ export default function UsersPage() {
                   />
                   <div className="grid gap-1 leading-none">
                     <Label htmlFor="must_change_password" className="cursor-pointer">
-                      Require password change at first login
+                      {t('users.requirePasswordChangeAtFirst')}
                     </Label>
                     <p className="text-xs text-muted-foreground">
-                      The password above is temporary; the user must set their own before accessing the platform.
+                      {t('users.thePasswordAboveIsTemporary')}
                     </p>
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Role</Label>
+                  <Label>{t('common.role')}</Label>
                   <Select
                     value={formData.role}
                     onValueChange={(value) => setFormData({ ...formData, role: value })}
@@ -280,24 +282,24 @@ export default function UsersPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="admin">Admin</SelectItem>
-                      <SelectItem value="analyst">Analyst</SelectItem>
-                      <SelectItem value="viewer">Viewer</SelectItem>
+                      <SelectItem value="admin">{t('nav.group.admin')}</SelectItem>
+                      <SelectItem value="analyst">{t('common.analyst')}</SelectItem>
+                      <SelectItem value="viewer">{t('common.viewer')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Organization</Label>
+                  <Label>{t('dashboard.breakdown.group.organization')}</Label>
                   <Select
                     value={formData.organization_id || 'none'}
                     onValueChange={(value) => setFormData({ ...formData, organization_id: value === 'none' ? '' : value })}
                   >
                     <SelectTrigger>
-                      <SelectValue placeholder="No organization (no data access)" />
+                      <SelectValue placeholder={t('users.noOrganizationNoDataAccess')} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">No organization</SelectItem>
+                      <SelectItem value="none">{t('common.noOrganization')}</SelectItem>
                       {organizations.map((org) => (
                         <SelectItem key={org.id} value={String(org.id)}>
                           {org.name}
@@ -306,14 +308,14 @@ export default function UsersPage() {
                     </SelectContent>
                   </Select>
                   <p className="text-xs text-muted-foreground">
-                    User will only see assets and scans for this organization. Leave unset for no access.
+                    {t('users.userWillOnlySeeAssets')}
                   </p>
                 </div>
               </div>
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button onClick={handleCreate} disabled={submitting}>
                   {submitting ? (
@@ -322,7 +324,7 @@ export default function UsersPage() {
                       Creating...
                     </>
                   ) : (
-                    'Create User'
+                    t('common.createUser')
                   )}
                 </Button>
               </DialogFooter>
@@ -334,13 +336,13 @@ export default function UsersPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Email</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Organization</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead>{t('common.name')}</TableHead>
+                <TableHead>{t('common.email')}</TableHead>
+                <TableHead>{t('common.role')}</TableHead>
+                <TableHead>{t('dashboard.breakdown.group.organization')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('common.created')}</TableHead>
+                <TableHead className="text-right">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -353,7 +355,7 @@ export default function UsersPage() {
               ) : users.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
-                    No users found.
+                    {t('users.noUsersFound')}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -366,16 +368,16 @@ export default function UsersPage() {
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {user.organization_id
-                        ? organizations.find((o) => o.id === user.organization_id)?.name ?? `Org #${user.organization_id}`
+                        ? organizations.find((o) => o.id === user.organization_id)?.name ?? t('scansIdDetail.org', { organization_id: user.organization_id })
                         : '—'}
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <Badge variant={user.is_active ? 'default' : 'secondary'}>
-                          {user.is_active ? 'Active' : 'Inactive'}
+                          {user.is_active ? t('common.active') : t('common.inactive')}
                         </Badge>
                         {user.must_change_password && (
-                          <Badge className="bg-amber-500/20 text-amber-400">Reset pending</Badge>
+                          <Badge className="bg-amber-500/20 text-amber-400">{t('common.resetPending')}</Badge>
                         )}
                       </div>
                     </TableCell>
@@ -388,14 +390,14 @@ export default function UsersPage() {
                         size="sm"
                         onClick={() => handleForceReset(user)}
                         disabled={resettingId === user.id || user.must_change_password}
-                        title={user.must_change_password ? 'User already has a pending password reset' : 'Force this user to set a new password'}
+                        title={user.must_change_password ? t('users.userAlreadyHasAPending') : t('users.forceThisUserToSet')}
                       >
                         {resettingId === user.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <KeyRound className="h-3.5 w-3.5 mr-1.5" />
                         )}
-                        Force reset
+                        {t('common.forceReset')}
                       </Button>
                     </TableCell>
                   </TableRow>

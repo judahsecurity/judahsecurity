@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/table';
 import { api, getApiErrorMessage, type AuditLogEntry } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 const PAGE = 50;
 const ACTIONS = ['all', 'auth.*', 'user.*', 'settings.*', 'agent.*', 'report.*', 'mcp.*', 'notifications.*', 'chatbridge.*', 'audit.*'];
@@ -25,6 +26,7 @@ const outcomeVariant = (outcome: string) =>
   outcome === 'success' ? 'secondary' : outcome === 'denied' ? 'destructive' : 'outline';
 
 export default function AuditPage() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [items, setItems] = useState<AuditLogEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -49,11 +51,11 @@ export default function AuditPage() {
       setTotal(data.total);
       setOffset(nextOffset);
     } catch (error) {
-      toast({ title: 'Could not load audit log', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('audit.couldNotLoadAuditLog'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [filters, toast]);
+  }, [filters, toast, t]);
 
   useEffect(() => { load(0); }, [action, outcome]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -69,51 +71,51 @@ export default function AuditPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (error) {
-      toast({ title: 'Export failed', description: getApiErrorMessage(error, 'Export failed'), variant: 'destructive' });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error, 'Export failed'), variant: 'destructive' });
     }
   };
 
   return (
     <MainLayout>
-      <Header title="Audit Log" subtitle="Who signed in, changed settings, approved tool calls, exported reports or managed users" />
+      <Header title={t('nav.auditLog')} subtitle={t('audit.whoSignedInChangedSettings')} />
       <div className="p-6 space-y-4">
         <div className="flex flex-wrap gap-2 items-center">
           <Select value={action} onValueChange={setAction}>
             <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {ACTIONS.map((a) => <SelectItem key={a} value={a}>{a === 'all' ? 'All actions' : a}</SelectItem>)}
+              {ACTIONS.map((a) => <SelectItem key={a} value={a}>{a === 'all' ? t('common.allActions') : a}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={outcome} onValueChange={setOutcome}>
             <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
             <SelectContent>
               {['all', 'success', 'denied', 'failed'].map((o) => (
-                <SelectItem key={o} value={o}>{o === 'all' ? 'All outcomes' : o}</SelectItem>
+                <SelectItem key={o} value={o}>{o === 'all' ? t('common.allOutcomes') : o}</SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Input className="w-56" placeholder="Actor contains…" value={actor}
+          <Input className="w-56" placeholder={t('common.actorContains')} value={actor}
                  onChange={(e) => setActor(e.target.value)}
                  onKeyDown={(e) => { if (e.key === 'Enter') load(0); }} />
           <Button variant="outline" onClick={() => load(0)} disabled={loading}>
             {loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button variant="outline" onClick={exportCsv}>
-            <Download className="h-4 w-4 mr-2" /> Export CSV
+            <Download className="h-4 w-4 mr-2" /> {t('common.exportCsv')}
           </Button>
-          <span className="text-sm text-muted-foreground ml-auto">{total} events</span>
+          <span className="text-sm text-muted-foreground ml-auto">{t('audit.events', { total })}</span>
         </div>
         <Card>
           <CardContent className="p-0">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Time (UTC)</TableHead>
-                  <TableHead>Actor</TableHead>
-                  <TableHead>Action</TableHead>
-                  <TableHead>Target</TableHead>
-                  <TableHead>Outcome</TableHead>
+                  <TableHead>{t('common.timeUtc')}</TableHead>
+                  <TableHead>{t('common.actor')}</TableHead>
+                  <TableHead>{t('common.action')}</TableHead>
+                  <TableHead>{t('common.target')}</TableHead>
+                  <TableHead>{t('common.outcome')}</TableHead>
                   <TableHead>IP</TableHead>
                 </TableRow>
               </TableHeader>
@@ -141,7 +143,7 @@ export default function AuditPage() {
                   </Fragment>
                 ))}
                 {!items.length && !loading && (
-                  <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">No audit events match these filters.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">{t('audit.noAuditEventsMatchThese')}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>

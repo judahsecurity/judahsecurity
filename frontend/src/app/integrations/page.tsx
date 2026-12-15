@@ -64,6 +64,7 @@ import { TenableSection } from '@/components/integrations/TenableSection';
 import { CrowdStrikeSection } from '@/components/integrations/CrowdStrikeSection';
 import { NetBrainSection } from '@/components/integrations/NetBrainSection';
 import { ScopeSentrySection } from '@/components/integrations/ScopeSentrySection';
+import { useI18n, tr } from '@/i18n';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 
@@ -102,6 +103,7 @@ function TransitionListEditor({
   value: string[];
   onChange: (v: string[]) => void;
 }) {
+  const { t: tl } = useI18n();
   const [input, setInput] = useState('');
   const add = () => {
     const trimmed = input.trim();
@@ -130,7 +132,7 @@ function TransitionListEditor({
       </div>
       <div className="flex gap-2">
         <Input
-          placeholder="Transition name, e.g. In Progress"
+          placeholder={tl('integrations.transitionNameEGIn')}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && add()}
@@ -163,10 +165,10 @@ const defaultCensysForm: CensysFormState = {
 };
 
 const CENSYS_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatCensysInterval(minutes: number): string {
@@ -178,6 +180,7 @@ function formatCensysInterval(minutes: number): string {
 }
 
 function CensysSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<CensysIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -222,11 +225,11 @@ function CensysSection() {
 
   async function handleSave() {
     if (!form.workspace_name.trim()) {
-      toast({ title: 'Workspace name is required.', variant: 'destructive' });
+      toast({ title: t('integrations.workspaceNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && !form.api_key.trim()) {
-      toast({ title: 'API key is required when adding a connection.', variant: 'destructive' });
+      toast({ title: t('integrations.apiKeyIsRequiredWhen'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -240,7 +243,7 @@ function CensysSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Censys ASM connection updated.' });
+        toast({ title: t('integrations.censysAsmConnectionUpdated') });
       } else {
         await api.createCensysIntegration({
           workspace_name: form.workspace_name,
@@ -250,12 +253,12 @@ function CensysSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Censys ASM connection added.' });
+        toast({ title: t('integrations.censysAsmConnectionAdded') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -266,13 +269,13 @@ function CensysSection() {
     try {
       const result = await api.testCensysConnection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -283,13 +286,13 @@ function CensysSection() {
     try {
       const result = await api.syncCensysIntegration(integration.id);
       toast({
-        title: result.ok ? 'Sync complete' : 'Sync failed',
+        title: result.ok ? t('common.syncComplete') : t('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -301,10 +304,10 @@ function CensysSection() {
     try {
       await api.deleteCensysIntegration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'Censys ASM connection removed.' });
+      toast({ title: t('integrations.censysAsmConnectionRemoved') });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -317,9 +320,9 @@ function CensysSection() {
           <Radar className="w-5 h-5 text-[#4A90E2]" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">Censys ASM</CardTitle>
+          <CardTitle className="text-base">{t('common.censysAsm')}</CardTitle>
           <CardDescription className="text-sm">
-            Import risks and assets that Censys Attack Surface Management has attributed to your organization. Read-only.
+            {t('integrations.importRisksAndAssetsThat')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -328,10 +331,10 @@ function CensysSection() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} workspace{integrations.length > 1 ? 's' : ''}
+              {t('integrations.workspace', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -345,28 +348,28 @@ function CensysSection() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <p className="font-medium text-sm truncate">{c.workspace_name}</p>
-                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{t('common.disabled')}</Badge>}
                       {c.last_test_ok === false && (
                         <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                          <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                          <AlertCircle className="h-3 w-3 mr-1" />{t('common.authIssue')}
                         </Badge>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
-                      <span>Import: {[c.import_assets && 'Assets', c.import_vulnerabilities && 'Vulnerabilities'].filter(Boolean).join(' + ') || 'Nothing'}</span>
+                      <span>Import: {[c.import_assets && 'Assets', c.import_vulnerabilities && 'Vulnerabilities'].filter(Boolean).join(' + ') || t('common.nothing')}</span>
                       {c.continuous_sync_enabled ? (
                         <span className="inline-flex items-center gap-1 text-green-400">
                           <RotateCw className="h-3 w-3" />
-                          Auto-sync {formatCensysInterval(c.sync_interval_minutes).toLowerCase()}
+                          {t('integrations.autoSync', { value: formatCensysInterval(c.sync_interval_minutes).toLowerCase() })}
                         </span>
                       ) : (
-                        <span>Auto-sync off</span>
+                        <span>{t('common.autoSyncOff')}</span>
                       )}
                       {c.last_sync_at && (
                         <span>
-                          Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                          {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                          {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                          {t('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                          {c.last_sync_ok === true && <span className="text-green-400"> {t('common.ok2')}</span>}
+                          {c.last_sync_ok === false && <span className="text-red-400"> {t('common.failed3')}</span>}
                         </span>
                       )}
                       {c.continuous_sync_enabled && c.next_sync_at && (
@@ -375,7 +378,7 @@ function CensysSection() {
                     </div>
                     {c.last_sync_ok && c.last_sync_stats && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        {c.last_sync_stats.assets_created ?? 0} new assets, {c.last_sync_stats.vulns_created ?? 0} new risks imported.
+                        {t('integrations.newAssetsNewRisksImported', { value: c.last_sync_stats.assets_created ?? 0, value2: c.last_sync_stats.vulns_created ?? 0 })}
                       </p>
                     )}
                     {c.last_sync_ok === false && c.last_error && (
@@ -386,31 +389,31 @@ function CensysSection() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => handleSync(c)} disabled={busyId === c.id || !c.is_active}>
                     {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                    Sync now
+                    {t('common.syncNow')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another workspace
+              <Plus className="h-4 w-4 mr-2" />{t('integrations.addAnotherWorkspace')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect a Censys ASM workspace to ingest its discovered risks and assets into your attack surface.
+              {t('integrations.connectACensysAsmWorkspace')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect Censys ASM
+              <Plug className="h-4 w-4 mr-2" />{t('integrations.connectCensysAsm')}
             </Button>
           </div>
         )}
@@ -422,39 +425,39 @@ function CensysSection() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Radar className="h-5 w-5 text-[#4A90E2]" />
-              {editing ? 'Edit Censys ASM connection' : 'Connect Censys ASM'}
+              {editing ? t('integrations.editCensysAsmConnection') : t('integrations.connectCensysAsm')}
             </DialogTitle>
             <DialogDescription>
-              Each connection maps to one Censys ASM workspace. Generate a workspace-scoped API key from the Censys ASM Integrations page.
+              {t('integrations.eachConnectionMapsToOne')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Workspace name</label>
+              <label className="text-sm font-medium">{t('common.workspaceName')}</label>
               <Input
-                placeholder="e.g. Production"
+                placeholder={t('common.eGProduction')}
                 value={form.workspace_name}
                 onChange={(e) => setForm(f => ({ ...f, workspace_name: e.target.value }))}
               />
-              <p className="text-xs text-muted-foreground">A label to identify this connection.</p>
+              <p className="text-xs text-muted-foreground">{t('integrations.aLabelToIdentifyThis')}</p>
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                ASM API Key{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep existing)</span>}
+                {t('integrations.asmApiKey')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeepExisting')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'Paste your workspace API key'}
+                placeholder={editing ? '••••••••••••' : t('integrations.pasteYourWorkspaceApiKey')}
                 value={form.api_key}
                 onChange={(e) => setForm(f => ({ ...f, api_key: e.target.value }))}
               />
               <a href="https://app.censys.io/integrations" target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline inline-flex items-center gap-1">
-                Get your ASM API key <ExternalLink className="h-3 w-3" />
+                {t('integrations.getYourAsmApiKey')} <ExternalLink className="h-3 w-3" />
               </a>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">What to import</label>
+              <label className="text-sm font-medium">{t('integrations.whatToImport')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="censys-assets"
@@ -463,8 +466,8 @@ function CensysSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="censys-assets" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import assets</span>
-                  <p className="text-xs text-muted-foreground mt-0.5">Hosts, domains, subdomains, and certificates Censys attributes to you.</p>
+                  <span className="font-medium">{t('common.importAssets')}</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t('integrations.hostsDomainsSubdomainsAndCertificates')}</p>
                 </label>
               </div>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -475,14 +478,14 @@ function CensysSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="censys-vulns" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import vulnerabilities</span>
-                  <p className="text-xs text-muted-foreground mt-0.5">Risks identified by Censys ASM, imported as findings.</p>
+                  <span className="font-medium">{t('common.importVulnerabilities')}</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t('integrations.risksIdentifiedByCensysAsm')}</p>
                 </label>
               </div>
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">Continuous sync</label>
+              <label className="text-sm font-medium">{t('common.continuousSync')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="censys-continuous"
@@ -493,16 +496,16 @@ function CensysSection() {
                 <label htmlFor="censys-continuous" className="text-sm cursor-pointer">
                   <span className="font-medium flex items-center gap-2">
                     <RotateCw className="h-4 w-4 text-green-400" />
-                    Automatically re-sync on a schedule
+                    {t('integrations.automaticallyReSyncOnA')}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Keeps your inventory current by pulling new Censys risks and assets in the background.
+                    {t('integrations.keepsYourInventoryCurrentBy')}
                   </p>
                 </label>
               </div>
               {form.continuous_sync_enabled && (
                 <div className="space-y-1.5 pl-1">
-                  <label className="text-sm font-medium">Sync frequency</label>
+                  <label className="text-sm font-medium">{t('common.syncFrequency')}</label>
                   <Select
                     value={String(form.sync_interval_minutes)}
                     onValueChange={(v) => setForm(f => ({ ...f, sync_interval_minutes: Number(v) }))}
@@ -520,10 +523,10 @@ function CensysSection() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -534,17 +537,17 @@ function CensysSection() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{t('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes the stored API key for <strong>{deleteTarget?.workspace_name}</strong>. Assets and findings already imported are kept.
+              {t('integrations.thisRemovesTheStoredApi')} <strong>{deleteTarget?.workspace_name}</strong>{t('integrations.assetsAndFindingsAlreadyImported')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -574,10 +577,10 @@ const defaultHackerOneForm: HackerOneFormState = {
 };
 
 const HACKERONE_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatHackerOneInterval(minutes: number): string {
@@ -589,6 +592,7 @@ function formatHackerOneInterval(minutes: number): string {
 }
 
 function HackerOneSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<HackerOneIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -634,15 +638,15 @@ function HackerOneSection() {
 
   async function handleSave() {
     if (!form.connection_name.trim()) {
-      toast({ title: 'Connection name is required.', variant: 'destructive' });
+      toast({ title: t('integrations.connectionNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!form.api_identifier.trim()) {
-      toast({ title: 'API Identifier is required.', variant: 'destructive' });
+      toast({ title: t('integrations.apiIdentifierIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && !form.api_token.trim()) {
-      toast({ title: 'API Token is required when adding a connection.', variant: 'destructive' });
+      toast({ title: t('integrations.apiTokenIsRequiredWhen'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -657,7 +661,7 @@ function HackerOneSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'HackerOne connection updated.' });
+        toast({ title: t('integrations.hackeroneConnectionUpdated') });
       } else {
         await api.createHackerOneIntegration({
           connection_name: form.connection_name,
@@ -668,12 +672,12 @@ function HackerOneSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'HackerOne connection added.' });
+        toast({ title: t('integrations.hackeroneConnectionAdded') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -684,13 +688,13 @@ function HackerOneSection() {
     try {
       const result = await api.testHackerOneConnection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -701,13 +705,13 @@ function HackerOneSection() {
     try {
       const result = await api.syncHackerOneIntegration(integration.id);
       toast({
-        title: result.ok ? 'Sync complete' : 'Sync failed',
+        title: result.ok ? t('common.syncComplete') : t('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -719,10 +723,10 @@ function HackerOneSection() {
     try {
       await api.deleteHackerOneIntegration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'HackerOne connection removed.' });
+      toast({ title: t('integrations.hackeroneConnectionRemoved') });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -735,9 +739,9 @@ function HackerOneSection() {
           <Bug className="w-5 h-5 text-white" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">HackerOne</CardTitle>
+          <CardTitle className="text-base">{t('common.hackerone')}</CardTitle>
           <CardDescription className="text-sm">
-            Import bug bounty reports as findings and eligible program scopes as assets. Read-only.
+            {t('integrations.importBugBountyReportsAs')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -746,10 +750,10 @@ function HackerOneSection() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} connection{integrations.length > 1 ? 's' : ''}
+              {t('integrations.connection', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -763,29 +767,29 @@ function HackerOneSection() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <p className="font-medium text-sm truncate">{c.connection_name}</p>
-                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{t('common.disabled')}</Badge>}
                       {c.last_test_ok === false && (
                         <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                          <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                          <AlertCircle className="h-3 w-3 mr-1" />{t('common.authIssue')}
                         </Badge>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
-                      <span>API ID: {c.api_identifier}</span>
-                      <span>Import: {[c.import_scopes && 'Scopes', c.import_vulnerabilities && 'Reports'].filter(Boolean).join(' + ') || 'Nothing'}</span>
+                      <span>{t('integrations.apiId', { api_identifier: c.api_identifier })}</span>
+                      <span>Import: {[c.import_scopes && 'Scopes', c.import_vulnerabilities && 'Reports'].filter(Boolean).join(' + ') || t('common.nothing')}</span>
                       {c.continuous_sync_enabled ? (
                         <span className="inline-flex items-center gap-1 text-green-400">
                           <RotateCw className="h-3 w-3" />
-                          Auto-sync {formatHackerOneInterval(c.sync_interval_minutes).toLowerCase()}
+                          {t('integrations.autoSync', { value: formatHackerOneInterval(c.sync_interval_minutes).toLowerCase() })}
                         </span>
                       ) : (
-                        <span>Auto-sync off</span>
+                        <span>{t('common.autoSyncOff')}</span>
                       )}
                       {c.last_sync_at && (
                         <span>
-                          Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                          {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                          {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                          {t('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                          {c.last_sync_ok === true && <span className="text-green-400"> {t('common.ok2')}</span>}
+                          {c.last_sync_ok === false && <span className="text-red-400"> {t('common.failed3')}</span>}
                         </span>
                       )}
                       {c.continuous_sync_enabled && c.next_sync_at && (
@@ -794,9 +798,9 @@ function HackerOneSection() {
                     </div>
                     {c.last_sync_ok && c.last_sync_stats && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        {c.last_sync_stats.assets_created ?? 0} new assets, {c.last_sync_stats.vulns_created ?? 0} new reports
+                        {t('integrations.newAssetsNewReports', { value: c.last_sync_stats.assets_created ?? 0, value2: c.last_sync_stats.vulns_created ?? 0 })}
                         {typeof c.last_sync_stats.programs_seen === 'number' && (
-                          <> across {c.last_sync_stats.programs_seen} program(s)</>
+                          <> {t('integrations.acrossProgramS', { programs_seen: c.last_sync_stats.programs_seen })}</>
                         )}.
                       </p>
                     )}
@@ -808,31 +812,31 @@ function HackerOneSection() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => handleSync(c)} disabled={busyId === c.id || !c.is_active}>
                     {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                    Sync now
+                    {t('common.syncNow')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another connection
+              <Plus className="h-4 w-4 mr-2" />{t('integrations.addAnotherConnection')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect HackerOne to ingest researcher-reported vulnerabilities alongside the rest of your attack surface.
+              {t('integrations.connectHackeroneToIngestResearcher')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect HackerOne
+              <Plug className="h-4 w-4 mr-2" />{t('common.connectHackerone')}
             </Button>
           </div>
         )}
@@ -843,27 +847,27 @@ function HackerOneSection() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Bug className="h-5 w-5" />
-              {editing ? 'Edit HackerOne connection' : 'Connect HackerOne'}
+              {editing ? t('integrations.editHackeroneConnection') : t('common.connectHackerone')}
             </DialogTitle>
             <DialogDescription>
-              Create an API token in HackerOne Settings → API Tokens. Credentials are validated against your programs before saving.
+              {t('integrations.createAnApiTokenIn')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{t('common.connectionName')}</label>
               <Input
-                placeholder="e.g. Production"
+                placeholder={t('common.eGProduction')}
                 value={form.connection_name}
                 onChange={(e) => setForm(f => ({ ...f, connection_name: e.target.value }))}
               />
-              <p className="text-xs text-muted-foreground">A label to identify this connection.</p>
+              <p className="text-xs text-muted-foreground">{t('integrations.aLabelToIdentifyThis')}</p>
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">API Identifier</label>
+              <label className="text-sm font-medium">{t('common.apiIdentifier')}</label>
               <Input
-                placeholder="Your HackerOne API identifier"
+                placeholder={t('integrations.yourHackeroneApiIdentifier')}
                 value={form.api_identifier}
                 onChange={(e) => setForm(f => ({ ...f, api_identifier: e.target.value }))}
                 autoComplete="username"
@@ -871,21 +875,21 @@ function HackerOneSection() {
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                API Token{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep existing)</span>}
+                {t('common.apiToken')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeepExisting')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'Paste your API token'}
+                placeholder={editing ? '••••••••••••' : t('integrations.pasteYourApiToken')}
                 value={form.api_token}
                 onChange={(e) => setForm(f => ({ ...f, api_token: e.target.value }))}
                 autoComplete="current-password"
               />
               <a href="https://hackerone.com/settings/api_token/edit" target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline inline-flex items-center gap-1">
-                Get your API token <ExternalLink className="h-3 w-3" />
+                {t('integrations.getYourApiToken')} <ExternalLink className="h-3 w-3" />
               </a>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">What to import</label>
+              <label className="text-sm font-medium">{t('integrations.whatToImport')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="h1-scopes"
@@ -894,8 +898,8 @@ function HackerOneSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="h1-scopes" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import program scopes</span>
-                  <p className="text-xs text-muted-foreground mt-0.5">Eligible URLs, domains, IPs, and CIDRs as in-scope assets.</p>
+                  <span className="font-medium">{t('integrations.importProgramScopes')}</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t('integrations.eligibleUrlsDomainsIpsAnd')}</p>
                 </label>
               </div>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -906,14 +910,14 @@ function HackerOneSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="h1-vulns" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import vulnerability reports</span>
-                  <p className="text-xs text-muted-foreground mt-0.5">Bug bounty findings with severity, CWE, and status mapping.</p>
+                  <span className="font-medium">{t('integrations.importVulnerabilityReports')}</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t('integrations.bugBountyFindingsWithSeverity')}</p>
                 </label>
               </div>
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">Continuous sync</label>
+              <label className="text-sm font-medium">{t('common.continuousSync')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="h1-continuous"
@@ -924,16 +928,16 @@ function HackerOneSection() {
                 <label htmlFor="h1-continuous" className="text-sm cursor-pointer">
                   <span className="font-medium flex items-center gap-2">
                     <RotateCw className="h-4 w-4 text-green-400" />
-                    Automatically re-sync on a schedule
+                    {t('integrations.automaticallyReSyncOnA')}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Keeps findings current by pulling new HackerOne reports and scopes in the background.
+                    {t('integrations.keepsFindingsCurrentByPulling')}
                   </p>
                 </label>
               </div>
               {form.continuous_sync_enabled && (
                 <div className="space-y-1.5 pl-1">
-                  <label className="text-sm font-medium">Sync frequency</label>
+                  <label className="text-sm font-medium">{t('common.syncFrequency')}</label>
                   <Select
                     value={String(form.sync_interval_minutes)}
                     onValueChange={(v) => setForm(f => ({ ...f, sync_interval_minutes: Number(v) }))}
@@ -951,10 +955,10 @@ function HackerOneSection() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -964,17 +968,17 @@ function HackerOneSection() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{t('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes the stored HackerOne credentials for <strong>{deleteTarget?.connection_name}</strong>. Assets and findings already imported are kept.
+              {t('integrations.thisRemovesTheStoredHackerone')} <strong>{deleteTarget?.connection_name}</strong>{t('integrations.assetsAndFindingsAlreadyImported')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1008,10 +1012,10 @@ const defaultAkamaiForm: AkamaiFormState = {
 };
 
 const AKAMAI_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatAkamaiInterval(minutes: number): string {
@@ -1023,6 +1027,7 @@ function formatAkamaiInterval(minutes: number): string {
 }
 
 function AkamaiSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<AkamaiIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1070,15 +1075,15 @@ function AkamaiSection() {
 
   async function handleSave() {
     if (!form.connection_name.trim()) {
-      toast({ title: 'Connection name is required.', variant: 'destructive' });
+      toast({ title: t('integrations.connectionNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!form.api_host.trim()) {
-      toast({ title: 'API Host is required.', variant: 'destructive' });
+      toast({ title: t('integrations.apiHostIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && (!form.client_token.trim() || !form.client_secret.trim() || !form.access_token.trim())) {
-      toast({ title: 'All EdgeGrid credential fields are required.', variant: 'destructive' });
+      toast({ title: t('integrations.allEdgegridCredentialFieldsAre'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -1095,7 +1100,7 @@ function AkamaiSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Akamai WAF connection updated.' });
+        toast({ title: t('integrations.akamaiWafConnectionUpdated') });
       } else {
         await api.createAkamaiIntegration({
           connection_name: form.connection_name,
@@ -1108,12 +1113,12 @@ function AkamaiSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Akamai WAF connection added.' });
+        toast({ title: t('integrations.akamaiWafConnectionAdded') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -1124,13 +1129,13 @@ function AkamaiSection() {
     try {
       const result = await api.testAkamaiConnection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1141,13 +1146,13 @@ function AkamaiSection() {
     try {
       const result = await api.syncAkamaiIntegration(integration.id);
       toast({
-        title: result.ok ? 'Sync complete' : 'Sync failed',
+        title: result.ok ? t('common.syncComplete') : t('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1159,10 +1164,10 @@ function AkamaiSection() {
     try {
       await api.deleteAkamaiIntegration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'Akamai WAF connection removed.' });
+      toast({ title: t('integrations.akamaiWafConnectionRemoved') });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1175,9 +1180,9 @@ function AkamaiSection() {
           <Shield className="w-5 h-5 text-[#0096D6]" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">Akamai WAF</CardTitle>
+          <CardTitle className="text-base">{t('common.akamaiWaf')}</CardTitle>
           <CardDescription className="text-sm">
-            Import Application Security configurations, policies, and protected hostnames from Akamai. Read-only.
+            {t('integrations.importApplicationSecurityConfigurationsPolicies')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -1186,10 +1191,10 @@ function AkamaiSection() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} connection{integrations.length > 1 ? 's' : ''}
+              {t('integrations.connection', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -1203,29 +1208,29 @@ function AkamaiSection() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <p className="font-medium text-sm truncate">{c.connection_name}</p>
-                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{t('common.disabled')}</Badge>}
                       {c.last_test_ok === false && (
                         <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                          <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                          <AlertCircle className="h-3 w-3 mr-1" />{t('common.authIssue')}
                         </Badge>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
                       <span className="font-mono">{c.api_host}</span>
-                      <span>Import: {[c.import_configurations && 'Configs', c.import_hostnames && 'Hostnames'].filter(Boolean).join(' + ') || 'Nothing'}</span>
+                      <span>Import: {[c.import_configurations && 'Configs', c.import_hostnames && 'Hostnames'].filter(Boolean).join(' + ') || t('common.nothing')}</span>
                       {c.continuous_sync_enabled ? (
                         <span className="inline-flex items-center gap-1 text-green-400">
                           <RotateCw className="h-3 w-3" />
-                          Auto-sync {formatAkamaiInterval(c.sync_interval_minutes).toLowerCase()}
+                          {t('integrations.autoSync', { value: formatAkamaiInterval(c.sync_interval_minutes).toLowerCase() })}
                         </span>
                       ) : (
-                        <span>Auto-sync off</span>
+                        <span>{t('common.autoSyncOff')}</span>
                       )}
                       {c.last_sync_at && (
                         <span>
-                          Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                          {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                          {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                          {t('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                          {c.last_sync_ok === true && <span className="text-green-400"> {t('common.ok2')}</span>}
+                          {c.last_sync_ok === false && <span className="text-red-400"> {t('common.failed3')}</span>}
                         </span>
                       )}
                       {c.continuous_sync_enabled && c.next_sync_at && (
@@ -1234,10 +1239,7 @@ function AkamaiSection() {
                     </div>
                     {c.last_sync_ok && c.last_sync_stats && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        {c.last_sync_stats.assets_created ?? 0} new assets
-                        {' · '}{c.last_sync_stats.configs_seen ?? 0} configs
-                        {' · '}{c.last_sync_stats.policies_seen ?? 0} policies
-                        {' · '}{c.last_sync_stats.hostnames_seen ?? 0} hostnames
+                        {t('integrations.newAssetsConfigsPoliciesHostnames', { value: c.last_sync_stats.assets_created ?? 0, value2: c.last_sync_stats.configs_seen ?? 0, value3: c.last_sync_stats.policies_seen ?? 0, value4: c.last_sync_stats.hostnames_seen ?? 0 })}
                       </p>
                     )}
                     {c.last_sync_ok === false && c.last_error && (
@@ -1248,31 +1250,31 @@ function AkamaiSection() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => handleSync(c)} disabled={busyId === c.id || !c.is_active}>
                     {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                    Sync now
+                    {t('common.syncNow')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another connection
+              <Plus className="h-4 w-4 mr-2" />{t('integrations.addAnotherConnection')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect Akamai Application Security (Kona / App &amp; API Protector) to inventory WAF configs and protected hostnames.
+              {t('integrations.connectAkamaiApplicationSecurityKona')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect Akamai WAF
+              <Plug className="h-4 w-4 mr-2" />{t('integrations.connectAkamaiWaf')}
             </Button>
           </div>
         )}
@@ -1283,60 +1285,60 @@ function AkamaiSection() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5 text-[#0096D6]" />
-              {editing ? 'Edit Akamai WAF connection' : 'Connect Akamai WAF'}
+              {editing ? t('integrations.editAkamaiWafConnection') : t('integrations.connectAkamaiWaf')}
             </DialogTitle>
             <DialogDescription>
-              Enter EdgeGrid credentials with READ access to the Application Security API. Credentials are encrypted at rest and never written back to Akamai.
+              {t('integrations.enterEdgegridCredentialsWithRead')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{t('common.connectionName')}</label>
               <Input
-                placeholder="e.g. Production"
+                placeholder={t('common.eGProduction')}
                 value={form.connection_name}
                 onChange={(e) => setForm(f => ({ ...f, connection_name: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">API Host</label>
+              <label className="text-sm font-medium">{t('common.apiHost')}</label>
               <Input
                 placeholder="akab-xxxxx.luna.akamaiapis.net"
                 value={form.api_host}
                 onChange={(e) => setForm(f => ({ ...f, api_host: e.target.value }))}
               />
-              <p className="text-xs text-muted-foreground">Hostname only — do not include https://</p>
+              <p className="text-xs text-muted-foreground">{t('integrations.hostnameOnlyDoNotInclude')}</p>
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                Client Token{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep)</span>}
+                {t('common.clientToken')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeep')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'EdgeGrid client token'}
+                placeholder={editing ? '••••••••••••' : t('integrations.edgegridClientToken')}
                 value={form.client_token}
                 onChange={(e) => setForm(f => ({ ...f, client_token: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                Client Secret{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep)</span>}
+                {t('common.clientSecret')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeep')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'EdgeGrid client secret'}
+                placeholder={editing ? '••••••••••••' : t('integrations.edgegridClientSecret')}
                 value={form.client_secret}
                 onChange={(e) => setForm(f => ({ ...f, client_secret: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                Access Token{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep)</span>}
+                {t('common.accessToken')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeep')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'EdgeGrid access token'}
+                placeholder={editing ? '••••••••••••' : t('integrations.edgegridAccessToken')}
                 value={form.access_token}
                 onChange={(e) => setForm(f => ({ ...f, access_token: e.target.value }))}
               />
@@ -1346,12 +1348,12 @@ function AkamaiSection() {
                 rel="noopener noreferrer"
                 className="text-xs text-primary hover:underline inline-flex items-center gap-1"
               >
-                Create EdgeGrid credentials <ExternalLink className="h-3 w-3" />
+                {t('integrations.createEdgegridCredentials')} <ExternalLink className="h-3 w-3" />
               </a>
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">What to import</label>
+              <label className="text-sm font-medium">{t('integrations.whatToImport')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="akamai-configs"
@@ -1360,9 +1362,9 @@ function AkamaiSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="akamai-configs" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import security configurations</span>
+                  <span className="font-medium">{t('integrations.importSecurityConfigurations')}</span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Each AppSec config (with policies and mode) as a WAF configuration asset.
+                    {t('integrations.eachAppsecConfigWithPolicies')}
                   </p>
                 </label>
               </div>
@@ -1374,16 +1376,16 @@ function AkamaiSection() {
                   className="mt-0.5 shrink-0"
                 />
                 <label htmlFor="akamai-hostnames" className="text-sm cursor-pointer">
-                  <span className="font-medium">Import protected hostnames</span>
+                  <span className="font-medium">{t('integrations.importProtectedHostnames')}</span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Hostnames covered by your WAF configs, imported as domain/subdomain assets.
+                    {t('integrations.hostnamesCoveredByYourWaf')}
                   </p>
                 </label>
               </div>
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">Continuous sync</label>
+              <label className="text-sm font-medium">{t('common.continuousSync')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="akamai-continuous"
@@ -1394,16 +1396,16 @@ function AkamaiSection() {
                 <label htmlFor="akamai-continuous" className="text-sm cursor-pointer">
                   <span className="font-medium flex items-center gap-2">
                     <RotateCw className="h-4 w-4 text-green-400" />
-                    Automatically re-sync on a schedule
+                    {t('integrations.automaticallyReSyncOnA')}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Keeps WAF coverage and protected hostnames current in the background.
+                    {t('integrations.keepsWafCoverageAndProtected')}
                   </p>
                 </label>
               </div>
               {form.continuous_sync_enabled && (
                 <div className="space-y-1.5 pl-1">
-                  <label className="text-sm font-medium">Sync frequency</label>
+                  <label className="text-sm font-medium">{t('common.syncFrequency')}</label>
                   <Select
                     value={String(form.sync_interval_minutes)}
                     onValueChange={(v) => setForm(f => ({ ...f, sync_interval_minutes: Number(v) }))}
@@ -1421,10 +1423,10 @@ function AkamaiSection() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1434,17 +1436,17 @@ function AkamaiSection() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{t('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes the stored EdgeGrid credentials for <strong>{deleteTarget?.connection_name}</strong>. Assets already imported are kept.
+              {t('integrations.thisRemovesTheStoredEdgegrid')} <strong>{deleteTarget?.connection_name}</strong>{t('integrations.assetsAlreadyImportedAreKept')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1478,10 +1480,10 @@ const defaultPanoramaForm: PanoramaFormState = {
 };
 
 const PANORAMA_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatPanoramaInterval(minutes: number): string {
@@ -1500,6 +1502,7 @@ function formatBytes(bytes?: number | null): string {
 }
 
 function PanoramaSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<PanoramaIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1549,16 +1552,16 @@ function PanoramaSection() {
 
   async function handleSave() {
     if (!form.name.trim()) {
-      toast({ title: 'Connection name is required.', variant: 'destructive' });
+      toast({ title: t('integrations.connectionNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (form.connection_mode === 'api') {
       if (!form.panorama_host.trim()) {
-        toast({ title: 'Panorama host is required for API mode.', variant: 'destructive' });
+        toast({ title: t('integrations.panoramaHostIsRequiredFor'), variant: 'destructive' });
         return;
       }
       if (!editing && !form.api_key.trim()) {
-        toast({ title: 'API key is required for API mode.', variant: 'destructive' });
+        toast({ title: t('integrations.apiKeyIsRequiredFor'), variant: 'destructive' });
         return;
       }
     }
@@ -1576,7 +1579,7 @@ function PanoramaSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Panorama connection updated.' });
+        toast({ title: t('integrations.panoramaConnectionUpdated') });
       } else {
         const created = await api.createPanoramaIntegration({
           name: form.name.trim(),
@@ -1590,9 +1593,9 @@ function PanoramaSection() {
           sync_interval_minutes: form.sync_interval_minutes,
         });
         toast({
-          title: 'Panorama connection added.',
+          title: t('integrations.panoramaConnectionAdded'),
           description: form.connection_mode === 'config_export'
-            ? 'Upload a configuration export next to import address objects.'
+            ? t('integrations.uploadAConfigurationExportNext')
             : undefined,
         });
         setSetupOpen(false);
@@ -1605,7 +1608,7 @@ function PanoramaSection() {
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -1616,15 +1619,15 @@ function PanoramaSection() {
     try {
       const result = await api.testPanoramaConnection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.ok && result.address_count != null
-          ? `${result.message} (${result.address_count} address object(s) in scope)`
+          ? t('integrations.addressObjectSInScope', { message: result.message, address_count: result.address_count })
           : result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1635,13 +1638,13 @@ function PanoramaSection() {
     try {
       const result = await api.syncPanoramaIntegration(integration.id);
       toast({
-        title: result.ok ? 'Sync complete' : 'Sync failed',
+        title: result.ok ? t('common.syncComplete') : t('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1653,14 +1656,14 @@ function PanoramaSection() {
     try {
       const result = await api.uploadPanoramaConfigExport(uploadTarget.id, file, true);
       toast({
-        title: result.ok ? 'Export uploaded' : 'Upload failed',
+        title: result.ok ? t('common.exportUploaded') : t('common.uploadFailed'),
         description: result.sync?.message || result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       setUploadTarget(null);
       await load();
     } catch (err) {
-      toast({ title: 'Upload failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.uploadFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setUploading(false);
     }
@@ -1672,10 +1675,10 @@ function PanoramaSection() {
     try {
       await api.deletePanoramaIntegration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'Panorama connection removed.' });
+      toast({ title: t('integrations.panoramaConnectionRemoved') });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -1691,9 +1694,9 @@ function PanoramaSection() {
           </svg>
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">Palo Alto Networks Panorama</CardTitle>
+          <CardTitle className="text-base">{t('integrations.paloAltoNetworksPanorama')}</CardTitle>
           <CardDescription className="text-sm">
-            Import firewall address objects via live REST API or air-gapped configuration exports. Read-only.
+            {t('integrations.importFirewallAddressObjectsVia')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -1702,10 +1705,10 @@ function PanoramaSection() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} connection{integrations.length > 1 ? 's' : ''}
+              {t('integrations.connection', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -1722,12 +1725,12 @@ function PanoramaSection() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-medium text-sm truncate">{c.name}</p>
                         <Badge variant="outline" className="text-xs">
-                          {isExport ? 'Config export' : 'Live API'}
+                          {isExport ? t('common.configExport') : t('common.liveApi')}
                         </Badge>
-                        {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                        {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{t('common.disabled')}</Badge>}
                         {c.last_test_ok === false && (
                           <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                            <AlertCircle className="h-3 w-3 mr-1" />{isExport ? 'Export issue' : 'Auth issue'}
+                            <AlertCircle className="h-3 w-3 mr-1" />{isExport ? t('common.exportIssue') : t('common.authIssue')}
                           </Badge>
                         )}
                       </div>
@@ -1737,7 +1740,7 @@ function PanoramaSection() {
                             <span>
                               File: {c.export_filename
                                 ? `${c.export_filename} (${formatBytes(c.export_file_size)})`
-                                : 'No export uploaded yet'}
+                                : t('integrations.noExportUploadedYet')}
                             </span>
                             {c.export_uploaded_at && (
                               <span>Uploaded: {new Date(c.export_uploaded_at).toLocaleString()}</span>
@@ -1749,26 +1752,26 @@ function PanoramaSection() {
                             <span>API {c.api_version}</span>
                           </>
                         )}
-                        <span>Scope: {c.device_group || (isExport ? 'all in file' : 'shared')}</span>
+                        <span>Scope: {c.device_group || (isExport ? t('integrations.allInFile') : t('common.shared2'))}</span>
                         {c.continuous_sync_enabled ? (
                           <span className="inline-flex items-center gap-1 text-green-400">
                             <RotateCw className="h-3 w-3" />
-                            Auto-sync {formatPanoramaInterval(c.sync_interval_minutes).toLowerCase()}
+                            {t('integrations.autoSync', { value: formatPanoramaInterval(c.sync_interval_minutes).toLowerCase() })}
                           </span>
                         ) : (
-                          <span>Auto-sync off</span>
+                          <span>{t('common.autoSyncOff')}</span>
                         )}
                         {c.last_sync_at && (
                           <span>
-                            Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                            {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                            {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                            {t('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                            {c.last_sync_ok === true && <span className="text-green-400"> {t('common.ok2')}</span>}
+                            {c.last_sync_ok === false && <span className="text-red-400"> {t('common.failed3')}</span>}
                           </span>
                         )}
                       </div>
                       {c.last_sync_ok && c.last_sync_stats && (
                         <p className="text-xs text-muted-foreground mt-1">
-                          {c.last_sync_stats.assets_created ?? 0} new assets from {c.last_sync_stats.addresses_seen ?? 0} address object(s).
+                          {t('integrations.newAssetsFromAddressObject', { value: c.last_sync_stats.assets_created ?? 0, value2: c.last_sync_stats.addresses_seen ?? 0 })}
                         </p>
                       )}
                       {c.last_sync_ok === false && c.last_error && (
@@ -1779,7 +1782,7 @@ function PanoramaSection() {
                   <div className="flex flex-wrap gap-2">
                     {isExport && (
                       <Button size="sm" variant="outline" onClick={() => setUploadTarget(c)} disabled={busyId === c.id}>
-                        <Download className="h-4 w-4 mr-2" />Upload export
+                        <Download className="h-4 w-4 mr-2" />{t('common.uploadExport')}
                       </Button>
                     )}
                     <Button
@@ -1789,32 +1792,32 @@ function PanoramaSection() {
                       disabled={busyId === c.id || !c.is_active || (isExport && !c.export_filename)}
                     >
                       {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                      Sync now
+                      {t('common.syncNow')}
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                      <RefreshCw className="h-4 w-4 mr-2" />Test
+                      <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                      <Settings2 className="h-4 w-4 mr-2" />Edit
+                      <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                     </Button>
                     <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                      <Trash2 className="h-4 w-4 mr-2" />Remove
+                      <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                     </Button>
                   </div>
                 </div>
               );
             })}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another connection
+              <Plus className="h-4 w-4 mr-2" />{t('integrations.addAnotherConnection')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect Panorama over the network, or ingest scheduled configuration exports for air-gapped deployments.
+              {t('integrations.connectPanoramaOverTheNetwork')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect Panorama
+              <Plug className="h-4 w-4 mr-2" />{t('common.connectPanorama')}
             </Button>
           </div>
         )}
@@ -1824,25 +1827,25 @@ function PanoramaSection() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              {editing ? 'Edit Panorama connection' : 'Connect Palo Alto Panorama'}
+              {editing ? t('integrations.editPanoramaConnection') : t('integrations.connectPaloAltoPanorama')}
             </DialogTitle>
             <DialogDescription>
-              Choose live REST API access, or config-export mode for Panorama instances that are not reachable from ASM.
+              {t('integrations.chooseLiveRestApiAccess')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{t('common.connectionName')}</label>
               <Input
-                placeholder="e.g. HQ Panorama"
+                placeholder={t('integrations.eGHqPanorama')}
                 value={form.name}
                 onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection mode</label>
+              <label className="text-sm font-medium">{t('common.connectionMode')}</label>
               <Select
                 value={form.connection_mode}
                 onValueChange={(v: 'api' | 'config_export') => setForm(f => ({ ...f, connection_mode: v }))}
@@ -1850,21 +1853,21 @@ function PanoramaSection() {
               >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="api">Live API (X-PAN-KEY)</SelectItem>
-                  <SelectItem value="config_export">Config export (air-gapped)</SelectItem>
+                  <SelectItem value="api">{t('integrations.liveApiXPanKey')}</SelectItem>
+                  <SelectItem value="config_export">{t('integrations.configExportAirGapped')}</SelectItem>
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
                 {form.connection_mode === 'api'
-                  ? 'ASM queries Panorama Objects/Addresses over HTTPS.'
-                  : 'Upload scheduled Panorama .gz / .tgz / .xml exports. No network path to Panorama required.'}
+                  ? t('integrations.asmQueriesPanoramaObjectsAddresses')
+                  : t('integrations.uploadScheduledPanoramaGzTgz')}
               </p>
             </div>
 
             {form.connection_mode === 'api' ? (
               <>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Panorama host</label>
+                  <label className="text-sm font-medium">{t('common.panoramaHost')}</label>
                   <Input
                     placeholder="https://panorama.example.com"
                     value={form.panorama_host}
@@ -1873,26 +1876,26 @@ function PanoramaSection() {
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-sm font-medium">
-                    API key{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep existing)</span>}
+                    {t('common.apiKey')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeepExisting')}</span>}
                   </label>
                   <Input
                     type="password"
-                    placeholder={editing ? '••••••••••••' : 'Paste Panorama API key'}
+                    placeholder={editing ? '••••••••••••' : t('integrations.pastePanoramaApiKey')}
                     value={form.api_key}
                     onChange={(e) => setForm(f => ({ ...f, api_key: e.target.value }))}
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Device group</label>
+                    <label className="text-sm font-medium">{t('common.deviceGroup')}</label>
                     <Input
-                      placeholder="Shared (blank)"
+                      placeholder={t('common.sharedBlank')}
                       value={form.device_group}
                       onChange={(e) => setForm(f => ({ ...f, device_group: e.target.value }))}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">API version</label>
+                    <label className="text-sm font-medium">{t('common.apiVersion')}</label>
                     <Input
                       placeholder="v11.1"
                       value={form.api_version}
@@ -1908,29 +1911,29 @@ function PanoramaSection() {
                     className="mt-0.5 shrink-0"
                   />
                   <label htmlFor="panorama-verify-ssl" className="text-sm cursor-pointer">
-                    <span className="font-medium">Verify TLS certificate</span>
+                    <span className="font-medium">{t('integrations.verifyTlsCertificate')}</span>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Turn off only for lab/self-signed Panorama instances.
+                      {t('integrations.turnOffOnlyForLab')}
                     </p>
                   </label>
                 </div>
               </>
             ) : (
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Device group filter</label>
+                <label className="text-sm font-medium">{t('integrations.deviceGroupFilter')}</label>
                 <Input
-                  placeholder="All scopes in file (blank)"
+                  placeholder={t('integrations.allScopesInFileBlank')}
                   value={form.device_group}
                   onChange={(e) => setForm(f => ({ ...f, device_group: e.target.value }))}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Optional. When set, imports that device group plus shared objects. Leave blank to import every address object found in the export.
+                  {t('integrations.optionalWhenSetImportsThat')}
                 </p>
               </div>
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">Continuous sync</label>
+              <label className="text-sm font-medium">{t('common.continuousSync')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="panorama-continuous"
@@ -1941,18 +1944,18 @@ function PanoramaSection() {
                 <label htmlFor="panorama-continuous" className="text-sm cursor-pointer">
                   <span className="font-medium flex items-center gap-2">
                     <RotateCw className="h-4 w-4 text-green-400" />
-                    Automatically re-sync on a schedule
+                    {t('integrations.automaticallyReSyncOnA')}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     {form.connection_mode === 'config_export'
-                      ? 'Re-parses the last uploaded export on a schedule. Prefer re-uploading after each Panorama export job.'
-                      : 'Keeps firewall-managed inventory current in the background.'}
+                      ? t('integrations.reParsesTheLastUploaded')
+                      : t('integrations.keepsFirewallManagedInventoryCurrent')}
                   </p>
                 </label>
               </div>
               {form.continuous_sync_enabled && (
                 <div className="space-y-1.5 pl-1">
-                  <label className="text-sm font-medium">Sync frequency</label>
+                  <label className="text-sm font-medium">{t('common.syncFrequency')}</label>
                   <Select
                     value={String(form.sync_interval_minutes)}
                     onValueChange={(v) => setForm(f => ({ ...f, sync_interval_minutes: Number(v) }))}
@@ -1970,10 +1973,10 @@ function PanoramaSection() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1982,16 +1985,15 @@ function PanoramaSection() {
       <Dialog open={!!uploadTarget} onOpenChange={(v) => { if (!v && !uploading) setUploadTarget(null); }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Upload Panorama config export</DialogTitle>
+            <DialogTitle>{t('integrations.uploadPanoramaConfigExport')}</DialogTitle>
             <DialogDescription>
-              Accepts <code className="text-xs">.gz</code>, <code className="text-xs">.tgz</code>, <code className="text-xs">.tar.gz</code>, or <code className="text-xs">.xml</code>.
-              Address objects are imported immediately after a successful upload.
+              {t('common.accepts')} <code className="text-xs">.gz</code>, <code className="text-xs">.tgz</code>, <code className="text-xs">.tar.gz</code>{t('common.or')} <code className="text-xs">.xml</code>{t('integrations.addressObjectsAreImportedImmediately')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
             {uploadTarget?.export_filename && (
               <p className="text-xs text-muted-foreground">
-                Current file: <span className="font-mono">{uploadTarget.export_filename}</span> ({formatBytes(uploadTarget.export_file_size)})
+                {t('common.currentFile')} <span className="font-mono">{uploadTarget.export_filename}</span> ({formatBytes(uploadTarget.export_file_size)})
               </p>
             )}
             <Input
@@ -2002,12 +2004,12 @@ function PanoramaSection() {
             />
             {uploading && (
               <p className="text-xs text-muted-foreground inline-flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading and importing…
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t('integrations.uploadingAndImporting')}
               </p>
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setUploadTarget(null)} disabled={uploading}>Close</Button>
+            <Button variant="outline" onClick={() => setUploadTarget(null)} disabled={uploading}>{t('common.close')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -2016,17 +2018,17 @@ function PanoramaSection() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{t('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes credentials/export files for <strong>{deleteTarget?.name}</strong>. Assets already imported are kept.
+              {t('integrations.thisRemovesCredentialsExportFiles')} <strong>{deleteTarget?.name}</strong>{t('integrations.assetsAlreadyImportedAreKept')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2058,10 +2060,10 @@ const defaultF5Form: F5FormState = {
 };
 
 const F5_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatF5Interval(minutes: number): string {
@@ -2119,15 +2121,15 @@ function F5Section() {
 
   async function handleSave() {
     if (!form.name.trim()) {
-      toast({ title: 'Connection name is required.', variant: 'destructive' });
+      toast({ title: tr('integrations.connectionNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!form.bigip_host.trim()) {
-      toast({ title: 'BIG-IP host is required.', variant: 'destructive' });
+      toast({ title: tr('integrations.bigIpHostIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && (!form.username.trim() || !form.password.trim())) {
-      toast({ title: 'Username and password are required.', variant: 'destructive' });
+      toast({ title: tr('integrations.usernameAndPasswordAreRequired'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -2143,7 +2145,7 @@ function F5Section() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'F5 connection updated.' });
+        toast({ title: tr('integrations.f5ConnectionUpdated') });
       } else {
         await api.createF5Integration({
           name: form.name.trim(),
@@ -2155,12 +2157,12 @@ function F5Section() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'F5 connection added.' });
+        toast({ title: tr('integrations.f5ConnectionAdded') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tr('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -2171,15 +2173,15 @@ function F5Section() {
     try {
       const result = await api.testF5Connection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? tr('common.connectionOk') : tr('settings.apiKeys.testFailed'),
         description: result.ok && result.virtual_count != null
-          ? `${result.message} (${result.virtual_count} virtual server(s) in scope)`
+          ? tr('integrations.virtualServerSInScope', { message: result.message, virtual_count: result.virtual_count })
           : result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tr('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2190,13 +2192,13 @@ function F5Section() {
     try {
       const result = await api.syncF5Integration(integration.id);
       toast({
-        title: result.ok ? 'Sync complete' : 'Sync failed',
+        title: result.ok ? tr('common.syncComplete') : tr('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tr('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2208,10 +2210,10 @@ function F5Section() {
     try {
       await api.deleteF5Integration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'F5 connection removed.' });
+      toast({ title: tr('integrations.f5ConnectionRemoved') });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tr('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2227,9 +2229,9 @@ function F5Section() {
           </svg>
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">F5 BIG-IP</CardTitle>
+          <CardTitle className="text-base">{tr('common.f5BigIp')}</CardTitle>
           <CardDescription className="text-sm">
-            Map internet-facing VIPs to internal pool members for reachability. Read-only iControl REST.
+            {tr('integrations.mapInternetFacingVipsTo')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -2238,10 +2240,10 @@ function F5Section() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} connection{integrations.length > 1 ? 's' : ''}
+              {tr('integrations.connection', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{tr('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -2255,36 +2257,35 @@ function F5Section() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-medium text-sm truncate">{c.name}</p>
-                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{tr('common.disabled')}</Badge>}
                       {c.last_test_ok === false && (
                         <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                          <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                          <AlertCircle className="h-3 w-3 mr-1" />{tr('common.authIssue')}
                         </Badge>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
                       <span className="font-mono truncate max-w-[260px]">{c.bigip_host}</span>
-                      <span>Partition: {c.partition || 'all'}</span>
+                      <span>Partition: {c.partition || tr('common.all3')}</span>
                       {c.continuous_sync_enabled ? (
                         <span className="inline-flex items-center gap-1 text-green-400">
                           <RotateCw className="h-3 w-3" />
-                          Auto-sync {formatF5Interval(c.sync_interval_minutes).toLowerCase()}
+                          {tr('integrations.autoSync', { value: formatF5Interval(c.sync_interval_minutes).toLowerCase() })}
                         </span>
                       ) : (
-                        <span>Auto-sync off</span>
+                        <span>{tr('common.autoSyncOff')}</span>
                       )}
                       {c.last_sync_at && (
                         <span>
-                          Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                          {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                          {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                          {tr('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                          {c.last_sync_ok === true && <span className="text-green-400"> {tr('common.ok2')}</span>}
+                          {c.last_sync_ok === false && <span className="text-red-400"> {tr('common.failed3')}</span>}
                         </span>
                       )}
                     </div>
                     {c.last_sync_ok && c.last_sync_stats && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        {c.last_sync_stats.vips_imported ?? 0} VIP(s), {c.last_sync_stats.members_imported ?? 0} pool member(s)
-                        {' '}from {c.last_sync_stats.virtuals_seen ?? 0} virtual(s).
+                        {tr('integrations.vipSPoolMemberS', { value: c.last_sync_stats.vips_imported ?? 0, value2: c.last_sync_stats.members_imported ?? 0, value3: c.last_sync_stats.virtuals_seen ?? 0 })}
                       </p>
                     )}
                     {c.last_sync_ok === false && c.last_error && (
@@ -2300,31 +2301,31 @@ function F5Section() {
                     disabled={busyId === c.id || !c.is_active}
                   >
                     {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                    Sync now
+                    {tr('common.syncNow')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{tr('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{tr('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{tr('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another connection
+              <Plus className="h-4 w-4 mr-2" />{tr('integrations.addAnotherConnection')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect BIG-IP to import VIP → pool-member mappings and see what is reachable from the internet.
+              {tr('integrations.connectBigIpToImport')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect F5
+              <Plug className="h-4 w-4 mr-2" />{tr('common.connectF5')}
             </Button>
           </div>
         )}
@@ -2334,25 +2335,24 @@ function F5Section() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              {editing ? 'Edit F5 connection' : 'Connect F5 BIG-IP'}
+              {editing ? tr('integrations.editF5Connection') : tr('integrations.connectF5BigIp')}
             </DialogTitle>
             <DialogDescription>
-              Uses iControl REST to pull virtual servers and pool members. Credentials stay encrypted; ASM never writes back to BIG-IP.
-              Prefer a least-privilege Auditor / Guest role that can read LTM virtuals and pools.
+              {tr('integrations.usesIcontrolRestToPull')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{tr('common.connectionName')}</label>
               <Input
-                placeholder="e.g. DC1 BIG-IP"
+                placeholder={tr('integrations.eGDc1BigIp')}
                 value={form.name}
                 onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">BIG-IP host</label>
+              <label className="text-sm font-medium">{tr('common.bigIpHost')}</label>
               <Input
                 placeholder="https://bigip.example.com"
                 value={form.bigip_host}
@@ -2362,7 +2362,7 @@ function F5Section() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium">
-                  Username{editing && <span className="text-muted-foreground font-normal"> (optional)</span>}
+                  {tr('login.username')}{editing && <span className="text-muted-foreground font-normal"> (optional)</span>}
                 </label>
                 <Input
                   placeholder={editing ? '••••••••' : 'admin'}
@@ -2373,11 +2373,11 @@ function F5Section() {
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium">
-                  Password{editing && <span className="text-muted-foreground font-normal"> (optional)</span>}
+                  {tr('login.password')}{editing && <span className="text-muted-foreground font-normal"> (optional)</span>}
                 </label>
                 <Input
                   type="password"
-                  placeholder={editing ? '••••••••••••' : 'Management password'}
+                  placeholder={editing ? '••••••••••••' : tr('common.managementPassword')}
                   value={form.password}
                   onChange={(e) => setForm(f => ({ ...f, password: e.target.value }))}
                   autoComplete="current-password"
@@ -2385,14 +2385,14 @@ function F5Section() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Partition</label>
+              <label className="text-sm font-medium">{tr('common.partition')}</label>
               <Input
-                placeholder="All partitions (blank) or Common"
+                placeholder={tr('integrations.allPartitionsBlankOrCommon')}
                 value={form.partition}
                 onChange={(e) => setForm(f => ({ ...f, partition: e.target.value }))}
               />
               <p className="text-xs text-muted-foreground">
-                Optional. Leave blank to import virtuals from every partition.
+                {tr('integrations.optionalLeaveBlankToImport')}
               </p>
             </div>
             <div className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -2403,14 +2403,14 @@ function F5Section() {
                 className="mt-0.5 shrink-0"
               />
               <label htmlFor="f5-verify-ssl" className="text-sm cursor-pointer">
-                <span className="font-medium">Verify TLS certificate</span>
+                <span className="font-medium">{tr('integrations.verifyTlsCertificate')}</span>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Turn off only for lab/self-signed BIG-IP management interfaces.
+                  {tr('integrations.turnOffOnlyForLab2')}
                 </p>
               </label>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium">Continuous sync</label>
+              <label className="text-sm font-medium">{tr('common.continuousSync')}</label>
               <div className="flex items-start gap-3 rounded-lg border border-border p-3">
                 <Checkbox
                   id="f5-continuous"
@@ -2421,16 +2421,16 @@ function F5Section() {
                 <label htmlFor="f5-continuous" className="text-sm cursor-pointer">
                   <span className="font-medium flex items-center gap-2">
                     <RotateCw className="h-4 w-4 text-green-400" />
-                    Automatically re-sync on a schedule
+                    {tr('integrations.automaticallyReSyncOnA')}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Keeps VIP → internal reachability mappings current in the background.
+                    {tr('integrations.keepsVipInternalReachabilityMappings')}
                   </p>
                 </label>
               </div>
               {form.continuous_sync_enabled && (
                 <div className="space-y-1.5 pl-1">
-                  <label className="text-sm font-medium">Sync frequency</label>
+                  <label className="text-sm font-medium">{tr('common.syncFrequency')}</label>
                   <Select
                     value={String(form.sync_interval_minutes)}
                     onValueChange={(v) => setForm(f => ({ ...f, sync_interval_minutes: Number(v) }))}
@@ -2448,10 +2448,10 @@ function F5Section() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{tr('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? tr('common.saveChanges2') : tr('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2461,17 +2461,17 @@ function F5Section() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{tr('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes credentials for <strong>{deleteTarget?.name}</strong>. Assets already imported are kept.
+              {tr('integrations.thisRemovesCredentialsFor')} <strong>{deleteTarget?.name}</strong>{tr('integrations.assetsAlreadyImportedAreKept')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{tr('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {tr('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2499,10 +2499,10 @@ const defaultCloudflareForm: CloudflareFormState = {
 };
 
 const CLOUDFLARE_SYNC_INTERVALS: { value: number; label: string }[] = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function formatCloudflareInterval(minutes: number): string {
@@ -2521,6 +2521,7 @@ function linesToList(text: string): string[] {
 }
 
 function CloudflareSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<CloudflareIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2565,11 +2566,11 @@ function CloudflareSection() {
 
   async function handleSave() {
     if (!form.connection_name.trim()) {
-      toast({ title: 'Connection name is required.', variant: 'destructive' });
+      toast({ title: t('integrations.connectionNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && !form.api_token.trim()) {
-      toast({ title: 'API token is required.', variant: 'destructive' });
+      toast({ title: t('integrations.apiTokenIsRequired'), variant: 'destructive' });
       return;
     }
 
@@ -2586,7 +2587,7 @@ function CloudflareSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Cloudflare WAF connection updated.' });
+        toast({ title: t('integrations.cloudflareWafConnectionUpdated') });
       } else {
         await api.createCloudflareIntegration({
           connection_name: form.connection_name.trim(),
@@ -2596,12 +2597,12 @@ function CloudflareSection() {
           continuous_sync_enabled: form.continuous_sync_enabled,
           sync_interval_minutes: form.sync_interval_minutes,
         });
-        toast({ title: 'Cloudflare WAF connected — whitelist sync started.' });
+        toast({ title: t('integrations.cloudflareWafConnectedWhitelistSync') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Save failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.saveFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -2612,13 +2613,13 @@ function CloudflareSection() {
     try {
       const result = await api.testCloudflareConnection(integration.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2629,13 +2630,13 @@ function CloudflareSection() {
     try {
       const result = await api.syncCloudflareIntegration(integration.id);
       toast({
-        title: result.ok ? 'Whitelist synced' : 'Sync failed',
+        title: result.ok ? t('common.whitelistSynced') : t('common.syncFailed2'),
         description: result.message,
         variant: result.ok ? 'default' : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2648,12 +2649,12 @@ function CloudflareSection() {
       await api.deleteCloudflareIntegration(deleteTarget.id);
       setDeleteTarget(null);
       toast({
-        title: 'Cloudflare WAF connection removed.',
-        description: 'Managed WAF rules were left in Cloudflare — delete “(Managed By Judah)” rules manually if desired.',
+        title: t('integrations.cloudflareWafConnectionRemoved'),
+        description: t('integrations.managedWafRulesWereLeft'),
       });
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -2666,9 +2667,9 @@ function CloudflareSection() {
           <Shield className="w-5 h-5 text-[#F6821F]" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">Cloudflare WAF</CardTitle>
+          <CardTitle className="text-base">{t('common.cloudflareWaf')}</CardTitle>
           <CardDescription className="text-sm">
-            Create a targeted WAF skip rule so Judah Security scanner traffic is not blocked. Syncs daily by default.
+            {t('integrations.createATargetedWafSkip')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -2677,10 +2678,10 @@ function CloudflareSection() {
           ) : integrations.length > 0 ? (
             <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
               <CheckCircle2 className="h-3 w-3 mr-1" />
-              {integrations.length} connection{integrations.length > 1 ? 's' : ''}
+              {t('integrations.connection', { integrationsCount: integrations.length })}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -2694,16 +2695,16 @@ function CloudflareSection() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <p className="font-medium text-sm truncate">{c.connection_name}</p>
-                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">Disabled</Badge>}
+                      {!c.is_active && <Badge variant="outline" className="text-muted-foreground text-xs">{t('common.disabled')}</Badge>}
                       {c.last_test_ok === false && (
                         <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                          <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                          <AlertCircle className="h-3 w-3 mr-1" />{t('common.authIssue')}
                         </Badge>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-muted-foreground">
                       <span>
-                        Zones: {(c.zones || []).length > 0 ? (c.zones || []).join(', ') : 'All account zones'}
+                        Zones: {(c.zones || []).length > 0 ? (c.zones || []).join(', ') : t('integrations.allAccountZones')}
                       </span>
                       <span className="font-mono">{c.scan_header_name}</span>
                       <span className="font-mono truncate max-w-[220px]" title={c.scanner_user_agent}>
@@ -2712,32 +2713,29 @@ function CloudflareSection() {
                       {c.continuous_sync_enabled ? (
                         <span className="inline-flex items-center gap-1 text-green-400">
                           <RotateCw className="h-3 w-3" />
-                          Auto-sync {formatCloudflareInterval(c.sync_interval_minutes).toLowerCase()}
+                          {t('integrations.autoSync', { value: formatCloudflareInterval(c.sync_interval_minutes).toLowerCase() })}
                         </span>
                       ) : (
-                        <span>Auto-sync off</span>
+                        <span>{t('common.autoSyncOff')}</span>
                       )}
                       {c.last_sync_at && (
                         <span>
-                          Last sync: {new Date(c.last_sync_at).toLocaleString()}
-                          {c.last_sync_ok === true && <span className="text-green-400"> — OK</span>}
-                          {c.last_sync_ok === false && <span className="text-red-400"> — Failed</span>}
+                          {t('integrations.lastSync', { value: new Date(c.last_sync_at).toLocaleString() })}
+                          {c.last_sync_ok === true && <span className="text-green-400"> {t('common.ok2')}</span>}
+                          {c.last_sync_ok === false && <span className="text-red-400"> {t('common.failed3')}</span>}
                         </span>
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Scanner IPs: {(c.effective_scanner_ips || []).length > 0
+                      {t('common.scannerIps')} {(c.effective_scanner_ips || []).length > 0
                         ? (c.effective_scanner_ips || []).join(', ')
-                        : 'None configured — set ASM_SCANNER_EGRESS_IPS or per-connection IPs'}
+                        : t('integrations.noneConfiguredSetAsmScanner')}
                     </p>
                     {c.last_sync_ok && c.last_sync_stats && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        {c.last_sync_stats.zones_seen ?? 0} zones
-                        {' · '}{c.last_sync_stats.rules_created ?? 0} created
-                        {' · '}{c.last_sync_stats.rules_updated ?? 0} updated
-                        {' · '}{c.last_sync_stats.rules_skipped ?? 0} unchanged
+                        {t('integrations.zonesCreatedUpdatedUnchanged', { value: c.last_sync_stats.zones_seen ?? 0, value2: c.last_sync_stats.rules_created ?? 0, value3: c.last_sync_stats.rules_updated ?? 0, value4: c.last_sync_stats.rules_skipped ?? 0 })}
                         {(c.last_sync_stats.rules_failed ?? 0) > 0 && (
-                          <span className="text-red-400"> · {c.last_sync_stats.rules_failed} failed</span>
+                          <span className="text-red-400"> {t('integrations.failed', { rules_failed: c.last_sync_stats.rules_failed })}</span>
                         )}
                       </p>
                     )}
@@ -2749,31 +2747,31 @@ function CloudflareSection() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => handleSync(c)} disabled={busyId === c.id || !c.is_active}>
                     {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                    Sync whitelist
+                    {t('common.syncWhitelist')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleTest(c)} disabled={busyId === c.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(c)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteTarget(c)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={openCreate}>
-              <Plus className="h-4 w-4 mr-2" />Add another connection
+              <Plus className="h-4 w-4 mr-2" />{t('integrations.addAnotherConnection')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect Cloudflare so scans can bypass WAF / bot / rate-limit blocks via a managed custom rule labeled “(Managed By Judah)”.
+              {t('integrations.connectCloudflareSoScansCan')}
             </p>
             <Button onClick={openCreate}>
-              <Plug className="h-4 w-4 mr-2" />Connect Cloudflare WAF
+              <Plug className="h-4 w-4 mr-2" />{t('integrations.connectCloudflareWaf')}
             </Button>
           </div>
         )}
@@ -2784,29 +2782,29 @@ function CloudflareSection() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5 text-[#F6821F]" />
-              {editing ? 'Edit Cloudflare WAF connection' : 'Connect Cloudflare WAF'}
+              {editing ? t('integrations.editCloudflareWafConnection') : t('integrations.connectCloudflareWaf')}
             </DialogTitle>
             <DialogDescription>
-              Token needs Account Rulesets:Read, Zone WAF:Edit, and Zone Settings:Read. A unique scan header secret is generated automatically.
+              {t('integrations.tokenNeedsAccountRulesetsRead')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{t('common.connectionName')}</label>
               <Input
-                placeholder="e.g. Production"
+                placeholder={t('common.eGProduction')}
                 value={form.connection_name}
                 onChange={(e) => setForm(f => ({ ...f, connection_name: e.target.value }))}
               />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                API Token{editing && <span className="text-muted-foreground font-normal"> (leave blank to keep)</span>}
+                {t('common.apiToken')}{editing && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeep')}</span>}
               </label>
               <Input
                 type="password"
-                placeholder={editing ? '••••••••••••' : 'Cloudflare API token'}
+                placeholder={editing ? '••••••••••••' : t('integrations.cloudflareApiToken')}
                 value={form.api_token}
                 onChange={(e) => setForm(f => ({ ...f, api_token: e.target.value }))}
               />
@@ -2816,21 +2814,21 @@ function CloudflareSection() {
                 rel="noopener noreferrer"
                 className="text-xs text-primary hover:underline inline-flex items-center gap-1"
               >
-                Create API token <ExternalLink className="h-3 w-3" />
+                {t('integrations.createApiToken')} <ExternalLink className="h-3 w-3" />
               </a>
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Zones <span className="text-muted-foreground font-normal">(optional)</span></label>
+              <label className="text-sm font-medium">{t('common.zones')} <span className="text-muted-foreground font-normal">(optional)</span></label>
               <textarea
                 className="flex min-h-[88px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
-                placeholder={"example.com\napp.example.com"}
+                placeholder={t('integrations.exampleComAppExampleCom')}
                 value={form.zones_text}
                 onChange={(e) => setForm(f => ({ ...f, zones_text: e.target.value }))}
               />
-              <p className="text-xs text-muted-foreground">One zone per line. Leave blank to apply to all zones the token can see.</p>
+              <p className="text-xs text-muted-foreground">{t('integrations.oneZonePerLineLeave')}</p>
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Scanner IPs <span className="text-muted-foreground font-normal">(optional override)</span></label>
+              <label className="text-sm font-medium">{t('common.scannerIps2')} <span className="text-muted-foreground font-normal">{t('common.optionalOverride')}</span></label>
               <textarea
                 className="flex min-h-[72px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
                 placeholder={"203.0.113.10\n198.51.100.0/24"}
@@ -2838,7 +2836,7 @@ function CloudflareSection() {
                 onChange={(e) => setForm(f => ({ ...f, scanner_ips_text: e.target.value }))}
               />
               <p className="text-xs text-muted-foreground">
-                Defaults to platform <code className="text-[11px]">ASM_SCANNER_EGRESS_IPS</code> when empty.
+                {t('integrations.defaultsToPlatform')} <code className="text-[11px]">ASM_SCANNER_EGRESS_IPS</code> {t('common.whenEmpty')}
               </p>
             </div>
             <div className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -2850,7 +2848,7 @@ function CloudflareSection() {
               />
               <div className="flex-1 space-y-2">
                 <label htmlFor="cf-continuous" className="text-sm cursor-pointer">
-                  Keep whitelist rules synchronized
+                  {t('integrations.keepWhitelistRulesSynchronized')}
                 </label>
                 {form.continuous_sync_enabled && (
                   <Select
@@ -2870,10 +2868,10 @@ function CloudflareSection() {
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {editing ? 'Save changes' : 'Connect'}
+              {editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2883,17 +2881,17 @@ function CloudflareSection() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove connection
+              <Trash2 className="h-5 w-5" />{t('common.removeConnection')}
             </DialogTitle>
             <DialogDescription>
-              This removes stored credentials for <strong>{deleteTarget?.connection_name}</strong>. Cloudflare WAF rules are not deleted automatically.
+              {t('integrations.thisRemovesStoredCredentialsFor')} <strong>{deleteTarget?.connection_name}</strong>{t('integrations.cloudflareWafRulesAreNot')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={busyId === deleteTarget?.id}>
               {busyId === deleteTarget?.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2903,6 +2901,7 @@ function CloudflareSection() {
 }
 
 export default function IntegrationsPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [integration, setIntegration] = useState<JiraIntegration | null>(null);
   const [loadingIntegration, setLoadingIntegration] = useState(true);
@@ -2977,7 +2976,7 @@ export default function IntegrationsPage() {
   }
 
   async function handleTest() {
-    if (!integration) { toast({ title: 'Save the integration first to test it.', variant: 'destructive' }); return; }
+    if (!integration) { toast({ title: tl('integrations.saveTheIntegrationFirstTo'), variant: 'destructive' }); return; }
     setTesting(true);
     setTestResult(null);
     try {
@@ -2992,8 +2991,8 @@ export default function IntegrationsPage() {
   }
 
   async function handleSave() {
-    if (!form.hostname || !form.email) { toast({ title: 'Hostname and email are required.', variant: 'destructive' }); return; }
-    if (!integration && !form.api_token) { toast({ title: 'API token is required when creating the integration.', variant: 'destructive' }); return; }
+    if (!form.hostname || !form.email) { toast({ title: tl('integrations.hostnameAndEmailAreRequired'), variant: 'destructive' }); return; }
+    if (!integration && !form.api_token) { toast({ title: tl('integrations.apiTokenIsRequiredWhen2'), variant: 'destructive' }); return; }
     setSaving(true);
     try {
       const payload = {
@@ -3009,15 +3008,15 @@ export default function IntegrationsPage() {
       };
       if (integration) {
         await api.updateJiraIntegration(payload, selectedOrgId);
-        toast({ title: 'Jira integration updated.' });
+        toast({ title: tl('integrations.jiraIntegrationUpdated') });
       } else {
         await api.createJiraIntegration({ ...payload, api_token: form.api_token }, selectedOrgId);
-        toast({ title: 'Jira integration configured.' });
+        toast({ title: tl('integrations.jiraIntegrationConfigured') });
       }
       setSetupOpen(false);
       await loadIntegration();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -3029,9 +3028,9 @@ export default function IntegrationsPage() {
       await api.deleteJiraIntegration(selectedOrgId);
       setIntegration(null);
       setDeleteOpen(false);
-      toast({ title: 'Jira integration removed.' });
+      toast({ title: tl('integrations.jiraIntegrationRemoved') });
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setDeleting(false);
     }
@@ -3053,7 +3052,7 @@ export default function IntegrationsPage() {
 
   return (
     <MainLayout>
-      <Header title="Integrations" subtitle="Connect ASM to third-party platforms to push findings and automate workflows." />
+      <Header title={tl('nav.integrations')} subtitle={tl('integrations.connectAsmToThirdParty')} />
       <div className="p-6 space-y-6">
 
         {/* Admin org selector — only visible to superusers */}
@@ -3061,7 +3060,7 @@ export default function IntegrationsPage() {
           <Card className="border border-primary/20 bg-primary/5">
             <CardContent className="py-3 px-4 flex items-center gap-3">
               <Settings2 className="h-4 w-4 text-primary shrink-0" />
-              <span className="text-sm font-medium text-primary">Admin view — configure for:</span>
+              <span className="text-sm font-medium text-primary">{tl('integrations.adminViewConfigureFor')}</span>
               <Select
                 value={selectedOrgId ? String(selectedOrgId) : '__own__'}
                 onValueChange={(v) => {
@@ -3073,7 +3072,7 @@ export default function IntegrationsPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__own__">My organization</SelectItem>
+                  <SelectItem value="__own__">{tl('common.myOrganization')}</SelectItem>
                   {organizations.map((org) => (
                     <SelectItem key={org.id} value={String(org.id)}>
                       {org.name}
@@ -3083,7 +3082,7 @@ export default function IntegrationsPage() {
               </Select>
               {selectedOrgId && (
                 <Badge variant="outline" className="text-primary border-primary/40 text-xs">
-                  Org #{selectedOrgId}
+                  {tl('integrations.org', { selectedOrgId })}
                 </Badge>
               )}
             </CardContent>
@@ -3097,9 +3096,9 @@ export default function IntegrationsPage() {
               </svg>
             </div>
             <div className="flex-1 min-w-0">
-              <CardTitle className="text-base">Atlassian Jira</CardTitle>
+              <CardTitle className="text-base">{tl('common.atlassianJira')}</CardTitle>
               <CardDescription className="text-sm">
-                Push vulnerability findings to Jira, sync status bidirectionally, and auto-create tickets on discovery.
+                {tl('integrations.pushVulnerabilityFindingsToJira')}
               </CardDescription>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -3112,11 +3111,11 @@ export default function IntegrationsPage() {
                     : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30',
                 )}>
                   {integration.is_active && integration.last_test_ok !== false
-                    ? <><CheckCircle2 className="h-3 w-3 mr-1" />Connected</>
-                    : <><AlertCircle className="h-3 w-3 mr-1" />Check config</>}
+                    ? <><CheckCircle2 className="h-3 w-3 mr-1" />{tl('common.connected')}</>
+                    : <><AlertCircle className="h-3 w-3 mr-1" />{tl('common.checkConfig')}</>}
                 </Badge>
               ) : (
-                <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+                <Badge variant="outline" className="text-muted-foreground">{tl('common.notConfigured')}</Badge>
               )}
             </div>
           </CardHeader>
@@ -3127,44 +3126,44 @@ export default function IntegrationsPage() {
                 {/* Summary grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
                   <div>
-                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Hostname</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{tl('common.hostname')}</p>
                     <p className="font-mono text-xs">{integration.hostname}</p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Auth email</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{tl('common.authEmail')}</p>
                     <p className="text-xs">{integration.email}</p>
                   </div>
                   {integration.default_project_key && (
                     <div>
-                      <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Default project</p>
+                      <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{tl('common.defaultProject')}</p>
                       <p className="font-mono text-xs">{integration.default_project_key}</p>
                     </div>
                   )}
                   <div>
-                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Auto-create</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{tl('common.autoCreate')}</p>
                     <p className="text-xs">
                       {integration.auto_create_enabled
-                        ? <span className="text-green-400">Enabled — {integration.auto_create_min_severity?.toUpperCase()}+</span>
-                        : <span className="text-muted-foreground">Disabled</span>}
+                        ? <span className="text-green-400">{tl('integrations.enabled', { value: integration.auto_create_min_severity?.toUpperCase() })}</span>
+                        : <span className="text-muted-foreground">{tl('common.disabled')}</span>}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Status sync</p>
+                    <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{tl('common.statusSync')}</p>
                     <p className="text-xs">
                       {(integration.open_to_close_transitions?.length || 0) > 0
                         ? <span className="text-green-400">
-                            {integration.open_to_close_transitions.length} close + {integration.close_to_open_transitions.length} reopen transitions
+                            {tl('integrations.closeReopenTransitions', { open_to_close_transitionsCount: integration.open_to_close_transitions.length, close_to_open_transitionsCount: integration.close_to_open_transitions.length })}
                           </span>
-                        : <span className="text-muted-foreground">Not configured</span>}
+                        : <span className="text-muted-foreground">{tl('common.notConfigured')}</span>}
                     </p>
                   </div>
                 </div>
 
                 {integration.last_tested_at && (
                   <p className="text-xs text-muted-foreground">
-                    Last tested: {new Date(integration.last_tested_at).toLocaleString()}{' '}
-                    {integration.last_test_ok === true && <span className="text-green-400">— OK</span>}
-                    {integration.last_test_ok === false && <span className="text-red-400">— Failed</span>}
+                    {tl('integrations.lastTested', { value: new Date(integration.last_tested_at).toLocaleString() })}
+                    {integration.last_test_ok === true && <span className="text-green-400">{tl('common.ok2')}</span>}
+                    {integration.last_test_ok === false && <span className="text-red-400">{tl('common.failed3')}</span>}
                   </p>
                 )}
 
@@ -3181,28 +3180,28 @@ export default function IntegrationsPage() {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="outline" onClick={handleTest} disabled={testing}>
                     {testing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-                    Test connection
+                    {tl('common.testConnection')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={openSetup}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{tl('common.edit')}
                   </Button>
                   <a href={`https://${integration.hostname.replace(/^https?:\/\//, '')}`} target="_blank" rel="noopener noreferrer">
                     <Button size="sm" variant="outline">
-                      <ExternalLink className="h-4 w-4 mr-2" />Open Jira
+                      <ExternalLink className="h-4 w-4 mr-2" />{tl('common.openJira')}
                     </Button>
                   </a>
                   <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteOpen(true)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{tl('common.remove')}
                   </Button>
                 </div>
               </>
             ) : (
               <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
                 <p className="text-sm text-muted-foreground flex-1">
-                  Connect your Jira workspace to create tickets, sync statuses, and auto-create issues from findings.
+                  {tl('integrations.connectYourJiraWorkspaceTo')}
                 </p>
                 <Button onClick={openSetup}>
-                  <Plug className="h-4 w-4 mr-2" />Set up Jira
+                  <Plug className="h-4 w-4 mr-2" />{tl('integrations.setUpJira')}
                 </Button>
               </div>
             )}
@@ -3248,8 +3247,8 @@ export default function IntegrationsPage() {
         {/* Placeholder integrations */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
-            { name: 'Slack', desc: 'Send alerts to Slack channels on new critical findings.' },
-            { name: 'PagerDuty', desc: 'Page on-call when P0/P1 findings are detected.' },
+            { name: 'Slack', desc: tl('integrations.sendAlertsToSlackChannels') },
+            { name: 'PagerDuty', desc: tl('integrations.pageOnCallWhenP0') },
           ].map((item) => (
             <Card key={item.name} className="border border-border opacity-50">
               <CardHeader className="pb-2">
@@ -3257,7 +3256,7 @@ export default function IntegrationsPage() {
                 <CardDescription className="text-xs">{item.desc}</CardDescription>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline" className="text-xs text-muted-foreground">Coming soon</Badge>
+                <Badge variant="outline" className="text-xs text-muted-foreground">{tl('common.comingSoon')}</Badge>
               </CardContent>
             </Card>
           ))}
@@ -3274,10 +3273,10 @@ export default function IntegrationsPage() {
                   <path d="M11.571 11.429 6.286 6.143A.857.857 0 0 0 5.07 7.357l4.071 4.072-4.07 4.071a.857.857 0 0 0 1.213 1.214l5.285-5.286a.857.857 0 0 0 0-1.214zm4.286 0-5.286-5.286a.857.857 0 0 0-1.214 1.214l4.072 4.072-4.072 4.071a.857.857 0 0 0 1.214 1.214l5.286-5.286a.857.857 0 0 0 0-1.214z" />
                 </svg>
               </div>
-              {integration ? 'Edit Jira Integration' : 'Connect Jira'}
+              {integration ? tl('integrations.editJiraIntegration') : tl('common.connectJira')}
             </DialogTitle>
             <DialogDescription>
-              Configure authentication, auto-create behavior, and bidirectional status sync.
+              {tl('integrations.configureAuthenticationAutoCreateBehavior')}
             </DialogDescription>
           </DialogHeader>
 
@@ -3294,40 +3293,40 @@ export default function IntegrationsPage() {
             {activeTab === 'auth' && (
               <div className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Hostname</label>
+                  <label className="text-sm font-medium">{tl('common.hostname')}</label>
                   <Input placeholder="myorg.atlassian.net" value={form.hostname} onChange={(e) => setForm(f => ({ ...f, hostname: e.target.value }))} />
-                  <p className="text-xs text-muted-foreground">Your Jira Cloud instance URL (without https://)</p>
+                  <p className="text-xs text-muted-foreground">{tl('integrations.yourJiraCloudInstanceUrl')}</p>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Email</label>
+                  <label className="text-sm font-medium">{tl('common.email')}</label>
                   <Input type="email" placeholder="admin@yourcompany.com" value={form.email} onChange={(e) => setForm(f => ({ ...f, email: e.target.value }))} />
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-sm font-medium">
-                    API Token{integration && <span className="text-muted-foreground font-normal"> (leave blank to keep existing)</span>}
+                    {tl('common.apiToken')}{integration && <span className="text-muted-foreground font-normal"> {tl('integrations.leaveBlankToKeepExisting')}</span>}
                   </label>
-                  <Input type="password" placeholder={integration ? '••••••••••••' : 'Paste your API token'} value={form.api_token} onChange={(e) => setForm(f => ({ ...f, api_token: e.target.value }))} />
+                  <Input type="password" placeholder={integration ? '••••••••••••' : tl('integrations.pasteYourApiToken')} value={form.api_token} onChange={(e) => setForm(f => ({ ...f, api_token: e.target.value }))} />
                   <a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline inline-flex items-center gap-1">
-                    Create API token <ExternalLink className="h-3 w-3" />
+                    {tl('integrations.createApiToken')} <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Default project</label>
+                  <label className="text-sm font-medium">{tl('common.defaultProject')}</label>
                   <JiraProjectPicker
                     orgId={selectedOrgId}
                     value={form.default_project_key}
                     enabled={!!integration}
                     onChange={(key) => setForm((f) => ({ ...f, default_project_key: key }))}
-                    placeholder={integration ? 'Search e.g. ITVM or Vulnerability Management…' : 'Save credentials first to search projects'}
+                    placeholder={integration ? tl('findings.searchEGItvmOr') : tl('integrations.saveCredentialsFirstToSearch')}
                   />
                   {!integration && (
                     <p className="text-xs text-muted-foreground">
-                      Save hostname / email / API token first, then reopen to search and select the project (e.g. ITVM).
+                      {tl('integrations.saveHostnameEmailApiToken')}
                     </p>
                   )}
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Default issue type</label>
+                  <label className="text-sm font-medium">{tl('integrations.defaultIssueType')}</label>
                   <Select value={form.default_issue_type} onValueChange={(v) => setForm(f => ({ ...f, default_issue_type: v }))}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -3353,17 +3352,17 @@ export default function IntegrationsPage() {
                   <div>
                     <label htmlFor="auto-create" className="text-sm font-medium cursor-pointer flex items-center gap-2">
                       <Zap className="h-4 w-4 text-yellow-400" />
-                      Auto-create Jira tickets on discovery
+                      {tl('integrations.autoCreateJiraTicketsOn')}
                     </label>
                     <p className="text-xs text-muted-foreground mt-1">
-                      When a new vulnerability is detected at or above the minimum severity, a Jira ticket is automatically created using the default project and issue type above.
+                      {tl('integrations.whenANewVulnerabilityIs')}
                     </p>
                   </div>
                 </div>
 
                 {form.auto_create_enabled && (
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Minimum severity threshold</label>
+                    <label className="text-sm font-medium">{tl('integrations.minimumSeverityThreshold')}</label>
                     <Select value={form.auto_create_min_severity} onValueChange={(v) => setForm(f => ({ ...f, auto_create_min_severity: v }))}>
                       <SelectTrigger className="w-48">
                         <SelectValue />
@@ -3377,20 +3376,20 @@ export default function IntegrationsPage() {
                               s === 'high' ? 'text-orange-400' :
                               s === 'medium' ? 'text-yellow-400' :
                               s === 'low' ? 'text-blue-400' : 'text-muted-foreground'
-                            )}>{s.toUpperCase()} and above</span>
+                            )}>{tl('integrations.andAbove', { value: s.toUpperCase() })}</span>
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                     <p className="text-xs text-muted-foreground">
-                      Requires a default project key to be set on the Authentication tab.
+                      {tl('integrations.requiresADefaultProjectKey')}
                     </p>
                   </div>
                 )}
 
                 {!form.auto_create_enabled && (
                   <p className="text-sm text-muted-foreground">
-                    When disabled, tickets must be created manually from the Findings page.
+                    {tl('integrations.whenDisabledTicketsMustBe')}
                   </p>
                 )}
               </div>
@@ -3402,39 +3401,39 @@ export default function IntegrationsPage() {
                 <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground space-y-1">
                   <p className="flex items-center gap-2 text-foreground font-medium text-sm">
                     <ArrowLeftRight className="h-4 w-4" />
-                    Bidirectional Status Sync
+                    {tl('integrations.bidirectionalStatusSync')}
                   </p>
-                  <p>When a vulnerability status changes in ASM, linked Jira tickets are automatically transitioned through your configured workflow sequences. Enter the <strong>exact transition names</strong> as they appear in your Jira project settings.</p>
+                  <p>{tl('integrations.whenAVulnerabilityStatusChanges')} <strong>{tl('integrations.exactTransitionNames')}</strong> {tl('integrations.asTheyAppearInYour')}</p>
                 </div>
 
                 <TransitionListEditor
-                  label="Open → Close transitions"
-                  hint="Executed when a finding is marked Resolved, Accepted, Mitigated, or False Positive. Example: In Progress → Done"
+                  label={tl('integrations.openCloseTransitions')}
+                  hint={tl('integrations.executedWhenAFindingIs')}
                   value={form.open_to_close_transitions}
                   onChange={(v) => setForm(f => ({ ...f, open_to_close_transitions: v }))}
                 />
 
                 <TransitionListEditor
-                  label="Close → Open transitions"
-                  hint="Executed when a resolved finding is reopened or redetected. Example: Reopen Issue"
+                  label={tl('integrations.closeOpenTransitions')}
+                  hint={tl('integrations.executedWhenAResolvedFinding')}
                   value={form.close_to_open_transitions}
                   onChange={(v) => setForm(f => ({ ...f, close_to_open_transitions: v }))}
                 />
 
                 <div className="rounded-lg border border-border p-3 text-xs text-muted-foreground space-y-1">
-                  <p className="font-medium text-foreground">Tip: finding your transition names</p>
-                  <p>In Jira, go to <strong>Project settings → Workflows</strong> and click on your workflow to see all available transitions and their names.</p>
-                  <p>After you connect an integration and have an active ticket, you can also click &quot;Jira&quot; on a finding and look at the available transitions displayed there.</p>
+                  <p className="font-medium text-foreground">{tl('integrations.tipFindingYourTransitionNames')}</p>
+                  <p>{tl('integrations.inJiraGoTo')} <strong>{tl('integrations.projectSettingsWorkflows')}</strong> {tl('integrations.andClickOnYourWorkflow')}</p>
+                  <p>{tl('integrations.afterYouConnectAnIntegration')}</p>
                 </div>
               </div>
             )}
           </div>
 
           <DialogFooter className="gap-2 pt-2 border-t border-border">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{tl('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {integration ? 'Save changes' : 'Connect'}
+              {integration ? tl('common.saveChanges2') : tl('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3445,17 +3444,17 @@ export default function IntegrationsPage() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove Jira integration
+              <Trash2 className="h-5 w-5" />{tl('integrations.removeJiraIntegration')}
             </DialogTitle>
             <DialogDescription>
-              This removes the stored credentials and disables all Jira features. Existing tickets in Jira will not be affected.
+              {tl('integrations.thisRemovesTheStoredCredentials')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>{tl('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
               {deleting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {tl('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>

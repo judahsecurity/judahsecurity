@@ -5,6 +5,7 @@ import { Loader2, Search, Check } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { api, type JiraProject } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface JiraProjectPickerProps {
   /** Organization to scope the Jira integration (admin override). */
@@ -30,6 +31,7 @@ export function JiraProjectPicker({
   placeholder = 'Search projects by name or key…',
   enabled = true,
 }: JiraProjectPickerProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [projects, setProjects] = useState<JiraProject[]>([]);
   const [loading, setLoading] = useState(false);
@@ -51,8 +53,8 @@ export function JiraProjectPicker({
         if (!cancelled) {
           setProjects([]);
           setError(err?.response?.status === 404
-            ? 'Save Jira credentials first to load projects.'
-            : 'Could not load projects from Jira.');
+            ? t('jiraProjectPicker.saveJiraCredentialsFirstTo')
+            : t('jiraProjectPicker.couldNotLoadProjectsFrom'));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -62,7 +64,7 @@ export function JiraProjectPicker({
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [orgId, query, enabled]);
+  }, [orgId, query, enabled, t]);
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -77,7 +79,7 @@ export function JiraProjectPicker({
   if (!enabled) {
     return (
       <Input
-        placeholder="e.g. ITVM"
+        placeholder={t('common.eGItvm')}
         value={value}
         onChange={(e) => onChange(e.target.value.toUpperCase())}
         disabled={disabled}
@@ -117,7 +119,7 @@ export function JiraProjectPicker({
           )}
           {!error && !loading && projects.length === 0 && (
             <p className="px-3 py-2 text-xs text-muted-foreground">
-              {query ? `No projects match “${query}”.` : 'No projects found.'}
+              {query ? t('jiraProjectPicker.noProjectsMatch', { query }) : t('jiraProjectPicker.noProjectsFound')}
             </p>
           )}
           {projects.map((p) => (
@@ -141,7 +143,7 @@ export function JiraProjectPicker({
           ))}
           {projects.length >= 100 && (
             <p className="px-3 py-1.5 text-[10px] text-muted-foreground border-t border-border">
-              Showing matches — type more of the name or key to narrow results.
+              {t('jiraProjectPicker.showingMatchesTypeMoreOf')}
             </p>
           )}
         </div>
@@ -149,7 +151,7 @@ export function JiraProjectPicker({
 
       {value && !open && (
         <p className="text-[11px] text-muted-foreground">
-          Selected key: <span className="font-mono">{value}</span>
+          {t('common.selectedKey')} <span className="font-mono">{value}</span>
           {selected ? ` — ${selected.name}` : ''}
         </p>
       )}

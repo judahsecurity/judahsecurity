@@ -19,6 +19,7 @@ import {
   type ScopeSentryAssetType, type ScopeSentryConnection, type ScopeSentrySyncReport,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 interface FormState {
   name: string;
@@ -37,14 +38,15 @@ const EMPTY: FormState = {
 };
 
 const ASSET_TYPES: { value: ScopeSentryAssetType; label: string }[] = [
-  { value: 'subdomain', label: 'Subdomains' },
-  { value: 'asset', label: 'Services (ports, HTTP)' },
-  { value: 'url', label: 'URLs' },
+  { value: 'subdomain', get label() { return tr('common.subdomains'); } },
+  { value: 'asset', get label() { return tr('scopeSentrySection.servicesPortsHttp'); } },
+  { value: 'url', get label() { return tr('common.urls'); } },
 ];
 
 type Choice = { id: string; name: string; hint?: string };
 
 export function ScopeSentrySection() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [rows, setRows] = useState<ScopeSentryConnection[]>([]);
   const [loading, setLoading] = useState(true);
@@ -103,7 +105,7 @@ export function ScopeSentrySection() {
         setChoices(data.tasks.map((t) => ({ id: t.name, name: t.name, hint: t.status })));
       }
     } catch (err) {
-      toast({ title: 'Could not list from ScopeSentry', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('scopeSentrySection.couldNotListFromScopesentry'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setLoadingChoices(false);
     }
@@ -117,7 +119,7 @@ export function ScopeSentrySection() {
     const manual = manualTargets.split(/[\n,]/).map((t) => t.trim()).filter(Boolean);
     const targets = Array.from(new Set([...form.targets, ...manual]));
     if (!form.name.trim() || !form.base_url.trim()) {
-      toast({ title: 'Name and base URL are required.', variant: 'destructive' });
+      toast({ title: tl('scopeSentrySection.nameAndBaseUrlAre'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -130,11 +132,11 @@ export function ScopeSentrySection() {
       };
       if (editing) {
         await api.updateScopeSentryConnection(editing.id, payload);
-        toast({ title: 'ScopeSentry connection updated.' });
+        toast({ title: tl('scopeSentrySection.scopesentryConnectionUpdated') });
       } else {
         const created = await api.createScopeSentryConnection(payload);
         toast({
-          title: created.last_test_ok ? 'ScopeSentry connected' : 'Saved, but the connection test failed',
+          title: created.last_test_ok ? tl('common.scopesentryConnected') : tl('scopeSentrySection.savedButTheConnectionTest'),
           description: created.test_message,
           variant: created.last_test_ok ? undefined : 'destructive',
         });
@@ -142,7 +144,7 @@ export function ScopeSentrySection() {
       setOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -152,10 +154,10 @@ export function ScopeSentrySection() {
     setBusyId(row.id);
     try {
       const result = await api.testScopeSentryConnection(row.id);
-      toast({ title: result.ok ? 'Connection OK' : 'Connection failed', description: result.message, variant: result.ok ? undefined : 'destructive' });
+      toast({ title: result.ok ? tl('common.connectionOk') : tl('settings.apiKeys.testFailed'), description: result.message, variant: result.ok ? undefined : 'destructive' });
       await load();
     } catch (err) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('common.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -168,20 +170,20 @@ export function ScopeSentrySection() {
       setReport(result);
       await load();
     } catch (err) {
-      toast({ title: 'Sync failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('common.syncFailed2'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
   };
 
   const remove = async (row: ScopeSentryConnection) => {
-    if (!window.confirm(`Remove the ScopeSentry connection "${row.name}"? Imported assets stay.`)) return;
+    if (!window.confirm(tl('scopeSentrySection.removeTheScopesentryConnectionImported', { name: row.name }))) return;
     setBusyId(row.id);
     try {
       await api.deleteScopeSentryConnection(row.id);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -194,19 +196,18 @@ export function ScopeSentrySection() {
           <ScanSearch className="w-5 h-5 text-primary" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">ScopeSentry</CardTitle>
+          <CardTitle className="text-base">{tl('common.scopesentry')}</CardTitle>
           <CardDescription className="text-sm">
-            Pull subdomains, services and URLs from ScopeSentry projects or tasks. Only hosts inside this
-            organization&apos;s scope are merged; the rest are reported. Read-only.
+            {tl('scopeSentrySection.pullSubdomainsServicesAndUrls')}
           </CardDescription>
         </div>
-        <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> Add</Button>
+        <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4 mr-1" /> {tl('common.add')}</Button>
       </CardHeader>
       <CardContent className="space-y-2">
         {loading ? (
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
         ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No ScopeSentry connection yet.</p>
+          <p className="text-sm text-muted-foreground">{tl('scopeSentrySection.noScopesentryConnectionYet')}</p>
         ) : rows.map((row) => (
           <div key={row.id} className="flex flex-wrap items-center gap-3 rounded border border-border p-3 text-sm">
             <div className="min-w-0 flex-1">
@@ -214,30 +215,30 @@ export function ScopeSentrySection() {
                 {row.name}
                 {row.last_test_ok === true && <CheckCircle2 className="h-4 w-4 text-green-400" />}
                 {row.last_test_ok === false && <XCircle className="h-4 w-4 text-red-400" />}
-                {!row.is_active && <Badge variant="outline">disabled</Badge>}
+                {!row.is_active && <Badge variant="outline">{tl('common.disabled2')}</Badge>}
               </div>
               <div className="text-xs text-muted-foreground truncate">
-                {row.base_url} · key {row.api_key_masked || 'none'} · {row.dimension}s: {row.targets.length ? row.targets.join(', ') : 'none selected'}
+                {tl('scopeSentrySection.key', { base_url: row.base_url })} {row.api_key_masked || tl('findingEvidencePanel.poeNone')} · {row.dimension}s: {row.targets.length ? row.targets.join(', ') : tl('common.noneSelected')}
               </div>
               {row.sync_interval_minutes && (
                 <div className="text-xs text-muted-foreground">
-                  Every {row.sync_interval_minutes} min
+                  {tl('scopeSentrySection.everyMin', { sync_interval_minutes: row.sync_interval_minutes })}
                   {row.scheduled_sync_available
-                    ? row.next_sync_at ? ` · next ${new Date(row.next_sync_at + (row.next_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString()}` : ''
-                    : ' · scheduler off on this server'}
+                    ? row.next_sync_at ? ' ' + tl('scopeSentrySection.next', { value: new Date(row.next_sync_at + (row.next_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString() }) : ''
+                    : ' ' + tl('scopeSentrySection.schedulerOffOnThisServer')}
                 </div>
               )}
               {row.last_sync_at && (
                 <div className="text-xs text-muted-foreground">
-                  Last sync {new Date(row.last_sync_at + (row.last_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString()}
-                  {row.last_sync_ok === false && row.last_error ? ` · failed: ${row.last_error}` : ''}
-                  {row.last_sync_ok ? ` · ${String(row.last_sync_stats.imported ?? 0)} imported, ${String(row.last_sync_stats.out_of_scope_count ?? 0)} out of scope` : ''}
+                  {tl('scopeSentrySection.lastSync', { value: new Date(row.last_sync_at + (row.last_sync_at.endsWith('Z') ? '' : 'Z')).toLocaleString() })}
+                  {row.last_sync_ok === false && row.last_error ? ' ' + tl('scopeSentrySection.failed', { last_error: row.last_error }) : ''}
+                  {row.last_sync_ok ? ' ' + tl('scopeSentrySection.importedOutOfScope', { value: String(row.last_sync_stats.imported ?? 0), value2: String(row.last_sync_stats.out_of_scope_count ?? 0) }) : ''}
                 </div>
               )}
             </div>
-            <Button size="sm" variant="outline" disabled={busyId === row.id} onClick={() => test(row)}>Test</Button>
+            <Button size="sm" variant="outline" disabled={busyId === row.id} onClick={() => test(row)}>{tl('common.test')}</Button>
             <Button size="sm" variant="outline" disabled={busyId === row.id || !row.targets.length} onClick={() => sync(row)}>
-              {busyId === row.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />} Sync
+              {busyId === row.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />} {tl('common.sync')}
             </Button>
             <Button size="icon" variant="ghost" onClick={() => openEdit(row)}><Pencil className="h-4 w-4" /></Button>
             <Button size="icon" variant="ghost" disabled={busyId === row.id} onClick={() => remove(row)}><Trash2 className="h-4 w-4" /></Button>
@@ -248,45 +249,44 @@ export function ScopeSentrySection() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{editing ? 'Edit ScopeSentry connection' : 'Add ScopeSentry connection'}</DialogTitle>
+            <DialogTitle>{editing ? tl('scopeSentrySection.editScopesentryConnection') : tl('scopeSentrySection.addScopesentryConnection')}</DialogTitle>
             <DialogDescription>
-              The API key is stored encrypted and never shown again. Private or LAN servers must be on the
-              operator&apos;s LLM_PRIVATE_BASE_URL_ALLOWLIST.
+              {tl('scopeSentrySection.theApiKeyIsStored')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Auth header</Label><Input value={form.auth_header} onChange={(e) => setForm({ ...form, auth_header: e.target.value })} /></div>
+              <div className="space-y-1"><Label>{tl('common.name')}</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+              <div className="space-y-1"><Label>{tl('common.authHeader')}</Label><Input value={form.auth_header} onChange={(e) => setForm({ ...form, auth_header: e.target.value })} /></div>
             </div>
-            <div className="space-y-1"><Label>Base URL</Label><Input placeholder="https://scopesentry.example.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} /></div>
+            <div className="space-y-1"><Label>{tl('common.baseUrl')}</Label><Input placeholder="https://scopesentry.example.com" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} /></div>
             <div className="space-y-1">
-              <Label>Scheduled sync (minutes, empty = on demand only)</Label>
+              <Label>{tl('scopeSentrySection.scheduledSyncMinutesEmptyOn')}</Label>
               <Input type="number" min={15} max={10080} placeholder="e.g. 360" value={form.sync_interval_minutes}
                 onChange={(e) => setForm({ ...form, sync_interval_minutes: e.target.value })} />
               {editing && !editing.scheduled_sync_available && (
                 <p className="text-xs text-muted-foreground">
-                  The scheduler is off on this server (SCOPESENTRY_SCHEDULED_SYNC); the interval is kept but not run.
+                  {tl('scopeSentrySection.theSchedulerIsOffOn')}
                 </p>
               )}
             </div>
             <div className="space-y-1">
-              <Label>API key / token</Label>
-              <Input type="password" autoComplete="off" placeholder={editing ? `unchanged (${editing.api_key_masked || 'none'})` : ''} value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
+              <Label>{tl('scopeSentrySection.apiKeyToken')}</Label>
+              <Input type="password" autoComplete="off" placeholder={editing ? tl('common.unchangedMasked', { masked: editing.api_key_masked || tl('common.none') }) : ''} value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>Pull by</Label>
+                <Label>{tl('common.pullBy')}</Label>
                 <Select value={form.dimension} onValueChange={(v) => { setForm({ ...form, dimension: v as 'project' | 'task', targets: [] }); setChoices([]); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="project">Project</SelectItem>
-                    <SelectItem value="task">Task</SelectItem>
+                    <SelectItem value="project">{tl('common.project')}</SelectItem>
+                    <SelectItem value="task">{tl('common.task')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label>Asset types</Label>
+                <Label>{tl('common.assetTypes')}</Label>
                 <div className="space-y-1 pt-1">
                   {ASSET_TYPES.map((t) => (
                     <label key={t.value} className="flex items-center gap-2 text-sm">
@@ -305,10 +305,10 @@ export function ScopeSentrySection() {
             </div>
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <Label>{form.dimension === 'project' ? 'Projects' : 'Tasks'}</Label>
+                <Label>{form.dimension === 'project' ? tl('common.projects') : tl('common.tasks')}</Label>
                 {editing && (
                   <Button size="sm" variant="ghost" onClick={fetchChoices} disabled={loadingChoices}>
-                    {loadingChoices && <Loader2 className="h-3 w-3 mr-1 animate-spin" />} Load from ScopeSentry
+                    {loadingChoices && <Loader2 className="h-3 w-3 mr-1 animate-spin" />} {tl('scopeSentrySection.loadFromScopesentry')}
                   </Button>
                 )}
               </div>
@@ -324,16 +324,16 @@ export function ScopeSentrySection() {
                 </div>
               )}
               <Input
-                placeholder={form.dimension === 'project' ? 'Project ids, comma separated' : 'Task names, comma separated'}
+                placeholder={form.dimension === 'project' ? tl('scopeSentrySection.projectIdsCommaSeparated') : tl('scopeSentrySection.taskNamesCommaSeparated')}
                 value={manualTargets}
                 onChange={(e) => setManualTargets(e.target.value)}
               />
-              {!editing && <p className="text-xs text-muted-foreground">Save first to browse projects and tasks from the server.</p>}
+              {!editing && <p className="text-xs text-muted-foreground">{tl('scopeSentrySection.saveFirstToBrowseProjects')}</p>}
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Save</Button>
+            <Button variant="outline" onClick={() => setOpen(false)}>{tl('common.cancel')}</Button>
+            <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} {tl('common.save')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -341,17 +341,17 @@ export function ScopeSentrySection() {
       <Dialog open={!!report} onOpenChange={(o) => { if (!o) setReport(null); }}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>{report?.ok ? 'ScopeSentry sync complete' : 'ScopeSentry sync failed'}</DialogTitle>
-            <DialogDescription>{report?.error || `${report?.imported ?? 0} items merged into the asset inventory.`}</DialogDescription>
+            <DialogTitle>{report?.ok ? tl('scopeSentrySection.scopesentrySyncComplete') : tl('scopeSentrySection.scopesentrySyncFailed')}</DialogTitle>
+            <DialogDescription>{report?.error || tl('scopeSentrySection.itemsMergedIntoTheAsset', { value: report?.imported ?? 0 })}</DialogDescription>
           </DialogHeader>
           {report?.ok && (
             <div className="space-y-2 text-sm">
               <div className="flex flex-wrap gap-2">
-                {Object.entries(report.fetched).map(([k, v]) => <Badge key={k} variant="secondary">{k}: {v} fetched</Badge>)}
-                <Badge variant="secondary">{report.assets_created} hosts created</Badge>
-                <Badge variant="secondary">{report.ports_created} ports</Badge>
-                <Badge variant="secondary">{report.urls_created} URLs</Badge>
-                <Badge variant={report.out_of_scope_count ? 'destructive' : 'outline'}>{report.out_of_scope_count} out of scope</Badge>
+                {Object.entries(report.fetched).map(([k, v]) => <Badge key={k} variant="secondary">{tl('scopeSentrySection.fetched', { k, v })}</Badge>)}
+                <Badge variant="secondary">{tl('scopeSentrySection.hostsCreated', { assets_created: report.assets_created })}</Badge>
+                <Badge variant="secondary">{tl('scopeSentrySection.ports', { ports_created: report.ports_created })}</Badge>
+                <Badge variant="secondary">{tl('scopeSentrySection.urls', { urls_created: report.urls_created })}</Badge>
+                <Badge variant={report.out_of_scope_count ? 'destructive' : 'outline'}>{tl('bbotImportButton.outOfScope', { out_of_scope_count: report.out_of_scope_count })}</Badge>
                 {report.truncated.length > 0 && <Badge variant="destructive">capped: {report.truncated.join(', ')}</Badge>}
               </div>
               {report.out_of_scope.length > 0 && (

@@ -30,6 +30,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { api, getApiErrorMessage, type TenableIntegration } from '@/lib/api';
+import { useI18n, tr } from '@/i18n';
 
 type TenableForm = {
   connection_name: string;
@@ -54,10 +55,10 @@ const DEFAULT_FORM: TenableForm = {
 };
 
 const INTERVALS = [
-  { value: 60, label: 'Every hour' },
-  { value: 360, label: 'Every 6 hours' },
-  { value: 720, label: 'Every 12 hours' },
-  { value: 1440, label: 'Every 24 hours' },
+  { value: 60, get label() { return tr('common.everyHour'); } },
+  { value: 360, get label() { return tr('integrations.every6Hours'); } },
+  { value: 720, get label() { return tr('integrations.every12Hours'); } },
+  { value: 1440, get label() { return tr('integrations.every24Hours'); } },
 ];
 
 function intervalLabel(minutes: number) {
@@ -65,6 +66,7 @@ function intervalLabel(minutes: number) {
 }
 
 export function TenableSection() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integrations, setIntegrations] = useState<TenableIntegration[]>([]);
   const [loading, setLoading] = useState(true);
@@ -97,9 +99,9 @@ export function TenableSection() {
           watching.current.delete(item.id);
           const stats = item.last_sync_stats || {};
           toast({
-            title: item.last_sync_ok ? 'Tenable VM sync complete' : 'Tenable VM sync failed',
+            title: item.last_sync_ok ? t('tenableSection.tenableVmSyncComplete') : t('tenableSection.tenableVmSyncFailed'),
             description: item.last_sync_ok
-              ? `${stats.assets_created || 0} new assets, ${stats.vulns_created || 0} new findings, ${stats.vulns_resolved || 0} fixed findings closed, ${stats.assets_retired || 0} assets retired.`
+              ? t('tenableSection.newAssetsNewFindingsFixed', { value: stats.assets_created || 0, value2: stats.vulns_created || 0, value3: stats.vulns_resolved || 0, value4: stats.assets_retired || 0 })
               : item.last_error || undefined,
             variant: item.last_sync_ok ? undefined : 'destructive',
           });
@@ -136,15 +138,15 @@ export function TenableSection() {
 
   async function save() {
     if (!form.connection_name.trim() || !form.base_url.trim()) {
-      toast({ title: 'Connection name and Tenable VM URL are required.', variant: 'destructive' });
+      toast({ title: t('tenableSection.connectionNameAndTenableVm'), variant: 'destructive' });
       return;
     }
     if (!editing && (!form.access_key.trim() || !form.secret_key.trim())) {
-      toast({ title: 'Access Key and Secret Key are required.', variant: 'destructive' });
+      toast({ title: t('tenableSection.accessKeyAndSecretKey'), variant: 'destructive' });
       return;
     }
     if (!form.import_assets && !form.import_vulnerabilities) {
-      toast({ title: 'Choose at least one thing to import.', variant: 'destructive' });
+      toast({ title: t('tenableSection.chooseAtLeastOneThing'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -163,11 +165,11 @@ export function TenableSection() {
       } else {
         await api.createTenableIntegration(form);
       }
-      toast({ title: editing ? 'Tenable VM connection updated.' : 'Tenable VM connected.' });
+      toast({ title: editing ? t('tenableSection.tenableVmConnectionUpdated') : t('tenableSection.tenableVmConnected') });
       setSetupOpen(false);
       await load();
     } catch (error) {
-      toast({ title: 'Could not save Tenable VM connection', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('tenableSection.couldNotSaveTenableVm'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -178,13 +180,13 @@ export function TenableSection() {
     try {
       const result = await api.testTenableConnection(item.id);
       toast({
-        title: result.ok ? 'Connection OK' : 'Connection failed',
+        title: result.ok ? t('common.connectionOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (error) {
-      toast({ title: 'Connection test failed', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('netBrainSection.connectionTestFailed'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -195,10 +197,10 @@ export function TenableSection() {
     try {
       await api.syncTenableIntegration(item.id);
       watching.current.add(item.id);
-      toast({ title: 'Tenable VM sync started', description: 'Large tenants can take several minutes. You can leave this page.' });
+      toast({ title: t('tenableSection.tenableVmSyncStarted'), description: t('tenableSection.largeTenantsCanTakeSeveral') });
       await load(true);
     } catch (error) {
-      toast({ title: 'Tenable VM sync failed', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('tenableSection.tenableVmSyncFailed'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -210,10 +212,10 @@ export function TenableSection() {
     try {
       await api.deleteTenableIntegration(deleteTarget.id);
       setDeleteTarget(null);
-      toast({ title: 'Tenable VM connection removed.' });
+      toast({ title: t('tenableSection.tenableVmConnectionRemoved') });
       await load();
     } catch (error) {
-      toast({ title: 'Could not remove Tenable VM connection', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('tenableSection.couldNotRemoveTenableVm'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -227,21 +229,21 @@ export function TenableSection() {
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <CardTitle className="text-base">Tenable VM</CardTitle>
-            <Badge variant="outline" className="text-xs text-muted-foreground">Vulnerability Management</Badge>
+            <CardTitle className="text-base">{t('common.tenableVm')}</CardTitle>
+            <Badge variant="outline" className="text-xs text-muted-foreground">{t('common.vulnerabilityManagement')}</Badge>
           </div>
           <CardDescription>
-            Import assets and open vulnerabilities from Tenable Vulnerability Management, rated by CVSS. Read-only.
+            {t('tenableSection.importAssetsAndOpenVulnerabilities')}
           </CardDescription>
         </div>
         {loading ? (
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
         ) : integrations.length ? (
           <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/30">
-            <CheckCircle2 className="h-3 w-3 mr-1" />{integrations.length} connected
+            <CheckCircle2 className="h-3 w-3 mr-1" />{t('tenableSection.connected', { integrationsCount: integrations.length })}
           </Badge>
         ) : (
-          <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+          <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
         )}
       </CardHeader>
 
@@ -255,12 +257,12 @@ export function TenableSection() {
                     <p className="font-medium text-sm">{item.connection_name}</p>
                     {item.sync_in_progress && (
                       <Badge variant="outline" className="bg-sky-500/10 text-sky-400 border-sky-500/30 text-xs">
-                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />Syncing…
+                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />{t('common.syncing')}
                       </Badge>
                     )}
                     {item.last_test_ok === false && (
                       <Badge variant="outline" className="bg-red-500/10 text-red-400 border-red-500/30 text-xs">
-                        <AlertCircle className="h-3 w-3 mr-1" />Auth issue
+                        <AlertCircle className="h-3 w-3 mr-1" />{t('common.authIssue')}
                       </Badge>
                     )}
                   </div>
@@ -269,14 +271,12 @@ export function TenableSection() {
                     <span>
                       {[item.import_assets && 'Assets', item.import_vulnerabilities && 'Vulnerabilities'].filter(Boolean).join(' + ')}
                     </span>
-                    <span>{item.continuous_sync_enabled ? `Auto-sync ${intervalLabel(item.sync_interval_minutes).toLowerCase()}` : 'Auto-sync off'}</span>
-                    {item.last_sync_at && <span>Last sync: {new Date(item.last_sync_at).toLocaleString()}</span>}
+                    <span>{item.continuous_sync_enabled ? t('integrations.autoSync', { value: intervalLabel(item.sync_interval_minutes).toLowerCase() }) : t('common.autoSyncOff')}</span>
+                    {item.last_sync_at && <span>{t('integrations.lastSync', { value: new Date(item.last_sync_at).toLocaleString() })}</span>}
                   </div>
                   {item.last_sync_stats && item.last_sync_ok && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      {item.last_sync_stats.assets_created || 0} new assets, {item.last_sync_stats.vulns_created || 0} new findings,{' '}
-                      {item.last_sync_stats.vulns_resolved || 0} fixed findings closed, {item.last_sync_stats.assets_retired || 0} assets retired,{' '}
-                      {item.last_sync_stats.assets_skipped || 0} private/internal/cloud assets skipped.
+                      {t('tenableSection.newAssetsNewFindingsFixed2', { value: item.last_sync_stats.assets_created || 0, value2: item.last_sync_stats.vulns_created || 0, value3: item.last_sync_stats.vulns_resolved || 0, value4: item.last_sync_stats.assets_retired || 0, value5: item.last_sync_stats.assets_skipped || 0 })}
                     </p>
                   )}
                   {item.last_error && item.last_sync_ok === false && (
@@ -285,28 +285,28 @@ export function TenableSection() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => sync(item)} disabled={busyId === item.id || !item.is_active || item.sync_in_progress}>
-                    {busyId === item.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}Sync now
+                    {busyId === item.id ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}{t('common.syncNow')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => test(item)} disabled={busyId === item.id}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Test
+                    <RefreshCw className="h-4 w-4 mr-2" />{t('common.test')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(item)}>
-                    <Settings2 className="h-4 w-4 mr-2" />Edit
+                    <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
                   </Button>
                   <Button size="sm" variant="outline" className="border-red-600/30 text-red-400" onClick={() => setDeleteTarget(item)}>
-                    <Trash2 className="h-4 w-4 mr-2" />Remove
+                    <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
                   </Button>
                 </div>
               </div>
             ))}
-            <Button size="sm" variant="outline" onClick={openCreate}><Plus className="h-4 w-4 mr-2" />Add connection</Button>
+            <Button size="sm" variant="outline" onClick={openCreate}><Plus className="h-4 w-4 mr-2" />{t('common.addConnection')}</Button>
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Use a Standard User service account with API Key Authentication and the <span className="font-medium">Can View</span> permission on <span className="font-medium">All Assets</span>.
+              {t('tenableSection.useAStandardUserService')} <span className="font-medium">{t('common.canView')}</span> {t('common.permissionOn')} <span className="font-medium">{t('common.allAssets')}</span>.
             </p>
-            <Button onClick={openCreate}><ShieldAlert className="h-4 w-4 mr-2" />Integrate</Button>
+            <Button onClick={openCreate}><ShieldAlert className="h-4 w-4 mr-2" />{t('common.integrate')}</Button>
           </div>
         )}
       </CardContent>
@@ -314,29 +314,29 @@ export function TenableSection() {
       <Dialog open={setupOpen} onOpenChange={(open) => { if (!saving) setSetupOpen(open); }}>
         <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing ? 'Edit Tenable VM connection' : 'Connect Tenable VM'}</DialogTitle>
+            <DialogTitle>{editing ? t('tenableSection.editTenableVmConnection') : t('tenableSection.connectTenableVm')}</DialogTitle>
             <DialogDescription>
-              Keys are checked by requesting an asset export and a vulnerability export, then encrypted at rest. The integration never writes to Tenable.
+              {t('tenableSection.keysAreCheckedByRequesting')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Connection name</label>
+              <label className="text-sm font-medium">{t('common.connectionName')}</label>
               <Input value={form.connection_name} onChange={(event) => setForm({ ...form, connection_name: event.target.value })} />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">Tenable VM URL</label>
+              <label className="text-sm font-medium">{t('tenableSection.tenableVmUrl')}</label>
               <Input value={form.base_url} placeholder="https://cloud.tenable.com" onChange={(event) => setForm({ ...form, base_url: event.target.value })} />
-              <p className="text-xs text-muted-foreground">Use https://fedcloud.tenable.com for FedRAMP tenants.</p>
+              <p className="text-xs text-muted-foreground">{t('tenableSection.useHttpsFedcloudTenableCom')}</p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Access Key {editing && '(optional)'}</label>
-                <Input type="password" autoComplete="off" value={form.access_key} placeholder={editing ? 'Leave blank to keep existing' : 'Service account Access Key'} onChange={(event) => setForm({ ...form, access_key: event.target.value })} />
+                <label className="text-sm font-medium">{t('tenableSection.accessKey', { value: editing && '(optional)' })}</label>
+                <Input type="password" autoComplete="off" value={form.access_key} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('tenableSection.serviceAccountAccessKey')} onChange={(event) => setForm({ ...form, access_key: event.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Secret Key {editing && '(optional)'}</label>
-                <Input type="password" autoComplete="off" value={form.secret_key} placeholder={editing ? 'Leave blank to keep existing' : 'Service account Secret Key'} onChange={(event) => setForm({ ...form, secret_key: event.target.value })} />
+                <label className="text-sm font-medium">{t('tenableSection.secretKey', { value: editing && '(optional)' })}</label>
+                <Input type="password" autoComplete="off" value={form.secret_key} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('tenableSection.serviceAccountSecretKey')} onChange={(event) => setForm({ ...form, secret_key: event.target.value })} />
               </div>
             </div>
             <div className="space-y-2">
@@ -362,9 +362,9 @@ export function TenableSection() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={save} disabled={saving}>
-              {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RotateCw className="h-4 w-4 mr-2" />}{editing ? 'Save changes' : 'Connect'}
+              {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RotateCw className="h-4 w-4 mr-2" />}{editing ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -373,12 +373,12 @@ export function TenableSection() {
       <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Remove Tenable VM connection?</DialogTitle>
-            <DialogDescription>Stored API keys will be deleted. Previously imported assets and findings are retained.</DialogDescription>
+            <DialogTitle>{t('tenableSection.removeTenableVmConnection')}</DialogTitle>
+            <DialogDescription>{t('tenableSection.storedApiKeysWillBe')}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={remove} disabled={busyId === deleteTarget?.id}>Remove</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
+            <Button variant="destructive" onClick={remove} disabled={busyId === deleteTarget?.id}>{t('common.remove')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
