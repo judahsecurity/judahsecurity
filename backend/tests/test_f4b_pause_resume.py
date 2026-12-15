@@ -25,9 +25,11 @@ ORG = 7
 
 
 @pytest.fixture
-def pause_db(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def pause_db(monkeypatch, tmp_path):
+    # File database: threads get their own connections (a shared in-memory
+    # connection can lose a write made from another thread).
+    engine = create_engine(f"sqlite:///{tmp_path / 'pause.db'}",
+                           connect_args={"check_same_thread": False, "timeout": 30})
     AgentRunPause.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(run_pause, "_db_factory", factory)
@@ -62,7 +64,7 @@ def _rows(factory, session_id):
                 .order_by(AgentRunPause.id).all()]
 
 
-async def _until(predicate, timeout=10.0):
+async def _until(predicate, timeout=20.0):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while not predicate():

@@ -2,6 +2,7 @@
 overflow summarisation, specialist targeting, untrusted framing, chat answers."""
 
 import asyncio
+import time
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -11,7 +12,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.api.deps import get_db, require_analyst, require_viewer
 from app.api.routes import agent_run_control
@@ -51,9 +51,11 @@ class StreamLLM:
 
 
 @pytest.fixture
-def env(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def env(monkeypatch, tmp_path):
+    # A file database: the answer worker thread and the request thread each get
+    # their own connection (one shared in-memory connection can lose writes).
+    engine = create_engine(f"sqlite:///{tmp_path / 'side.db'}",
+                           connect_args={"check_same_thread": False, "timeout": 30})
     for model in (AgentOperatorConstraint, AgentSideQuestion, AgentSideConversation,
                   AgentRunPause, AgentSpecialistTrace):
         model.__table__.create(engine)
@@ -118,13 +120,14 @@ def _events(client, path):
 
 
 def _wait_status(client, rid, statuses, session="s1"):
-    for _ in range(500):
+    deadline = time.monotonic() + 20
+    while True:
         row = client.get(f"/agent/sessions/{session}/side-questions/{rid}").json()
-        if row["status"] in statuses:
-            return row
-        import time
-
+        if row["status"] in statuses or time.monotonic() >= deadline:
+            break
         time.sleep(0.01)
+    if row["status"] in statuses:
+        return row
     raise AssertionError(f"status never reached {statuses}: {row}")
 
 
@@ -183,9 +186,10 @@ def test_clear_refuses_a_late_save(env):
     assert env.client.delete("/agent/sessions/s1/side-questions").json()["cleared"] == 1
     env.client.portal.call(gate.set)
     with env.factory() as db:
-        for _ in range(100):
+        for _ in range(200):
             if not db.query(AgentSideQuestion).count():
                 break
+            time.sleep(0.05)
         assert db.query(AgentSideQuestion).count() == 0
         memory = db.query(AgentSideConversation).one()
         assert memory.generation == 1 and memory.summary == ""
