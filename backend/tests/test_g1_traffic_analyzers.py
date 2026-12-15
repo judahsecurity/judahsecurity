@@ -298,3 +298,90 @@ def test_object_flow_same_actor_and_empty_host(store):
     assert out["leads"][0]["producer_field"] == "items[].id"
     assert object_flow(store, "none.test")["leads"] == []
     assert object_flow(store, "")["ok"] is False
+
+
+# ------------------------------------------------------------ blind diff
+
+PAGE = "<html><body><h1>Items</h1><ul><li>alpha one</li><li>beta two</li></ul>{}</body></html>"
+
+
+def _page(store, extra="", status=200, elapsed=0.1, url="https://b.test/items?id=1"):
+    return rec(store, "GET", url, status=status, body=PAGE.format(extra),
+               resp_headers={"Content-Type": "text/html"}, elapsed=elapsed)
+
+
+def test_blind_diff_boolean_split_needs_stable_baseline_and_false_ids(store):
+    from app.services.agent.blind_diff import blind_diff
+
+    b1, b2 = _page(store), _page(store)
+    t1, t2 = _page(store), _page(store)
+    f1 = rec(store, "GET", "https://b.test/items?id=1", status=200,
+             body="<html><body><p>No results</p></body></html>",
+             resp_headers={"Content-Type": "text/html"})
+    out = blind_diff(store, [b1, b2], [t1, t2], [f1])
+    assert out["ok"] and out["boolean"]["baseline_stable"] is True
+    assert out["boolean"]["boolean_anomaly"] is True
+    one_base = blind_diff(store, [b1], [t1], [f1])
+    assert one_base["boolean"]["boolean_anomaly"] is False
+    assert "at least 2 baselines" in one_base["boolean"]["summary"]
+    divergence = blind_diff(store, [b1, b2], [f1])
+    assert divergence["boolean"]["boolean_anomaly"] is False
+    assert "false_ids" in divergence["boolean"]["summary"]
+
+
+def test_blind_diff_timing_thresholds(store):
+    from app.services.agent.blind_diff import blind_diff
+
+    base = [_page(store, elapsed=0.2), _page(store, elapsed=0.3)]
+    slow = [_page(store, elapsed=5.2), _page(store, elapsed=5.4)]
+    out = blind_diff(store, base, slow)
+    assert out["timing"]["consistent_delay"] is True and out["timing"]["delta_ms"] >= 1500
+    jitter = [_page(store, elapsed=1.2), _page(store, elapsed=5.4)]
+    assert blind_diff(store, base, jitter)["timing"]["consistent_delay"] is False
+    single = blind_diff(store, base, slow[:1])["timing"]
+    assert single["consistent_delay"] is False and single["samples_ok"] is False
+    # 3x multiplier: a slow baseline needs a bigger delta than 1.5 s
+    slow_base = [_page(store, elapsed=1.0), _page(store, elapsed=1.0)]
+    probes = [_page(store, elapsed=3.1), _page(store, elapsed=3.2)]
+    timing = blind_diff(store, slow_base, probes)["timing"]
+    assert timing["required_delta_ms"] == 3000 and timing["consistent_delay"] is False
+    untimed = [_page(store, elapsed=None), _page(store, elapsed=0.2)]
+    assert "no timing verdict" in blind_diff(store, untimed, slow)["timing"]["summary"]
+
+
+def test_blind_diff_reflection_contexts(store):
+    from app.services.agent.blind_diff import blind_diff, reflection_context
+
+    canary = "zq81k'\"<>"
+    base = [_page(store), _page(store)]
+    html = (f"<html><body><p>hi {canary}</p><input value=\"{canary}\">"
+            f"<script>var a = '{canary}';</script><!-- {canary} -->"
+            "<p>zq81k&#39;&quot;&lt;&gt;</p></body></html>")
+    probe = rec(store, "GET", "https://b.test/items?id=1", body=html,
+                resp_headers={"Content-Type": "text/html", "X-Echo": canary})
+    js = rec(store, "GET", "https://b.test/items?id=1", body=json.dumps({"q": "zq81k'\"<>"}),
+             resp_headers={"Content-Type": "application/json"})
+    out = blind_diff(store, base, [probe, js], canary=canary)["reflection"]
+    contexts = [h["context"] for h in out["hits"]]
+    for ctx in ("response_header", "html_text", "html_attr_double", "script", "html_comment",
+                "json"):
+        assert ctx in contexts, ctx
+    verbatim = next(h for h in out["hits"] if h["context"] == "html_text" and not h["transformed"])
+    assert set(verbatim["unescaped_meta"]) == {"'", '"', "<", ">"}
+    encoded = [h for h in out["hits"] if h["transformed"]]
+    assert encoded and encoded[0]["unescaped_meta"] == []
+    in_json = next(h for h in out["hits"] if h["context"] == "json")
+    assert in_json["transformed"] and in_json["unescaped_meta"] == ["'", "<", ">"]
+    assert reflection_context("<a href='x", 9, False, []) == "html_attr_single"
+    assert reflection_context("<a href=x", 8, False, []) == "html_attr_unquoted"
+
+
+def test_blind_diff_input_errors(store):
+    from app.services.agent.blind_diff import blind_diff
+
+    one = _page(store)
+    assert blind_diff(store, [], [one])["ok"] is False
+    assert blind_diff(store, [one], ["f" * 32])["ok"] is False
+    assert blind_diff(store, [one] * 1, [one] * 1)["ok"] is True
+    assert blind_diff(store, [str(i) for i in range(11)], [one])["ok"] is False
+    assert blind_diff(store, f"{one}, {one}", one)["ok"] is True

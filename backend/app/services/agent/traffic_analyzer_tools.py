@@ -17,12 +17,14 @@ TRAFFIC_ANALYZER_TOOLS = (
     "traffic_surface",
     "ai_surface",
     "object_flow",
+    "blind_diff",
 )
 
 TOOL_DOCS = """
 - **traffic_surface**: Route inventory of one host from traffic this session already recorded (backend and sandbox): per method + route template the count, statuses, content types, query/body parameter names, credential header names, actors and a sample evidence id. Args: **host** (bare host, host:port or URL; subdomains included), limit (default 50, max 200). Names only, no values; sends no traffic.
 - **ai_surface**: Find LLM chat, MCP server (JSON-RPC initialize / tools/list ...), RAG ingest/retrieval and agent-tool surfaces in recorded traffic of one host. Returns routes with categories and indicators (weak_path: generic paths that count only on a host with a strong signal), observed model and tool names, credential header names, test vectors per category and ready execute_llm_red_team / execute_garak calls. Args: **host**, limit (default 40, max 100). No prompts, bodies or secrets returned; sends no traffic.
 - **object_flow**: Producer-consumer object ids across actors in recorded traffic of one host: ids a route returned in a 2xx (JSON id fields, Location) and another route later used (path, query, body), grouped by actor (identity label or credential-header fingerprint). Leads: cross_actor_2xx_overlap (another actor used it and got 2xx: likely BOLA, confirm ownership then diff_identity), cross_actor_untested, same_actor; state_changing consumers flagged. Args: **host**, limit (default 30, max 100). Id values never returned; sends no traffic.
+- **blind_diff**: Boolean, timing and reflection oracles over exchanges already recorded (send the probes first, e.g. with replay or mutate tools, then compare by evidence id). Args: **baseline_ids**, **probe_ids** (lists of evidence ids, at most 10 each), false_ids (false-condition probes), canary (letters/digits first, then the meta characters to test, e.g. zq81k'"<>). Boolean anomaly needs >=2 alike baselines and false_ids on the other side; timing needs >=2 baselines and >=2 probes with a median delta >= 1.5 s and >= 3x the baseline median, every probe >= 1 s above the slowest baseline (recorded durations, after pacing); reflections report the context (response_header, html_text, html_attr_*, script, html_comment, json) and which meta characters came back unescaped. Sends no traffic.
 """
 
 _NO_SESSION = json.dumps({"ok": False, "error": "no agent session in context"})
@@ -77,6 +79,18 @@ class TrafficAnalyzerTools:
         if store is None:
             return _NO_SESSION
         result = await asyncio.to_thread(object_flow, store, host, limit=limit)
+        return _dump(result)
+
+    async def blind_diff(self, baseline_ids: Any = None, probe_ids: Any = None,
+                         false_ids: Any = None, canary: str = "", **_: Any) -> str:
+        """Boolean / timing / reflection oracles across recorded exchanges."""
+        from app.services.agent.blind_diff import blind_diff
+
+        store = self._analyzer_store()
+        if store is None:
+            return _NO_SESSION
+        result = await asyncio.to_thread(blind_diff, store, baseline_ids, probe_ids,
+                                         false_ids, canary)
         return _dump(result)
 
 
