@@ -476,6 +476,7 @@ def get_tool_status(
 async def test_tool(
     tool_id: str,
     target: Optional[str] = "example.com",
+    organization_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
@@ -487,6 +488,13 @@ async def test_tool(
     
     if tool_config["type"] != "cli":
         return {"error": "Only CLI tools can be tested directly"}
+    # s3: the test sends the tool's traffic to ``target``; it must be in the
+    # caller organization's approved scope (use one of its in-scope assets).
+    from app.api.tenancy import resolve_org_id
+    from app.services.target_scope import refuse_unless_in_scope
+
+    refuse_unless_in_scope(db, organization_id=resolve_org_id(current_user, organization_id),
+                           targets=[target or ""], action="tools.test", user=current_user)
     
     # Map tool to test command
     test_commands = {

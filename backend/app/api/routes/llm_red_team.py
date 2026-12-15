@@ -6,7 +6,7 @@ Endpoints for running AI/LLM security assessments against chatbot endpoints.
 
 import logging
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from pydantic import BaseModel, Field
 
 from sqlalchemy.orm import Session
@@ -60,6 +60,8 @@ class LLMRedTeamRequest(BaseModel):
 class DiscoverEndpointsRequest(BaseModel):
     """Request to discover chatbot endpoints."""
     target_url: str = Field(..., description="Target URL to scan")
+    organization_id: Optional[int] = Field(
+        default=None, description="Organization ID (defaults to the caller's; superusers may name another)")
     timeout: int = Field(default=30, description="Request timeout in seconds")
 
 
@@ -109,16 +111,31 @@ async def list_payloads(
     ]
 
 
+def _scope_or_403(db: Session, user: User, org_id: int, targets: List[str], http_request: Request):
+    """s3: every target (and later every redirect hop) must be in the org's scope."""
+    from app.services.target_scope import refuse_unless_in_scope
+
+    return refuse_unless_in_scope(db, organization_id=org_id, targets=targets,
+                                  action="llm_red_team", user=user, request=http_request)
+
+
 @router.post("/discover")
 async def discover_endpoints(
     request: DiscoverEndpointsRequest,
+    http_request: Request,
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Discover chatbot/AI endpoints on a target URL."""
+    """Discover chatbot/AI endpoints on a target URL in the organization's scope."""
+    from app.services.target_scope import redirect_guard
+
+    org_id = resolve_org_id(current_user, request.organization_id)
+    scope = _scope_or_403(db, current_user, org_id, [request.target_url], http_request)
     try:
         endpoints = await discover_chat_endpoints(
             request.target_url,
             timeout=request.timeout,
+            request_hook=redirect_guard(scope),
         )
         return {
             "target_url": request.target_url,
@@ -144,7 +161,9 @@ async def discover_endpoints(
 async def run_llm_red_team_scan(
     request: LLMRedTeamRequest,
     background_tasks: BackgroundTasks,
+    http_request: Request,
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """
     Run an LLM red team scan against chatbot/AI endpoints.
@@ -155,7 +174,11 @@ async def run_llm_red_team_scan(
     3. Analyze responses for vulnerabilities
     4. Create findings in the ASM database
     """
+    from app.services.target_scope import redirect_guard
+
     request.organization_id = resolve_org_id(current_user, request.organization_id)
+    scope = _scope_or_403(db, current_user, request.organization_id,
+                          [request.target_url] + [ep.url for ep in request.endpoints], http_request)
     endpoints = [
         ChatEndpoint(
             url=ep.url,
@@ -178,6 +201,7 @@ async def run_llm_red_team_scan(
         use_llm_grading=request.use_llm_grading,
         rate_limit_delay=request.rate_limit_delay,
         max_payloads=request.max_payloads,
+        request_hook=redirect_guard(scope),
     )
 
     db = SessionLocal()

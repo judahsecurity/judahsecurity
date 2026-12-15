@@ -4102,6 +4102,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if refusal:
                 return refusal
 
+        # -- Run / organization scope (s3) ----------------------------------
+        # Targets named in the arguments must be in the run's scope, which is
+        # itself held to the organization's approved scope.
+        from app.services.agent.tool_target_scope import refusal as _scope_refusal
+
+        _scope_refused = _scope_refusal(self, tool_name, tool_args)
+        if _scope_refused:
+            logger.warning("Run scope refused %s: %s", tool_name, _scope_refused["output"][:200])
+            return _scope_refused
+
         # -- Tool guard -------------------------------------------------------
         # Never-touch destinations (government/military domains by default,
         # plus operator rules) are refused before approval or execution. This
@@ -9141,7 +9151,32 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         cmap = getattr(self, "_capability_map", None) or {}
         if isinstance(cmap, dict) and cmap.get("target"):
             hosts.append(str(cmap.get("target")))
-        return hosts
+        return self._held_to_run_scope(hosts)
+
+    def _held_to_run_scope(self, hosts: List[str]) -> List[str]:
+        """s3: the hosts a sandbox job may reach are the run's (organization-held)
+        scope, never what the model passes as ``allowed_hosts`` on its own."""
+        from app.services import target_scope
+
+        if not target_scope.agent_enforced() or current_organization_id.get() in (None, ""):
+            return hosts
+        from app.services.agent.assessment_scope import allowed_hosts as _run_hosts
+        from app.services.agent.tool_target_scope import _in_run_scope
+
+        run = sorted(_run_hosts(self))
+        grants = getattr(self, "_scope_grants", None) or {}
+        kept: List[str] = []
+        for raw in hosts:
+            host = target_scope.target_host(str(raw).lstrip("*."))
+            if not host:
+                continue
+            if host in grants or (
+                    target_scope.agent_check(current_organization_id.get(), host)[0]
+                    and _in_run_scope(host, run)):
+                kept.append(raw)
+            else:
+                logger.info("sandbox scope: dropped %s (outside the run's scope)", host)
+        return kept
 
     async def list_captured_requests(self, limit: int = 40, identity: Optional[str] = None, **kwargs: Any) -> str:
         """Index captured XHR/API samples from the capability map for mutate_captured_request."""

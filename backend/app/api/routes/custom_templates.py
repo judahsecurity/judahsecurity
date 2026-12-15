@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -577,6 +577,7 @@ async def generate_template(
 @router.post("/refine")
 async def refine_template_endpoint(
     req: RefineRequest,
+    http_request: Request,
     db: Session = Depends(get_db),
     user=Depends(get_current_active_user),
 ):
@@ -600,6 +601,13 @@ async def refine_template_endpoint(
         vuln = _review_finding(db, user, req.vulnerability_id)
         if vuln.asset is None or vuln.asset.organization_id != req.organization_id:
             raise HTTPException(status_code=404, detail="Vulnerability not found")
+    if req.recheck and req.target:
+        # s3: the re-check sends the template's requests to the target, so it
+        # must be in the organization's scope (checked before the LLM call).
+        from app.services.target_scope import refuse_unless_in_scope
+
+        refuse_unless_in_scope(db, organization_id=req.organization_id, targets=[req.target],
+                               action="custom_template.refine", user=user, request=http_request)
 
     try:
         t = await ai.refine_template(

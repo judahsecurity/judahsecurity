@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "O refinamento precisa do ID do template correspondente.",
   "findings.refinedTemplateCreated": "Template refinado criado",
   "common.refinementFailed": "Falha no refinamento",
+  "common.targetOutsideScope": "Alvo fora do escopo da sua organização",
+  "common.targetOutsideScopeHint": "Adicione o host como ativo dentro do escopo da sua organização, ou peça a um administrador uma isenção de alvo, e tente novamente.",
   "findings.upstreamReportCopiedToClipboard": "Relatório upstream copiado para a área de transferência.",
   "common.copyFailed": "Falha ao copiar",
   "findings.couldNotAccessClipboard": "Não foi possível acessar a área de transferência.",

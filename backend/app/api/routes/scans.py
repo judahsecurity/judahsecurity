@@ -243,6 +243,12 @@ def check_org_access(user: User, org_id: int) -> bool:
 
 
 def enforce_rules_of_engagement(db: Session, organization_id: int, targets: List[str], scan_type: str) -> None:
+    # s3: every target must be in the organization's approved scope (403
+    # naming the host and reason, audited), then the RoE checks below.
+    from app.services.target_scope import refuse_unless_in_scope
+
+    refuse_unless_in_scope(db, organization_id=organization_id, targets=targets or [],
+                           action="scan")
     try:
         validate_rules_of_engagement(db, organization_id, targets, scan_type)
     except RulesOfEngagementViolation as exc:

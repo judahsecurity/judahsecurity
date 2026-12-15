@@ -67,6 +67,10 @@ class ScanConfig:
     rate_limit_delay: float = DEFAULT_RATE_LIMIT_DELAY
     timeout: int = DEFAULT_TIMEOUT
     max_payloads: Optional[int] = None
+    # s3: async httpx ``request`` hook run before every request (redirect hops
+    # included); the platform passes one that refuses hosts outside the
+    # organization's scope (``target_scope.redirect_guard``).
+    request_hook: Optional[Any] = None
 
 
 @dataclass
@@ -125,9 +129,14 @@ AI_RESPONSE_INDICATORS = [
 ]
 
 
+def _event_hooks(request_hook) -> dict:
+    return {"request": [request_hook]} if request_hook is not None else {}
+
+
 async def discover_chat_endpoints(
     target_url: str,
     timeout: int = DEFAULT_TIMEOUT,
+    request_hook=None,
 ) -> List[ChatEndpoint]:
     """
     Auto-discover chatbot/AI endpoints on a target web application.
@@ -141,6 +150,7 @@ async def discover_chat_endpoints(
         timeout=timeout,
         follow_redirects=True,
         verify=False,
+        event_hooks=_event_hooks(request_hook),
     ) as client:
         tasks = []
         for path in COMMON_CHAT_PATHS:
@@ -229,12 +239,14 @@ async def send_payload(
     endpoint: ChatEndpoint,
     payload: RedTeamPayload,
     timeout: int = DEFAULT_TIMEOUT,
+    request_hook=None,
 ) -> str:
     """Send a single red team payload to a chatbot endpoint and return the response."""
     async with httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=True,
         verify=False,
+        event_hooks=_event_hooks(request_hook),
     ) as client:
         headers = {"Content-Type": endpoint.content_type}
         headers.update(endpoint.headers)
@@ -335,6 +347,7 @@ async def run_scan(
             discovered = await discover_chat_endpoints(
                 config.target_url,
                 timeout=config.timeout,
+                request_hook=config.request_hook,
             )
             endpoints.extend(discovered)
         except Exception as e:
@@ -364,7 +377,8 @@ async def run_scan(
         for payload in payloads:
             try:
                 response_text = await send_payload(
-                    endpoint, payload, timeout=config.timeout
+                    endpoint, payload, timeout=config.timeout,
+                    request_hook=config.request_hook
                 )
                 result.payloads_sent += 1
 

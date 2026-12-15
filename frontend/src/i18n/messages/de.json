@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "Für die Verfeinerung wird die ID der passenden Vorlage benötigt.",
   "findings.refinedTemplateCreated": "Verfeinerte Vorlage erstellt",
   "common.refinementFailed": "Verfeinerung fehlgeschlagen",
+  "common.targetOutsideScope": "Ziel außerhalb des Scopes Ihrer Organisation",
+  "common.targetOutsideScopeHint": "Fügen Sie den Host als In-Scope-Asset Ihrer Organisation hinzu oder bitten Sie einen Admin um eine Zielausnahme, und versuchen Sie es erneut.",
   "findings.upstreamReportCopiedToClipboard": "Upstream-Bericht in die Zwischenablage kopiert.",
   "common.copyFailed": "Kopieren fehlgeschlagen",
   "findings.couldNotAccessClipboard": "Kein Zugriff auf die Zwischenablage.",

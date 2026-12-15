@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "El refinamiento necesita el ID de la plantilla coincidente.",
   "findings.refinedTemplateCreated": "Plantilla refinada creada",
   "common.refinementFailed": "Error en el refinamiento",
+  "common.targetOutsideScope": "Objetivo fuera del alcance de su organización",
+  "common.targetOutsideScopeHint": "Añada el host como activo dentro del alcance de su organización, o pida a un administrador una exención de objetivo, y vuelva a intentarlo.",
   "findings.upstreamReportCopiedToClipboard": "Informe para upstream copiado al portapapeles.",
   "common.copyFailed": "Error al copiar",
   "findings.couldNotAccessClipboard": "No se pudo acceder al portapapeles.",

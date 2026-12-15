@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "改良には一致したテンプレートの ID が必要です。",
   "findings.refinedTemplateCreated": "改良テンプレートを作成しました",
   "common.refinementFailed": "改良に失敗しました",
+  "common.targetOutsideScope": "対象が組織のスコープ外です",
+  "common.targetOutsideScopeHint": "ホストを組織のスコープ内アセットとして追加するか、管理者にターゲット除外を依頼してから再試行してください。",
   "findings.upstreamReportCopiedToClipboard": "アップストリーム向けレポートをクリップボードにコピーしました。",
   "common.copyFailed": "コピーに失敗しました",
   "findings.couldNotAccessClipboard": "クリップボードにアクセスできませんでした。",

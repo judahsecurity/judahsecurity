@@ -64,7 +64,7 @@ import {
   Gauge,
 } from 'lucide-react';
 import Link from 'next/link';
-import { api, getApiErrorMessage } from '@/lib/api';
+import { api, getApiErrorMessage, isTargetOutOfScopeError } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { BulkReportStateMenu } from '@/components/findings/BulkReportStateMenu';
 import { formatDate, cn } from '@/lib/utils';
@@ -1621,9 +1621,12 @@ export default function FindingsPage() {
         description: `${resp.data?.template_id}: ${resp.data?.refinement_note || tl('findings.savedAsDraftReview')}`,
       });
     } catch (err: any) {
+      const outOfScope = isTargetOutOfScopeError(err);
       toast({
-        title: tl('common.refinementFailed'),
-        description: getApiErrorMessage(err),
+        title: outOfScope ? tl('common.targetOutsideScope') : tl('common.refinementFailed'),
+        description: outOfScope
+          ? `${getApiErrorMessage(err)} ${tl('common.targetOutsideScopeHint')}`
+          : getApiErrorMessage(err),
         variant: 'destructive',
       });
     } finally {

@@ -26,6 +26,10 @@ os.environ.setdefault("AGENT_RUN_QUEUE_WORKER", "false")
 # Control-plane state stays process-local unless a test builds its own
 # coordinators (test_coordination.py), even when REDIS_URL is set in the env.
 os.environ.setdefault("COORDINATION_BACKEND", "memory")
+# s3: agent runs are held to the organization's scope (on by default in
+# production). Most agent tests set an organization context without modelling
+# its assets; test_s3_agent_target_scope.py turns the check on where tested.
+os.environ.setdefault("AGENT_RUN_ORG_SCOPE", "false")
 
 
 import sys as _sys

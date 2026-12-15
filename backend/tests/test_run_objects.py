@@ -34,6 +34,9 @@ from app.models.asset import Asset, AssetType
 from app.models.llm_profile import LLMProfile, LLMUsage
 from app.models.organization import Organization
 from app.models.project_settings import ProjectSettings
+from app.models.asset_scope_rule import AssetScopeRule
+from app.models.netblock import Netblock
+from app.models.agent_target_gate import AgentTargetExemption
 from app.models.user import User, UserRole
 from app.models.vulnerability import Severity, Vulnerability, VulnerabilityStatus
 from app.services.agent import run_triggers
@@ -52,7 +55,9 @@ def env(monkeypatch, tmp_path):
         AgentSessionControl.__table__, ProjectSettings.__table__, LLMProfile.__table__, LLMUsage.__table__,
         AgentRunGoal.__table__, AgentRunCategory.__table__, AgentRunTemplate.__table__,
         AgentRunRelation.__table__, AgentRunTrigger.__table__, AgentRunTriggerFire.__table__,
-        AgentRunArchive.__table__, AgentSessionCredential.__table__])
+        AgentRunArchive.__table__, AgentSessionCredential.__table__,
+        # s3: retarget uses the shared organization scope check
+        AssetScopeRule.__table__, Netblock.__table__, AgentTargetExemption.__table__])
     factory = sessionmaker(bind=engine)
     import app.db.database as database
 
@@ -428,7 +433,10 @@ def test_retarget_scope_check_and_clone(env, monkeypatch):
                       json={"host_map": {"app.example.com": "staging.example.com"}})
     assert roe.status_code == 422 and "excluded" in roe.json()["detail"]
     with env.factory() as db:
-        ProjectSettings.set_config(db, 7, "rules_of_engagement", {"enabled": False})
+        # s3: an explicit scope_out exclusion is honoured even with RoE
+        # enforcement off (as for imports and scope requests), so clear it.
+        ProjectSettings.set_config(db, 7, "rules_of_engagement", {"enabled": False,
+                                                                  "scope_out": []})
         db.commit()
     resp = client.post("/agent/sessions/sess-a/retarget",
                        json={"host_map": {"https://app.example.com": "staging.example.com"}})

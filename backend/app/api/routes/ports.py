@@ -1556,6 +1556,7 @@ class PortVerifyRequest(BaseModel):
     ip: str
     port: int
     protocol: str = "tcp"
+    organization_id: Optional[int] = None  # superusers: the organization whose scope applies
 
 
 class PortVerifyResponse(BaseModel):
@@ -1601,7 +1602,13 @@ async def verify_port(
         raise HTTPException(status_code=400, detail="Port must be between 1 and 65535")
     if protocol not in ["tcp", "udp"]:
         raise HTTPException(status_code=400, detail="Protocol must be tcp or udp")
-    
+    # s3: only addresses in the caller organization's approved scope.
+    from app.api.tenancy import resolve_org_id
+    from app.services.target_scope import refuse_unless_in_scope
+
+    refuse_unless_in_scope(db, organization_id=resolve_org_id(current_user, request.organization_id),
+                           targets=[ip], action="ports.verify", user=current_user)
+
     # Build nmap command
     # -Pn: Skip host discovery (assume host is up)
     # -sT: TCP connect scan (for tcp) or -sU for UDP

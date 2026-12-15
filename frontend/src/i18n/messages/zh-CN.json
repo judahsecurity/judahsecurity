@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "优化需要匹配的模板 ID。",
   "findings.refinedTemplateCreated": "已创建优化模板",
   "common.refinementFailed": "优化失败",
+  "common.targetOutsideScope": "目标超出组织范围",
+  "common.targetOutsideScopeHint": "请将该主机添加为组织范围内的资产，或请管理员添加目标豁免，然后重试。",
   "findings.upstreamReportCopiedToClipboard": "上游报告已复制到剪贴板。",
   "common.copyFailed": "复制失败",
   "findings.couldNotAccessClipboard": "无法访问剪贴板。",

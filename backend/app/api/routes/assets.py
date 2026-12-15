@@ -2640,6 +2640,12 @@ async def scan_single_asset_technologies(
         )
     
     hostname = asset.value
+    if url:
+        # s3: an override URL must stay in the organization's approved scope.
+        from app.services.target_scope import refuse_unless_in_scope
+
+        refuse_unless_in_scope(db, organization_id=asset.organization_id, targets=[url],
+                               action="assets.scan_technologies", user=current_user)
     scan_url = url or f"https://{hostname}/"
     
     all_techs = []

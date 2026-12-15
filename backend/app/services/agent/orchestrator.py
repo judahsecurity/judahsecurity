@@ -927,7 +927,16 @@ class AgentOrchestrator:
                 int(org_id),
                 session_id=str(session_id),
             )
-        
+            # s3: load the organization's scope off the event loop so the run
+            # scope (assessment_scope.allowed_hosts) can keep to it at once.
+            try:
+                from app.services import target_scope
+
+                if target_scope.agent_enforced():
+                    await asyncio.to_thread(target_scope.prime, int(org_id))
+            except Exception:
+                logger.debug("organization scope prime failed", exc_info=True)
+
         logger.info(f"[{user_id}/{session_id}] Initializing state...")
         
         # Migrate legacy state if needed

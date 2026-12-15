@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "L'affinage nécessite l'ID du modèle correspondant.",
   "findings.refinedTemplateCreated": "Modèle affiné créé",
   "common.refinementFailed": "Échec de l'affinage",
+  "common.targetOutsideScope": "Cible hors du périmètre de votre organisation",
+  "common.targetOutsideScopeHint": "Ajoutez l'hôte comme actif dans le périmètre de votre organisation, ou demandez une exemption de cible à un administrateur, puis réessayez.",
   "findings.upstreamReportCopiedToClipboard": "Rapport upstream copié dans le presse-papiers.",
   "common.copyFailed": "Échec de la copie",
   "findings.couldNotAccessClipboard": "Impossible d'accéder au presse-papiers.",

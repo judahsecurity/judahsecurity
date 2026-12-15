@@ -86,14 +86,13 @@ def rewrite(value: Any, mapping: Dict[str, str]) -> Any:
 
 def check_scope(db: Any, organization_id: int, host: str) -> Optional[str]:
     """None when ``host`` may be tested, else the reason it may not."""
-    from app.services import roe_service
-    from app.services.mcp_platform_server import in_scope_host
+    from app.services.target_scope import check_target_in_org_scope
 
-    if not in_scope_host(db, organization_id, host):
-        return f"{host} is not an in-scope asset of this organization (or a subdomain of one)"
-    allowed, reason = roe_service.check_target(db, organization_id, host)
-    if not allowed:
-        return reason or f"{host} is outside the Rules of Engagement"
+    # s3: the shared organization scope check (never-list, asset rules, RoE,
+    # assets / netblocks, target-gate exemptions).
+    ok, reason = check_target_in_org_scope(db, organization_id, host)
+    if not ok:
+        return f"{host} is outside this organization's approved scope: {reason}"
     return None
 
 

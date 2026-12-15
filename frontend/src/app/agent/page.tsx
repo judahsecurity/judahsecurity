@@ -53,7 +53,7 @@ import {
   CapabilityMapPanel,
   CapabilityMapState,
 } from '@/components/agent/CapabilityMapPanel';
-import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type UntrustedCodeSummary, type WorkspaceUpload } from '@/lib/api';
+import { api, getApiErrorMessage, isTargetOutOfScopeError, isTargetOutOfScopeMessage, type ApprovalRisk, type MentionResult, type UntrustedCodeSummary, type WorkspaceUpload } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
 import { BatchRunActions } from '@/components/agent/BatchRunActions';
@@ -1240,7 +1240,12 @@ function AgentPageContent() {
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
       const errMsg = (data.message as string) || tl('common.unknownError');
-      toast({ variant: 'destructive', title: tl('common.agentError'), description: errMsg });
+      const outOfScope = isTargetOutOfScopeMessage(errMsg);
+      toast({
+        variant: 'destructive',
+        title: outOfScope ? tl('common.targetOutsideScope') : tl('common.agentError'),
+        description: outOfScope ? `${errMsg} ${tl('common.targetOutsideScopeHint')}` : errMsg,
+      });
       appendAgentMessage({ answer: `Error: ${errMsg}` });
     }
     // Stable handler read through handleWsMessageRef; state is set via updaters.
@@ -1690,7 +1695,12 @@ function AgentPageContent() {
       }
       setLoading(false);
       const msg = getApiErrorMessage(err as Error, tl('errors.failedToSend'));
-      toast({ variant: 'destructive', title: tl('common.error'), description: msg });
+      const outOfScope = isTargetOutOfScopeError(err);
+      toast({
+        variant: 'destructive',
+        title: outOfScope ? tl('common.targetOutsideScope') : tl('common.error'),
+        description: outOfScope ? `${msg} ${tl('common.targetOutsideScopeHint')}` : msg,
+      });
       appendAgentMessage({ answer: `Error: ${msg}` });
     }
   };
