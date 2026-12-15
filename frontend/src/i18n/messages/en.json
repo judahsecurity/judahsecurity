@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "Older than {days} days",
   "llmRecordsPurge.confirm": "Delete records",
   "llmRecordsPurge.done": "Deleted {count} records",
-  "llmRecordsPurge.failed": "Could not purge records"
+  "llmRecordsPurge.failed": "Could not purge records",
+  "runReport.button": "Report",
+  "runReport.hint": "Download a Markdown report of this run: outcome, findings with their proof, and coverage gaps",
+  "runReport.failed": "Could not build the run report"
 }

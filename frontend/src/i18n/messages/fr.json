@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "Plus anciens que {days} jours",
   "llmRecordsPurge.confirm": "Supprimer les enregistrements",
   "llmRecordsPurge.done": "{count} enregistrements supprimés",
-  "llmRecordsPurge.failed": "Impossible de purger les enregistrements"
+  "llmRecordsPurge.failed": "Impossible de purger les enregistrements",
+  "runReport.button": "Rapport",
+  "runReport.hint": "Télécharger un rapport Markdown de cette exécution : résultat, constats avec leurs preuves et lacunes de couverture",
+  "runReport.failed": "Impossible de générer le rapport d’exécution"
 }

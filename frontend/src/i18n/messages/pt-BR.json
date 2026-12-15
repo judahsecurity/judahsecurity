@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "Com mais de {days} dias",
   "llmRecordsPurge.confirm": "Excluir registros",
   "llmRecordsPurge.done": "{count} registros excluídos",
-  "llmRecordsPurge.failed": "Não foi possível limpar os registros"
+  "llmRecordsPurge.failed": "Não foi possível limpar os registros",
+  "runReport.button": "Relatório",
+  "runReport.hint": "Baixar um relatório Markdown desta execução: resultado, achados com suas provas e lacunas de cobertura",
+  "runReport.failed": "Não foi possível gerar o relatório da execução"
 }

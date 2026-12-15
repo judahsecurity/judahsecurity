@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "Con más de {days} días",
   "llmRecordsPurge.confirm": "Eliminar registros",
   "llmRecordsPurge.done": "{count} registros eliminados",
-  "llmRecordsPurge.failed": "No se pudieron purgar los registros"
+  "llmRecordsPurge.failed": "No se pudieron purgar los registros",
+  "runReport.button": "Informe",
+  "runReport.hint": "Descargar un informe Markdown de esta ejecución: resultado, hallazgos con sus pruebas y huecos de cobertura",
+  "runReport.failed": "No se pudo generar el informe de la ejecución"
 }

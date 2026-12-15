@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "Älter als {days} Tage",
   "llmRecordsPurge.confirm": "Aufzeichnungen löschen",
   "llmRecordsPurge.done": "{count} Aufzeichnungen gelöscht",
-  "llmRecordsPurge.failed": "Aufzeichnungen konnten nicht gelöscht werden"
+  "llmRecordsPurge.failed": "Aufzeichnungen konnten nicht gelöscht werden",
+  "runReport.button": "Bericht",
+  "runReport.hint": "Markdown-Bericht dieses Laufs herunterladen: Ergebnis, Befunde mit Nachweisen und Abdeckungslücken",
+  "runReport.failed": "Laufbericht konnte nicht erstellt werden"
 }

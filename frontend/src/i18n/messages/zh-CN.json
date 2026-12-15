@@ -6395,5 +6395,8 @@
   "llmRecordsPurge.olderThan": "早于 {days} 天",
   "llmRecordsPurge.confirm": "删除记录",
   "llmRecordsPurge.done": "已删除 {count} 条记录",
-  "llmRecordsPurge.failed": "无法清除记录"
+  "llmRecordsPurge.failed": "无法清除记录",
+  "runReport.button": "报告",
+  "runReport.hint": "下载此运行的 Markdown 报告：结果、附证明的发现以及覆盖缺口",
+  "runReport.failed": "无法生成运行报告"
 }

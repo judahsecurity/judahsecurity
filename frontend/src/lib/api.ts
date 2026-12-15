@@ -6595,6 +6595,24 @@ class ApiClient {
     return (await this.client.post(`/agent/sessions/${sessionId}/goals/${goalId}/waive`, { reason })).data;
   }
 
+  /** Per-run Markdown report (outcome, findings with proof, coverage gaps). */
+  async getRunReport(sessionId: string): Promise<string> {
+    try {
+      const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/report`, {
+        responseType: 'text', timeout: 120000,
+      });
+      return response.data as string;
+    } catch (err) {
+      // A text response leaves the JSON error body unparsed; parse it so
+      // getApiErrorMessage can show the server's reason.
+      const res = (err as { response?: { data?: unknown } }).response;
+      if (res && typeof res.data === 'string') {
+        try { res.data = JSON.parse(res.data); } catch { /* keep the text */ }
+      }
+      throw err;
+    }
+  }
+
   async getRunOutcome(sessionId: string): Promise<RunOutcome> {
     return (await this.client.get(`/agent/sessions/${sessionId}/outcome`)).data;
   }
