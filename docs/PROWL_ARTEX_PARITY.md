@@ -16,20 +16,19 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 74 | 15 | 57 | 0 | 0 | 2 |
-| Traffic, evidence, control | 68 | 13 | 55 | 0 | 0 | 0 |
-| Platform, integrations | 69 | 9 | 59 | 1 | 0 | 0 |
-| **Total** | **211** | **37** | **171** | **1** | **0** | **2** |
+| Traffic, evidence, control | 69 | 13 | 56 | 0 | 0 | 0 |
+| Platform, integrations | 70 | 9 | 61 | 0 | 0 | 0 |
+| **Total** | **213** | **37** | **174** | **0** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-No rows are MISSING. One is PARTIAL:
-
-- **P57** UI localisation: framework, switcher and the app shell, login,
-  dashboard and settings index are translated (7 locales, machine-drafted);
-  the remaining pages are listed in `docs/parity/n8-i18n.md`.
+No rows are MISSING or PARTIAL. P57 (UI localisation) was closed in B2
+(`docs/parity/b2-i18n-pages.md`): every page is localised in 7 locales; the
+six non-English catalogues are machine-drafted and not yet reviewed by native
+speakers.
 
 Features not verified against real hardware or services: T57 (ADB, tested
 against a fake adb server/device), T58 (KVM, not run on a cluster with a KVM
@@ -343,7 +342,7 @@ accepts target approvals).
 | P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md`. Thinking budget and reasoning effort are first-class fields since F6, not `extra_body` |
 | P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |
 | P56 | Pre-submission bounty report review | DONE | N4: `POST /vulnerabilities/{id}/report-review` with falsification battery; no auto-submission |
-| P57 | UI localisation | PARTIAL | N8: typed i18n framework (en source + es, fr, de, pt-BR, ja, zh-CN machine-drafted), switcher, Intl formatting, catalogue lint; app shell, login, dashboard, settings index and shared UI converted. Remaining pages (assets, findings, inventory, agent/Prowl, scans, discovery, integrations, organizations, users/roles/audit body, settings sub-pages, dashboard child cards, etc.) still English: see `docs/parity/n8-i18n.md` |
+| P57 | UI localisation | DONE | N8 + B2: typed i18n framework with ICU-style plurals, switcher, Intl formatting, catalogue and JSX-literal lint; every page and the components it renders use message keys (6336 keys; en source, es, fr, de, pt-BR, ja, zh-CN machine-drafted, 0 untranslated). Server-provided text is not translated by design. See `docs/parity/n8-i18n.md`, `docs/parity/b2-i18n-pages.md` |
 | P58 | DingTalk / Feishu / WeCom channels | DONE | N4: three channel types with DingTalk HMAC-SHA256 and Feishu signed-timestamp signing, net_guard-checked, secrets encrypted |
 | P59 | Notification rate limit + digest mode | DONE | D3: per-channel N-per-window limit, hourly/daily digests, held/digested delivery log |
 | P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |
