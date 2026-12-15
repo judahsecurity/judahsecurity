@@ -698,6 +698,55 @@ Settings: `AGENT_DAVID_BROWSER=true`. The tool is offered only when
 Playwright is installed. Chromium is located as by the platform's other
 browser tools.
 
+## Egress guard: DNS answers and redirect hops
+
+Scope checks compare host names. The egress guard (`agent/egress_guard.py`,
+`AGENT_DNS_GUARD=david|all|off`, on for David runs by default) closes the
+two gaps that leaves.
+
+**DNS answers.** A scoped host name may resolve only to public addresses.
+A non-public answer is allowed only if the operator scoped that exact IP,
+or listed the host in `AGENT_DNS_GUARD_PRIVATE_HOSTS` (for internal
+engagements). Cloud metadata addresses are always refused:
+
+- 169.254.169.254, 169.254.170.2, fd00:ec2::254;
+- 100.100.100.200;
+- 168.63.129.16.
+
+Direct httpx connections resolve, check, and connect to the checked
+address (pinned, so a second lookup cannot rebind it); TLS still verifies
+the original name. Through an assessment proxy, the target is pre-checked
+on every hop instead.
+
+**Redirect hops.**
+
+- The main HTTP exchange already scope-checked each hop; it now also
+  checks each hop's addresses.
+- Tools that let httpx follow redirects (parameter discovery, race,
+  SAML/SSO, credential spray, the homepage fetch) used to check only the
+  first URL. They now get a request hook that applies the scope and
+  address checks to every hop.
+
+**The run browser.** Playwright's request routing never sees redirect
+hops; a test confirmed a page could bounce Chromium to an out-of-scope
+host. So the run browser now sends every connection through a local scoped
+forward proxy:
+
+- this covers TLS and WebSockets via CONNECT, plain HTTP as one request
+  per connection, every redirect hop, subresources, and IP literals;
+- the proxy checks scope, resolves the host, and connects to the checked
+  address;
+- loopback is not bypassed;
+- an assessment proxy, if configured, is chained after the checks;
+- refused connections appear in the browser's `network` output and the
+  live view.
+
+Not covered: the sandboxed shell and custom probes (their egress is
+enforced by the probe runner's own proxies), command-line scanners that
+follow redirects inside their own process, and the platform's one-shot
+scoped browser tool (`scoped_browser_assessment`), which still routes only
+the first URL of a redirect chain.
+
 ## Coverage ledger and completeness
 
 `david/coverage.py`, table `david_coverage` (`add_david_coverage.sql`).

@@ -522,6 +522,13 @@ from app.services.agent.assessment_capabilities import AssessmentCapabilities, C
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
 
 
+
+def _egress_kwargs(manager: Any, *, verify: Any = True) -> Dict[str, Any]:
+    """Per-hop scope and DNS checks for clients that follow redirects (when active)."""
+    from app.services.agent.egress_guard import client_kwargs
+
+    return client_kwargs(manager, verify=verify)
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
     """Manager for ASM platform tools accessible by the AI agent."""
     
@@ -7142,7 +7149,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.injection_payloads import INTERESTING_PARAM_NAMES
 
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False,
+                                         **_egress_kwargs(self, verify=False)) as client:
                 resp = await client.get(url)
         except Exception as e:
             return json.dumps({"error": f"Failed to fetch {url}: {e}"})
@@ -8536,6 +8544,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 headers={"User-Agent": "JudahASM-Kickoff/1.0"},
                 follow_redirects=True,
                 timeout=15.0,
+                **_egress_kwargs(self, verify=False),
             ) as client:
                 resp = await client.get(target if target.endswith("/") else target + "/")
                 html = (resp.text or "")[:250_000]
@@ -10134,7 +10143,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def one_request(idx: int) -> Dict[str, Any]:
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True,
+                                             **_egress_kwargs(self, verify=False)) as client:
                     req_start = _time.monotonic()
                     if method in ("POST", "PUT", "PATCH"):
                         resp = await client.request(method, url, json=body, headers=headers)
@@ -10291,7 +10301,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if "oidc_misconfig" in active:
             probes_run += 1
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True,
+                                             **_egress_kwargs(self, verify=False)) as client:
                     r = await client.get(f"{url}/.well-known/openid-configuration")
                     if r.status_code == 200:
                         try:
@@ -10454,7 +10465,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 await _asyncio.sleep(delay_seconds)
                 try:
                     payload = {username_field: username, password_field: password}
-                    async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True) as client:
+                    async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True,
+                                                 **_egress_kwargs(self, verify=False)) as client:
                         resp = await client.post(login_url, json=payload,
                                                  headers={"Content-Type": "application/json",
                                                           "User-Agent": "Mozilla/5.0 (Authorized Security Test)"})
@@ -10840,9 +10852,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             if not any(k.lower() == "cookie" for k in hdrs):
                 req.headers.pop("cookie", None)
                 jar.set_cookie_header(req)
+            from app.services.agent import egress_guard
+
             for hop in range(11):
                 if pilot is not None:
                     await pilot.acquire(str(req.url), req.method)
+                if egress_guard.is_active():
+                    # Also covers a proxied client, whose connection is to the proxy.
+                    await egress_guard.checked_address(
+                        req.url.host, req.url.port or (443 if req.url.scheme == "https" else 80),
+                        egress_guard.scope_ips(self))
                 resp = await client.send(req, stream=max_response_bytes is not None)
                 governor_wait += float(resp.extensions.get("egress_wait_s") or 0.0)
                 if max_response_bytes is not None:

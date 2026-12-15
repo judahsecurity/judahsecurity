@@ -265,6 +265,7 @@ class RunBrowser:
         self.console: Deque[str] = deque(maxlen=200)
         self.dialogs: Deque[str] = deque(maxlen=50)
         self.blocked: Deque[str] = deque(maxlen=100)
+        self._proxy: Any = None
         self.doc_status: Dict[int, int] = {}
         self._pending: List[Any] = []
         self._capturing = False
@@ -327,7 +328,7 @@ class RunBrowser:
             "tabs": len(self.pages),
             "current_tab": self.current,
             "human_check": self.human_check,
-            "blocked_recent": list(self.blocked)[-10:],
+            "blocked_recent": self.blocked_recent()[-10:],
             "viewport": dict(VIEWPORT),
         }
 
@@ -354,12 +355,27 @@ class RunBrowser:
 
         from app.services.agent.scoped_assessment.browser_runtime import launch_options
 
+        from app.services.agent import egress_guard
+
         self.loop = asyncio.get_running_loop()
-        self._pw = await async_playwright().start()
         opts = dict(launch_options())
         if not opts.get("executable_path") and os.path.isfile("/opt/pw-browsers/chromium"):
             opts["executable_path"] = "/opt/pw-browsers/chromium"
         opts.setdefault("args", ["--disable-dev-shm-usage", "--disable-gpu"])
+        # Every connection goes through the scoped forward proxy: redirect hops,
+        # subresources, IP literals and WebSockets included (page routing never
+        # sees redirect hops). An assessment proxy, if configured, is chained
+        # after it. Loopback is not bypassed.
+        upstream = opts.pop("proxy", None)
+        self._proxy = egress_guard.ScopedForwardProxy(
+            self._proxy_host_check,
+            allowed_ips=lambda: {h for h in self.scope if _is_ip(h)},
+            upstream=egress_guard.parse_upstream(str((upstream or {}).get("server") or "")),
+            check_addresses=egress_guard.mode() != "off",
+        )
+        port = await self._proxy.start()
+        opts["proxy"] = {"server": f"http://127.0.0.1:{port}", "bypass": "<-loopback>"}
+        self._pw = await async_playwright().start()
         self._browser = await self._pw.chromium.launch(**opts)
         self._context = await self._browser.new_context(
             viewport=dict(VIEWPORT), service_workers="block",
@@ -376,6 +392,9 @@ class RunBrowser:
 
     async def close(self) -> None:
         self.closed = True
+        if self._proxy is not None:
+            await self._proxy.close()
+            self._proxy = None
         try:
             if self._browser is not None:
                 await self._browser.close()
@@ -390,6 +409,17 @@ class RunBrowser:
         self.pages = []
 
     # -- request policy --------------------------------------------------------
+
+    def blocked_recent(self) -> List[str]:
+        """Requests refused by page routing and connections refused by the proxy."""
+        return list(self.blocked) + (list(self._proxy.refused) if self._proxy is not None else [])
+
+    def _proxy_host_check(self, host: str, port: int) -> str:
+        if host_allowed(host, self.scope):
+            return ""
+        if self._operator_active() and any(host == h or host.endswith("." + h) for h in HUMAN_CHECK_HOSTS):
+            return ""
+        return f"{host} is not in this run's scope"
 
     def allows(self, url: str, method: str = "GET") -> str:
         """Why the page may not request this URL ('' if it may)."""
@@ -547,8 +577,8 @@ class RunBrowser:
             flt = str(spec.get("filter") or "").lower()
             rows = [r for r in self.requests if flt in r["url"].lower()][-30:]
             note = "\n".join(f"{r['method']} {r['url']} -> {r.get('status')}" for r in rows) or "no requests"
-            if self.blocked:
-                note += "\nblocked (out of scope): " + "; ".join(list(self.blocked)[-5:])
+            if self.blocked_recent():
+                note += "\nblocked: " + "; ".join(self.blocked_recent()[-5:])
             show_page = False
         elif action == "console":
             note = ("console:\n" + "\n".join(list(self.console)[-30:])

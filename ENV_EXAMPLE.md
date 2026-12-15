@@ -337,6 +337,12 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # can watch it live and take over to solve a CAPTCHA or enter a one-time code.
 # AGENT_DAVID_BROWSER=true
 # AGENT_DAVID_BROWSER_OPERATOR_TIMEOUT=900
+# Connect-time egress guard: a scoped host name must resolve to public
+# addresses (unless that exact IP is scoped, or the host is listed below);
+# cloud metadata addresses are always refused; every redirect hop is
+# scope-checked. david (David runs), all (all assessment traffic) or off.
+# AGENT_DNS_GUARD=david
+# AGENT_DNS_GUARD_PRIVATE_HOSTS=intranet.example.com,staging.corp.local
 # Prowl's mapping steps (crawl, recon, brain sync) run before each plan.
 # AGENT_DAVID_MAP_SURFACE=true
 # AGENT_DAVID_MAP_MAX_STEPS=30

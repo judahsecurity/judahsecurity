@@ -241,6 +241,12 @@ class Settings(BaseSettings):
     AGENT_DAVID_BROWSER: bool = True
     # Operator control of the run browser lapses after this many idle seconds.
     AGENT_DAVID_BROWSER_OPERATOR_TIMEOUT: int = 900
+    # Connect-time egress checks (DNS answers must be public unless the exact IP
+    # is scoped; every redirect hop is scope-checked): "david" (David runs),
+    # "all" (all assessment traffic) or "off".
+    AGENT_DNS_GUARD: str = "david"
+    # Host names allowed to resolve to private addresses (internal engagements).
+    AGENT_DNS_GUARD_PRIVATE_HOSTS: str = ""
     # Judah layer: independently verify and publish candidates as findings.
     AGENT_DAVID_PUBLISH: bool = True
     # Prowl mapping steps (crawl, recon, brain sync) run before planning.

@@ -202,6 +202,10 @@ class DavidRunner:
         limit = get_price_limit(session_id)
 
         ledger_status, ledger_reason = "completed", ""
+        from app.services.agent import egress_guard
+
+        # Connect-time DNS checks and per-redirect-hop scope checks for this run.
+        guard_token = egress_guard.activate(self.tool_manager)
         try:
             return await self._run(
                 question=question,
@@ -221,6 +225,10 @@ class DavidRunner:
                 ledger_status, ledger_reason = _ledger_outcome(session_id, organization_id)
             finish_run(ledger_run_id, ledger_status, ledger_reason)
             unregister_run(session_id, this_task)
+            try:
+                egress_guard.deactivate(guard_token)
+            except Exception:
+                pass
             try:
                 active_run_id.reset(run_token)
             except Exception:

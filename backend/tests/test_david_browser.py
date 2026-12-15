@@ -116,6 +116,8 @@ PAGES = {
 
 
 class _Handler(BaseHTTPRequestHandler):
+    hits: list = []
+
     def log_message(self, *a):
         pass
 
@@ -131,6 +133,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        _Handler.hits.append((self.headers.get("Host"), path))
+        port = self.server.server_address[1]
+        hops = {"/a": "/b", "/b": f"http://localhost:{port}/secret"}
+        if path in hops:
+            return self._send(302, "", headers={"Location": hops[path]})
         if path == "/home":
             who = "alice" if "sid=alice" in (self.headers.get("Cookie") or "") else "nobody"
             return self._send(200, f"<html><body><h1>Welcome {who}</h1></body></html>")
@@ -261,3 +268,37 @@ async def test_run_browser_end_to_end(app_url, factory):
     finally:
         await br.close(run.id)
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _chromium_ok(), reason="no Chromium for Playwright here")
+async def test_browser_redirect_hops_and_dns_are_checked(app_url, monkeypatch):
+    from app.services.agent import egress_guard as EG
+
+    port = int(app_url.rsplit(":", 1)[1])
+
+    async def fake_resolve(host, p):
+        return {"lab.shop.test": ["127.0.0.1"], "meta.shop.test": ["169.254.169.254"]}.get(host, [host])
+
+    monkeypatch.setattr(EG, "resolve", fake_resolve)
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_DNS_GUARD_PRIVATE_HOSTS", "lab.shop.test")
+    _Handler.hits = []
+    b = br.RunBrowser("redir-run")
+    b.scope = {"127.0.0.1", "lab.shop.test", "meta.shop.test"}
+    try:
+        # in scope -> in scope -> localhost: the last hop never leaves.
+        res = await b.act({"action": "navigate", "url": app_url + "/a"})
+        assert ("127.0.0.1:%d" % port, "/b") in _Handler.hits
+        assert not any(h[1] == "/secret" for h in _Handler.hits)
+        assert any("localhost is not in" in x for x in b.blocked_recent())
+        # A scoped name is connected at its checked (pinned) address.
+        res = await b.act({"action": "navigate", "url": f"http://lab.shop.test:{port}/home"})
+        assert "Welcome" in res.text
+        # A scoped name that resolves to a metadata address is refused.
+        res = await b.act({"action": "navigate", "url": f"http://meta.shop.test:{port}/home"})
+        assert "Welcome" not in res.text
+        assert any("metadata" in x for x in b.blocked_recent())
+    finally:
+        await b.close()

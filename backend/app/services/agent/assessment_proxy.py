@@ -69,12 +69,18 @@ def assessment_httpx_options(*, governed: bool = True) -> dict:
     options = {"verify": verify, "trust_env": False}
     import httpx
 
+    from app.services.agent.egress_guard import guard_transport, is_active
+
     if governed and GovernedAsyncTransport is not None and active_profile().enabled:
         inner = httpx.AsyncHTTPTransport(
             verify=verify, trust_env=False,
             proxy=httpx.Proxy(proxy_url) if proxy_url else None,
         )
-        options["transport"] = GovernedAsyncTransport(inner)
+        # Direct connections resolve, check and pin the target address.
+        options["transport"] = GovernedAsyncTransport(guard_transport(inner) if is_active() else inner)
+        return options
+    if not proxy_url and is_active():
+        options["transport"] = guard_transport(httpx.AsyncHTTPTransport(verify=verify, trust_env=False))
         return options
     if proxy_url:
         argument = "proxy" if "proxy" in inspect.signature(httpx.AsyncClient).parameters else "proxies"
