@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 74 | 15 | 57 | 0 | 0 | 2 |
-| Traffic, evidence, control | 68 | 13 | 55 | 0 | 0 | 0 |
-| Platform, integrations | 69 | 9 | 59 | 1 | 0 | 0 |
-| **Total** | **211** | **37** | **171** | **1** | **0** | **2** |
+| Traffic, evidence, control | 69 | 13 | 56 | 0 | 0 | 0 |
+| Platform, integrations | 70 | 9 | 60 | 1 | 0 | 0 |
+| **Total** | **213** | **37** | **173** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.

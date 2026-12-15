@@ -35,7 +35,7 @@ import pytest as _pytest
 
 @_pytest.fixture(autouse=True)
 def _reset_agent_tenant_context():
-    """Start each test without a tenant left behind by an earlier test.
+    """Start each test without a tenant or ledger run left behind by an earlier test.
 
     Sync tests share one context, so a ``set_tenant_context`` call in one test
     would otherwise make later tests in the same worker run real per-user
@@ -45,6 +45,13 @@ def _reset_agent_tenant_context():
     if tools is not None:
         for name in ("current_user_id", "current_organization_id", "current_session_id", "current_seed_target"):
             var = getattr(tools, name, None)
+            if var is not None:
+                var.set(None)
+    for module, names in (("app.services.agent.write_ledger", ("current_write_run",)),
+                          ("app.services.agent.action_ledger", ("active_run_id",))):
+        mod = _sys.modules.get(module)
+        for name in names:
+            var = getattr(mod, name, None) if mod is not None else None
             if var is not None:
                 var.set(None)
     yield
