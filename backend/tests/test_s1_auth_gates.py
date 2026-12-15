@@ -45,7 +45,11 @@ def test_must_change_password_gate(t):
     r = c.post("/api/v1/auth/change-password", headers=h,
                json={"current_password": "Old-password-1", "new_password": "New-password-2"})
     assert r.status_code == 200 and r.json()["must_change_password"] is False
-    assert c.get("/api/v1/labels/", headers=h).status_code == 200
+    # the old token is revoked (s1 item 7); the response carries a fresh session
+    assert c.get("/api/v1/labels/", headers=h).status_code == 401
+    new_h = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert c.get("/api/v1/labels/", headers=new_h).status_code == 200
+    assert c.get("/api/v1/auth/me", headers=new_h).json()["must_change_password"] is False
 
 
 def test_logout_reachable_while_gated(t):

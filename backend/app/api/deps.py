@@ -5,7 +5,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
-from app.core.security import decode_token
+from app.core.security import decode_token, token_matches_user
 from app.db.database import get_db
 from app.models.user import User, UserRole
 
@@ -32,8 +32,9 @@ def user_for_token(
     The single place every authenticated route (and the websocket and
     query-string token paths) goes through:
 
-    - 401 for a missing, invalid, expired or non-access token, or an unknown
-      subject;
+    - 401 for a missing, invalid, expired or non-access token, an unknown
+      subject, a token whose ``tv`` no longer matches the user's
+      token_version, or a logged-out session (``sid``);
     - 403 ``Inactive user`` for a deactivated account;
     - 403 ``password_change_required`` while ``must_change_password`` is set,
       unless ``allow_pending_password_change`` (only /auth/me,
@@ -52,6 +53,12 @@ def user_for_token(
     ).first()
     if user is None:
         raise _credentials_exception()
+    if not token_matches_user(payload, user):
+        raise _credentials_exception("Session revoked")
+    from app.services.auth_sessions import is_session_revoked
+
+    if is_session_revoked(db, payload.get("sid")):
+        raise _credentials_exception("Session revoked")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user")
     if not allow_pending_password_change and getattr(user, "must_change_password", False):
