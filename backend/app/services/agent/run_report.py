@@ -72,10 +72,12 @@ def _duration(seconds: Optional[int]) -> str:
 
 
 def finding_proofs(db: Any, organization_id: int, session_id: str) -> List[Dict[str, Any]]:
-    """Findings this run filed or retested, with proof-quality fields.
+    """Findings this run filed or retested, with proof-quality fields (at most MAX_FINDINGS)."""
+    return _finding_proofs(db, organization_id, session_id)[0]
 
-    Raises ``ReportDataError`` when the findings or their proof cannot be read.
-    """
+
+def _finding_proofs(db: Any, organization_id: int, session_id: str) -> tuple:
+    """``(items, total)``; raises ``ReportDataError`` when findings or proof cannot be read."""
     from app.services.agent import finding_evidence
     from app.services.agent.run_outcome import is_confirmed, session_findings
 
@@ -117,7 +119,7 @@ def finding_proofs(db: Any, organization_id: int, session_id: str) -> List[Dict[
                 "proof_of_concept": row.proof_of_concept,
                 "impact": row.impact,
             })
-        return out
+        return out, len(rows)
     except ReportDataError:
         raise
     except Exception as exc:
@@ -162,7 +164,8 @@ def _table(headers: List[str], rows: Iterable[List[Any]]) -> List[str]:
 
 
 def render(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontier: Dict[str, Any],
-           coverage: Optional[Dict[str, Any]], *, generated_at: Optional[datetime] = None) -> str:
+           coverage: Optional[Dict[str, Any]], *, generated_at: Optional[datetime] = None,
+           findings_total: Optional[int] = None) -> str:
     when = (generated_at or datetime.utcnow()).replace(microsecond=0).isoformat() + "Z"
     sid = outcome.get("session_id") or ""
     out: List[str] = [f"# Run report: {inline(outcome.get('title') or sid, 200)}", ""]
@@ -207,6 +210,8 @@ def render(outcome: Dict[str, Any], findings: List[Dict[str, Any]], frontier: Di
               f"{x['evidence']['count']} bound, {'intact' if x['evidence']['intact'] else 'HASH MISMATCH'}"]
              for x in findings))
         out.append("")
+        if findings_total and findings_total > len(findings):
+            out += [f"Only the first {len(findings)} of {findings_total} findings are listed.", ""]
         for x in findings:
             out += [f"### #{x['id']} {inline(x['title'], 200)}", ""]
             out.append(f"- Severity: {inline(x['severity'])}; status: {inline(x['status'])}; "
@@ -297,9 +302,10 @@ def build_report(db: Any, organization_id: int, session_id: str, *,
         outcome = build_outcome(db, organization_id, session_id)
     except Exception as exc:
         raise ReportDataError("run outcome", exc) from exc
-    findings = finding_proofs(db, organization_id, session_id)
+    findings, findings_total = _finding_proofs(db, organization_id, session_id)
     coverage = coverage_map(db, organization_id, session_id)
-    markdown = render(outcome, findings, frontier, coverage)
+    markdown = render(outcome, findings, frontier, coverage,
+                      findings_total=findings_total)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(session_id))[:64] or "run"
     return {"markdown": markdown, "filename": f"run-report-{safe}.md",
             "findings": len(findings), "confirmed": sum(1 for f in findings if f["confirmed"])}
