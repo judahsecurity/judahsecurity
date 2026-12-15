@@ -132,6 +132,7 @@ async def discover_netblocks(
     
     Searches for IP ranges associated with the organization names provided.
     """
+    _require_netblock_org(current_user, request.organization_id)
     # Verify organization exists
     org = db.query(Organization).filter(Organization.id == request.organization_id).first()
     if not org:
@@ -455,6 +456,7 @@ def get_netblock_targets(
     Returns a list of CIDR notations that can be used directly in scans.
     Note: IPv6 netblocks are excluded by default as they are not supported for port scanning.
     """
+    _require_netblock_org(current_user, organization_id)
     query = db.query(Netblock).filter(Netblock.organization_id == organization_id)
     
     if in_scope_only:
@@ -502,7 +504,11 @@ def get_targets_by_netblock_ids(
     Use this to get targets from selected netblocks for scanning.
     Note: IPv6 netblocks are excluded by default as they are not supported for port scanning.
     """
-    netblocks = db.query(Netblock).filter(Netblock.id.in_(netblock_ids)).all()
+    query = db.query(Netblock).filter(Netblock.id.in_(netblock_ids))
+    if not current_user.is_superuser:
+        # other organizations' netblock ids are silently ignored
+        query = query.filter(Netblock.organization_id == current_user.organization_id)
+    netblocks = query.all()
     
     targets = []
     total_ips = 0

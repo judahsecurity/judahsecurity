@@ -44,8 +44,8 @@ router = APIRouter(prefix="/screenshots", tags=["screenshots"])
 
 
 def check_org_access(user: User, org_id: int) -> bool:
-    """Check if user has access to organization."""
-    if user.role.value == "admin":
+    """Check if user has access to organization (org admins: their own only)."""
+    if user.is_superuser:
         return True
     return user.organization_id == org_id
 

@@ -9,8 +9,23 @@ from app.models.user import User
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
 from app.core.security import get_password_hash
 from app.api.deps import get_current_active_user, require_admin
+from app.api.tenancy import ensure_org_access, resolve_org_id
 
 router = APIRouter(prefix="/users", tags=["Users"])
+
+
+def _managed_user(db: Session, current_user: User, user_id: int) -> User:
+    """A user the caller may administer: 404 outside the caller's organization.
+
+    Org admins never manage platform superusers.
+    """
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    ensure_org_access(current_user, user.organization_id, "User not found")
+    if user.is_superuser and not current_user.is_superuser:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    return user
 
 
 @router.get("/", response_model=List[UserResponse])
@@ -38,7 +53,15 @@ def create_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin)
 ):
-    """Create a new user (admin only)."""
+    """Create a new user (admin only).
+
+    Org admins create users in their own organization only; superusers may
+    name any organization (or none).
+    """
+    if current_user.is_superuser:
+        organization_id = user_data.organization_id
+    else:
+        organization_id = resolve_org_id(current_user, user_data.organization_id)
     # Check if email already exists
     existing_email = db.query(User).filter(User.email == user_data.email).first()
     if existing_email:
@@ -63,7 +86,7 @@ def create_user(
         hashed_password=get_password_hash(user_data.password),
         full_name=user_data.full_name,
         role=user_data.role,
-        organization_id=user_data.organization_id,
+        organization_id=organization_id,
         is_active=True,
         is_superuser=False,
         must_change_password=user_data.must_change_password,
@@ -183,14 +206,9 @@ def force_password_reset(
     flag from the database on every request, any active session is immediately
     gated (403 password_change_required) until the user changes their password —
     no token revocation needed. The user's existing password still works for the
-    change-password step.
+    change-password step. Org admins reach only their own organization's users.
     """
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
+    user = _managed_user(db, current_user, user_id)
 
     user.must_change_password = True
     db.add(user)
@@ -216,14 +234,8 @@ def delete_user(
             detail="Cannot delete yourself"
         )
     
-    user = db.query(User).filter(User.id == user_id).first()
-    
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    
+    user = _managed_user(db, current_user, user_id)
+
     target = user.email or user.username or str(user.id)
     org_id = user.organization_id
     db.delete(user)

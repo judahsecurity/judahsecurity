@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
+from app.api.tenancy import resolve_org_id
 from app.api.deps import get_db, get_current_active_user, require_analyst
 from app.models.user import User
 from app.models.scan import Scan, ScanType, ScanStatus
@@ -120,10 +121,9 @@ async def get_app_structure_summary(
         Scan.status == ScanStatus.COMPLETED
     )
     
-    if organization_id:
-        query = query.filter(Scan.organization_id == organization_id)
-    elif current_user.organization_id and current_user.role.value != "admin":
-        query = query.filter(Scan.organization_id == current_user.organization_id)
+    org_id = resolve_org_id(current_user, organization_id, required=False)
+    if org_id is not None:
+        query = query.filter(Scan.organization_id == org_id)
     
     scans = query.all()
     
@@ -193,10 +193,9 @@ async def get_app_structure(
         Scan.status == ScanStatus.COMPLETED
     ).order_by(desc(Scan.completed_at))
     
-    if organization_id:
-        query = query.filter(Scan.organization_id == organization_id)
-    elif current_user.organization_id and current_user.role.value != "admin":
-        query = query.filter(Scan.organization_id == current_user.organization_id)
+    org_id = resolve_org_id(current_user, organization_id, required=False)
+    if org_id is not None:
+        query = query.filter(Scan.organization_id == org_id)
     
     scans = query.all()
     
@@ -326,10 +325,9 @@ async def get_app_structure_by_domain(
         Scan.status == ScanStatus.COMPLETED
     ).order_by(desc(Scan.completed_at))
     
-    if organization_id:
-        query = query.filter(Scan.organization_id == organization_id)
-    elif current_user.organization_id and current_user.role.value != "admin":
-        query = query.filter(Scan.organization_id == current_user.organization_id)
+    org_id = resolve_org_id(current_user, organization_id, required=False)
+    if org_id is not None:
+        query = query.filter(Scan.organization_id == org_id)
     
     scans = query.all()
     
@@ -453,7 +451,7 @@ async def get_app_structure_by_asset(
         raise HTTPException(status_code=404, detail="Asset not found")
     
     # Check organization access
-    if current_user.role.value != "admin":
+    if not current_user.is_superuser:
         if asset.organization_id != current_user.organization_id:
             raise HTTPException(status_code=403, detail="Access denied")
     
@@ -746,10 +744,9 @@ async def get_app_structure_scans(
         Scan.status == ScanStatus.COMPLETED
     ).order_by(desc(Scan.completed_at))
     
-    if organization_id:
-        query = query.filter(Scan.organization_id == organization_id)
-    elif current_user.organization_id and current_user.role.value != "admin":
-        query = query.filter(Scan.organization_id == current_user.organization_id)
+    org_id = resolve_org_id(current_user, organization_id, required=False)
+    if org_id is not None:
+        query = query.filter(Scan.organization_id == org_id)
     
     scans = query.limit(100).all()
     
@@ -803,7 +800,7 @@ def _asset_for_user(db: Session, asset_id: int, current_user: User):
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
-    if current_user.role.value != "admin" and asset.organization_id != current_user.organization_id:
+    if not current_user.is_superuser and asset.organization_id != current_user.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     return asset
 
@@ -876,7 +873,7 @@ async def import_sitemap_evidence(
     org_id = current_user.organization_id
     if body.asset_id is not None:
         org_id = _asset_for_user(db, body.asset_id, current_user).organization_id
-    elif body.organization_id and current_user.role.value == "admin":
+    elif body.organization_id and current_user.is_superuser:
         org_id = body.organization_id
     try:
         result = import_capture(
