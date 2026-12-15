@@ -1040,6 +1040,12 @@ class Settings(BaseSettings):
     # Restrict tool targets to assets in the calling org. Off by default to keep
     # ad-hoc recon usable; flip on for production multi-tenant deployments.
     AGENT_ENFORCE_ORG_SCOPE: bool = False
+    # s3: agent runs stay inside the organization's approved scope
+    # (app/services/target_scope.py): a run's scope keeps only hosts the org
+    # scope covers (approved scope requests and target-gate exemptions are the
+    # explicit exceptions), target-taking tools are refused outside it, and a
+    # run cannot be launched or retargeted at an out-of-scope seed.
+    AGENT_RUN_ORG_SCOPE: bool = True
     # Per-(org, tool) token-bucket rate limit.
     AGENT_TOOL_RATE_CAPACITY: int = 30      # burst size
     AGENT_TOOL_RATE_PER_MINUTE: int = 30    # sustained refill

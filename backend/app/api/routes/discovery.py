@@ -3,7 +3,7 @@
 import asyncio
 from typing import Optional, List
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -29,6 +29,15 @@ from app.api.deps import get_current_active_user, require_analyst
 router = APIRouter(prefix="/discovery", tags=["Discovery"])
 
 
+def _require_in_scope(db: Session, user: User, org_id: Optional[int], targets: List[str],
+                      http_request: Request) -> None:
+    """s3: discovery only probes targets in the organization's approved scope."""
+    from app.services.target_scope import refuse_unless_in_scope
+
+    refuse_unless_in_scope(db, organization_id=org_id, targets=targets, action="discovery",
+                           user=user, request=http_request)
+
+
 def check_org_access(user: User, org_id: int) -> bool:
     """Check if user has access to organization."""
     if user.is_superuser:
@@ -40,6 +49,7 @@ def check_org_access(user: User, org_id: int) -> bool:
 async def start_full_discovery(
     request: DiscoveryRequest,
     background_tasks: BackgroundTasks,
+    http_request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
 ):
@@ -69,7 +79,8 @@ async def start_full_discovery(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Organization not found"
         )
-    
+    _require_in_scope(db, current_user, request.organization_id, [request.domain], http_request)
+
     # Create scan record
     scan = Scan(
         name=f"Discovery: {request.domain}",
@@ -191,6 +202,7 @@ def enumerate_dns(
 @router.post("/subdomains/{domain}", response_model=List[SubdomainResponse])
 async def enumerate_subdomains(
     domain: str,
+    http_request: Request,
     use_crtsh: bool = True,
     organization_id: Optional[int] = None,
     create_assets: bool = True,
@@ -207,9 +219,15 @@ async def enumerate_subdomains(
     """
     from app.api.routes.external_discovery import extract_root_domain
 
+    from app.api.tenancy import resolve_org_id
+
     if organization_id is not None and not check_org_access(current_user, organization_id):
         raise HTTPException(status_code=403, detail="Access denied")
-    
+    # The domain must be in scope of the caller's organization (or the one a
+    # superuser names), whether or not assets are created.
+    _require_in_scope(db, current_user, resolve_org_id(current_user, organization_id), [domain],
+                      http_request)
+
     subdomain_service = SubdomainService()
     results = await subdomain_service.enumerate_subdomains(
         domain=domain,
@@ -294,6 +312,8 @@ async def enumerate_subdomains(
 @router.post("/technology", response_model=List[TechnologyScanResultResponse])
 async def scan_technologies(
     request: TechnologyScanRequest,
+    http_request: Request,
+    organization_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_analyst)
 ):
@@ -302,6 +322,10 @@ async def scan_technologies(
     
     Detects CMS, frameworks, JavaScript libraries, analytics tools, and more.
     """
+    from app.api.tenancy import resolve_org_id
+
+    _require_in_scope(db, current_user, resolve_org_id(current_user, organization_id),
+                      list(request.urls), http_request)
     wappalyzer = WappalyzerService()
     results = []
     
@@ -399,6 +423,7 @@ def _count_asset_types(assets: list) -> dict:
 @router.post("/login-portals")
 async def detect_login_portals(
     domain: str,
+    http_request: Request,
     organization_id: Optional[int] = None,
     include_subdomains: bool = True,
     use_wayback: bool = True,
@@ -429,7 +454,8 @@ async def detect_login_portals(
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
-    
+    _require_in_scope(db, current_user, organization_id, [domain], http_request)
+
     # Run the scan
     result = await scan_domain_for_login_portals(
         domain=domain,
