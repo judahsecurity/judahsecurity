@@ -11,7 +11,6 @@ import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
 from app.models.organization import Organization  # noqa: F401 - ledger FK metadata
@@ -140,9 +139,10 @@ def test_created_ids_and_value_free_urls():
 
 
 @pytest.fixture
-def ledger(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def ledger(monkeypatch, tmp_path):
+    # File database: background threads get their own connections.
+    engine = create_engine(f"sqlite:///{tmp_path / 'ledger.db'}",
+                           connect_args={"check_same_thread": False, "timeout": 30})
     for model in (AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage, AgentConversation):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine)
@@ -169,6 +169,8 @@ def test_writes_are_recorded_and_listed(ledger):
         "response": {"status": 200, "body": '{"id":3}', "headers": {}},
     }], source="probe_sandbox")
     rows = write_ledger.list_created_records("s-w", 3)
+    assert [r["detail"] for r in rows] == [  # noqa: E501
+        "POST /api/Users -> 201; ids: id=21", "PUT /api/Addresss/3 -> 200; ids: id=3"], rows
     assert [r["detail"] for r in rows] == ["POST /api/Users -> 201; ids: id=21",
                                           "PUT /api/Addresss/3 -> 200; ids: id=3"]
     assert rows[0]["evidence_ids"] == ["ev-1"] and "secret" not in json.dumps(rows)

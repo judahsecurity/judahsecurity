@@ -641,7 +641,7 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         from app.services.agent import traffic_shaping
 
         await traffic_shaping.prime()
-        shaping = traffic_shaping.sandbox_spec(hosts)
+        shaping = traffic_shaping.sandbox_spec(hosts, job_id=job_id)
     except Exception:
         shaping = None
     if shaping:
@@ -682,6 +682,12 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         return {"ok": False, "error": "probe runner returned invalid JSON"}
     if not isinstance(result, dict):
         return {"ok": False, "error": "probe runner returned invalid JSON"}
+    try:
+        from app.services.agent.traffic_shaping import note_sandbox_result
+
+        note_sandbox_result(result)
+    except Exception:
+        pass
     return {
         "ok": bool(result.get("ok")),
         "exit_code": result.get("exit_code"),

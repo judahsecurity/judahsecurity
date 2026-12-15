@@ -16,7 +16,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 import {
-  api, getApiErrorMessage, type SigningHook, type SigningPreview, type TrafficRule, type TrafficRuleMatch,
+  api, getApiErrorMessage, type SandboxReach, type SigningHook, type SigningPreview, type TrafficRule, type TrafficRuleMatch,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useI18n, tr } from '@/i18n';
@@ -110,6 +110,17 @@ function shortHash(value: string | null): string {
   return value.startsWith('hmac:') ? value : value.slice(0, 12);
 }
 
+function SandboxReachLine({ reach }: { reach?: SandboxReach }) {
+  const { t } = useI18n();
+  if (!reach) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {reach.applies ? t('trafficShaping.sandbox.applies') : t('trafficShaping.sandbox.notApplied')}
+      {' '}({reach.reason})
+    </p>
+  );
+}
+
 export function RewriteRulesCard() {
   const { t: tl } = useI18n();
   const { toast } = useToast();
@@ -117,6 +128,7 @@ export function RewriteRulesCard() {
   const [editing, setEditing] = useState<RuleDraft | null>(null);
   const [sampleUrl, setSampleUrl] = useState('https://app.example.com/api/items');
   const [testResult, setTestResult] = useState<string>('');
+  const [testReach, setTestReach] = useState<SandboxReach | undefined>(undefined);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -171,6 +183,7 @@ export function RewriteRulesCard() {
         response_headers: { 'Content-Security-Policy': "default-src 'self'", 'Content-Type': 'text/html' },
         response_body: '<html>sample</html>',
       });
+      setTestReach(result.sandbox);
       setTestResult(result.matched
         ? `${result.applied ? tl('trafficRulesCards.applied') : tl('trafficRulesCards.matchedNothingChanged')} → ${result.after.method} ${result.after.url}\n`
           + result.after.headers.map(([k, v]) => `${k}: ${v}`).join('\n')
@@ -179,6 +192,7 @@ export function RewriteRulesCard() {
             : '')
         : tl('trafficRulesCards.doesNotMatchSample'));
     } catch (error) {
+      setTestReach(undefined);
       setTestResult(getApiErrorMessage(error, tl('trafficRulesCards.invalidRule')));
     }
   };
@@ -293,6 +307,7 @@ export function RewriteRulesCard() {
                   <Button variant="outline" onClick={test}><Play className="h-4 w-4 mr-1" />{tl('common.test')}</Button>
                 </div>
                 {testResult && <pre className="text-xs whitespace-pre-wrap bg-muted/40 rounded p-2">{testResult}</pre>}
+                {testResult && <SandboxReachLine reach={testReach} />}
               </div>
             </div>
             <DialogFooter>
@@ -513,6 +528,7 @@ export function SigningHooksCard() {
                       : `Error: ${preview.error}`}
                   </pre>
                 )}
+                {preview?.ok && <SandboxReachLine reach={preview.sandbox} />}
               </div>
               {editing.versions && editing.versions.length > 1 && (
                 <div className="rounded border p-2 space-y-1">

@@ -29,6 +29,7 @@ import hmac
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -62,6 +63,12 @@ def _load_sibling(name: str, alias: str):
 
 adb_proto = _load_sibling("adb_proto", "prowl_adb_proto")
 never_list = _load_sibling("never_list", "prowl_never_list")
+# f8: the platform's rewrite-rule and signing-hook evaluator (byte copies of
+# app/services/agent/safe_regex.py and traffic_rules_core.py; the second
+# imports the first from sys.modules, so the order matters).
+safe_regex = _load_sibling("safe_regex", "prowl_safe_regex")
+rules_core = _load_sibling("traffic_rules_core", "prowl_traffic_rules_core")
+_shaping_log = logging.getLogger("probe-egress.shaping")
 
 RELAY_TOKEN = os.environ.get("PROBE_RELAY_TOKEN", "")
 RUNNER_TOKEN = os.environ.get("PROBE_RUNNER_TOKEN", "")
@@ -514,10 +521,33 @@ def _value_ok(value: str) -> bool:
     return len(value) <= 4096 and not any(ch in value for ch in "\r\n\0")
 
 
-def parse_shaping(raw) -> dict | None:
-    """Header-only rules + identification; anything malformed is dropped."""
+def _identification(raw: dict) -> dict:
+    ua = str(raw.get("user_agent") or "")
+    name = str(raw.get("header_name") or "")
+    value = str(raw.get("header_value") or "")
+    return {"user_agent": ua if _value_ok(ua) else "",
+            "header_name": name if name and _header_ok(name) else "",
+            "header_value": value if _value_ok(value) else "",
+            "defaults": [str(v).lower() for v in raw.get("default_user_agents") or []][:50]}
+
+
+def parse_shaping(raw, job_id: str = "") -> dict | None:
+    """The job's shaping: identification plus either the legacy header-only
+    rules (version 1) or, from f8, the organization's full rule set and
+    signing hooks (version 2, ``traffic_rules_core`` wire format, re-validated
+    here; secrets sealed to this relay's token and the job id). Anything
+    malformed is dropped; nothing here raises."""
     if not isinstance(raw, dict):
         return None
+    if raw.get("version") == rules_core.WIRE_VERSION:
+        wire = rules_core.parse_wire(raw, token=RELAY_TOKEN, job_id=job_id)
+        for error in wire.errors[:20]:
+            _shaping_log.warning("job %s: rule set entry dropped: %s", job_id or "-",
+                                 rules_core.scrub(error, wire.secret_values))
+        return {"version": rules_core.WIRE_VERSION, "rules": [], "wire": wire,
+                "redact_headers": rules_core.hook_headers(wire.hooks),
+                "errors": [rules_core.scrub(e, wire.secret_values) for e in wire.errors[:20]],
+                **_identification(raw)}
     rules = []
     for rule in (raw.get("rules") or [])[:200]:
         if not isinstance(rule, dict):
@@ -540,19 +570,30 @@ def parse_shaping(raw) -> dict | None:
                           "methods": [str(m).upper() for m in match.get("methods") or []],
                           "actions": actions})
     rules.sort(key=lambda r: (r["priority"], str(r["id"])))
-    ua = str(raw.get("user_agent") or "")
-    name = str(raw.get("header_name") or "")
-    value = str(raw.get("header_value") or "")
-    return {"rules": rules,
-            "user_agent": ua if _value_ok(ua) else "",
-            "header_name": name if name and _header_ok(name) else "",
-            "header_value": value if _value_ok(value) else "",
-            "defaults": [str(v).lower() for v in raw.get("default_user_agents") or []]}
+    return {"version": 1, "rules": rules, **_identification(raw)}
+
+
+def _without(items, name):
+    return [(k, v) for k, v in items if k.lower() != name.lower()]
+
+
+def identify_headers(shaping: dict | None, headers: list[tuple[str, str]]) -> list:
+    """The engagement's User-Agent (replacing a tool default) and identification header."""
+    if not shaping:
+        return headers
+    current = next((v for k, v in headers if k.lower() == "user-agent"), "").strip().lower()
+    if shaping["user_agent"] and (not current or current in shaping["defaults"]
+                                  or current.startswith(("python-", "curl/", "go-http-client/"))):
+        headers = _without(headers, "User-Agent") + [("User-Agent", shaping["user_agent"])]
+    if shaping["header_name"] and shaping["header_value"]:
+        headers = _without(headers, shaping["header_name"]) + [
+            (shaping["header_name"], shaping["header_value"])]
+    return headers
 
 
 def shape_headers(shaping: dict | None, host: str, method: str, target: str,
                   headers: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list]:
-    """Apply header rules and identification; returns (headers, rule ids applied)."""
+    """Version 1: apply header rules and identification; returns (headers, rule ids applied)."""
     import fnmatch
 
     if not shaping:
@@ -560,11 +601,7 @@ def shape_headers(shaping: dict | None, host: str, method: str, target: str,
     applied = []
     host = _norm_host(host)
     path = target.split("?", 1)[0] or "/"
-
-    def without(items, name):
-        return [(k, v) for k, v in items if k.lower() != name.lower()]
-
-    for rule in shaping["rules"]:
+    for rule in shaping.get("rules") or []:
         if rule["host"] and not fnmatch.fnmatchcase(host, rule["host"]):
             continue
         if rule["path"] is not None and not rule["path"].search(path):
@@ -573,19 +610,251 @@ def shape_headers(shaping: dict | None, host: str, method: str, target: str,
             continue
         before = list(headers)
         for action in rule["actions"]:
-            headers = without(headers, action["name"])
+            headers = _without(headers, action["name"])
             if action["type"] == "set_header":
                 headers.append((action["name"], action["value"]))
         if headers != before:
             applied.append(rule["id"])
-    current = next((v for k, v in headers if k.lower() == "user-agent"), "").strip().lower()
-    if shaping["user_agent"] and (not current or current in shaping["defaults"]
-                                  or current.startswith(("python-", "curl/", "go-http-client/"))):
-        headers = without(headers, "User-Agent") + [("User-Agent", shaping["user_agent"])]
-    if shaping["header_name"] and shaping["header_value"]:
-        headers = without(headers, shaping["header_name"]) + [
-            (shaping["header_name"], shaping["header_value"])]
-    return headers, applied
+    return identify_headers(shaping, headers), applied
+
+
+# --------------------------------------------------------------------------
+# full rule set and signing hooks (f8: T9, T10 on sandbox traffic)
+# --------------------------------------------------------------------------
+
+MAX_SHAPING_ERRORS = 50
+
+
+class ShapingRefused(Exception):
+    """A fail-closed signing hook could not sign: the request is not sent."""
+
+
+def _url_of(scheme: str, host: str, port: int, target: str) -> str:
+    default = 443 if scheme == "https" else 80
+    name = _norm_host(host)
+    if ":" in name:
+        name = f"[{name}]"
+    return f"{scheme}://{name}{'' if port == default else f':{port}'}{target or '/'}"
+
+
+def _target_of(url: str) -> str:
+    parts = urlsplit(url)
+    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+
+def rewritten_request_refusal(job: dict, scheme: str, host: str, port: int, method: str,
+                              url: str, *, websocket: bool = False) -> str:
+    """"" when a rewritten request may still go out, else why not.
+
+    The original request already passed scope, the never-list and the method
+    policy. A rule can change the method, path, query, headers and body but
+    never the destination; this checks that again on the rewritten request
+    (same scheme, host and port; host in scope and not on the never-list;
+    the method policy on the new method and path), so no rewrite can reach
+    a host or a write the original could not."""
+    try:
+        parts = urlsplit(url)
+        new_port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return "the rewritten URL is not valid"
+    new_host = _norm_host(parts.hostname or "")
+    if parts.scheme != scheme or new_host != _norm_host(host) or new_port != int(port):
+        return "a rewrite cannot change the destination"
+    if not host_in_scope(new_host, job.get("allowed") or [], job.get("oob") or []):
+        return "host not in engagement scope"
+    if never_list.is_metadata_name(new_host):
+        return "cloud metadata name is never reachable"
+    literal = never_list.parse_ip(new_host) if new_host else None
+    if literal is not None:
+        if new_host not in {_norm_host(item) for item in job.get("allowed") or []}:
+            return "IP destinations need an exact scope entry"
+        why = address_refusal(literal)
+        if why:
+            return why
+    if websocket and str(method).upper() != "GET":
+        return "a WebSocket upgrade stays a GET"
+    ok, why = method_allowed(job.get("policy"), method, _target_of(url))
+    return "" if ok else why
+
+
+def _shaping_error(job: dict, kind: str, item_id, text: str) -> None:
+    """Logged (ids and reasons only, secret values scrubbed) and returned with the job."""
+    shaping = job.get("shaping") or {}
+    wire = shaping.get("wire")
+    clean = rules_core.scrub(str(text)[:300], wire.secret_values if wire else [])
+    _shaping_log.warning("job %s: %s %s: %s", job.get("job_id") or "-", kind, item_id, clean)
+    with _jobs_lock:
+        errors = job.setdefault("shaping_errors", [])
+        if len(errors) < MAX_SHAPING_ERRORS:
+            errors.append({kind: item_id, "error": clean, "at": round(time.time(), 3)})
+
+
+def _trace_digest(wire):
+    if wire is not None and wire.fingerprint_key:
+        return rules_core.keyed_digest(wire.fingerprint_key)
+    return rules_core.plain_digest
+
+
+def _reframe(headers: list, body: bytes) -> list:
+    """Headers for a message whose body the relay replaced (sent with a length)."""
+    out = [(k, v) for k, v in headers if k.lower() not in ("content-length", "transfer-encoding")]
+    return out + [("Content-Length", str(len(body)))]
+
+
+def shape_request(job: dict, scheme: str, host: str, port: int, method: str, target: str,
+                  request, *, websocket: bool = False) -> tuple[str, str, dict]:
+    """Rewrite, identify and sign one admitted request, in the platform
+    transport's order (rules, identification, hooks last). Changes
+    ``request`` in place; returns (method, target, provenance). Raises
+    ``ShapingRefused`` when a fail-closed hook cannot sign."""
+    shaping = job.get("shaping")
+    if not shaping:
+        return method, target, {}
+    if shaping.get("version") != rules_core.WIRE_VERSION:
+        request.headers, applied = shape_headers(shaping, host, method, target, request.headers)
+        return method, target, ({"rewritten_by": applied} if applied else {})
+    wire = shaping["wire"]
+    url = _url_of(scheme, host, port, target)
+    message = rules_core.Message(method, url, list(request.headers), request.body)
+    trace: list = []
+
+    def guard(new_method: str, new_url: str) -> str:
+        return rewritten_request_refusal(job, scheme, host, port, new_method, new_url,
+                                         websocket=websocket)
+
+    shaped, applied = rules_core.apply_rules(
+        wire.rules, message, "request", trace=trace, request_guard=guard,
+        digest=_trace_digest(wire),
+        on_error=lambda rule_id, text: _shaping_error(job, "rule", rule_id, text))
+    shaped = rules_core.Message(shaped.method, shaped.url,
+                                identify_headers(shaping, list(shaped.headers)), shaped.body)
+    try:
+        shaped, signed_by, signing_errors = rules_core.run_hooks(wire.hooks, shaped)
+    except rules_core.SigningRefused as exc:
+        reason = rules_core.scrub(str(exc), wire.secret_values)[:300]
+        _shaping_log.warning("job %s: %s", job.get("job_id") or "-", reason)
+        raise ShapingRefused(reason) from None
+    for error in signing_errors:
+        _shaping_error(job, "hook", error.get("hook"), error.get("error", ""))
+    # Belt and braces: the evaluator already refuses a destination change.
+    final = guard(shaped.method, shaped.url) if (shaped.method, shaped.url) != (method, url) else ""
+    if final:
+        raise ShapingRefused(f"rewritten request refused: {final}")
+    request.headers = list(shaped.headers)
+    if shaped.body is not None and shaped.body != request.body:
+        request.body = request.raw_body = shaped.body
+        request.headers = _reframe(request.headers, shaped.body)
+    provenance: dict = {}
+    if applied:
+        provenance["rewritten_by"] = list(applied)
+        provenance["rewrite_trace"] = trace[:100]
+    if signed_by:
+        provenance["signed_by"] = signed_by
+    if signing_errors:
+        provenance["signing_errors"] = [
+            {**e, "error": rules_core.scrub(e.get("error", ""), wire.secret_values)}
+            for e in signing_errors]
+    return shaped.method, _target_of(shaped.url), provenance
+
+
+def shape_response(job: dict, scheme: str, host: str, port: int, method: str, target: str,
+                   response) -> dict:
+    """Apply the response rules to ``response`` (in place) before the client
+    sees it; returns provenance ({} when nothing changed)."""
+    shaping = job.get("shaping") or {}
+    wire = shaping.get("wire")
+    if wire is None or not any(r.phase == "response" for r in wire.rules):
+        return {}
+    parts = response.start.split(" ", 2)
+    if len(parts) < 2 or not parts[1].isdigit():
+        return {}
+    status = int(parts[1])
+    url = _url_of(scheme, host, port, target)
+    headers = list(response.headers)
+    probe = rules_core.Message(method, url, headers, None, status)
+    if not any(r.phase == "response" and r.matches(probe, body_pending=True) for r in wire.rules):
+        return {}
+    body = None
+    if (str(method).upper() != "HEAD" and len(response.body) <= rules_core.MAX_BODY_BYTES
+            and any(r.phase == "response" and r.needs_body
+                    and r.matches(probe, body_pending=True) for r in wire.rules)):
+        decoded, note = _decoded(response.body, response.header("Content-Encoding"))
+        if not note:
+            body = decoded
+            headers = [(k, v) for k, v in headers if k.lower() != "content-encoding"]
+    trace: list = []
+    shaped, applied = rules_core.apply_rules(
+        wire.rules, rules_core.Message(method, url, headers, body, status), "response",
+        trace=trace, digest=_trace_digest(wire),
+        on_error=lambda rule_id, text: _shaping_error(job, "rule", rule_id, text))
+    if not applied:
+        return {}
+    response.headers = list(shaped.headers)
+    if body is not None:
+        out = shaped.body if shaped.body is not None else body
+        response.body = response.raw_body = out
+        response.headers = _reframe(response.headers, out)
+    if shaped.status is not None and shaped.status != status:
+        response.start = f"{parts[0]} {int(shaped.status)} {parts[2] if len(parts) > 2 else ''}".rstrip()
+    return {"rewritten_by": list(applied), "rewrite_trace": trace[:100]}
+
+
+def _merge_provenance(request_side: dict, response_side: dict) -> dict:
+    if not response_side:
+        return request_side
+    out = dict(request_side)
+    out["rewritten_by"] = list(dict.fromkeys(list(out.get("rewritten_by") or [])
+                                             + list(response_side.get("rewritten_by") or [])))
+    out["rewrite_trace"] = (list(out.get("rewrite_trace") or [])
+                            + list(response_side.get("rewrite_trace") or []))[:100]
+    return out
+
+
+def shaping_summary(job: dict) -> dict:
+    """What the job ran with (counts, dropped entries) and the rule errors."""
+    shaping = job.get("shaping")
+    out: dict = {}
+    if isinstance(shaping, dict):
+        wire = shaping.get("wire")
+        out["shaping"] = {"version": shaping.get("version"),
+                          "rules": len(wire.rules) if wire else len(shaping.get("rules") or []),
+                          "hooks": len(wire.hooks) if wire else 0,
+                          "dropped": list(shaping.get("errors") or [])[:20]}
+    with _jobs_lock:
+        errors = list(job.get("shaping_errors") or [])
+    if errors:
+        out["shaping_errors"] = errors
+    return out
+
+
+def forget_secrets(job: dict) -> None:
+    """Drop a finished job's hook secrets and sensitive rule values."""
+    shaping = job.get("shaping")
+    wire = shaping.get("wire") if isinstance(shaping, dict) else None
+    if wire is None:
+        return
+    for hook in wire.hooks:
+        hook.secrets = {}
+    for rule in wire.rules:
+        for action in rule.actions:
+            if action.get("sensitive"):
+                action["value"] = ""
+    wire.fingerprint_key = b""
+
+
+def redact_recorded_request(job: dict, exchange: dict, provenance: dict) -> dict:
+    """Signatures and tokens a hook set are recorded as [redacted]; every
+    secret value anywhere in the record as [secret]."""
+    shaping = job.get("shaping") or {}
+    wire = shaping.get("wire")
+    if wire is None:
+        return exchange
+    names = shaping.get("redact_headers") or set()
+    if provenance.get("signed_by") and names:
+        headers = exchange["request"].get("headers") or {}
+        exchange["request"]["headers"] = {k: ("[redacted]" if k.lower() in names else v)
+                                          for k, v in headers.items()}
+    return rules_core.scrub(exchange, wire.secret_values)
 
 
 # --------------------------------------------------------------------------
@@ -999,6 +1268,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def _exchange_paced(self, job, entry, scheme, host, port, addresses, method, target,
                         request, wfile):
+        # f8: the org's rewrite rules, identification and signing hooks, after
+        # scope, the never-list and the method policy passed for the original
+        # request; the rewritten request is checked against them again.
+        try:
+            method, target, provenance = shape_request(
+                job, scheme, host, port, method, target, request,
+                websocket=bool(entry.get("websocket")))
+        except ShapingRefused as exc:
+            entry.update(allowed=False, reason=str(exc))
+            self._deny(403, str(exc), wfile)
+            return None, ""
+        if provenance.get("rewritten_by"):
+            entry["rewritten_by"] = list(provenance["rewritten_by"])
+        if provenance.get("signed_by"):
+            entry["signed_by"] = [item["hook"] for item in provenance["signed_by"]]
         # Counted only once the request will actually be sent upstream.
         if not _reserve_sent(job):
             entry.update(allowed=False, reason="run request ceiling reached")
@@ -1024,13 +1308,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     self._deny(502, entry["reason"], wfile)
                     return None, ""
             upstream.settimeout(SOCKET_TIMEOUT)
-            request.headers, entry["rewritten_by"] = shape_headers(
-                job.get("shaping"), host, method, target, request.headers)
-            if not entry["rewritten_by"]:
-                entry.pop("rewritten_by")
             if entry.get("websocket"):
                 return self._websocket(job, entry, scheme, host, port, method, target, request,
-                                       upstream, wfile, started)
+                                       upstream, wfile, started, provenance)
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
                 response = read_message(upstream.makefile("rb"), response=True, request_method=method)
@@ -1042,11 +1322,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 entry["reason"] = "upstream closed without a response"
                 self._deny(502, entry["reason"], wfile)
                 return None, ""
+            status_upstream = response.start
+            provenance = _merge_provenance(
+                provenance, shape_response(job, scheme, host, port, method, target, response))
+            if provenance.get("rewritten_by"):
+                entry["rewritten_by"] = list(dict.fromkeys(provenance["rewritten_by"]))
             wfile.write(_serialize(response.start, response.headers, response.raw_body))
             wfile.flush()
             self._record(job, entry, scheme, host, port, method, target, request, response,
-                         time.monotonic() - started)
-            parts = response.start.split(" ", 2)
+                         time.monotonic() - started, provenance)
+            # Pacing and checkpoints follow what the target answered.
+            parts = status_upstream.split(" ", 2)
             status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
             return status, response.header("Retry-After")
         finally:
@@ -1056,7 +1342,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 pass
 
     @staticmethod
-    def _record(job, entry, scheme, host, port, method, target, request, response, elapsed) -> None:
+    def _record(job, entry, scheme, host, port, method, target, request, response, elapsed,
+                provenance=None) -> None:
         default = 443 if scheme == "https" else 80
         authority = _norm_host(host) + ("" if port == default else f":{port}")
         url = f"{scheme}://{authority}{target}"
@@ -1073,8 +1360,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
         }
         if decode_note:
             exchange["response"]["decode_note"] = decode_note
-        if entry.get("rewritten_by"):
-            exchange["rewritten_by"] = list(entry["rewritten_by"])
+        provenance = provenance or {}
+        if provenance.get("rewritten_by") or entry.get("rewritten_by"):
+            exchange["rewritten_by"] = list(dict.fromkeys(
+                provenance.get("rewritten_by") or entry.get("rewritten_by")))
+        for key in ("signed_by", "signing_errors", "rewrite_trace"):
+            if provenance.get(key):
+                exchange[key] = list(provenance[key])
+        exchange = redact_recorded_request(job, exchange, provenance)
         checkpoint = detect_checkpoint(status, response.headers, resp_body)
         if checkpoint:
             cooldown = pace_checkpoint(job, host)
@@ -1097,7 +1390,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 
     def _websocket(self, job, entry, scheme, host, port, method, target, request, upstream,
-                   wfile, started):
+                   wfile, started, provenance=None):
         """f7 (T14): pass a WebSocket upgrade through and record its frames.
 
         Scope, the never-list, the method policy, pacing and the request
@@ -1122,10 +1415,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 entry["reason"] = f"bad upstream response: {exc}"
                 self._deny(502, "bad upstream response", wfile)
                 return None, ""
+            provenance = _merge_provenance(
+                provenance, shape_response(job, scheme, host, port, method, target, response))
+            if provenance.get("rewritten_by"):
+                entry["rewritten_by"] = list(dict.fromkeys(provenance["rewritten_by"]))
             wfile.write(_serialize(response.start, response.headers, response.raw_body))
             wfile.flush()
             self._record(job, entry, scheme, host, port, method, target, request, response,
-                         time.monotonic() - started)
+                         time.monotonic() - started, provenance)
             return status, response.header("Retry-After")
         wfile.write(ws_response_head(start, headers))
         wfile.flush()
@@ -1138,6 +1435,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
         ws_scheme = "wss" if scheme == "https" else "ws"
         record = ws_new_record(f"{ws_scheme}://{authority}{target}", request.headers, status,
                                headers)
+        # f8: the upgrade request's provenance (frames are never rewritten).
+        provenance = provenance or {}
+        for key in ("rewritten_by", "signed_by", "signing_errors", "rewrite_trace"):
+            if provenance.get(key):
+                record[key] = list(provenance[key])
+        shaping = job.get("shaping") or {}
+        if shaping.get("wire") is not None:
+            names = shaping.get("redact_headers") or set()
+            if provenance.get("signed_by") and names:
+                record["request_headers"] = {k: ("[redacted]" if k.lower() in names else v)
+                                             for k, v in record["request_headers"].items()}
+            record = rules_core.scrub(record, shaping["wire"].secret_values)
         kept = ws_register(job, record)
         entry.update(recorded=kept, status=101)
         client = getattr(self, "_client_sock", None) or self.connection
@@ -2128,7 +2437,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 64_000:
+        if length <= 0 or length > 64_000 + rules_core.MAX_WIRE_BYTES:
             self._json(413, {"error": "bad request size"})
             return
         try:
@@ -2160,7 +2469,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000:
+        if length <= 0 or length > MAX_SCRIPT_BYTES + 20_000 + rules_core.MAX_WIRE_BYTES:
             self._json(413, {"error": "bad request size"})
             return
         try:
@@ -2170,7 +2479,6 @@ class RelayHandler(BaseHTTPRequestHandler):
             allowed = [str(h) for h in req.get("allowed_hosts") or []]
             oob = [str(h) for h in req.get("oob_suffixes") or []]
             policy = parse_method_policy(req.get("method_policy"))
-            shaping = parse_shaping(req.get("shaping"))
             pace = parse_pace(req.get("pace"))
             # The backend reserves this many requests from the run's ceiling
             # for the job; requests past it are refused and never sent.
@@ -2193,6 +2501,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid job id")
             if session_key and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", session_key):
                 raise ValueError("invalid session key")
+            # f8: sealed secrets are bound to the job id.
+            shaping = parse_shaping(req.get("shaping"), job_id)
             try:
                 adb = adb_proto.parse_policy(
                     req.get("adb"), refuse_ports=(RELAY_PORT, PROXY_PORT, SOCKS_PORT))
@@ -2228,7 +2538,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             with _jobs_lock:
                 _jobs.pop(token, None)
                 job["done"] = True
+            forget_secrets(job)
         result["egress"] = job["log"]
+        result.update(shaping_summary(job))
         result["exchanges"] = job["exchanges"]
         result["exchanges_dropped"] = job["dropped"]
         # Upstream requests and TCP connections actually sent to targets, so
@@ -2275,6 +2587,7 @@ def _drain_job(job: dict) -> dict:
         exchanges, job["exchanges"] = job["exchanges"], []
         dropped, job["dropped"] = job["dropped"], 0
         checkpoints, job["checkpoints"] = job["checkpoints"], []
+        shaping_errors, job["shaping_errors"] = job.get("shaping_errors") or [], []
         # Open tunnels keep appending to their record: hand back only closed ones.
         sockets = job.get("websockets") or []
         closed = [w for w in sockets if w.get("closed")]
@@ -2284,6 +2597,8 @@ def _drain_job(job: dict) -> dict:
            "requests_sent": int(job.get("sent") or 0), "tcp": _tcp_summary(job)}
     if checkpoints:
         out["bot_checkpoints"] = checkpoints
+    if shaping_errors:
+        out["shaping_errors"] = shaping_errors
     if job.get("udp_count") or job.get("udp"):
         out["udp"] = _udp_summary(job)
     if closed:
@@ -2315,7 +2630,7 @@ def shell_request(op: str, req: dict) -> tuple:
             allowed = [str(h) for h in req.get("allowed_hosts") or []][:500]
             oob = [str(h) for h in req.get("oob_suffixes") or []][:50]
             policy = parse_method_policy(req.get("method_policy"))
-            shaping = parse_shaping(req.get("shaping"))
+            shaping = parse_shaping(req.get("shaping"), job_id)
             pace = parse_pace(req.get("pace"))
             max_requests = req.get("max_requests")
             max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
@@ -2349,6 +2664,9 @@ def shell_request(op: str, req: dict) -> tuple:
             with _jobs_lock:
                 _jobs.pop(token, None)
                 _shells.pop(job_id, None)
+            forget_secrets(job)
+        elif isinstance(payload, dict):
+            payload = {**payload, **shaping_summary(job)}
         return status, payload
     token, job = _shell_job(job_id, session_key)
     if job is None:
@@ -2379,6 +2697,7 @@ def shell_request(op: str, req: dict) -> tuple:
             _jobs.pop(token, None)
             _shells.pop(job_id, None)
             job["done"] = True  # ends the shell's open WebSocket tunnels
+        forget_secrets(job)
     if isinstance(payload, dict):
         payload = {**payload, **_drain_job(job)}
     return status, payload
@@ -2394,6 +2713,7 @@ def revoke_jobs(job_ids: list, session_keys: list) -> int:
                     job.get("session_key") and job["session_key"] in keys):
                 _jobs.pop(token, None)
                 job["revoked"] = True
+                forget_secrets(job)
                 revoked += 1
         for job_id, token in list(_shells.items()):
             if token not in _jobs:

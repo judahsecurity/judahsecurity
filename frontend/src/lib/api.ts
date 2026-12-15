@@ -2588,11 +2588,18 @@ export interface ShapedMessage {
   status: number | null;
 }
 
+/** f8: whether the sandbox egress relay applies a rule or hook too. */
+export interface SandboxReach {
+  applies: boolean;
+  reason: string;
+}
+
 export interface SigningPreview {
   ok: boolean;
   error?: string;
   request?: ShapedMessage;
   trace?: { steps: Record<string, unknown>[]; headers_set: string[]; variables: Record<string, string> };
+  sandbox?: SandboxReach;
 }
 
 export interface AgentTrafficSettings {
@@ -6339,6 +6346,7 @@ class ApiClient {
       before: ShapedMessage;
       after: ShapedMessage;
       trace?: RewriteTraceStep[];
+      sandbox?: SandboxReach;
     };
   }
 

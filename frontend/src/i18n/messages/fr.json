@@ -6334,5 +6334,7 @@
   "common.analysisStored": "Analyse enregistrée",
   "errors.failedToFetchAssets": "Impossible de récupérer les actifs",
   "errors.failedToProbeAssets": "Impossible de sonder les actifs",
-  "errors.failedToCreateOrganization": "Impossible de créer l'organisation"
+  "errors.failedToCreateOrganization": "Impossible de créer l'organisation",
+  "trafficShaping.sandbox.applies": "Trafic des outils du sandbox : appliqué aussi par le relais de sortie du sandbox",
+  "trafficShaping.sandbox.notApplied": "Trafic des outils du sandbox : non appliqué"
 }

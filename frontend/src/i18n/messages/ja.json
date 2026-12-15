@@ -6334,5 +6334,7 @@
   "common.analysisStored": "分析を保存しました",
   "errors.failedToFetchAssets": "資産を取得できませんでした",
   "errors.failedToProbeAssets": "資産をプローブできませんでした",
-  "errors.failedToCreateOrganization": "組織を作成できませんでした"
+  "errors.failedToCreateOrganization": "組織を作成できませんでした",
+  "trafficShaping.sandbox.applies": "サンドボックスツールのトラフィック: サンドボックスの送信リレーでも適用",
+  "trafficShaping.sandbox.notApplied": "サンドボックスツールのトラフィック: 適用されない"
 }

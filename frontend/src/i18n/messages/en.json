@@ -6334,5 +6334,7 @@
   "common.analysisStored": "Analysis stored",
   "errors.failedToFetchAssets": "Failed to fetch assets",
   "errors.failedToProbeAssets": "Failed to probe assets",
-  "errors.failedToCreateOrganization": "Failed to create organization"
+  "errors.failedToCreateOrganization": "Failed to create organization",
+  "trafficShaping.sandbox.applies": "Sandboxed tools' traffic: applied by the sandbox egress relay too",
+  "trafficShaping.sandbox.notApplied": "Sandboxed tools' traffic: not applied"
 }

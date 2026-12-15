@@ -10,7 +10,7 @@ same text as before).
 
 ## Catalogues
 
-- `frontend/src/i18n/messages/{en,es,fr,de,pt-BR,ja,zh-CN}.json`: 6336 keys
+- `frontend/src/i18n/messages/{en,es,fr,de,pt-BR,ja,zh-CN}.json`: 6338 keys
   each (N8 had 279). `npm run lint:i18n` reports 0 errors and 0 warnings, so
   no locale falls back to English for any key.
 - **en is the source. es, fr, de, pt-BR, ja and zh-CN are machine-drafted**:
@@ -67,7 +67,7 @@ converted too.
 ## Checks
 
 - `npx tsc --noEmit -p .` clean.
-- `npm run -s lint:i18n`: 6336 keys, 7 locales, 0 errors, 0 warnings;
+- `npm run -s lint:i18n`: 6338 keys, 7 locales, 0 errors, 0 warnings;
   literal check 0 untranslated literals.
 - `npm run -s test:i18n`: 25 pass, 0 fail.
 - `npx eslint src`: 0 errors; warnings are the pre-existing ones (missing

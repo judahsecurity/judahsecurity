@@ -397,6 +397,13 @@ class Settings(BaseSettings):
     # and hooks are empty until an operator writes one, so this changes
     # nothing by itself; off removes the hooks from the transport entirely.
     AGENT_TRAFFIC_SHAPING: bool = True
+    # f8 (docs/parity/f8-sandbox-rewrite-tamper.md): send the org's full
+    # rewrite rule set and signing hooks (secrets sealed to the relay token
+    # and the job) with every sandbox job, so probe-egress applies them to
+    # sandboxed tools' HTTP traffic as the backend transport does. Off: only
+    # header-only request rules and identification reach the sandbox (pre-f8).
+    # No rules and no hooks means no change, as in ARTEX's capture proxy.
+    AGENT_SANDBOX_TRAFFIC_RULES: bool = True
     # d4: store a response body in full (beside its evidence record, sealed
     # with the org's evidence key) when it is larger than the 1 MiB kept in
     # the record, up to this many bytes; 0 = off. Needs AEGIS_EVIDENCE_DIR.

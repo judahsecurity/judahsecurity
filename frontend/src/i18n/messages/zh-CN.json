@@ -6334,5 +6334,7 @@
   "common.analysisStored": "分析已存储",
   "errors.failedToFetchAssets": "无法获取资产",
   "errors.failedToProbeAssets": "无法探测资产",
-  "errors.failedToCreateOrganization": "无法创建组织"
+  "errors.failedToCreateOrganization": "无法创建组织",
+  "trafficShaping.sandbox.applies": "沙箱工具的流量：沙箱出口中继也会应用",
+  "trafficShaping.sandbox.notApplied": "沙箱工具的流量：不应用"
 }

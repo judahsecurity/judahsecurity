@@ -108,6 +108,13 @@ def record_websocket(store: Any, item: Dict[str, Any], *, tool: str = "sandbox")
             "compressed": bool(item.get("compressed")), "tool": tool, "origin": "sandbox",
         },
     }
+    # f8: provenance of the upgrade request (the relay's rules and hooks).
+    rewritten = item.get("rewritten_by")
+    if isinstance(rewritten, list) and rewritten:
+        exchange["rewritten_by"] = [r for r in rewritten if isinstance(r, (int, str))][:50]
+    from app.services.agent.traffic_shaping import sandbox_provenance
+
+    exchange.update(sandbox_provenance(item))
     return store.record("http_exchange", exchange, target=url, test_type="websocket",
                         success=True)
 

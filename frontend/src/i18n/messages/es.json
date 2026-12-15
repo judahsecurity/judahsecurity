@@ -6334,5 +6334,7 @@
   "common.analysisStored": "Análisis guardado",
   "errors.failedToFetchAssets": "No se pudieron obtener los activos",
   "errors.failedToProbeAssets": "No se pudieron sondear los activos",
-  "errors.failedToCreateOrganization": "No se pudo crear la organización"
+  "errors.failedToCreateOrganization": "No se pudo crear la organización",
+  "trafficShaping.sandbox.applies": "Tráfico de las herramientas del sandbox: también lo aplica el relé de salida del sandbox",
+  "trafficShaping.sandbox.notApplied": "Tráfico de las herramientas del sandbox: no se aplica"
 }

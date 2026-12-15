@@ -6334,5 +6334,7 @@
   "common.analysisStored": "Analyse gespeichert",
   "errors.failedToFetchAssets": "Assets konnten nicht abgerufen werden",
   "errors.failedToProbeAssets": "Assets konnten nicht geprüft werden",
-  "errors.failedToCreateOrganization": "Organisation konnte nicht erstellt werden"
+  "errors.failedToCreateOrganization": "Organisation konnte nicht erstellt werden",
+  "trafficShaping.sandbox.applies": "Traffic von Sandbox-Tools: wird auch vom Sandbox-Egress-Relay angewendet",
+  "trafficShaping.sandbox.notApplied": "Traffic von Sandbox-Tools: nicht angewendet"
 }
