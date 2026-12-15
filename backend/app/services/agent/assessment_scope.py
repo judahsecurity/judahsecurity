@@ -63,6 +63,7 @@ def allowed_hosts(manager) -> set[str]:
         host = _host(identity.get("target", ""))
         if host:
             hosts.add(host)
+    hosts = _within_org_scope(manager, hosts)
     if hosts:
         # n5 (T61): the organization's admin-managed target-gate exemptions
         # join a run that has a scope (never create one on their own).
@@ -74,6 +75,52 @@ def allowed_hosts(manager) -> set[str]:
         except Exception:
             pass
     return hosts
+
+
+def _within_org_scope(manager, hosts: set[str]) -> set[str]:
+    """s3: a run's scope is a subset of its organization's scope.
+
+    Seed, registered, fallback and identity hosts the organization's scope
+    does not cover (``target_scope.agent_check``) are dropped, so every tool
+    that checks the run scope refuses them. A host a person approved through
+    ``request_network_access`` (``_scope_grants``) stays: that is the
+    explicit, audited approval for a host outside the inventory. Exemptions
+    are added by the caller. Without an organization context (CLI, unit
+    tests) or with ``AGENT_RUN_ORG_SCOPE`` off nothing is dropped.
+    """
+    from app.services import target_scope
+
+    if not hosts or not target_scope.agent_enforced():
+        return hosts
+    try:
+        from app.services.agent.tools import current_organization_id
+
+        organization_id = current_organization_id.get()
+    except Exception:
+        organization_id = None
+    if organization_id in (None, ""):
+        return hosts
+    grants = getattr(manager, "_scope_grants", None) or {}
+    kept = set()
+    for host in hosts:
+        if host in grants:
+            kept.add(host)
+            continue
+        ok, reason = target_scope.agent_check(organization_id, host.lstrip("*."))
+        if ok:
+            kept.add(host)
+        else:
+            dropped = getattr(manager, "_org_scope_dropped", None)
+            if not isinstance(dropped, set):
+                dropped = set()
+                try:
+                    manager._org_scope_dropped = dropped
+                except Exception:
+                    pass
+            if host not in dropped:
+                dropped.add(host)
+                _note_denial(host, f"outside the organization's scope: {reason}")
+    return kept
 
 
 def observation_scope_hosts(manager) -> set[str]:
@@ -94,6 +141,9 @@ def assert_url_in_scope(manager, url: str) -> str:
     host = parsed.hostname.lower().rstrip(".")
     scope = allowed_hosts(manager)
     if not scope:
+        if host in (getattr(manager, "_org_scope_dropped", None) or set()):
+            raise ValueError(f"Out-of-scope network destination blocked: {host} is outside the "
+                             "organization's approved scope")
         _note_denial(host, "no assessment scope registered")
         raise ValueError("No assessment network scope is registered")
     _note_allowlist(manager, scope)
@@ -103,6 +153,11 @@ def assert_url_in_scope(manager, url: str) -> str:
         for item in scope
     )
     if not exact and not wildcard:
+        dropped = getattr(manager, "_org_scope_dropped", None) or set()
+        if host in dropped:
+            raise ValueError(f"Out-of-scope network destination blocked: {host} is outside the "
+                             "organization's approved scope (add it as an in-scope asset, or ask "
+                             "with request_network_access(host, reason))")
         _note_denial(host, "host not in assessment scope")
         raise ValueError(f"Out-of-scope network destination blocked: {host} "
                          "(if the work needs it, ask with request_network_access(host, reason))")

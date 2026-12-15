@@ -495,7 +495,53 @@ def _launch_gate_and_template(db: Session, org_id: int, session_id: str,
                                          targetless=request.targetless)
             if error:
                 raise HTTPException(status_code=422, detail=error)
+    _refuse_seed_outside_org_scope(db, org_id, session_id, request)
     return request, template
+
+
+def launch_seed_targets(db: Optional[Session], session_id: str, request: "AgentQueryRequest") -> list:
+    """The targets a launch would seed the run with (s3).
+
+    An explicit ``target`` and a pilot target always count. For a new
+    autonomous run (agent / pilot mode) without one, the first URL or domain
+    of the objective counts too: the orchestrator seeds the run with it.
+    """
+    from app.services.agent.tools import extract_seed_target
+
+    mode = request.mode or "assist"
+    targets = []
+    if request.target and request.target.strip():
+        targets.append(request.target.strip())
+    pilot_target = (request.pilot or {}).get("target") if isinstance(request.pilot, dict) else None
+    if pilot_target and str(pilot_target).strip():
+        targets.append(str(pilot_target).strip())
+    if not targets and mode in ("agent", "pilot"):
+        is_new = db is None or db.query(AgentConversation).filter_by(session_id=session_id).first() is None
+        if is_new:
+            seed = extract_seed_target(request.question or "")
+            if seed:
+                targets.append(seed)
+    return targets
+
+
+def _refuse_seed_outside_org_scope(db: Session, org_id: int, session_id: str,
+                                   request: "AgentQueryRequest") -> None:
+    """s3: a run cannot be launched at a seed outside the organization's scope.
+
+    Covers every launch that goes through ``query_agent`` or the WebSocket
+    (REST, triggers, run templates, orchestrator chat, custom assistants,
+    the MCP platform server and run relaunches). 403 names the host and the
+    reason; the refusal is audited.
+    """
+    from app.services import target_scope
+
+    if not target_scope.agent_enforced():
+        return
+    targets = launch_seed_targets(db, session_id, request)
+    if not targets:
+        return
+    target_scope.refuse_unless_in_scope(db, organization_id=org_id, targets=targets,
+                                        action="agent.run")
 
 
 def _after_launch(org_id: int, session_id: str, request: "AgentQueryRequest", question: str,

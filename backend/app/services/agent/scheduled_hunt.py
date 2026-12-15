@@ -136,6 +136,27 @@ def continuation_plan(snapshot: dict, run: dict | None, target: str) -> tuple[st
     return revision, prompt
 
 
+def _scope_refusal(organization_id: int, target: str) -> str:
+    """Blocking: why ``target`` may not seed a scheduled run, or ''."""
+    from app.db.database import SessionLocal
+    from app.services import target_scope
+    from app.services.platform_audit import record
+
+    if not target_scope.agent_enforced():
+        return ""
+    db = SessionLocal()
+    try:
+        ok, reason = target_scope.check_target_in_org_scope(db, int(organization_id), target)
+    finally:
+        db.close()
+    if ok:
+        return ""
+    host = target_scope.target_host(target) or str(target)[:200]
+    record("agent.run.target_refused", organization_id=int(organization_id), target=host,
+           outcome="refused", actor="scheduler", detail={"reason": reason[:500]})
+    return target_scope.refusal_message(host, reason)
+
+
 async def run_tester_process_targets(
     *,
     organization_id: int,
@@ -157,6 +178,11 @@ async def run_tester_process_targets(
     orch = await get_agent_orchestrator()
     results = []
     for target in targets:
+        # s3: a scheduled run only starts at a seed in the organization's scope.
+        refused = await asyncio.to_thread(_scope_refusal, organization_id, target)
+        if refused:
+            results.append({"target": target, "error": refused, "refused": "out_of_scope"})
+            continue
         objective, todos = build_initial_objective("tester_process", target)
         seed = run_key or uuid.uuid4().hex
         target_hash = hashlib.sha256(f"{seed}:{target}".encode()).hexdigest()[:24]
