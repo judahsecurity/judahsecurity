@@ -6358,5 +6358,12 @@
   "logs.count": "{count} lines",
   "logs.dropped": "{count} dropped",
   "logs.loadOlder": "Load older",
-  "logs.empty": "No log lines match these filters."
+  "logs.empty": "No log lines match these filters.",
+  "llmCatalog.preset": "Start from a model",
+  "llmCatalog.presetPlaceholder": "Choose a preset model (optional)",
+  "llmCatalog.presetHint": "Fills the provider format, model id, token limits and official base URL. Limits are published figures; check them against your provider.",
+  "llmCatalog.officialUrls": "Official:",
+  "llmCatalog.reportedLimits": "Provider reports a context window of {context} and max output of {output} tokens.",
+  "llmCatalog.advanced": "Advanced settings",
+  "llmCatalog.advancedHint": "Cache prices, rate limits, reasoning, session headers, extra headers and extra request body."
 }

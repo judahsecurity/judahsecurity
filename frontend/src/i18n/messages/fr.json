@@ -6358,5 +6358,12 @@
   "logs.count": "{count} lignes",
   "logs.dropped": "{count} ignorées",
   "logs.loadOlder": "Charger les plus anciens",
-  "logs.empty": "Aucune ligne de journal ne correspond à ces filtres."
+  "logs.empty": "Aucune ligne de journal ne correspond à ces filtres.",
+  "llmCatalog.preset": "Partir d’un modèle",
+  "llmCatalog.presetPlaceholder": "Choisir un modèle prédéfini (facultatif)",
+  "llmCatalog.presetHint": "Remplit le format du fournisseur, l’id du modèle, les limites de jetons et l’URL de base officielle. Les limites sont les chiffres publiés ; vérifiez-les auprès de votre fournisseur.",
+  "llmCatalog.officialUrls": "Officielle :",
+  "llmCatalog.reportedLimits": "Le fournisseur indique une fenêtre de contexte de {context} et une sortie maximale de {output} jetons.",
+  "llmCatalog.advanced": "Paramètres avancés",
+  "llmCatalog.advancedHint": "Prix du cache, limites de débit, raisonnement, en-têtes de session, en-têtes supplémentaires et corps de requête supplémentaire."
 }

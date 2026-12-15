@@ -505,10 +505,12 @@ def test_connection_test_and_model_list_routes(client, monkeypatch):
 
     def fake_get(url, headers, timeout=15.0):
         seen["url"], seen["auth"] = url, headers.get("Authorization")
-        return {"data": [{"id": "gpt-b"}, {"id": "gpt-a"}]}
+        return {"data": [{"id": "gpt-b", "context_window": 128000, "max_output_tokens": 16384},
+                         {"id": "gpt-a"}]}
     monkeypatch.setattr(llm_profiles, "_http_get_json", fake_get)
     models = client.get(f"/llm/profiles/{created['id']}/models").json()
-    assert models == {"ok": True, "models": ["gpt-a", "gpt-b"]}
+    assert models == {"ok": True, "models": ["gpt-a", "gpt-b"],
+                      "limits": {"gpt-b": {"context_window": 128000, "max_output_tokens": 16384}}}
     assert seen["url"] == "https://api.openai.com/v1/models" and seen["auth"] == "Bearer sk-123456789"
 
 

@@ -10,6 +10,7 @@
     "test:config": "node --test next-config.test.mjs",
     "test:timeline": "node --test src/lib/threat-intel-timeline.test.mjs",
     "test:logs": "node --test src/lib/log-lines.test.mjs",
+    "test:llm-catalog": "node --test src/lib/llm-model-catalog.test.mjs",
     "lint:i18n": "node scripts/check-i18n.mjs && node scripts/check-i18n-literals.mjs",
     "test:i18n": "node --test src/i18n/core.test.mjs scripts/check-i18n.test.mjs scripts/check-i18n-literals.test.mjs"
   },

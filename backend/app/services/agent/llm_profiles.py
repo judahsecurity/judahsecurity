@@ -680,8 +680,76 @@ def _http_get_json(url: str, headers: dict, timeout: float = 15.0, proxy: str = 
     return resp.json()
 
 
+_TOKEN_COUNT_MAX = 2**31 - 1
+
+
+def _token_count(*values: Any) -> int:
+    """First value that is a positive whole number fitting an int column; else 0.
+
+    Providers put limits in different fields and some send junk (strings,
+    booleans, negatives); none of that should reach a profile's limits.
+    """
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, int) and 0 < value <= _TOKEN_COUNT_MAX:
+            return value
+    return 0
+
+
+def model_limits(row: Any) -> dict:
+    """Context window / max output a model-list entry reports, model fields first.
+
+    Understands OpenAI-compatible ``context_window``/``max_output_tokens``,
+    OpenRouter ``context_length`` and ``top_provider`` and Anthropic
+    ``max_input_tokens``/``max_tokens``. Empty when nothing usable is there.
+    """
+    if not isinstance(row, dict):
+        return {}
+    top = row.get("top_provider") if isinstance(row.get("top_provider"), dict) else {}
+    out = {}
+    window = _token_count(row.get("context_window"), row.get("context_length"),
+                          row.get("max_input_tokens"), top.get("context_length"))
+    output = _token_count(row.get("max_output_tokens"), row.get("max_completion_tokens"),
+                          row.get("max_tokens"), top.get("max_completion_tokens"))
+    if window:
+        out["context_window"] = window
+    if output:
+        out["max_output_tokens"] = output
+    return out
+
+
+def _collect(rows: Any, id_field: str, alt_field: str = "") -> tuple[list[str], dict]:
+    ids: set = set()
+    limits: dict = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        model_id = row.get(id_field) or (row.get(alt_field) if alt_field else None)
+        if not model_id:
+            continue
+        model_id = str(model_id)
+        ids.add(model_id)
+        found = model_limits(row)
+        if found and model_id not in limits:
+            limits[model_id] = found
+    return sorted(ids), limits
+
+
 def list_models(profile: Any, *, http_get=None) -> list[str]:
     """Model ids the endpoint advertises (provider-specific list call)."""
+    return list_models_detailed(profile, http_get=http_get)[0]
+
+
+def list_models_detailed(profile: Any, *, http_get=None) -> tuple[list[str], dict]:
+    """Model ids plus the per-model token limits the provider reported.
+
+    Returns ``(ids, limits)`` where ``limits`` maps a model id to
+    ``{"context_window": int, "max_output_tokens": int}`` (either key may be
+    missing); models without reported limits are absent from it.
+    """
     fmt = profile.provider_format
     base = effective_base_url(fmt, profile.base_url) or ""
     pinner = None
@@ -708,11 +776,11 @@ def list_models(profile: Any, *, http_get=None) -> list[str]:
         headers["anthropic-version"] = "2023-06-01"
         root = base[:-3] if base.endswith("/v1") else base
         data = http_get(f"{root}/v1/models?limit=100", headers)
-        return sorted({str(m.get("id")) for m in (data or {}).get("data", []) if m.get("id")})
+        return _collect((data or {}).get("data", []), "id")
     if fmt == "ollama":
         root = base[:-3] if base.endswith("/v1") else base
         data = http_get(f"{root}/api/tags", headers)
-        return sorted({str(m.get("name")) for m in (data or {}).get("models", []) if m.get("name")})
+        return _collect((data or {}).get("models", []), "name")
     if fmt == "bedrock_gateway":
         from app.services.agent.bedrock_gateway import (
             parse_aws_credentials, region_from_url, sigv4_headers,
@@ -732,12 +800,11 @@ def list_models(profile: Any, *, http_get=None) -> list[str]:
                 headers["Authorization"] = f"Bearer {key}"
             data = http_get(f"{base}/foundation-models", headers)
         rows = (data or {}).get("modelSummaries") or (data or {}).get("data") or []
-        return sorted({str(m.get("modelId") or m.get("id")) for m in rows
-                       if m.get("modelId") or m.get("id")})
+        return _collect(rows, "modelId", "id")
     if key:
         headers["Authorization"] = f"Bearer {key}"
     data = http_get(f"{base}/models", headers)
-    return sorted({str(m.get("id")) for m in (data or {}).get("data", []) if m.get("id")})
+    return _collect((data or {}).get("data", []), "id")
 
 
 def run_connection_test(profile: Any) -> dict:

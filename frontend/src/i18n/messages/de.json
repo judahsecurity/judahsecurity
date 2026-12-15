@@ -6358,5 +6358,12 @@
   "logs.count": "{count} Zeilen",
   "logs.dropped": "{count} verworfen",
   "logs.loadOlder": "Ältere laden",
-  "logs.empty": "Keine Protokollzeilen passen zu diesen Filtern."
+  "logs.empty": "Keine Protokollzeilen passen zu diesen Filtern.",
+  "llmCatalog.preset": "Mit einem Modell beginnen",
+  "llmCatalog.presetPlaceholder": "Vorgefertigtes Modell wählen (optional)",
+  "llmCatalog.presetHint": "Füllt Anbieterformat, Modell-ID, Token-Grenzen und offizielle Basis-URL aus. Die Grenzen sind veröffentlichte Werte; prüfen Sie sie bei Ihrem Anbieter.",
+  "llmCatalog.officialUrls": "Offiziell:",
+  "llmCatalog.reportedLimits": "Der Anbieter meldet ein Kontextfenster von {context} und maximal {output} Ausgabe-Tokens.",
+  "llmCatalog.advanced": "Erweiterte Einstellungen",
+  "llmCatalog.advancedHint": "Cache-Preise, Ratenlimits, Reasoning, Sitzungs-Header, zusätzliche Header und zusätzlicher Request-Body."
 }

@@ -6358,5 +6358,12 @@
   "logs.count": "{count} linhas",
   "logs.dropped": "{count} descartadas",
   "logs.loadOlder": "Carregar anteriores",
-  "logs.empty": "Nenhuma linha de registro corresponde a estes filtros."
+  "logs.empty": "Nenhuma linha de registro corresponde a estes filtros.",
+  "llmCatalog.preset": "Começar a partir de um modelo",
+  "llmCatalog.presetPlaceholder": "Escolha um modelo predefinido (opcional)",
+  "llmCatalog.presetHint": "Preenche o formato do provedor, o id do modelo, os limites de tokens e a URL base oficial. Os limites são valores publicados; confira com seu provedor.",
+  "llmCatalog.officialUrls": "Oficial:",
+  "llmCatalog.reportedLimits": "O provedor informa uma janela de contexto de {context} e saída máxima de {output} tokens.",
+  "llmCatalog.advanced": "Configurações avançadas",
+  "llmCatalog.advancedHint": "Preços de cache, limites de taxa, raciocínio, cabeçalhos de sessão, cabeçalhos extras e corpo de requisição extra."
 }

@@ -6358,5 +6358,12 @@
   "logs.count": "{count} 行",
   "logs.dropped": "已丢弃 {count} 条",
   "logs.loadOlder": "加载更早的",
-  "logs.empty": "没有符合这些筛选条件的日志行。"
+  "logs.empty": "没有符合这些筛选条件的日志行。",
+  "llmCatalog.preset": "从模型开始",
+  "llmCatalog.presetPlaceholder": "选择预设模型（可选）",
+  "llmCatalog.presetHint": "自动填写提供方格式、模型 ID、令牌上限和官方基础 URL。上限为公开数据，请向提供方核实。",
+  "llmCatalog.officialUrls": "官方：",
+  "llmCatalog.reportedLimits": "提供方报告的上下文窗口为 {context}，最大输出为 {output} 个令牌。",
+  "llmCatalog.advanced": "高级设置",
+  "llmCatalog.advancedHint": "缓存价格、速率限制、推理、会话标头、额外标头和额外请求体。"
 }

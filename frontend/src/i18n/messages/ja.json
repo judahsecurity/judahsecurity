@@ -6358,5 +6358,12 @@
   "logs.count": "{count} 行",
   "logs.dropped": "{count} 件破棄",
   "logs.loadOlder": "古いものを読み込む",
-  "logs.empty": "条件に一致するログ行はありません。"
+  "logs.empty": "条件に一致するログ行はありません。",
+  "llmCatalog.preset": "モデルから始める",
+  "llmCatalog.presetPlaceholder": "プリセットのモデルを選択（任意）",
+  "llmCatalog.presetHint": "プロバイダー形式、モデル ID、トークン上限、公式のベース URL を入力します。上限は公開値なので、プロバイダーで確認してください。",
+  "llmCatalog.officialUrls": "公式：",
+  "llmCatalog.reportedLimits": "プロバイダーの報告：コンテキストウィンドウ {context}、最大出力 {output} トークン。",
+  "llmCatalog.advanced": "詳細設定",
+  "llmCatalog.advancedHint": "キャッシュ価格、レート制限、推論、セッションヘッダー、追加ヘッダー、追加リクエスト本文。"
 }

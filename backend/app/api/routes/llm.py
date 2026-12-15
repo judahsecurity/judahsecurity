@@ -26,7 +26,7 @@ from app.services.agent.llm_profiles import (
     PROVIDER_FORMATS,
     BaseUrlRejected,
     extra_body_supported,
-    list_models,
+    list_models_detailed,
     run_connection_test,
     validate_extra_body,
     validate_extra_headers,
@@ -445,7 +445,10 @@ def _models_or_error(profile) -> dict:
     from app.services.agent.llm_errors import classify_llm_error
 
     try:
-        return {"ok": True, "models": list_models(profile)[:500]}
+        ids, limits = list_models_detailed(profile)
+        ids = ids[:500]
+        kept = {m: limits[m] for m in ids if m in limits}
+        return {"ok": True, "models": ids, "limits": kept}
     except BaseUrlRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

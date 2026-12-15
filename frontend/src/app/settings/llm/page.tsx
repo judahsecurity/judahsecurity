@@ -5,6 +5,8 @@ import {
   Activity,
   BarChart3,
   CheckCircle,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   Pencil,
   Plug,
@@ -53,6 +55,10 @@ import {
   type LlmProviderFormat,
 } from '@/lib/api';
 import { useI18n, tr } from '@/i18n';
+import {
+  MODEL_CATALOG, applyCatalogEntry, applyReportedLimits, baseUrlSuggestions, catalogEntry, catalogMatch,
+  type ModelLimits,
+} from '@/lib/llm-model-catalog';
 
 const FORMATS: { value: LlmProviderFormat; label: string; hint: string }[] = [
   { value: 'anthropic', get label() { return tr('common.anthropic'); }, get hint() { return tr('settingsLlm.claudeMessagesApiBaseUrl'); } },
@@ -174,6 +180,8 @@ export default function LlmSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelLimits, setModelLimits] = useState<Record<string, ModelLimits>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [testing, setTesting] = useState<number | null>(null);
   const [testResults, setTestResults] = useState<Record<number, LlmConnectionTest>>({});
   const [posturing, setPosturing] = useState<number | null>(null);
@@ -206,6 +214,8 @@ export default function LlmSettingsPage() {
     setEditing(null);
     setDraft(EMPTY);
     setModels([]);
+    setModelLimits({});
+    setAdvancedOpen(false);
     setDialogOpen(true);
   };
 
@@ -213,10 +223,29 @@ export default function LlmSettingsPage() {
     setEditing(p);
     setDraft(draftFrom(p));
     setModels([]);
+    setModelLimits({});
+    setAdvancedOpen(false);
     setDialogOpen(true);
   };
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+
+  // Pick a model id: fill empty limit fields from what the provider reported
+  // for it, else from the preset catalog.
+  const chooseModel = (model: string) => setDraft((d) => {
+    const next = { ...d, model };
+    const reported = modelLimits[model.trim()];
+    if (reported) return applyReportedLimits(next, reported);
+    const preset = catalogMatch(d.provider_format, model);
+    return preset ? applyReportedLimits(next, {
+      context_window: preset.context_window ?? undefined, max_output_tokens: preset.max_output_tokens ?? undefined,
+    }) : next;
+  });
+
+  const choosePreset = (key: string) => {
+    const entry = catalogEntry(key);
+    if (entry) setDraft((d) => applyCatalogEntry(d, entry));
+  };
 
   const setLimit = <K extends keyof LlmProfileLimitsDraft>(key: K, value: LlmProfileLimitsDraft[K]) =>
     setDraft((d) => ({ ...d, limits: { ...d.limits, [key]: value } }));
@@ -224,6 +253,7 @@ export default function LlmSettingsPage() {
   const save = async () => {
     const limitsProblem = limitsError(draft.provider_format, draft.limits, draft.max_output_tokens);
     if (limitsProblem) {
+      setAdvancedOpen(true);
       toast({ variant: 'destructive', title: t('llmLimits.invalid'), description: t(limitsProblem as MessageKey) });
       return;
     }
@@ -236,6 +266,7 @@ export default function LlmSettingsPage() {
         }
         extraBody = parsed;
       } catch (err) {
+        setAdvancedOpen(true);
         toast({ variant: 'destructive', title: tl('settingsLlm.invalidExtraRequestBody'),
           description: err instanceof Error ? err.message : tl('settingsLlm.notValidJson') });
         return;
@@ -289,6 +320,9 @@ export default function LlmSettingsPage() {
         profile_id: editing?.id,
       });
       setModels(res.models);
+      const limits = res.limits || {};
+      setModelLimits(limits);
+      setDraft((d) => applyReportedLimits(d, limits[d.model.trim()]));
       if (!res.ok) toast({ variant: 'destructive', title: tl('settingsLlm.modelListFailed'), description: res.error || res.error_class });
       else if (!res.models.length) toast({ title: tl('settingsLlm.noModelsAdvertised'), description: tl('settingsLlm.typeTheModelIdManually') });
     } catch (err) {
@@ -375,6 +409,10 @@ export default function LlmSettingsPage() {
 
   const healthFor = (id: number) => health?.profiles.find((h) => h.profile_id === id);
   const formatHint = FORMATS.find((f) => f.value === draft.provider_format)?.hint;
+  const presetMatch = catalogMatch(draft.provider_format, draft.model);
+  const presetKey = presetMatch?.key ?? '';
+  const urlSuggestions = baseUrlSuggestions(draft.provider_format, presetMatch?.vendor);
+  const reportedLimits = modelLimits[draft.model.trim()];
   const openaiWire = ['openai', 'openai_compatible', 'ollama'].includes(draft.provider_format);
 
   return (
@@ -646,6 +684,20 @@ export default function LlmSettingsPage() {
             <DialogDescription>{formatHint}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2 md:col-span-2">
+              <Label>{tl('llmCatalog.preset')}</Label>
+              <Select value={presetKey} onValueChange={choosePreset}>
+                <SelectTrigger>
+                  <SelectValue placeholder={tl('llmCatalog.presetPlaceholder')} />
+                </SelectTrigger>
+                <SelectContent>
+                  {MODEL_CATALOG.map((entry) => (
+                    <SelectItem key={entry.key} value={entry.key}>{entry.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">{tl('llmCatalog.presetHint')}</p>
+            </div>
             <div className="space-y-2">
               <Label>{tl('common.name')}</Label>
               <Input value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder={tl('common.openrouterSonnet')} />
@@ -667,6 +719,17 @@ export default function LlmSettingsPage() {
               <Label>{tl('common.baseUrl')}</Label>
               <Input value={draft.base_url} onChange={(e) => set('base_url', e.target.value)}
                 placeholder={draft.provider_format === 'bedrock_gateway' ? 'https://bedrock-runtime.us-east-1.amazonaws.com' : 'https://openrouter.ai/api/v1'} />
+              {urlSuggestions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-xs text-muted-foreground">{tl('llmCatalog.officialUrls')}</span>
+                  {urlSuggestions.map((u) => (
+                    <Button key={u.url} type="button" size="sm" variant={draft.base_url.trim() === u.url ? 'secondary' : 'outline'}
+                      className="h-6 px-2 text-xs" title={u.url} onClick={() => set('base_url', u.url)}>
+                      {u.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 {tl('settingsLlm.privateLoopbackAndLinkLocal')}
               </p>
@@ -679,7 +742,7 @@ export default function LlmSettingsPage() {
             <div className="space-y-2">
               <Label>{tl('common.model')}</Label>
               <div className="flex gap-2">
-                <Input value={draft.model} onChange={(e) => set('model', e.target.value)} list="llm-model-options" placeholder={tl('common.modelId')} />
+                <Input value={draft.model} onChange={(e) => chooseModel(e.target.value)} list="llm-model-options" placeholder={tl('common.modelId')} />
                 <Button type="button" variant="outline" onClick={fetchModels} disabled={fetchingModels} title={tl('settingsLlm.fetchTheModelList')}>
                   {fetchingModels ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                 </Button>
@@ -690,6 +753,13 @@ export default function LlmSettingsPage() {
                 ))}
               </datalist>
               {models.length > 0 && <p className="text-xs text-muted-foreground">{tl('settingsLlm.modelsAvailable', { modelsCount: models.length })}</p>}
+              {reportedLimits && (
+                <p className="text-xs text-muted-foreground">
+                  {tl('llmCatalog.reportedLimits', {
+                    context: reportedLimits.context_window ?? '—', output: reportedLimits.max_output_tokens ?? '—',
+                  })}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label>{tl('settingsLlm.contextWindowTokens')}</Label>
@@ -708,20 +778,31 @@ export default function LlmSettingsPage() {
               <Input type="number" step="0.01" value={draft.output_price} onChange={(e) => set('output_price', e.target.value)} placeholder="built-in" />
             </div>
             <div className="space-y-2">
-              <Label>{tl('settingsLlm.cacheReadPriceMtok')}</Label>
-              <Input type="number" step="0.01" value={draft.cache_read_price} onChange={(e) => set('cache_read_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
-            </div>
-            <div className="space-y-2">
-              <Label>{tl('settingsLlm.cacheWritePriceMtok')}</Label>
-              <Input type="number" step="0.01" value={draft.cache_write_price} onChange={(e) => set('cache_write_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
-            </div>
-            <div className="space-y-2">
               <Label>{tl('settingsLlm.priorityLowerFirst')}</Label>
               <Input type="number" value={draft.priority} onChange={(e) => set('priority', e.target.value)} />
             </div>
             <div className="flex items-center gap-3 pt-6">
               <Switch checked={draft.enabled} onCheckedChange={(v) => set('enabled', v)} />
               <Label>{tl('common.enabled')}</Label>
+            </div>
+          </div>
+          <div className="border-t pt-3">
+            <Button type="button" variant="ghost" size="sm" className="px-0" aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen((v) => !v)}>
+              {advancedOpen ? <ChevronDown className="h-4 w-4 mr-1" /> : <ChevronRight className="h-4 w-4 mr-1" />}
+              {tl('llmCatalog.advanced')}
+            </Button>
+            {!advancedOpen && <p className="text-xs text-muted-foreground">{tl('llmCatalog.advancedHint')}</p>}
+          </div>
+          {advancedOpen && (
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <Label>{tl('settingsLlm.cacheReadPriceMtok')}</Label>
+              <Input type="number" step="0.01" value={draft.cache_read_price} onChange={(e) => set('cache_read_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
+            </div>
+            <div className="space-y-2">
+              <Label>{tl('settingsLlm.cacheWritePriceMtok')}</Label>
+              <Input type="number" step="0.01" value={draft.cache_write_price} onChange={(e) => set('cache_write_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
             </div>
             <LlmProfileLimitsFields format={draft.provider_format} value={draft.limits} onChange={setLimit} />
             {openaiWire && (
@@ -794,6 +875,7 @@ export default function LlmSettingsPage() {
               </div>
             )}
           </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
               {tl('common.cancel')}

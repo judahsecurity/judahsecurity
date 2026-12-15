@@ -1373,6 +1373,15 @@ export interface ScopeSentrySyncReport {
   technologies_linked: number;
 }
 
+/** Model list from a provider; `limits` holds per-model token limits it reported. */
+export interface LlmModelList {
+  ok: boolean;
+  models: string[];
+  limits?: Record<string, { context_window?: number; max_output_tokens?: number }>;
+  error?: string;
+  error_class?: string;
+}
+
 export interface BackendLogItem {
   seq: number;
   /** Database id; only on persisted history rows. */
@@ -6112,12 +6121,12 @@ class ApiClient {
     return response.data;
   }
 
-  async getLlmProfileModels(id: number): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+  async getLlmProfileModels(id: number): Promise<LlmModelList> {
     const response = await this.client.get(`/llm/profiles/${id}/models`, { timeout: 30000 });
     return response.data;
   }
 
-  async previewLlmModels(data: { provider_format: LlmProviderFormat; base_url?: string; api_key?: string; profile_id?: number }): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+  async previewLlmModels(data: { provider_format: LlmProviderFormat; base_url?: string; api_key?: string; profile_id?: number }): Promise<LlmModelList> {
     const response = await this.client.post('/llm/models/preview', data, { timeout: 30000 });
     return response.data;
   }
