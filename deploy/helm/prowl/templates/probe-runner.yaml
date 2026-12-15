@@ -130,6 +130,19 @@ spec:
             {{- with $w.tolerations }}
             - {name: PROBE_KUBE_TOLERATIONS, value: {{ toJson . | quote }}}
             {{- end }}
+            {{- with $w.kvm }}
+            {{- if .enabled }}
+            {{- if not (has .mode (list "resource" "hostpath")) }}
+            {{- fail "sandbox.worker.kvm.mode must be resource or hostpath" }}
+            {{- end }}
+            - {name: PROBE_WORKER_KVM, value: "1"}
+            - {name: PROBE_KUBE_KVM_MODE, value: {{ .mode | quote }}}
+            - {name: PROBE_KUBE_KVM_RESOURCE, value: {{ .resource | quote }}}
+            {{- if .gid }}
+            - {name: PROBE_WORKER_KVM_GID, value: {{ .gid | quote }}}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: PROBE_KUBE_POD_LABELS
               value: {{ dict "app.kubernetes.io/part-of" (include "prowl.fullname" .) | toJson | quote }}
             {{- end }}

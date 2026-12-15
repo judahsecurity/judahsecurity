@@ -59,6 +59,13 @@ class Settings:
         self.uid = os.environ.get("PROBE_WORKER_USER", "65534:65534")
         # Distinguishes this dispatcher's containers from another deployment's.
         self.owner = os.environ.get("PROBE_WORKER_OWNER", "prowl")
+        # T58: hardware virtualisation for Android emulators in workers. Off
+        # unless PROBE_WORKER_KVM is set; the device must exist (checked at
+        # worker creation) and is added with its group, nothing else.
+        self.kvm = os.environ.get("PROBE_WORKER_KVM", "").strip().lower() in ("1", "true", "yes", "on")
+        self.kvm_device = os.environ.get("PROBE_WORKER_KVM_DEVICE", "/dev/kvm") or "/dev/kvm"
+        raw_gid = os.environ.get("PROBE_WORKER_KVM_GID", "").strip()
+        self.kvm_gid: Optional[int] = int(raw_gid) if raw_gid.isdigit() else None
 
 
 class DockerError(RuntimeError):
@@ -164,10 +171,48 @@ def token_sha256(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def worker_spec(settings: Settings, session_key: str, token: str) -> Dict[str, Any]:
+def kvm_device_check(path: str) -> Tuple[bool, str, Optional[int]]:
+    """Whether ``path`` is a character device here; its gid when it is."""
+    import stat as _stat
+
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        return False, f"{path} is not present ({type(exc).__name__})", None
+    if not _stat.S_ISCHR(info.st_mode):
+        return False, f"{path} is not a character device", None
+    return True, "", info.st_gid
+
+
+def kvm_host_config(settings: Settings, check=kvm_device_check) -> Dict[str, Any]:
+    """HostConfig additions that expose /dev/kvm to a worker (T58).
+
+    Empty when ``PROBE_WORKER_KVM`` is off. Refused (DockerError) when it is
+    on and the device is missing: a worker silently started without KVM
+    would run an emulator in software for hours. Only the one device node is
+    mapped (``rwm`` on that node's cgroup rule) and only its group is added;
+    the worker keeps every other restriction (no capabilities, read-only
+    root, non-root user, no new privileges).
+    """
+    if not settings.kvm:
+        return {}
+    ok, reason, gid = check(settings.kvm_device)
+    if not ok:
+        raise DockerError(f"PROBE_WORKER_KVM is set but {reason}; refusing to start the worker")
+    group = settings.kvm_gid if settings.kvm_gid is not None else gid
+    extra: Dict[str, Any] = {"Devices": [{"PathOnHost": settings.kvm_device,
+                                          "PathInContainer": "/dev/kvm",
+                                          "CgroupPermissions": "rwm"}]}
+    if group is not None:
+        extra["GroupAdd"] = [str(group)]
+    return extra
+
+
+def worker_spec(settings: Settings, session_key: str, token: str,
+                kvm_check=kvm_device_check) -> Dict[str, Any]:
     """The container create body for one session worker (pure, tested)."""
     memory = max(128, settings.memory_mb) * 1024 * 1024
-    return {
+    spec = {
         "Image": settings.image,
         "Cmd": ["python", "-I", "/app/runner.py"],
         "User": settings.uid,
@@ -195,6 +240,12 @@ def worker_spec(settings: Settings, session_key: str, token: str) -> Dict[str, A
             "RestartPolicy": {"Name": "no"},
         },
     }
+    kvm = kvm_host_config(settings, kvm_check)
+    if kvm:
+        spec["HostConfig"].update(kvm)
+        spec["Env"].append("PROBE_WORKER_KVM=1")
+        spec["Labels"]["prowl.kvm"] = "1"
+    return spec
 
 
 def mcp_spec(settings: Settings, session_key: str, profile: Dict[str, Any]) -> Dict[str, Any]:

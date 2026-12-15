@@ -48,9 +48,20 @@ spec:
         has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken &&
         (!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default')
       message: no ServiceAccount token
+    {{- $kvm := .Values.sandbox.worker.kvm }}
+    {{- if and $kvm.enabled (eq $kvm.mode "hostpath") }}
+    # T58 hostpath mode: the only host path a worker may mount is the KVM
+    # character device, and only workers (never MCP Pods) may mount it.
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir) ||
+          (variables.kind == 'worker' && has(v.hostPath) && v.hostPath.path == '/dev/kvm' &&
+           has(v.hostPath.type) && v.hostPath.type == 'CharDevice'))
+      message: emptyDir volumes only (plus /dev/kvm as a CharDevice for workers)
+    {{- else }}
     - expression: >-
         !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir))
       message: emptyDir volumes only
+    {{- end }}
     - expression: "!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && size(variables.containers) == 1"
       message: one container, no init or ephemeral containers
     - expression: >-
