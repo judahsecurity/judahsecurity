@@ -293,7 +293,7 @@ export function WizSection() {
                     </p>
                   )}
                   {item.last_sync_stats?.findings_scope?.startsWith('related_issues_') && (
-                    <p className="text-xs text-muted-foreground mt-1">{t('wizSection.findingImportCoversWizFindings', { value: item.internet_exposed_only ? 'internet-accessible ' : '' })}</p>
+                    <p className="text-xs text-muted-foreground mt-1">{(item.internet_exposed_only ? t('wizSection.findingImportCoversWizFindingsExposed') : t('wizSection.findingImportCoversWizFindings'))}</p>
                   )}
                   {item.last_sync_stats?.assets_complete && item.last_sync_ok === false && (
                     <p className="text-xs text-amber-400 mt-1">{t('wizSection.assetSnapshotCompletedTheFindings')}</p>
@@ -395,7 +395,7 @@ export function WizSection() {
                   </div>
                   {http.pageTitle && <p>{t('wizSection.pageTitle', { pageTitle: http.pageTitle })}</p>}
                   <p className="text-xs text-muted-foreground">
-                    Technologies: {technologies.length ? technologies.join(', ') : t('common.noneReported')} {t('wizSection.linkedResources', { value: endpoint.resources?.length || 0 })}
+                    {t('wizSection.technologiesLabel')} {technologies.length ? technologies.join(', ') : t('common.noneReported')} {t('wizSection.linkedResources', { value: endpoint.resources?.length || 0 })}
                   </p>
                   {item.ai_components.length > 0 && (
                     <p className="text-xs text-muted-foreground">
@@ -469,11 +469,11 @@ export function WizSection() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">{t('wizSection.clientId', { value: editing && '(optional)' })}</label>
+                <label className="text-sm font-medium">{editing ? t('wizSection.clientIdOptional') : t('wizSection.clientId')}</label>
                 <Input type="password" value={form.client_id} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('wizSection.serviceAccountClientId')} onChange={(event) => setForm({ ...form, client_id: event.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">{t('wizSection.clientSecret', { value: editing && '(optional)' })}</label>
+                <label className="text-sm font-medium">{editing ? t('wizSection.clientSecretOptional') : t('wizSection.clientSecret')}</label>
                 <Input type="password" value={form.client_secret} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('wizSection.serviceAccountClientSecret')} onChange={(event) => setForm({ ...form, client_secret: event.target.value })} />
               </div>
             </div>

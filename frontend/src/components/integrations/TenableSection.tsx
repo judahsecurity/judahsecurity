@@ -331,11 +331,11 @@ export function TenableSection() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">{t('tenableSection.accessKey', { value: editing && '(optional)' })}</label>
+                <label className="text-sm font-medium">{editing ? t('tenableSection.accessKeyOptional') : t('tenableSection.accessKey')}</label>
                 <Input type="password" autoComplete="off" value={form.access_key} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('tenableSection.serviceAccountAccessKey')} onChange={(event) => setForm({ ...form, access_key: event.target.value })} />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">{t('tenableSection.secretKey', { value: editing && '(optional)' })}</label>
+                <label className="text-sm font-medium">{editing ? t('tenableSection.secretKeyOptional') : t('tenableSection.secretKey')}</label>
                 <Input type="password" autoComplete="off" value={form.secret_key} placeholder={editing ? t('tenableSection.leaveBlankToKeepExisting') : t('tenableSection.serviceAccountSecretKey')} onChange={(event) => setForm({ ...form, secret_key: event.target.value })} />
               </div>
             </div>

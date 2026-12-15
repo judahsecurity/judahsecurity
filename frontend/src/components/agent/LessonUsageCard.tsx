@@ -46,7 +46,7 @@ export function LessonUsageCard() {
         <CardTitle className="text-sm flex items-center gap-2"><GraduationCap className="h-4 w-4" /> {t('common.lessonUsage')}</CardTitle>
         <div className="flex items-center gap-2">
           {data && <Badge variant="outline">mode: {data.current_mode}</Badge>}
-          {data && <Badge variant={data.specialists_enabled ? 'secondary' : 'outline'}>{t('lessonUsageCard.specialists', { value: data.specialists_enabled ? 'on' : 'off' })}</Badge>}
+          {data && <Badge variant={data.specialists_enabled ? 'secondary' : 'outline'}>{(data.specialists_enabled ? t('lessonUsageCard.specialistsOn') : t('lessonUsageCard.specialistsOff'))}</Badge>}
           <Input className="h-8 w-48" placeholder={t('lessonUsageCard.sessionIdOptional')} value={sessionId}
             onChange={(e) => setSessionId(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load(sessionId)} />
           <Button variant="outline" size="sm" onClick={() => load(sessionId)} disabled={loading} aria-label={t('lessonUsageCard.refreshLessonUsage')}>
