@@ -1,0 +1,41 @@
+# Frida client tools for the probe-runner toolbox (s2). Installed with
+# `pip install --require-hashes --only-binary :all:` (Dockerfile, full
+# toolbox, PROBE_WITH_FRIDA=1). Every package is pinned to one version with
+# the sha256 of its linux x86_64 / aarch64 wheels (and sdist); transitive
+# dependencies are listed too, as --require-hashes needs.
+# Versions checked on pypi.org: frida 17.32.0 (abi3 wheels), frida-tools
+# 14.13.2 (needs frida>=17.26,<18, websockets>=13,<14).
+# To bump: pick new versions, take the hashes from
+# https://pypi.org/pypi/<name>/<version>/json, and rebuild the image.
+frida==17.32.0 \
+    --hash=sha256:0471784c57d39fd315703dbe3615b72d76d9b1ca02e951b57c8afe7118c13513 \
+    --hash=sha256:2a005ae63d36d8155f24b38580196d3bb41081bfd9774db76435198bba03c702 \
+    --hash=sha256:7cc2f58eb851c501c4eef7c740d460327c81c0fb4c8399d0900c4b7a905bda54 \
+    --hash=sha256:8361ff130ebee9bb5b1bcaa8cd74501b42693885a1d3967cf115f0f37dee0fed \
+    --hash=sha256:f327be3607f4d21c728f0235fb070ad87ac30d125d01d8a79952aa6df920a8b2
+frida-tools==14.13.2 \
+    --hash=sha256:11545870e4439acf0a96e178f7aeb391cd7a88301834de1688f109961952cac8 \
+    --hash=sha256:98c43665a08702c2d100bd942ab0356602481f99767fe9fa398aa423f5814db6
+colorama==0.4.6 \
+    --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \
+    --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+prompt-toolkit==3.0.53 \
+    --hash=sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2 \
+    --hash=sha256:9ec8a0ad96d5c56148b3f914aa79c1564c3fde5d2e6b876e7bc327e353cf8fa6
+wcwidth==0.9.6 \
+    --hash=sha256:17ed780897b9dcc95eb71324425b2bc0500a6f4d4f2461db6ac4fd212daa3f3c \
+    --hash=sha256:6f7d5697e8bf788c3f1a319ba702d2ed4d954c8c070a5249086e7d54399b4a21 \
+    --hash=sha256:8250f11f3f4bf48fe4bacb076ebea90ccf68bd01e95fc93bf2899e28536f9d56 \
+    --hash=sha256:989db87979f31b8939a22e7cc97a2a6c022e1fd337edaf434503e0418459e37f \
+    --hash=sha256:a1e564ff7fc57c735e8d798048c2be7ccad6f6e8caa5e2e44979ec56b98aa85c \
+    --hash=sha256:d4493dd567eb04b8475cd61c8ec0bbc1594de859250d5f1a5aae5bb4f19d0d89 \
+    --hash=sha256:d71521ccee1bf117a6cc7d1fed8c8d926e908e5b8cda9bc6f84fef386be7233b \
+    --hash=sha256:f5abf60c3663c16585af59769d54413db6325e74e5bce43708c99cf61e4c85fc
+pygments==2.21.0 \
+    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
+    --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
+websockets==13.1 \
+    --hash=sha256:308e20f22c2c77f3f39caca508e765f8725020b84aa963474e18c59accbf4c02 \
+    --hash=sha256:87c6e35319b46b99e168eb98472d6c7d8634ee37750d7693656dc766395df096 \
+    --hash=sha256:a3b3366087c1bc0a2795111edcadddb8b3b59509d5db5d7ea3fdd69f954a8878 \
+    --hash=sha256:a9a396a6ad26130cdae92ae10c36af09d9bfe6cafe69670fd3b6da9b07b4044f

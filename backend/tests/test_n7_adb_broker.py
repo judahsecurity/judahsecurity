@@ -696,3 +696,56 @@ def test_shim_wait_for_device(server):
     server.wait_fail = "no device"
     with pytest.raises(shim.AdbError, match="no device"):
         client.wait(f"host-serial:{SERIAL}:wait-for-any-device")
+
+
+def test_shim_forward_reaches_allowed_device_ports_only(server):
+    """s2: adb forward tcp:L tcp:R = a job-loopback listener over tcp:R streams."""
+    original = server._service
+
+    def service(conn, svc):
+        if svc == "tcp:27042":
+            conn.sendall(b"frida:" + conn.recv(100))
+        else:
+            original(conn, svc)
+
+    server._service = service
+    cfg = _Cfg(_policy(forward_ports=[27042]), server.port)
+    client = shim.ServerClient(cfg.connect, SERIAL)
+    out, err = io.BytesIO(), io.StringIO()
+    real_socket = socket.socket
+
+    def run():
+        shim.forward(client.open, "tcp:0", "tcp:27042", out, err, background=False)
+
+    # Serve in a thread; read the chosen port from the output.
+    threading.Thread(target=run, daemon=True).start()
+    deadline = time.monotonic() + 5
+    while not out.getvalue() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    port = int(out.getvalue().split()[0])
+    conn = real_socket()
+    conn.settimeout(5)
+    conn.connect(("127.0.0.1", port))
+    conn.sendall(b"hello")
+    assert conn.recv(100) == b"frida:hello"
+    conn.close()
+    assert "tcp:27042" in server.requests
+    # A port outside forward_ports is refused by the broker, per connection.
+    cfg2 = _Cfg(_policy(forward_ports=[]), server.port)
+    client2 = shim.ServerClient(cfg2.connect, SERIAL)
+    out2, err2 = io.BytesIO(), io.StringIO()
+    threading.Thread(target=lambda: shim.forward(client2.open, "tcp:0", "tcp:27042", out2, err2,
+                                                 background=False), daemon=True).start()
+    while not out2.getvalue() and time.monotonic() < deadline + 5:
+        time.sleep(0.01)
+    conn = real_socket()
+    conn.settimeout(5)
+    conn.connect(("127.0.0.1", int(out2.getvalue().split()[0])))
+    assert conn.recv(10) == b""  # closed: refused
+    for _ in range(100):
+        if "forward policy" in err2.getvalue():
+            break
+        time.sleep(0.02)
+    assert "forward policy" in err2.getvalue()
+    with pytest.raises(shim.AdbError, match="only tcp"):
+        shim.forward(client.open, "localabstract:x", "tcp:1", io.BytesIO(), io.StringIO())

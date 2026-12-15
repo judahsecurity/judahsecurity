@@ -21,7 +21,10 @@ connection through the same SOCKS path (server mode only). Otherwise this
 built-in client handles: ``devices [-l]``, ``shell CMD``, ``exec-out CMD``,
 ``install [-r] [-t] [-g] [-d] APK``, ``push LOCAL REMOTE``, ``pull REMOTE
 [LOCAL]``, ``logcat`` (``-d`` is forced), ``get-state``, ``get-serialno``,
-``wait-for-device`` (pinned to the job's serial), ``version``.
+``wait-for-device`` (pinned to the job's serial), ``forward tcp:L tcp:R``
+(server mode: a loopback listener in the job whose connections become
+``tcp:R`` device streams through the broker, R in the task's forward_ports),
+``version``.
 """
 
 from __future__ import annotations
@@ -393,6 +396,92 @@ def install(opener, apk: str, flags: List[str], out) -> int:
 INSTALL_FLAGS = {"-r", "-t", "-g", "-d"}
 
 
+# s2: ``adb forward tcp:LOCAL tcp:REMOTE`` (server mode). The adb server's own
+# forward setup is refused by the broker (it would listen on the server's
+# host). Instead this client listens on the job's loopback and opens, per
+# accepted connection, a ``tcp:REMOTE`` device stream through the broker,
+# which allows it only for ports in the task's forward_ports (e.g. 27042 for
+# frida-server). The listener runs in a background child until the job ends
+# (the runner reaps a finished job's leftovers).
+
+def _tcp_spec(spec: str) -> int:
+    kind, _, port = spec.partition(":")
+    if kind != "tcp" or not port.isdigit() or not 0 <= int(port) < 65536:
+        raise AdbError(f"only tcp:<port> forwards are supported (got {spec[:40]!r})")
+    return int(port)
+
+
+def _splice(a: socket.socket, b: socket.socket) -> None:
+    def pump(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for sock in (src, dst):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    t = threading.Thread(target=pump, args=(b, a), daemon=True)
+    t.start()
+    pump(a, b)
+    t.join()
+    for sock in (a, b):
+        sock.close()
+
+
+def serve_forward(listener: socket.socket, opener, remote: int, err=None,
+                  max_connections: int = 0) -> None:
+    """Accept on ``listener``; each connection becomes a tcp:<remote> device stream."""
+    served = 0
+    while not max_connections or served < max_connections:
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        served += 1
+        try:
+            stream = opener(f"tcp:{remote}")
+        except (AdbError, P.ProtocolError, OSError) as exc:
+            if err is not None:
+                err.write(f"adb: forward to tcp:{remote} refused: {exc}\n")
+                err.flush()
+            conn.close()
+            continue
+        threading.Thread(target=_splice, args=(conn, stream.sock), daemon=True).start()
+
+
+def forward(opener, local_spec: str, remote_spec: str, out, err, *, background: bool = True) -> int:
+    local, remote = _tcp_spec(local_spec), _tcp_spec(remote_spec)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", local))  # loopback of the job only
+    listener.listen(16)
+    port = listener.getsockname()[1]
+    out.write(f"{port}\n".encode())
+    out.flush()
+    if not background:
+        serve_forward(listener, opener, remote, err)
+        return 0
+    if os.fork() != 0:
+        listener.close()
+        return 0
+    # Child: let go of the job's output pipes, then serve until killed.
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    try:
+        serve_forward(listener, opener, remote)
+    finally:
+        os._exit(0)
+
+
 def parse_args(argv: List[str]) -> List[str]:
     """Drop global options; -s must name the job's serial (checked by the caller)."""
     args: List[str] = []
@@ -455,6 +544,11 @@ def main(argv: Optional[List[str]] = None, env=None, out=None, err=None) -> int:
             if cmd in P.WAIT_FOR_SUBCOMMANDS:
                 client.wait(f"host-serial:{cfg.serial}:{cmd}")
                 return 0
+            if cmd == "forward":
+                if len(rest) != 2 or rest[0].startswith("--"):
+                    err.write("adb: only 'forward tcp:LOCAL tcp:REMOTE' is supported in the sandbox\n")
+                    return 1
+                return forward(client.open, rest[0], rest[1], out, err)
         else:
             device = DeviceClient(cfg.connect)
             opener = device.open
