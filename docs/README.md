@@ -19,7 +19,8 @@ Technical docs for the Judah Security ASM platform, AI agent, and Aegis tooling.
 
 | Doc | Topic |
 |-----|--------|
-| [PROWL_PIPELINE_SCANNING.md](./PROWL_PIPELINE_SCANNING.md) | Prowl PR source scan and proposed verified CI scan |\n| [RECON_WORKFLOW.md](./RECON_WORKFLOW.md) | Full reconnaissance pipeline |
+| [PROWL_PIPELINE_SCANNING.md](./PROWL_PIPELINE_SCANNING.md) | Prowl PR source scan and proposed verified CI scan |
+| [RECON_WORKFLOW.md](./RECON_WORKFLOW.md) | Full reconnaissance pipeline |
 | [SCAN_TYPES_AND_PROJECT_SETTINGS.md](./SCAN_TYPES_AND_PROJECT_SETTINGS.md) | Scan type configuration |
 | [SCAN_EXECUTION_AND_RESULTS.md](./SCAN_EXECUTION_AND_RESULTS.md) | Execution flow and results |
 | [SCAN_TROUBLESHOOTING.md](./SCAN_TROUBLESHOOTING.md) | Common scan issues |
