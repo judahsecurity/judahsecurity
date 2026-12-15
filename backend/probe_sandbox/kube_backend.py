@@ -136,6 +136,17 @@ class KubeSettings(_cb.Settings):
         self.node_selector = _env_json("PROBE_KUBE_NODE_SELECTOR", {})
         self.tolerations = _env_json("PROBE_KUBE_TOLERATIONS", [])
         self.mcp_memory_mb = _env_int("PROBE_KUBE_MCP_MEMORY_MB", 256)
+        # T58 (with PROBE_WORKER_KVM): how a worker Pod gets /dev/kvm.
+        # resource: request one unit of a device-plugin resource (default
+        #   devices.kubevirt.io/kvm); the scheduler only places the Pod on a
+        #   node that advertises it, Pod Security "restricted" still holds.
+        # hostpath: mount the node's /dev/kvm (type CharDevice: the kubelet
+        #   refuses the Pod when the node has none). hostPath volumes break
+        #   Pod Security "restricted" and the chart's admission policy unless
+        #   both are relaxed for the sandbox namespace (see the chart values).
+        self.kvm_mode = os.environ.get("PROBE_KUBE_KVM_MODE", "resource").strip().lower() or "resource"
+        self.kvm_resource = (os.environ.get("PROBE_KUBE_KVM_RESOURCE", "devices.kubevirt.io/kvm").strip()
+                             or "devices.kubevirt.io/kvm")
 
 
 # -- API client --------------------------------------------------------------
@@ -460,8 +471,34 @@ def worker_pod(settings: KubeSettings, name: str, session_key: str, token: str) 
     }]
     spec["volumes"] = [{"name": "tmp", "emptyDir": {"medium": "Memory",
                                                      "sizeLimit": f"{settings.tmpfs_mb}Mi"}}]
+    extra_labels = None
+    if settings.kvm:
+        _apply_kvm(settings, spec)
+        extra_labels = {"sandbox.prowl.io/kvm": "1"}
     return {"apiVersion": "v1", "kind": "Pod",
-            "metadata": _metadata(settings, name, "worker", session_key), "spec": spec}
+            "metadata": _metadata(settings, name, "worker", session_key, extra_labels), "spec": spec}
+
+
+KVM_MODES = ("resource", "hostpath")
+
+
+def _apply_kvm(settings: KubeSettings, spec: Dict[str, Any]) -> None:
+    """Expose /dev/kvm to the worker container (T58); see KubeSettings."""
+    if settings.kvm_mode not in KVM_MODES:
+        raise KubeError(f"PROBE_KUBE_KVM_MODE must be one of {', '.join(KVM_MODES)}")
+    container = spec["containers"][0]
+    container["env"].append({"name": "PROBE_WORKER_KVM", "value": "1"})
+    if settings.kvm_mode == "resource":
+        if not re.fullmatch(r"[A-Za-z0-9.-]+/[A-Za-z0-9._-]+", settings.kvm_resource):
+            raise KubeError("PROBE_KUBE_KVM_RESOURCE must be a device-plugin resource name")
+        container["resources"]["limits"][settings.kvm_resource] = "1"
+        container["resources"]["requests"][settings.kvm_resource] = "1"
+    else:
+        spec["volumes"].append({"name": "kvm", "hostPath": {"path": settings.kvm_device,
+                                                             "type": "CharDevice"}})
+        container["volumeMounts"].append({"name": "kvm", "mountPath": "/dev/kvm"})
+    if settings.kvm_gid is not None:
+        spec["securityContext"]["supplementalGroups"] = [settings.kvm_gid]
 
 
 def mcp_pod(settings: KubeSettings, name: str, session_key: str, profile: Dict[str, Any]) -> Dict[str, Any]:

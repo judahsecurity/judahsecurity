@@ -1,0 +1,32 @@
+# =============================================================================
+# Prowl sandbox: /dev/kvm for per-session workers (T58), opt-in overlay.
+#
+# Layer on top of the docker backend overlay:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml \
+#                  -f docker-compose.sandbox-kvm.yml up -d
+#
+# Each worker container then gets the host's /dev/kvm (device mapping, cgroup
+# rule "rwm" on that one node) and the device's group (GroupAdd), so an
+# Android emulator in the worker runs with hardware acceleration. Nothing
+# else changes: workers stay non-root, read-only, with every capability
+# dropped and only the probe network.
+#
+# Security: KVM is kernel attack surface reachable from model-written code.
+# Use it on a dedicated host that runs nothing else.
+#
+# The dispatcher checks that /dev/kvm is a character device before it
+# creates a worker and refuses otherwise. It sees the node through the bind
+# mount below; it is not given the device itself (no cgroup permission), so
+# it cannot open it.
+# PROBE_WORKER_KVM_GID: the group to add (default: the device's own gid,
+# e.g. `stat -c %g /dev/kvm`).
+# =============================================================================
+
+services:
+  probe-runner:
+    volumes:
+      - /dev/kvm:/dev/kvm:ro
+    environment:
+      - PROBE_WORKER_KVM=1
+      - PROBE_WORKER_KVM_GID=${PROBE_WORKER_KVM_GID:-}

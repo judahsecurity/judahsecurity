@@ -235,6 +235,14 @@ def _apply_profile(db: Session, org: int, row: McpContainerProfile, body: McpPro
     row.updated_at = datetime.utcnow()
 
 
+@router.get("/admin/sandbox/mcp-profile-templates")
+def list_mcp_profile_templates(current_user: User = Depends(require_admin)):
+    """n7 (P52): profiles an admin can create from (image built by the operator)."""
+    from app.services.agent.mcp_containers import TEMPLATES
+
+    return {"templates": [dict(v) for v in TEMPLATES.values()]}
+
+
 @router.get("/admin/sandbox/mcp-profiles")
 def list_mcp_profiles(current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
     org = _org(current_user)

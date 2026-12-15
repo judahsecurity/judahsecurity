@@ -253,6 +253,26 @@ sandbox:
     runtimeClassName: ""
     nodeSelector: {}
     tolerations: []
+    # T58: /dev/kvm for Android emulators in workers. Off by default.
+    # SECURITY: KVM is a large kernel attack surface reachable from
+    # model-written code; enable it only on dedicated, tainted nodes that
+    # run nothing else (pair with nodeSelector/tolerations above).
+    # mode resource: request one unit of a device-plugin resource (e.g. the
+    #   KubeVirt or a generic device plugin); keeps Pod Security
+    #   "restricted" and the admission policy unchanged; the scheduler only
+    #   places workers on nodes that advertise it.
+    # mode hostpath: mount the node's /dev/kvm (type CharDevice: the kubelet
+    #   refuses the Pod on a node without one). Needs
+    #   sandbox.podSecurityStandard=privileged on a dedicated sandbox
+    #   namespace (rendering fails otherwise); the admission policy then
+    #   allows exactly that one host path for workers, nothing else.
+    # gid: the device's group on the node (supplementalGroups), so uid 65534
+    #   can open it; required unless the device plugin opens it up.
+    kvm:
+      enabled: false
+      mode: resource
+      resource: devices.kubevirt.io/kvm
+      gid: ""
   # Task-scoped stdio MCP Pods (backend AGENT_MCP_CONTAINERS=true). Grants
   # the runner pods/attach. allowedImages: MCP images the admission policy
   # accepts (empty: any image).

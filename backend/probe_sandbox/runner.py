@@ -727,9 +727,42 @@ def _proxychains_conf(socks_url: str) -> str:
     )
 
 
+ADB_SHIM_DIR = os.environ.get("PROWL_ADB_SHIM_DIR", "/opt/prowl-adb/bin")
+_ADB_ENDPOINT = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[0-9.]+):[0-9]{1,5}")
+_ADB_SERIAL = re.compile(r"[A-Za-z0-9._:-]{0,128}")
+
+
+def parse_adb(raw) -> dict | None:
+    """The job's adb environment from probe-egress (validated again here)."""
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("invalid adb field")
+    endpoint = str(raw.get("endpoint") or "")
+    mode = str(raw.get("mode") or "server")
+    serial = str(raw.get("serial") or "")
+    if not _ADB_ENDPOINT.fullmatch(endpoint) or mode not in ("server", "device") \
+            or not _ADB_SERIAL.fullmatch(serial):
+        raise ValueError("invalid adb field")
+    return {"endpoint": endpoint, "mode": mode, "serial": serial}
+
+
+def adb_job_env(adb: dict | None, socks_url: str) -> dict:
+    if not adb:
+        return {}
+    env = {"PROWL_ADB_ENDPOINT": adb["endpoint"], "PROWL_ADB_MODE": adb["mode"],
+           "PROWL_ADB_SERIAL": adb["serial"], "PROWL_ADB_SOCKS": socks_url,
+           "ANDROID_SERIAL": adb["serial"]}
+    real = os.environ.get("PROWL_ADB_REAL", "")
+    if real:
+        env["PROWL_ADB_REAL"] = real
+    return env
+
+
 def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
                *, command: str = "", socks_url: str = "", workspace: str = "",
-               browser: bool = False, job_id: str = "", session_key: str = "") -> dict:
+               browser: bool = False, job_id: str = "", session_key: str = "",
+               adb: dict | None = None) -> dict:
     """Run a Python probe (script) or a shell command (command) unprivileged.
 
     Without a workspace, in a fresh directory as PROBE_UID that is deleted
@@ -805,7 +838,12 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             # Playwright's Chromium lives in the image, not in the job's HOME.
             **{name: os.environ[name] for name in ("PLAYWRIGHT_BROWSERS_PATH", "PROWL_CHROMIUM_PATH")
                if os.environ.get(name)},
+            **adb_job_env(adb, socks_url),
         }
+        if adb:
+            # The pinned adb shim comes first: it only talks to probe-egress's
+            # broker through this job's SOCKS credential (T57).
+            env["PATH"] = f"{ADB_SHIM_DIR}:{env['PATH']}"
         argv = [SHELL, "-c", command] if command else [sys.executable, "-I", path]
         # Reap by uid when the job has one of its own (or its workspace's);
         # else by tag (workers run every job as their own uid).
@@ -1222,6 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("invalid job id")
             if session_key and not _WORKSPACE_ID.match(session_key):
                 raise ValueError("invalid session key")
+            adb = parse_adb(req.get("adb"))
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -1261,7 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(200, run_script(script, timeout, proxy_url, ca_pem, command=command,
                                        socks_url=socks_url, workspace=workspace,
-                                       browser=browser, job_id=job_id, session_key=session_key))
+                                       browser=browser, job_id=job_id, session_key=session_key,
+                                       adb=adb))
         finally:
             _slots.release()
 

@@ -309,6 +309,10 @@ def default_agent_config():
             "add_asset": "auto",
             "import_bbot_output": "confirm",
             "ingest_android_surface": "confirm",
+            # n7 (T57): device commands, installs and other adb operations.
+            "adb_shell": "confirm",
+            "adb_install": "confirm",
+            "adb": "confirm",
         },
         # Global override: when true, the gate is active; when false the
         # confirmation layer is bypassed (handy for headless automation).

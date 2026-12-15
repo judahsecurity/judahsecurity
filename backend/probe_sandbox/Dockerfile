@@ -13,7 +13,8 @@ FROM ${PYTHON_IMAGE} AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY probe_sandbox/egress.py probe_sandbox/runner.py probe_sandbox/container_backend.py \
-     probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py probe_sandbox/kube_backend.py /app/
+     probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py probe_sandbox/kube_backend.py \
+     probe_sandbox/adb_proto.py probe_sandbox/adb_shim.py /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress
@@ -59,6 +60,13 @@ RUN if [ "$PROBE_TOOLBOX" = "full" ]; then \
       && test -x /usr/bin/chromium; fi \
     && mkdir -p /opt/pw-browsers && chmod -R a+rX /opt/pw-browsers
 COPY probe_sandbox/prowl_browser.py /usr/local/lib/python3.11/site-packages/prowl_browser.py
+# T57: the pinned adb client for jobs with an ADB policy (the runner puts this
+# directory first on PATH only for those jobs). It reaches the device only
+# through probe-egress's ADB broker. A real adb binary is optional: set
+# PROWL_ADB_REAL to its path to use it behind the same broker.
+RUN mkdir -p /opt/prowl-adb/bin \
+    && printf '#!/bin/sh\nexec python3 -I /app/adb_shim.py "$@"\n' > /opt/prowl-adb/bin/adb \
+    && chmod 0755 /opt/prowl-adb/bin/adb
 # Transparent capture (PROBE_TRANSPARENT=1) needs iptables in the image; off by
 # default. Build with --build-arg PROBE_WITH_IPTABLES=1 to include it.
 ARG PROBE_WITH_IPTABLES=0

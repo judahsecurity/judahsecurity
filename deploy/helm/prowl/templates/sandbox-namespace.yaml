@@ -5,6 +5,10 @@ metadata:
   name: {{ .Values.sandbox.namespace }}
   labels:
     {{- include "prowl.labels" (list . "sandbox") | nindent 4 }}
+    {{- $kvm := .Values.sandbox.worker.kvm }}
+    {{- if and $kvm.enabled (eq $kvm.mode "hostpath") (eq .Values.sandbox.podSecurityStandard "restricted") }}
+    {{- fail "sandbox.worker.kvm.mode=hostpath mounts a host path, which Pod Security restricted (and baseline) refuse: set sandbox.podSecurityStandard=privileged for a dedicated sandbox namespace, or use kvm.mode=resource with a KVM device plugin" }}
+    {{- end }}
     {{- with .Values.sandbox.podSecurityStandard }}
     pod-security.kubernetes.io/enforce: {{ . }}
     pod-security.kubernetes.io/warn: {{ . }}

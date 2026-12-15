@@ -21,6 +21,7 @@ import {
   api, getApiErrorMessage, type EmergencyStopState, type McpContainerProfile, type SandboxHealth,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { AdbEndpointsCard } from '@/components/settings/AdbEndpointsCard';
 
 const STATUS_STYLE: Record<string, string> = {
   passed: 'bg-emerald-600', failed: 'bg-red-600', unavailable: 'bg-amber-600',
@@ -363,6 +364,8 @@ export default function SandboxSafetyPage() {
             </Button>
           </CardContent>
         </Card>
+
+        <AdbEndpointsCard />
       </div>
     </MainLayout>
   );

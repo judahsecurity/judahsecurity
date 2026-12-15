@@ -410,6 +410,38 @@ export interface EmergencyStopState {
 }
 
 // n5 (T61): target-gate exemptions and posture
+/** n7 (T57): a registered Android device endpoint (adb server or adb over TCP). */
+export interface AdbEndpoint {
+  id: number;
+  name: string;
+  host: string;
+  port: number;
+  mode: 'server' | 'device';
+  serials: string[];
+  allow_install: boolean;
+  forward_ports: number[];
+  push_prefixes: string[] | null;
+  lab_loopback: boolean;
+  reason: string;
+  resolved: string[];
+  enabled: boolean;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AdbEndpointInput {
+  name: string;
+  host: string;
+  port?: number | null;
+  mode: 'server' | 'device';
+  serials: string[];
+  allow_install?: boolean;
+  lab_loopback?: boolean;
+  reason?: string;
+  enabled?: boolean;
+}
+
 export interface TargetGateExemption {
   id: number;
   organization_id: number;
@@ -3419,6 +3451,25 @@ class ApiClient {
   async removeTargetGateExemption(id: number, reason: string): Promise<TargetGateExemption> {
     const response = await this.client.delete(`/agent/target-gate/exemptions/${id}`, { params: { reason } });
     return response.data;
+  }
+
+  async getAdbEndpoints(): Promise<{ enabled: boolean; endpoints: AdbEndpoint[] }> {
+    const response = await this.client.get('/agent/adb/endpoints');
+    return response.data;
+  }
+
+  async createAdbEndpoint(body: AdbEndpointInput): Promise<AdbEndpoint> {
+    const response = await this.client.post('/agent/adb/endpoints', body);
+    return response.data;
+  }
+
+  async updateAdbEndpoint(id: number, body: AdbEndpointInput): Promise<AdbEndpoint> {
+    const response = await this.client.put(`/agent/adb/endpoints/${id}`, body);
+    return response.data;
+  }
+
+  async deleteAdbEndpoint(id: number): Promise<void> {
+    await this.client.delete(`/agent/adb/endpoints/${id}`);
   }
 
   async getTargetGateHistory(limit = 200): Promise<{ changes: TargetGateExemptionChange[] }> {

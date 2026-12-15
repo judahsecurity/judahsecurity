@@ -660,6 +660,14 @@ class Settings(BaseSettings):
     AGENT_SANDBOX_PTY: bool = False
     # Open shells per agent session (the runner enforces its own cap as well).
     AGENT_SANDBOX_PTY_MAX_PER_SESSION: int = 3
+    # n7 (T57): controlled ADB access to admin-registered Android device
+    # endpoints (agent tool ``adb``; probe-egress ADB broker; every shell /
+    # exec command through the interception gate). Needs isolated sandbox
+    # mode. Off: a new device-control surface (docs/parity/n7-android-device.md).
+    AGENT_ADB_ACCESS: bool = False
+    # n7 (P52): pure-Python reverse-engineering tools (re_archive,
+    # re_sourcemap) on session workspace files. Read-only, additive.
+    AGENT_RE_TOOLS: bool = True
     # n5 (T61): org target-gate exemptions (admin list, audited) are added to
     # every run's scope. Additive: an empty list changes nothing.
     AGENT_TARGET_GATE_EXEMPTIONS: bool = True

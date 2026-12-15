@@ -75,6 +75,11 @@ refuse "short relay token" "must be at least 24" \
 	--set secrets.values.AGENT_PROBE_RUNNER_TOKEN=short --set secrets.values.PROBE_RUNNER_TOKEN=runner-token-0123456789abcdef
 refuse "Kubernetes older than the admission API" "incompatible with Kubernetes" \
 	-f "$HERE/values/minimal.yaml" --kube-version 1.27.0
+refuse "KVM hostpath under Pod Security restricted" "Pod Security restricted" \
+	-f "$HERE/values/minimal.yaml" --set sandbox.worker.kvm.enabled=true \
+	--set sandbox.worker.kvm.mode=hostpath --set sandbox.createNamespace=true --set sandbox.namespace=prowl-sbx
+refuse "unknown KVM mode" "kvm.mode must be resource or hostpath" \
+	-f "$HERE/values/minimal.yaml" --set sandbox.worker.kvm.enabled=true --set sandbox.worker.kvm.mode=host
 
 if [ "$failed" -gt 0 ]; then
 	echo "$failed check(s) failed (renders in $OUT)"
