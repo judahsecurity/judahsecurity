@@ -251,7 +251,9 @@ agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code
   redacted secrets in strings. Ghidra is not in the main image. Enable the isolated
   runner (internal network, no egress, read-only root, caps dropped):
   `GHIDRA_RUNNER_TOKEN=... GHIDRA_SHA256=<release sha256> docker compose -f
-  docker-compose.yml -f docker-compose.ghidra.yml up -d --build`, or set
+  docker-compose.yml -f docker-compose.ghidra.yml up -d --build`. With both values in
+  `.env`, `scripts/push-to-ec2.sh` (and the production deploy workflow) adds the
+  overlay automatically and builds `ghidra-runner`. Or set
   `AGENT_GHIDRA_HEADLESS` to a local `analyzeHeadless` (JDK 21). Unconfigured, the
   tool returns `installed: false` with these steps. Skill pack: `ghidra`.
 * **bbot.** `run_bbot(targets, preset)` runs bbot only with `subdomain-enum`
@@ -259,12 +261,12 @@ agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code
   targets inside the run scope (the apex of a `*.domain` entry only for passive), with
   a private `HOME`, a timeout and `--no-deps`. NDJSON events are reduced to typed
   fields; only `scope_distance == 0` events whose host also passes the run scope feed
-  observations; FINDING text stays an inert quoted string. bbot (AGPL-3.0) is optional:
-  `pipx install bbot` where the agent runs (or `AGENT_BBOT_PATH`), then
-  `bbot --install-all-deps` at build time; for the image, add to the backend or
-  scanner Dockerfile an optional layer such as
-  `RUN pip install --no-cache-dir pipx && pipx install bbot && bbot --install-all-deps -y`.
-  Missing, the tool returns `installed: false` with these steps. Skill pack: `bbot`
+  observations; FINDING text stays an inert quoted string. The backend image ships bbot
+  (AGPL-3.0, run unmodified as a subprocess) pinned by `BBOT_VERSION` in its own venv
+  (`/opt/bbot-venv`). A build-time dry run of both presets installs their module
+  dependencies into `AGENT_BBOT_HOME` (`/opt/bbot-home`, passed as `-c home=`), so scans
+  run with `--no-deps` as appuser. Elsewhere, install bbot yourself or set
+  `AGENT_BBOT_PATH`; missing, the tool returns `installed: false`. Skill pack: `bbot`
   (also given to the `web_recon` specialist).
 
 ## Protocol testing: GraphQL, WebSocket and gRPC
@@ -324,9 +326,10 @@ gRPC without reflection: the operator uploads a `proto` session artifact (Agent 
 compiled FileDescriptorSet (`protoc --include_imports --descriptor_set_out=x.pb
 api.proto`; `.pb`, `.protoset`, `.desc`, `.binpb`), a `.proto` file, or a ZIP of
 either (<= 200 members, 16 MiB expanded, path traversal skipped). FileDescriptorSets
-need only `protobuf`. `.proto` source is compiled with `grpc_tools.protoc` when the
-optional `grpcio-tools` package is importable (it is not a dependency); otherwise the
-tool returns an error asking for a FileDescriptorSet. `grpc_list_services` /
+need only `protobuf`. `.proto` source is compiled with `grpc_tools.protoc`
+(`grpcio-tools` is in the backend requirements; `google/protobuf/*` well-known imports
+resolve). Where it is not importable, the tool returns an error asking for a
+FileDescriptorSet. `grpc_list_services` /
 `grpc_invoke` / `grpc_authz_compare` take `descriptor_artifact_id`; the descriptors
 are then reused for that target in the session.
 
@@ -354,8 +357,7 @@ publish after the `trigger`, and events published before every connection is
 acknowledged are missed. gRPC client-streaming and bidi run only on native gRPC
 (gRPC-Web cannot stream requests), bidi requests are sent up front (no
 response-driven interleaving), and gRPC-Web is `application/grpc-web-text` only
-(binary `application/grpc-web+proto` is not covered). Raw `.proto` uploads need the
-optional `grpcio-tools`; without it upload a FileDescriptorSet. WebSocket frames are
+(binary `application/grpc-web+proto` is not covered). WebSocket frames are
 JSON or text (binary is recorded base64) with no Socket.IO/STOMP framing helpers
 beyond `socketio_idor.py`.
 

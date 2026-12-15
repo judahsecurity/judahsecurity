@@ -1063,3 +1063,51 @@ def test_proto_artifact_kind_and_upload_parsing(tmp_path, monkeypatch):
     assert form == "descriptor_set" and "aegis/stream.proto" in files
     with pytest.raises(ValueError, match="FileDescriptorSet"):
         descriptor_files_from_upload(b"\x00\x01\x02 binary noise", "blob")
+
+
+def test_proto_source_compiles_with_grpcio_tools(monkeypatch):
+    import builtins
+    import io
+    import zipfile
+
+    from google.protobuf import descriptor_pb2
+
+    from app.services.agent import grpc_assessment
+    from app.services.agent.grpc_assessment import descriptor_files_from_upload
+
+    pytest.importorskip("grpc_tools")
+    common = b'syntax = "proto3";\npackage acme.common;\nmessage Id { string value = 1; }\n'
+    api = (b'syntax = "proto3";\npackage acme.api;\nimport "acme/common.proto";\n'
+           b'import "google/protobuf/timestamp.proto";\n'
+           b"message Req { acme.common.Id id = 1; google.protobuf.Timestamp at = 2; }\n"
+           b"message Resp { string name = 1; }\n"
+           b"service Users { rpc Get(Req) returns (Resp); rpc Watch(Req) returns (stream Resp); }\n")
+
+    files, form = descriptor_files_from_upload(common, "acme/common.proto")
+    assert form == "proto_source" and "acme/common.proto" in files
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("acme/common.proto", common)
+        zf.writestr("acme/api.proto", api)
+        zf.writestr("../escape.proto", b"junk")
+    files, form = descriptor_files_from_upload(buf.getvalue(), "protos.zip")
+    assert form == "zip"
+    assert {"acme/api.proto", "acme/common.proto", "google/protobuf/timestamp.proto"} <= set(files)
+    parsed = descriptor_pb2.FileDescriptorProto.FromString(files["acme/api.proto"])
+    methods = {m.name: m for m in parsed.service[0].method}
+    assert methods["Watch"].server_streaming and not methods["Get"].server_streaming
+
+    with pytest.raises(ValueError, match="could not compile"):
+        descriptor_files_from_upload(b'syntax = "proto3";\nmessage {', "bad.proto")
+
+    real_import = builtins.__import__
+
+    def no_grpc_tools(name, *args, **kwargs):
+        if name.startswith("grpc_tools"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_grpc_tools)
+    with pytest.raises(ValueError, match="--descriptor_set_out"):
+        grpc_assessment.compile_proto_sources({"a.proto": common})

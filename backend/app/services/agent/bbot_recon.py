@@ -38,9 +38,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
+# Tool-facing names are stable; bbot 3.x renamed its "web-basic" preset to "web"
+# (same safe module set: http, robots, securitytxt, sslcert, badsecrets, buckets...).
 PRESETS: Dict[str, Dict[str, Any]] = {
     "subdomain-enum": {"args": ["-p", "subdomain-enum", "-rf", "passive"], "active": False},
-    "web-basic": {"args": ["-p", "web-basic", "--strict-scope"], "active": True},
+    "web-basic": {"args": ["-p", "web", "--strict-scope"], "active": True},
 }
 DEFAULT_TIMEOUT = 900
 MAX_TIMEOUT = 3600
@@ -98,6 +100,9 @@ def build_command(binary: str, targets: List[str], preset: str, out_dir: str, na
         raise ValueError("invalid scan name")
     cmd = [binary, "-t", *targets, *PRESETS[preset]["args"], "-om", "json", "-o", out_dir,
            "-n", name, "-y", "--silent"]
+    home = (os.environ.get("AGENT_BBOT_HOME") or "").strip()
+    if home and os.path.isabs(home):
+        cmd += ["-c", f"home={home}"]
     if os.environ.get("AGENT_BBOT_ALLOW_DEPS", "").strip() not in ("1", "true", "yes"):
         cmd.append("--no-deps")
     hosts = [h for h in blacklist if isinstance(h, str) and _HOST.fullmatch(h.lower())]

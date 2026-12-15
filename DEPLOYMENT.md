@@ -686,6 +686,17 @@ sudo docker compose up -d --build
 # sudo docker compose up -d --build backend scanner
 ```
 
+If `.env` sets `GHIDRA_RUNNER_TOKEN` and `GHIDRA_SHA256` (the Ghidra binary-analysis
+sidecar), add its overlay to every manual compose command, otherwise the backend
+restarts without the Ghidra settings:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d --build
+```
+
+`scripts/push-to-ec2.sh` and the production deploy workflow add the overlay
+automatically when both values are set.
+
 To **pull from a different branch** (e.g. `develop`):
 
 ```bash

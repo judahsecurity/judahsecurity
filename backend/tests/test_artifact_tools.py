@@ -656,3 +656,25 @@ def test_artifact_storage_is_session_bound(owner, tmp_path):
         session_artifacts.resolve(org, sid, "../" + meta["artifact_id"])
     files = [p for p in (tmp_path / "artifacts").rglob("*.bin")]
     assert len(files) == 1 and oct(os.stat(files[0]).st_mode & 0o777) == "0o600"
+
+
+def test_bbot_command_uses_configured_home(monkeypatch):
+    from app.services.agent import bbot_recon
+
+    monkeypatch.setenv("AGENT_BBOT_HOME", "/opt/bbot-home")
+    monkeypatch.delenv("AGENT_BBOT_ALLOW_DEPS", raising=False)
+    cmd = bbot_recon.build_command("/usr/local/bin/bbot", ["example.com"], "subdomain-enum", "/tmp/out", "scan1")
+    assert cmd[cmd.index("-c") + 1] == "home=/opt/bbot-home"
+    assert "--no-deps" in cmd
+
+    monkeypatch.setenv("AGENT_BBOT_HOME", "relative/home")
+    cmd = bbot_recon.build_command("/usr/local/bin/bbot", ["example.com"], "subdomain-enum", "/tmp/out", "scan1")
+    assert "-c" not in cmd
+
+
+def test_bbot_web_basic_uses_bbot3_web_preset(monkeypatch):
+    from app.services.agent import bbot_recon
+
+    monkeypatch.delenv("AGENT_BBOT_HOME", raising=False)
+    cmd = bbot_recon.build_command("bbot", ["app.example.com"], "web-basic", "/tmp/out", "scan2")
+    assert cmd[cmd.index("-p") + 1] == "web" and "--strict-scope" in cmd
