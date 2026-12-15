@@ -1544,6 +1544,18 @@ export interface SessionEvidenceRecord {
 
 export const REPORT_STATES = ['none', 'submitted', 'accepted', 'rejected', 'duplicate', 'paid'] as const;
 
+// s3: the backend refuses scans and runs whose target is outside the caller
+// organization's approved scope with 403 and a detail naming host and reason.
+const OUT_OF_SCOPE_MARKER = "outside this organization's approved scope";
+
+export function isTargetOutOfScopeMessage(message: unknown): boolean {
+  return typeof message === 'string' && message.includes(OUT_OF_SCOPE_MARKER);
+}
+
+export function isTargetOutOfScopeError(error: any): boolean {
+  return error?.response?.status === 403 && isTargetOutOfScopeMessage(error?.response?.data?.detail);
+}
+
 export function getApiErrorMessage(error: any, fallback: string = 'An error occurred'): string {
   const detail = error?.response?.data?.detail;
   const status = error?.response?.status;

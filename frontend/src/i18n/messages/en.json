@@ -1850,6 +1850,8 @@
   "findings.refinementNeedsTheMatchedTemplate": "Refinement needs the matched template id.",
   "findings.refinedTemplateCreated": "Refined template created",
   "common.refinementFailed": "Refinement failed",
+  "common.targetOutsideScope": "Target outside your organization's scope",
+  "common.targetOutsideScopeHint": "Add the host as an in-scope asset of your organization, or ask an admin for a target-gate exemption, then try again.",
   "findings.upstreamReportCopiedToClipboard": "Upstream report copied to clipboard.",
   "common.copyFailed": "Copy failed",
   "findings.couldNotAccessClipboard": "Could not access clipboard.",
