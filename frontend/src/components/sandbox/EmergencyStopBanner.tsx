@@ -4,9 +4,12 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { XOctagon } from 'lucide-react';
 import { api, type EmergencyStopState } from '@/lib/api';
+import { useI18n } from '@/i18n';
+import { formatDate } from '@/lib/utils';
 
 /** Red bar on every page while the organization's emergency stop is engaged. */
 export function EmergencyStopBanner() {
+  const { t } = useI18n();
   const [state, setState] = useState<EmergencyStopState | null>(null);
 
   useEffect(() => {
@@ -32,16 +35,20 @@ export function EmergencyStopBanner() {
     <div className="flex items-center gap-3 border-b border-red-500/40 bg-red-600/90 px-4 py-2 text-sm text-white"
          role="alert">
       <XOctagon className="h-4 w-4 shrink-0" />
-      <span className="font-semibold">Emergency stop engaged.</span>
+      <span className="font-semibold">{t('emergencyStopBanner.emergencyStopEngaged')}</span>
       <span className="truncate">
-        No agent runs or sandbox jobs can start
-        {state.engaged_by ? ` (by ${state.engaged_by}` : ''}
-        {state.engaged_at ? ` at ${new Date(state.engaged_at).toLocaleString()}` : ''}
-        {state.engaged_by ? ')' : ''}
+        {t('emergencyStopBanner.noAgentRunsOrSandbox')}
+        {state.engaged_by && state.engaged_at
+          ? ' ' + t('emergencyStopBanner.engagedByAt', { who: state.engaged_by, when: formatDate(state.engaged_at) })
+          : state.engaged_by
+          ? ' ' + t('emergencyStopBanner.engagedBy', { who: state.engaged_by })
+          : state.engaged_at
+          ? ' ' + t('emergencyStopBanner.engagedAt', { when: formatDate(state.engaged_at) })
+          : ''}
         {state.reason ? `: ${state.reason}` : '.'}
       </span>
       <Link href="/settings/sandbox" className="ml-auto shrink-0 underline underline-offset-2">
-        Sandbox safety
+        {t('settings.sandbox.title')}
       </Link>
     </div>
   );

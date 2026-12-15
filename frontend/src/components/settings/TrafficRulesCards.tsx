@@ -19,6 +19,7 @@ import {
   api, getApiErrorMessage, type SigningHook, type SigningPreview, type TrafficRule, type TrafficRuleMatch,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 const SELECT = 'h-9 rounded-md border bg-background px-2 text-sm';
 
@@ -69,19 +70,20 @@ const matchFrom = (d: MatchDraft, withStatus: boolean): TrafficRuleMatch => {
 function MatchFields({ draft, onChange, withStatus }: {
   draft: MatchDraft; onChange: (d: MatchDraft) => void; withStatus: boolean;
 }) {
+  const { t } = useI18n();
   const set = (key: keyof MatchDraft) => (e: React.ChangeEvent<HTMLInputElement>) => onChange({ ...draft, [key]: e.target.value });
   return (
     <div className="grid grid-cols-2 gap-3">
-      <div className="space-y-1"><Label>Host glob</Label><Input value={draft.host} onChange={set('host')} placeholder="*.example.com" /></div>
-      <div className="space-y-1"><Label>Path regex</Label><Input value={draft.path_regex} onChange={set('path_regex')} placeholder="^/api/" /></div>
-      <div className="space-y-1"><Label>Methods</Label><Input value={draft.methods} onChange={set('methods')} placeholder="GET, POST (empty: all)" /></div>
+      <div className="space-y-1"><Label>{t('common.hostGlob')}</Label><Input value={draft.host} onChange={set('host')} placeholder="*.example.com" /></div>
+      <div className="space-y-1"><Label>{t('common.pathRegex')}</Label><Input value={draft.path_regex} onChange={set('path_regex')} placeholder="^/api/" /></div>
+      <div className="space-y-1"><Label>{t('common.methods')}</Label><Input value={draft.methods} onChange={set('methods')} placeholder={t('trafficRulesCards.getPostEmptyAll')} /></div>
       {withStatus && (
-        <div className="space-y-1"><Label>Status</Label><Input value={draft.status} onChange={set('status')} placeholder="200, 4xx" /></div>
+        <div className="space-y-1"><Label>{t('common.status')}</Label><Input value={draft.status} onChange={set('status')} placeholder={t('common.n2004xx')} /></div>
       )}
-      <div className="space-y-1"><Label>Header matchers (one per line)</Label>
-        <Textarea rows={2} className="font-mono text-xs" value={draft.headers} placeholder="Content-Type: json&#10;X-Debug"
+      <div className="space-y-1"><Label>{t('trafficRulesCards.headerMatchersOnePerLine')}</Label>
+        <Textarea rows={2} className="font-mono text-xs" value={draft.headers} placeholder={t('trafficRulesCards.contentTypeJsonXDebug')}
           onChange={(e) => onChange({ ...draft, headers: e.target.value })} /></div>
-      <div className="space-y-1"><Label>Body regex</Label><Input value={draft.body_regex} onChange={set('body_regex')} placeholder='"role":\s*"user"' /></div>
+      <div className="space-y-1"><Label>{t('common.bodyRegex')}</Label><Input value={draft.body_regex} onChange={set('body_regex')} placeholder='"role":\s*"user"' /></div>
     </div>
   );
 }
@@ -109,6 +111,7 @@ function shortHash(value: string | null): string {
 }
 
 export function RewriteRulesCard() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [rules, setRules] = useState<TrafficRule[]>([]);
   const [editing, setEditing] = useState<RuleDraft | null>(null);
@@ -120,9 +123,9 @@ export function RewriteRulesCard() {
     try {
       setRules(await api.listTrafficRules());
     } catch (error) {
-      toast({ title: 'Could not load rewrite rules', description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: tl('trafficRulesCards.couldNotLoadRewriteRules'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
     }
-  }, [toast]);
+  }, [toast, tl]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -131,7 +134,7 @@ export function RewriteRulesCard() {
     try {
       actions = JSON.parse(d.actionsText || '[]');
     } catch {
-      toast({ title: 'Actions are not valid JSON', variant: 'destructive' });
+      toast({ title: tl('trafficRulesCards.actionsAreNotValidJson'), variant: 'destructive' });
       return null;
     }
     return {
@@ -151,7 +154,7 @@ export function RewriteRulesCard() {
       setEditing(null);
       load();
     } catch (error) {
-      toast({ title: 'Could not save the rule', description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('trafficRulesCards.couldNotSaveTheRule'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -185,12 +188,12 @@ export function RewriteRulesCard() {
       await api.updateTrafficRule(rule.id!, { ...rule, enabled });
       load();
     } catch (error) {
-      toast({ title: 'Could not update', description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
     }
   };
 
   const remove = async (rule: TrafficRule) => {
-    if (!window.confirm(`Delete rewrite rule "${rule.name}"?`)) return;
+    if (!window.confirm(tl('trafficRulesCards.deleteRewriteRule', { name: rule.name }))) return;
     await api.deleteTrafficRule(rule.id!).catch(() => undefined);
     load();
   };
@@ -199,29 +202,24 @@ export function RewriteRulesCard() {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div>
-          <CardTitle className="flex items-center gap-2"><Wand2 className="h-5 w-5" /> Rewrite rules</CardTitle>
+          <CardTitle className="flex items-center gap-2"><Wand2 className="h-5 w-5" /> {tl('common.rewriteRules')}</CardTitle>
           <CardDescription>
-            Change in-scope agent traffic: set or remove headers, replace text in bodies, set query parameters, or
-            strip a response header such as CSP for analysis. Rules never change the scheme, host or port; a path
-            rewrite only applies to read-only requests and must stay in scope. Each exchange records a trace (rule,
-            part, before/after hash).
-            Every changed exchange records the rule ids and can be filtered as &quot;rewritten&quot; in Traffic.
-            New rules start disabled.
+            {tl('trafficRulesCards.changeInScopeAgentTraffic')}
           </CardDescription>
         </div>
         <Button onClick={() => { setTestResult(''); setEditing({ name: '', phase: 'request', priority: 0, enabled: false, match: matchDraft(), actionsText: RULE_EXAMPLE, note: '' }); }}>
-          <Plus className="h-4 w-4 mr-2" />Add rule
+          <Plus className="h-4 w-4 mr-2" />{tl('common.addRule')}
         </Button>
       </CardHeader>
       <CardContent>
         {rules.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-2">No rewrite rules.</p>
+          <p className="text-sm text-muted-foreground py-2">{tl('trafficRulesCards.noRewriteRules')}</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>#</TableHead><TableHead>Name</TableHead><TableHead>Phase</TableHead>
-                <TableHead>Match</TableHead><TableHead>Actions</TableHead><TableHead>Hits</TableHead><TableHead>Enabled</TableHead>
+                <TableHead>#</TableHead><TableHead>{tl('common.name')}</TableHead><TableHead>{tl('common.phase')}</TableHead>
+                <TableHead>{tl('common.match')}</TableHead><TableHead>{tl('common.actions')}</TableHead><TableHead>{tl('common.hits')}</TableHead><TableHead>{tl('common.enabled')}</TableHead>
                 <TableHead className="text-right" />
               </TableRow>
             </TableHeader>
@@ -230,13 +228,13 @@ export function RewriteRulesCard() {
                 <TableRow key={rule.id}>
                   <TableCell className="text-xs text-muted-foreground">{rule.id} · p{rule.priority}</TableCell>
                   <TableCell className="font-medium">
-                    {rule.name}{rule.session_id && <Badge variant="outline" className="ml-2">session</Badge>}
+                    {rule.name}{rule.session_id && <Badge variant="outline" className="ml-2">{tl('common.session2')}</Badge>}
                   </TableCell>
                   <TableCell><Badge variant="secondary">{rule.phase}</Badge></TableCell>
                   <TableCell className="text-xs">{matchSummary(rule.match)}</TableCell>
                   <TableCell className="text-xs">{rule.actions.map(actionSummary).join(', ')}</TableCell>
                   <TableCell className="text-xs">
-                    <div>{rule.hit_count ?? 0}{rule.last_hit_at && <span className="text-muted-foreground"> · last {new Date(rule.last_hit_at).toLocaleString()}</span>}</div>
+                    <div>{rule.hit_count ?? 0}{rule.last_hit_at && <span className="text-muted-foreground"> {tl('trafficRulesCards.last', { value: new Date(rule.last_hit_at).toLocaleString() })}</span>}</div>
                     {rule.last_error && (
                       <div className="text-destructive" title={rule.last_error_at ? new Date(rule.last_error_at).toLocaleString() : ''}>
                         {rule.last_error}
@@ -245,12 +243,12 @@ export function RewriteRulesCard() {
                   </TableCell>
                   <TableCell><Switch checked={rule.enabled} onCheckedChange={(v) => toggle(rule, v)} /></TableCell>
                   <TableCell className="text-right whitespace-nowrap">
-                    <Button size="sm" variant="ghost" title="Edit" onClick={() => {
+                    <Button size="sm" variant="ghost" title={tl('common.edit')} onClick={() => {
                       setTestResult('');
                       setEditing({ id: rule.id, name: rule.name, phase: rule.phase, priority: rule.priority, enabled: rule.enabled,
                         match: matchDraft(rule.match), actionsText: JSON.stringify(rule.actions, null, 2), note: rule.note || '' });
                     }}><Pencil className="h-4 w-4" /></Button>
-                    <Button size="sm" variant="ghost" title="Delete" onClick={() => remove(rule)}><Trash2 className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="ghost" title={tl('common.delete')} onClick={() => remove(rule)}><Trash2 className="h-4 w-4" /></Button>
                   </TableCell>
                 </TableRow>
               ))}
@@ -263,48 +261,43 @@ export function RewriteRulesCard() {
         <Dialog open onOpenChange={(o) => { if (!o) setEditing(null); }}>
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editing.id ? 'Edit rewrite rule' : 'New rewrite rule'}</DialogTitle>
+              <DialogTitle>{editing.id ? tl('trafficRulesCards.editRewriteRule') : tl('trafficRulesCards.newRewriteRule')}</DialogTitle>
               <DialogDescription>
-                Request actions: set_header, remove_header, replace_body (pattern, value), set_query_param,
-                remove_query_param, set_method (GET, HEAD or OPTIONS only), rewrite_path (pattern, value; GET/HEAD/OPTIONS,
-                result must stay in scope). Response actions: set_header, remove_header, replace_body, set_status. Add
-                &quot;sensitive&quot;: true to a value-carrying action to store the value encrypted; it is shown masked with a
-                fingerprint, and saving the mask keeps the stored value. Rules run by ascending priority; the highest has the
-                last word.
+                {tl('trafficRulesCards.requestActionsSetHeaderRemove')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1 col-span-2"><Label>Name</Label>
+                <div className="space-y-1 col-span-2"><Label>{tl('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div>
-                <div className="space-y-1"><Label>Priority</Label>
+                <div className="space-y-1"><Label>{tl('common.priority')}</Label>
                   <Input type="number" value={editing.priority} onChange={(e) => setEditing({ ...editing, priority: Number(e.target.value) })} /></div>
-                <div className="space-y-1"><Label>Phase</Label>
+                <div className="space-y-1"><Label>{tl('common.phase')}</Label>
                   <select className={SELECT} value={editing.phase}
                     onChange={(e) => setEditing({ ...editing, phase: e.target.value as 'request' | 'response' })}>
-                    <option value="request">request</option><option value="response">response</option>
+                    <option value="request">{tl('common.request2')}</option><option value="response">{tl('common.response2')}</option>
                   </select></div>
                 <div className="flex items-end gap-2 pb-2"><Switch checked={editing.enabled}
-                  onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /><Label>Enabled</Label></div>
+                  onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /><Label>{tl('common.enabled')}</Label></div>
               </div>
               <MatchFields draft={editing.match} withStatus={editing.phase === 'response'}
                 onChange={(match) => setEditing({ ...editing, match })} />
-              <div className="space-y-1"><Label>Actions (JSON)</Label>
+              <div className="space-y-1"><Label>{tl('common.actionsJson')}</Label>
                 <Textarea rows={6} className="font-mono text-xs" value={editing.actionsText}
                   onChange={(e) => setEditing({ ...editing, actionsText: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Note</Label>
+              <div className="space-y-1"><Label>{tl('common.note')}</Label>
                 <Input value={editing.note} onChange={(e) => setEditing({ ...editing, note: e.target.value })} /></div>
               <div className="rounded border p-2 space-y-2">
                 <div className="flex gap-2">
-                  <Input value={sampleUrl} onChange={(e) => setSampleUrl(e.target.value)} placeholder="Sample URL" />
-                  <Button variant="outline" onClick={test}><Play className="h-4 w-4 mr-1" />Test</Button>
+                  <Input value={sampleUrl} onChange={(e) => setSampleUrl(e.target.value)} placeholder={tl('common.sampleUrl')} />
+                  <Button variant="outline" onClick={test}><Play className="h-4 w-4 mr-1" />{tl('common.test')}</Button>
                 </div>
                 {testResult && <pre className="text-xs whitespace-pre-wrap bg-muted/40 rounded p-2">{testResult}</pre>}
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button onClick={save} disabled={saving || !editing.name}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>{tl('common.cancel')}</Button>
+              <Button onClick={save} disabled={saving || !editing.name}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{tl('common.save')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -324,12 +317,13 @@ interface HookDraft {
 }
 
 const HOOK_EXAMPLE = JSON.stringify({ steps: [
-  { type: 'timestamp', var: 'ts', header: 'X-Timestamp' },
+  { type: 'timestamp', var: 'ts', get header() { return tr('common.xTimestamp'); } },
   { type: 'hmac', var: 'sig', algorithm: 'sha256', secret: 'api_secret',
-    template: '{method}\\n{path}\\n{ts}\\n{body_sha256}', encoding: 'hex', header: 'X-Signature' },
+    template: '{method}\\n{path}\\n{ts}\\n{body_sha256}', encoding: 'hex', get header() { return tr('common.xSignature'); } },
 ] }, null, 2);
 
 export function SigningHooksCard() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [hooks, setHooks] = useState<SigningHook[]>([]);
   const [editing, setEditing] = useState<HookDraft | null>(null);
@@ -341,9 +335,9 @@ export function SigningHooksCard() {
     try {
       setHooks(await api.listSigningHooks());
     } catch (error) {
-      toast({ title: 'Could not load signing hooks', description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('trafficRulesCards.couldNotLoadSigningHooks'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
     }
-  }, [toast]);
+  }, [toast, t]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -355,7 +349,7 @@ export function SigningHooksCard() {
         secrets: JSON.parse(d.secretsText || '{}'), version_note: d.versionNote,
       };
     } catch {
-      toast({ title: 'Spec and secrets must be valid JSON', variant: 'destructive' });
+      toast({ title: t('trafficRulesCards.specAndSecretsMustBe'), variant: 'destructive' });
       return null;
     }
   };
@@ -385,7 +379,7 @@ export function SigningHooksCard() {
       setEditing(null);
       load();
     } catch (error) {
-      toast({ title: 'Could not save the hook', description: getApiErrorMessage(error, 'Check the spec'), variant: 'destructive' });
+      toast({ title: t('trafficRulesCards.couldNotSaveTheHook'), description: getApiErrorMessage(error, 'Check the spec'), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -407,12 +401,12 @@ export function SigningHooksCard() {
     if (!editing?.id) return;
     try {
       await api.rollbackSigningHook(editing.id, version);
-      toast({ title: `Rolled back to v${version}` });
+      toast({ title: t('trafficRulesCards.rolledBackToV', { version }) });
       const full = await api.getSigningHook(editing.id);
       open(full);
       load();
     } catch (error) {
-      toast({ title: 'Rollback failed', description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('common.rollbackFailed'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
     }
   };
 
@@ -421,12 +415,12 @@ export function SigningHooksCard() {
       await api.updateSigningHook(hook.id!, { ...hook, enabled });
       load();
     } catch (error) {
-      toast({ title: 'Could not update', description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Try again'), variant: 'destructive' });
     }
   };
 
   const remove = async (hook: SigningHook) => {
-    if (!window.confirm(`Delete signing hook "${hook.name}" and all its versions?`)) return;
+    if (!window.confirm(t('trafficRulesCards.deleteSigningHookAndAll', { name: hook.name }))) return;
     await api.deleteSigningHook(hook.id!).catch(() => undefined);
     load();
   };
@@ -435,26 +429,22 @@ export function SigningHooksCard() {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div>
-          <CardTitle className="flex items-center gap-2"><KeySquare className="h-5 w-5" /> Signing hooks</CardTitle>
+          <CardTitle className="flex items-center gap-2"><KeySquare className="h-5 w-5" /> {t('common.signingHooks')}</CardTitle>
           <CardDescription>
-            Sign requests to APIs that require it: HMAC (SHA-256/SHA-1/SHA-512) over a template of the method, path,
-            query, body hash, headers and earlier values; JWT re-signed with a stored HS secret; timestamps and
-            nonces. A declarative step list, not scripts: nothing operator-written runs in the backend. Secrets are
-            encrypted and never shown again. Each save is a new version you can roll back to. Fail closed refuses
-            to send a request the hook cannot sign; fail open sends it unsigned and records the error.
+            {t('trafficRulesCards.signRequestsToApisThat')}
           </CardDescription>
         </div>
-        <Button onClick={() => open()}><Plus className="h-4 w-4 mr-2" />Add hook</Button>
+        <Button onClick={() => open()}><Plus className="h-4 w-4 mr-2" />{t('common.addHook')}</Button>
       </CardHeader>
       <CardContent>
         {hooks.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-2">No signing hooks.</p>
+          <p className="text-sm text-muted-foreground py-2">{t('trafficRulesCards.noSigningHooks')}</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead><TableHead>Match</TableHead><TableHead>Version</TableHead>
-                <TableHead>On error</TableHead><TableHead>Enabled</TableHead><TableHead className="text-right" />
+                <TableHead>{t('common.name')}</TableHead><TableHead>{t('common.match')}</TableHead><TableHead>{t('settings.system.version')}</TableHead>
+                <TableHead>{t('common.onError')}</TableHead><TableHead>{t('common.enabled')}</TableHead><TableHead className="text-right" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -463,11 +453,11 @@ export function SigningHooksCard() {
                   <TableCell className="font-medium">{hook.name}</TableCell>
                   <TableCell className="text-xs">{matchSummary(hook.match)}</TableCell>
                   <TableCell>v{hook.current_version}</TableCell>
-                  <TableCell><Badge variant={hook.fail_mode === 'closed' ? 'default' : 'outline'}>fail {hook.fail_mode}</Badge></TableCell>
+                  <TableCell><Badge variant={hook.fail_mode === 'closed' ? 'default' : 'outline'}>{t('trafficRulesCards.fail', { fail_mode: hook.fail_mode })}</Badge></TableCell>
                   <TableCell><Switch checked={hook.enabled} onCheckedChange={(v) => toggle(hook, v)} /></TableCell>
                   <TableCell className="text-right whitespace-nowrap">
-                    <Button size="sm" variant="ghost" title="Edit" onClick={() => open(hook)}><Pencil className="h-4 w-4" /></Button>
-                    <Button size="sm" variant="ghost" title="Delete" onClick={() => remove(hook)}><Trash2 className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="ghost" title={t('common.edit')} onClick={() => open(hook)}><Pencil className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="ghost" title={t('common.delete')} onClick={() => remove(hook)}><Trash2 className="h-4 w-4" /></Button>
                   </TableCell>
                 </TableRow>
               ))}
@@ -480,42 +470,41 @@ export function SigningHooksCard() {
         <Dialog open onOpenChange={(o) => { if (!o) setEditing(null); }}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editing.id ? `Edit signing hook (v${editing.currentVersion})` : 'New signing hook'}</DialogTitle>
+              <DialogTitle>{editing.id ? t('trafficRulesCards.editSigningHookV', { currentVersion: editing.currentVersion }) : t('trafficRulesCards.newSigningHook')}</DialogTitle>
               <DialogDescription>
-                Steps: timestamp, nonce, hmac, jwt, set_header. Template variables: {'{method} {host} {path} {query} {sorted_query} {path_query} {body} {body_sha256} {body_md5} {header:Name}'} and
-                each earlier step&apos;s var. JWT claims accept &quot;$now&quot; and &quot;$now+300&quot;.
+                {t('trafficRulesCards.stepsTimestampNonceHmacJwt')} {'{method} {host} {path} {query} {sorted_query} {path_query} {body} {body_sha256} {body_md5} {header:Name}'} {t('trafficRulesCards.andEachEarlierStepS')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1 col-span-2"><Label>Name</Label>
+                <div className="space-y-1 col-span-2"><Label>{t('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div>
-                <div className="space-y-1"><Label>On error</Label>
+                <div className="space-y-1"><Label>{t('common.onError')}</Label>
                   <select className={SELECT} value={editing.fail_mode}
                     onChange={(e) => setEditing({ ...editing, fail_mode: e.target.value as 'open' | 'closed' })}>
-                    <option value="closed">fail closed (do not send)</option><option value="open">fail open (send unsigned)</option>
+                    <option value="closed">{t('trafficRulesCards.failClosedDoNotSend')}</option><option value="open">{t('trafficRulesCards.failOpenSendUnsigned')}</option>
                   </select></div>
               </div>
               <div className="flex items-center gap-2"><Switch checked={editing.enabled}
-                onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /><Label>Enabled</Label></div>
+                onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /><Label>{t('common.enabled')}</Label></div>
               <MatchFields draft={editing.match} withStatus={false} onChange={(match) => setEditing({ ...editing, match })} />
-              <div className="space-y-1"><Label>Spec (JSON)</Label>
+              <div className="space-y-1"><Label>{t('common.specJson')}</Label>
                 <Textarea rows={10} className="font-mono text-xs" value={editing.specText}
                   onChange={(e) => setEditing({ ...editing, specText: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Secrets (JSON, name → value; masked values keep the stored secret)</Label>
+              <div className="space-y-1"><Label>{t('trafficRulesCards.secretsJsonNameValueMasked')}</Label>
                 <Textarea rows={3} className="font-mono text-xs" value={editing.secretsText}
                   onChange={(e) => setEditing({ ...editing, secretsText: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Version note</Label>
+              <div className="space-y-1"><Label>{t('common.versionNote')}</Label>
                 <Input value={editing.versionNote} onChange={(e) => setEditing({ ...editing, versionNote: e.target.value })} /></div>
               <div className="rounded border p-2 space-y-2">
-                <p className="text-sm font-medium">Dry run</p>
+                <p className="text-sm font-medium">{t('common.dryRun')}</p>
                 <div className="grid grid-cols-4 gap-2">
                   <Input value={sample.method} onChange={(e) => setSample({ ...sample, method: e.target.value })} />
                   <Input className="col-span-3" value={sample.url} onChange={(e) => setSample({ ...sample, url: e.target.value })} />
                 </div>
                 <Textarea rows={2} className="font-mono text-xs" value={sample.body}
-                  onChange={(e) => setSample({ ...sample, body: e.target.value })} placeholder="request body" />
-                <Button variant="outline" size="sm" onClick={runPreview}><Play className="h-4 w-4 mr-1" />Preview</Button>
+                  onChange={(e) => setSample({ ...sample, body: e.target.value })} placeholder={t('common.requestBody2')} />
+                <Button variant="outline" size="sm" onClick={runPreview}><Play className="h-4 w-4 mr-1" />{t('common.preview')}</Button>
                 {preview && (
                   <pre className="text-xs whitespace-pre-wrap break-all bg-muted/40 rounded p-2">
                     {preview.ok
@@ -527,13 +516,13 @@ export function SigningHooksCard() {
               </div>
               {editing.versions && editing.versions.length > 1 && (
                 <div className="rounded border p-2 space-y-1">
-                  <p className="text-sm font-medium flex items-center gap-1"><History className="h-4 w-4" /> Versions</p>
+                  <p className="text-sm font-medium flex items-center gap-1"><History className="h-4 w-4" /> {t('common.versions')}</p>
                   {editing.versions.map((v) => (
                     <div key={v.version} className="flex items-center justify-between text-xs">
                       <span>v{v.version}{v.version === editing.currentVersion && ' (current)'} · {v.created_by || '?'} ·{' '}
                         {v.created_at ? new Date(v.created_at).toLocaleString() : ''}{v.note && ` · ${v.note}`}</span>
                       {v.version !== editing.currentVersion && (
-                        <Button size="sm" variant="ghost" onClick={() => rollback(v.version)}>Roll back</Button>
+                        <Button size="sm" variant="ghost" onClick={() => rollback(v.version)}>{t('common.rollBack')}</Button>
                       )}
                     </div>
                   ))}
@@ -541,8 +530,8 @@ export function SigningHooksCard() {
               )}
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button onClick={save} disabled={saving || !editing.name}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save as new version</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>{t('common.cancel')}</Button>
+              <Button onClick={save} disabled={saving || !editing.name}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{t('trafficRulesCards.saveAsNewVersion')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

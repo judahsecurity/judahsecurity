@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { MapPin, Globe, Building2, ShieldAlert, Layers, Network } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/i18n';
 
 const geoUrl = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
 
@@ -63,6 +64,7 @@ const countryCodeMap: Record<string, string> = {
 };
 
 export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProps) {
+  const { t } = useI18n();
   const [hoveredCountry, setHoveredCountry] = useState<string | null>(null);
   const [position, setPosition] = useState({ coordinates: [0, 20] as [number, number], zoom: 1 });
   const [highlightedCountryCode, setHighlightedCountryCode] = useState<string | null>(null);
@@ -188,7 +190,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
       <CardHeader className={`flex flex-row items-center justify-between pb-2 ${compact ? 'flex-wrap gap-2' : ''}`}>
         <CardTitle className="text-sm font-medium text-foreground flex items-center gap-2">
           <Globe className="h-4 w-4 text-cyan-400" />
-          Global Asset Distribution
+          {t('worldMap.globalAssetDistribution')}
         </CardTitle>
         <div className="flex items-center gap-4">
           {/* View mode toggle */}
@@ -200,7 +202,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               onClick={() => setViewMode('severity')}
             >
               <ShieldAlert className="h-3 w-3 mr-1" />
-              Severity
+              {t('dashboard.breakdown.group.severity')}
             </Button>
             <Button
               size="sm"
@@ -209,7 +211,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               onClick={() => setViewMode('ports')}
             >
               <Network className="h-3 w-3 mr-1" />
-              Ports
+              {t('nav.ports')}
             </Button>
             <Button
               size="sm"
@@ -218,7 +220,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               onClick={() => setViewMode('type')}
             >
               <Layers className="h-3 w-3 mr-1" />
-              Type
+              {t('common.type')}
             </Button>
           </div>
           {/* Legend */}
@@ -231,11 +233,11 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                  <span className="text-muted-foreground">Medium</span>
+                  <span className="text-muted-foreground">{t('severity.medium')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-green-500"></span>
-                  <span className="text-muted-foreground">Clean</span>
+                  <span className="text-muted-foreground">{t('common.clean')}</span>
                 </div>
               </>
             )}
@@ -243,15 +245,15 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               <>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-red-500"></span>
-                  <span className="text-muted-foreground">Risky ports</span>
+                  <span className="text-muted-foreground">{t('common.riskyPorts2')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                  <span className="text-muted-foreground">Many open</span>
+                  <span className="text-muted-foreground">{t('common.manyOpen')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-green-500"></span>
-                  <span className="text-muted-foreground">No ports</span>
+                  <span className="text-muted-foreground">{t('common.noPorts')}</span>
                 </div>
               </>
             )}
@@ -259,11 +261,11 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               <>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-green-500"></span>
-                  <span className="text-muted-foreground">Domain</span>
+                  <span className="text-muted-foreground">{t('common.domain')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-cyan-400"></span>
-                  <span className="text-muted-foreground">Subdomain</span>
+                  <span className="text-muted-foreground">{t('common.subdomain')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-purple-500"></span>
@@ -367,10 +369,10 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
                         <title>
                           {asset.value}
                           {asset.geoLocation?.city && ` — ${asset.geoLocation.city}, ${asset.geoLocation.country}`}
-                          {asset.maxSeverity ? `\nSeverity: ${asset.maxSeverity.toUpperCase()} (${asset.findingsCount} findings)` : ''}
-                          {(asset.openPortsCount ?? 0) > 0 ? `\nOpen ports: ${asset.openPortsCount}${hasRiskyPorts ? ` (${asset.riskyPortsCount} risky)` : ''}` : ''}
+                          {asset.maxSeverity ? '\n' + t('worldMap.severityFindings', { value: asset.maxSeverity.toUpperCase(), findingsCount: asset.findingsCount }) : ''}
+                          {(asset.openPortsCount ?? 0) > 0 ? '\n' + (hasRiskyPorts ? t('worldMap.openPortsRisky', { count: asset.openPortsCount ?? 0, risky: asset.riskyPortsCount ?? 0 }) : t('worldMap.openPorts', { count: asset.openPortsCount ?? 0 })) : ''}
                           {portSummary}
-                          {isThreat ? '\nTHREAT INTEL MATCH' : ''}
+                          {isThreat ? '\n' + t('worldMap.threatIntelMatch') : ''}
                         </title>
                       </g>
                     </Marker>
@@ -384,14 +386,14 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               <div className="text-xs bg-slate-900/90 backdrop-blur px-3 py-2 rounded-lg border border-slate-700">
                 <div className="flex items-center gap-2 text-slate-200 font-medium mb-2">
                   <MapPin className="h-3 w-3 text-cyan-400" />
-                  {totalMappedAssets} assets · {uniqueCountries} {uniqueCountries === 1 ? 'country' : 'countries'}
+                  {t('worldMap.assets', { totalMappedAssets, uniqueCountries })} {uniqueCountries === 1 ? t('common.country') : t('common.countries')}
                 </div>
                 {viewMode === 'severity' && (
                   <div className="flex items-center gap-3">
                     {threatCounts.threats > 0 && (
                       <div className="flex items-center gap-1">
                         <span className="w-2 h-2 rounded-full bg-red-500 ring-1 ring-red-400/40"></span>
-                        <span className="text-red-400 font-medium">{threatCounts.threats} threat match</span>
+                        <span className="text-red-400 font-medium">{t('worldMap.threatMatch', { threats: threatCounts.threats })}</span>
                       </div>
                     )}
                     {threatCounts.critical > 0 && (
@@ -403,12 +405,12 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
                     {threatCounts.medium > 0 && (
                       <div className="flex items-center gap-1">
                         <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                        <span className="text-amber-400">{threatCounts.medium} medium</span>
+                        <span className="text-amber-400">{t('worldMap.medium', { medium: threatCounts.medium })}</span>
                       </div>
                     )}
                     <div className="flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-green-500"></span>
-                      <span className="text-green-400">{threatCounts.clean} clean</span>
+                      <span className="text-green-400">{t('worldMap.clean', { clean: threatCounts.clean })}</span>
                     </div>
                   </div>
                 )}
@@ -417,18 +419,18 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
                     {portCounts.risky > 0 && (
                       <div className="flex items-center gap-1">
                         <span className="w-2 h-2 rounded-full bg-red-500 ring-1 ring-red-400/40"></span>
-                        <span className="text-red-400 font-medium">{portCounts.risky} w/ risky ports</span>
+                        <span className="text-red-400 font-medium">{t('worldMap.wRiskyPorts', { risky: portCounts.risky })}</span>
                       </div>
                     )}
                     {portCounts.many > 0 && (
                       <div className="flex items-center gap-1">
                         <span className="w-2 h-2 rounded-full bg-orange-500"></span>
-                        <span className="text-orange-400">{portCounts.many} high-exposure</span>
+                        <span className="text-orange-400">{t('worldMap.highExposureCount', { count: portCounts.many })}</span>
                       </div>
                     )}
                     <div className="flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                      <span className="text-slate-400">{portCounts.totalOpenPorts} total open ports</span>
+                      <span className="text-slate-400">{t('worldMap.totalOpenPorts', { totalOpenPorts: portCounts.totalOpenPorts })}</span>
                     </div>
                   </div>
                 )}
@@ -437,7 +439,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
 
             {/* Zoom controls hint */}
             <div className="absolute top-3 right-3 text-xs text-slate-500">
-              Scroll to zoom • Drag to pan
+              {t('worldMap.scrollToZoomDragTo')}
             </div>
           </div>
 
@@ -448,7 +450,7 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
                   <Building2 className="h-4 w-4 text-cyan-400" />
-                  Assets by Country
+                  {t('worldMap.assetsByCountry')}
                 </div>
                 <Badge variant="secondary" className="text-xs bg-cyan-500/20 text-cyan-300 border-0">
                   {uniqueCountries}
@@ -509,8 +511,8 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
               <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
                 <div className="text-center px-4">
                   <Globe className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                  <p>No geo-located assets</p>
-                  <p className="text-xs mt-1">Enrich assets with IP geolocation</p>
+                  <p>{t('worldMap.noGeoLocatedAssets')}</p>
+                  <p className="text-xs mt-1">{t('worldMap.enrichAssetsWithIpGeolocation')}</p>
                 </div>
               </div>
             )}
@@ -519,9 +521,9 @@ export function WorldMap({ assets, onAssetClick, compact = false }: WorldMapProp
             {allCountries.length > 0 && (
               <div className="px-4 py-2.5 border-t border-slate-800 bg-slate-900/50">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-400 font-medium">Total</span>
+                  <span className="text-slate-400 font-medium">{t('common.total')}</span>
                   <Badge className="bg-cyan-600 text-white border-0 hover:bg-cyan-600">
-                    {totalMappedAssets} assets
+                    {t('worldMap.assets2', { totalMappedAssets })}
                   </Badge>
                 </div>
               </div>

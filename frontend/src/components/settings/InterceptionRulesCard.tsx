@@ -9,14 +9,15 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { api, getApiErrorMessage, type AgentInterceptionRule, type ApprovalRisk, type UntrustedCodeSummary } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 type Draft = AgentInterceptionRule & { patternText: string };
 
 const MATCH_HELP: Record<string, string> = {
-  tool: 'Tool name only (wildcards allowed, e.g. execute_*)',
-  string: 'Text the arguments contain, e.g. admin.example.com',
-  regex: 'Regular expression searched in the arguments',
-  argv: 'Exact command prefix, space-separated, e.g. sqlmap --os-shell',
+  get tool() { return tr('interceptionRulesCard.toolNameOnlyWildcardsAllowed'); },
+  get string() { return tr('interceptionRulesCard.textTheArgumentsContainE'); },
+  get regex() { return tr('interceptionRulesCard.regularExpressionSearchedInThe'); },
+  get argv() { return tr('interceptionRulesCard.exactCommandPrefixSpaceSeparated'); },
 };
 
 function toDraft(rule: AgentInterceptionRule): Draft {
@@ -39,6 +40,7 @@ function fromDraft(draft: Draft): AgentInterceptionRule {
 
 /** Organization-wide, argument-aware approval rules for the agent. */
 export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [rules, setRules] = useState<Draft[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -85,9 +87,9 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       setTrusted({ remotes: data.remotes.join('\n'), registries: data.registries.join('\n'),
                    images: data.images.join('\n') });
       setTrustedNote('');
-      toast({ title: 'Saved', description: 'Trusted sources updated' });
+      toast({ title: t('common.saved'), description: t('interceptionRulesCard.trustedSourcesUpdated') });
     } catch (error) {
-      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save trusted sources'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save trusted sources'), variant: 'destructive' });
     } finally {
       setSavingTrusted(false);
     }
@@ -101,9 +103,9 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
     try {
       const data = await api.setAgentInterceptionRules(rules.map(fromDraft));
       setRules((data.rules || []).map(toDraft));
-      toast({ title: 'Saved', description: 'Interception rules updated' });
+      toast({ title: t('common.saved'), description: t('interceptionRulesCard.interceptionRulesUpdated') });
     } catch (error) {
-      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save rules'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save rules'), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -114,26 +116,18 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
       const args = testArgs.trim() ? JSON.parse(testArgs) : {};
       setTestResult(await api.testAgentInterceptionRule(testTool.trim(), args));
     } catch (error) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(error, 'Arguments must be JSON'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, 'Arguments must be JSON'), variant: 'destructive' });
     }
   };
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Filter className="h-5 w-5" /> Interception Rules</CardTitle>
+        <CardTitle className="flex items-center gap-2"><Filter className="h-5 w-5" /> {t('common.interceptionRules')}</CardTitle>
         <CardDescription>
-          Decide agent tool calls by what they do, not only by tool name. <b>Deny</b> refuses the call,
-          <b> confirm</b> pauses it for an operator, <b>allow</b> lets a call the policy would pause run.
-          Any matching deny wins; otherwise the highest priority wins and confirm beats allow on a tie.
-          Deny and confirm command-prefix rules check every command a shell line may run (lists,
-          pipes, substitutions, <code>sudo</code>/<code>env</code>/<code>xargs</code> wrappers,
-          <code>bash -c</code>, <code>eval</code>, <code>find -exec</code>); a line that cannot be read
-          with confidence is held for an operator. An allow prefix rule applies only when every command
-          in the line is allowed. A confirm rule may set a timeout: an unanswered request is then denied.
-          Allow never lifts Rules-of-Engagement, pilot, login-crawl or DELETE approvals,
-          or a deny in the tool policy. Rules added with &ldquo;Always allow&rdquo; in a run apply to that
-          run only.
+          {t('interceptionRulesCard.decideAgentToolCallsBy')} <b>{t('common.deny')}</b> {t('interceptionRulesCard.refusesTheCall')}
+          <b> {t('common.confirm')}</b> {t('interceptionRulesCard.pausesItForAnOperator')} <b>{t('common.allow2')}</b> {t('interceptionRulesCard.letsACallThePolicy')} <code>sudo</code>/<code>env</code>/<code>xargs</code> {t('common.wrappers')}
+          <code>bash -c</code>, <code>eval</code>, <code>find -exec</code>{t('interceptionRulesCard.aLineThatCannotBe')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -142,36 +136,36 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
         ) : (
           <>
             {rules.length === 0 && (
-              <p className="text-sm text-muted-foreground">No organization rules yet.</p>
+              <p className="text-sm text-muted-foreground">{t('interceptionRulesCard.noOrganizationRulesYet')}</p>
             )}
             {rules.map((rule, index) => (
               <div key={rule.id || index} className="rounded-md border border-border p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Switch checked={rule.enabled !== false} onCheckedChange={(v) => update(index, { enabled: v })} />
-                  <Input className="h-8 w-48" placeholder="Name" value={rule.name || ''}
+                  <Input className="h-8 w-48" placeholder={t('common.name')} value={rule.name || ''}
                          onChange={(e) => update(index, { name: e.target.value })} />
                   <select className="h-8 rounded-md border border-input bg-background px-2 text-sm"
                           value={rule.action}
                           onChange={(e) => update(index, { action: e.target.value as Draft['action'] })}>
-                    <option value="deny">deny</option>
-                    <option value="confirm">confirm</option>
-                    <option value="allow">allow</option>
+                    <option value="deny">{t('common.deny2')}</option>
+                    <option value="confirm">{t('common.confirm')}</option>
+                    <option value="allow">{t('common.allow2')}</option>
                   </select>
-                  <Input className="h-8 w-44 font-mono" placeholder="tool (e.g. execute_*)" value={rule.tool}
+                  <Input className="h-8 w-44 font-mono" placeholder={t('interceptionRulesCard.toolEGExecute')} value={rule.tool}
                          onChange={(e) => update(index, { tool: e.target.value })} />
                   <select className="h-8 rounded-md border border-input bg-background px-2 text-sm"
                           value={rule.match_type}
                           onChange={(e) => update(index, { match_type: e.target.value as Draft['match_type'] })}>
-                    <option value="tool">tool only</option>
-                    <option value="string">contains</option>
-                    <option value="regex">regex</option>
-                    <option value="argv">command prefix</option>
+                    <option value="tool">{t('common.toolOnly')}</option>
+                    <option value="string">{t('common.contains2')}</option>
+                    <option value="regex">{t('common.regex')}</option>
+                    <option value="argv">{t('common.commandPrefix')}</option>
                   </select>
-                  <Input className="h-8 w-20" type="number" title="Priority" value={rule.priority ?? 0}
+                  <Input className="h-8 w-20" type="number" title={t('common.priority')} value={rule.priority ?? 0}
                          onChange={(e) => update(index, { priority: parseInt(e.target.value || '0', 10) })} />
                   {rule.action === 'confirm' && (
-                    <Input className="h-8 w-28" type="number" min={10} title="Timeout in seconds (then denied)"
-                           placeholder="timeout (s)" value={rule.timeout_s ?? ''}
+                    <Input className="h-8 w-28" type="number" min={10} title={t('interceptionRulesCard.timeoutInSecondsThenDenied')}
+                           placeholder={t('common.timeoutS2')} value={rule.timeout_s ?? ''}
                            onChange={(e) => update(index, { timeout_s: e.target.value ? parseInt(e.target.value, 10) : null })} />
                   )}
                   <Button variant="ghost" size="sm" onClick={() => setRules((r) => r.filter((_, i) => i !== index))}>
@@ -184,7 +178,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
                          onChange={(e) => update(index, { patternText: e.target.value })} />
                 )}
                 {rule.origin === 'always_allow' && (
-                  <p className="text-xs text-muted-foreground">Added with Always allow by {rule.created_by || 'an operator'}.</p>
+                  <p className="text-xs text-muted-foreground">{t('interceptionRulesCard.addedWithAlwaysAllowBy')} {rule.created_by || t('common.anOperator')}.</p>
                 )}
               </div>
             ))}
@@ -192,45 +186,38 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
               <Button variant="outline" size="sm"
                       onClick={() => setRules((r) => [...r, { action: 'confirm', match_type: 'argv', tool: '*',
                                                               priority: 0, enabled: true, patternText: '' }])}>
-                <Plus className="h-4 w-4 mr-1" /> Add rule
+                <Plus className="h-4 w-4 mr-1" /> {t('common.addRule')}
               </Button>
               <Button size="sm" onClick={save} disabled={saving}>
-                {saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Save rules
+                {saving && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} {t('common.saveRules')}
               </Button>
             </div>
             <div className="rounded-md border border-dashed border-border p-3 space-y-2">
-              <p className="text-xs font-semibold text-muted-foreground">Test saved rules against a call</p>
+              <p className="text-xs font-semibold text-muted-foreground">{t('interceptionRulesCard.testSavedRulesAgainstA')}</p>
               <div className="flex flex-wrap gap-2">
                 <Input className="h-8 w-44 font-mono" value={testTool} onChange={(e) => setTestTool(e.target.value)} />
                 <Input className="h-8 flex-1 font-mono" value={testArgs} onChange={(e) => setTestArgs(e.target.value)} />
-                <Button variant="outline" size="sm" onClick={runTest}>Test</Button>
+                <Button variant="outline" size="sm" onClick={runTest}>{t('common.test')}</Button>
               </div>
               {testResult && (
                 <p className="text-xs">
                   {testResult.rule
-                    ? <>Matched <b>{testResult.rule.name || testResult.rule.id}</b> → <b>{testResult.action}</b></>
-                    : 'No rule matches; the tool policy decides.'}
+                    ? <>{t('common.matched2')} <b>{testResult.rule.name || testResult.rule.id}</b> → <b>{testResult.action}</b></>
+                    : t('interceptionRulesCard.noRuleMatchesTheTool')}
                   {' '}Risk: {testResult.risk.level} ({testResult.risk.score})
                   {testResult.risk.factors.length > 0 && ` — ${testResult.risk.factors.join(', ')}`}
                   {testResult.untrusted && (
                     <span className="block mt-1 text-red-400">
-                      Always asks a person: {testResult.untrusted.label} —{' '}
-                      {testResult.untrusted.origins.map((o) => `${o.label}: ${o.origin}`).join('; ')}
+                      {t('interceptionRulesCard.alwaysAsksAPerson', { label: testResult.untrusted.label, value: testResult.untrusted.origins.map((o) => `${o.label}: ${o.origin}`).join('; ') })}
                     </span>
                   )}
                 </p>
               )}
             </div>
             <div className="rounded-md border border-border p-3 space-y-2">
-              <p className="text-sm font-semibold">Target-supplied code: trusted sources</p>
+              <p className="text-sm font-semibold">{t('interceptionRulesCard.targetSuppliedCodeTrustedSources')}</p>
               <p className="text-xs text-muted-foreground">
-                Cloning a repository, installing or running packages, piping a download into a shell,
-                running a downloaded file, deserializing target data, pulling a container image or
-                extracting an archive into a system path always waits for a person. Turbo, allow rules,
-                autonomous mode and the AI reviewer cannot approve it. Git remotes, package registries and
-                images listed here are exempt; nothing else is. One entry per line, e.g.
-                {' '}<code>github.com/my-org/*</code>, <code>pypi.org</code>, <code>docker.io/library/alpine</code>.
-                Admin only; every change is audited.
+                {t('interceptionRulesCard.cloningARepositoryInstallingOr')}<code>github.com/my-org/*</code>, <code>pypi.org</code>, <code>docker.io/library/alpine</code>{t('interceptionRulesCard.adminOnlyEveryChangeIs')}
               </p>
               {trustedNote && <p className="text-xs text-amber-400">{trustedNote}</p>}
               <div className="grid gap-2 md:grid-cols-3">
@@ -246,7 +233,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
                 ))}
               </div>
               <Button size="sm" variant="outline" onClick={saveTrusted} disabled={savingTrusted}>
-                {savingTrusted && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Save trusted sources
+                {savingTrusted && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} {t('interceptionRulesCard.saveTrustedSources')}
               </Button>
             </div>
           </>

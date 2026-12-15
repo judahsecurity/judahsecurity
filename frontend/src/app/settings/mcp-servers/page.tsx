@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/table';
 import { api, getApiErrorMessage, type McpServerInput, type McpServerRegistration } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface Draft extends McpServerInput {
   id?: number;
@@ -47,6 +48,7 @@ const toInput = (s: McpServerRegistration, patch: Partial<McpServerInput> = {}):
 });
 
 export default function McpServersPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [servers, setServers] = useState<McpServerRegistration[]>([]);
   const [loading, setLoading] = useState(false);
@@ -59,11 +61,11 @@ export default function McpServersPage() {
     try {
       setServers(await api.listMcpServers());
     } catch (error) {
-      toast({ title: 'Could not load MCP servers', description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotLoadMcpServers'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, tl]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -73,7 +75,7 @@ export default function McpServersPage() {
     try {
       headers = JSON.parse(editing.headersText || '{}');
     } catch {
-      toast({ title: 'Headers are not valid JSON', variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.headersAreNotValidJson'), variant: 'destructive' });
       return;
     }
     const body: McpServerInput = {
@@ -84,11 +86,11 @@ export default function McpServersPage() {
     try {
       const saved = editing.id ? await api.updateMcpServer(editing.id, body) : await api.createMcpServer(body);
       setEditing(null);
-      toast({ title: 'Saved', description: `MCP server "${saved.name}" saved` });
+      toast({ title: tl('common.saved'), description: tl('settingsMcpServers.mcpServerSaved', { name: saved.name }) });
       if (!saved.tools.length) await refresh(saved);
       else load();
     } catch (error) {
-      toast({ title: 'Could not save', description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -98,9 +100,9 @@ export default function McpServersPage() {
     setBusyId(server.id);
     try {
       const updated = await api.refreshMcpServer(server.id);
-      toast({ title: 'Tools refreshed', description: `${updated.tools.length} tool(s) on ${updated.name}` });
+      toast({ title: tl('common.toolsRefreshed'), description: tl('settingsMcpServers.toolSOn', { toolsCount: updated.tools.length, name: updated.name }) });
     } catch (error) {
-      toast({ title: 'Refresh failed', description: getApiErrorMessage(error, 'Could not reach the server'), variant: 'destructive' });
+      toast({ title: tl('settings.delphi.refreshFailed'), description: getApiErrorMessage(error, 'Could not reach the server'), variant: 'destructive' });
     } finally {
       setBusyId(null);
       load();
@@ -112,58 +114,55 @@ export default function McpServersPage() {
       await api.updateMcpServer(server.id, toInput(server, { enabled }));
       load();
     } catch (error) {
-      toast({ title: 'Could not update', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     }
   };
 
   const remove = async (server: McpServerRegistration) => {
-    if (!window.confirm(`Remove MCP server "${server.name}"?`)) return;
+    if (!window.confirm(tl('settingsMcpServers.removeMcpServer', { name: server.name }))) return;
     try {
       await api.deleteMcpServer(server.id);
       load();
     } catch (error) {
-      toast({ title: 'Could not remove', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotRemove'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     }
   };
 
   return (
     <MainLayout>
-      <Header title="MCP servers" subtitle="External MCP tools (Burp, Caido, internal services) the agent may call" />
+      <Header title={tl('common.mcpServers')} subtitle={tl('settingsMcpServers.externalMcpToolsBurpCaido')} />
       <div className="p-6 space-y-6">
         <Link href="/settings" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Settings
+          <ArrowLeft className="h-4 w-4" /> {tl('nav.settings')}
         </Link>
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><Plug className="h-5 w-5" /> Registered servers</CardTitle>
+              <CardTitle className="flex items-center gap-2"><Plug className="h-5 w-5" /> {tl('common.registeredServers')}</CardTitle>
               <CardDescription>
-                The agent lists these with mcp_registry_list and calls their cached tools with mcp_registry_call, no
-                ad-hoc connect needed (mcp_connect stays an action a person approves). Calls still go through the
-                organization&apos;s approval policy and are audited. Specialists may use a server only if listed
-                (* = all specialists); the main agent may use every enabled server. HTTP and SSE transports only.
+                {tl('settingsMcpServers.theAgentListsTheseWith')}
               </CardDescription>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" onClick={load} disabled={loading}>
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               </Button>
-              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />Register server</Button>
+              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />{tl('common.registerServer')}</Button>
             </div>
           </CardHeader>
           <CardContent>
             {servers.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">No MCP servers registered.</p>
+              <p className="text-sm text-muted-foreground py-4">{tl('settingsMcpServers.noMcpServersRegistered')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
+                    <TableHead>{tl('common.name')}</TableHead>
                     <TableHead>URL</TableHead>
-                    <TableHead>Specialists</TableHead>
-                    <TableHead>Tools</TableHead>
-                    <TableHead>Enabled</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead>{tl('common.specialists')}</TableHead>
+                    <TableHead>{tl('settings.agent.tools')}</TableHead>
+                    <TableHead>{tl('common.enabled')}</TableHead>
+                    <TableHead className="text-right">{tl('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -171,21 +170,21 @@ export default function McpServersPage() {
                     <TableRow key={s.id}>
                       <TableCell className="font-medium">{s.name} <Badge variant="outline">{s.transport}</Badge></TableCell>
                       <TableCell className="text-xs max-w-xs truncate" title={s.url}>{s.url}</TableCell>
-                      <TableCell className="text-xs">{s.allowed_specialists.join(', ') || 'main agent only'}</TableCell>
+                      <TableCell className="text-xs">{s.allowed_specialists.join(', ') || tl('settingsMcpServers.mainAgentOnly')}</TableCell>
                       <TableCell className="text-xs max-w-sm">
                         <span title={s.tools.map((t) => t.name).join(', ')}>
-                          {s.tools.length ? `${s.tools.length}: ${s.tools.slice(0, 6).map((t) => t.name).join(', ')}${s.tools.length > 6 ? '…' : ''}` : 'not cached'}
+                          {s.tools.length ? `${s.tools.length}: ${s.tools.slice(0, 6).map((t) => t.name).join(', ')}${s.tools.length > 6 ? '…' : ''}` : tl('common.notCached')}
                         </span>
-                        {s.tools_refreshed_at && <span className="block text-muted-foreground">refreshed {new Date(s.tools_refreshed_at).toLocaleString()}</span>}
+                        {s.tools_refreshed_at && <span className="block text-muted-foreground">{tl('settingsMcpServers.refreshed', { value: new Date(s.tools_refreshed_at).toLocaleString() })}</span>}
                         {s.last_error && <span className="block text-destructive truncate" title={s.last_error}>{s.last_error}</span>}
                       </TableCell>
                       <TableCell><Switch checked={s.enabled} onCheckedChange={(v) => toggle(s, v)} /></TableCell>
                       <TableCell className="text-right whitespace-nowrap">
-                        <Button size="sm" variant="ghost" onClick={() => refresh(s)} disabled={busyId === s.id} title="Refresh tools">
+                        <Button size="sm" variant="ghost" onClick={() => refresh(s)} disabled={busyId === s.id} title={tl('common.refreshTools')}>
                           {busyId === s.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(draftFrom(s))} title="Edit"><Pencil className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => remove(s)} title="Remove"><Trash2 className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(draftFrom(s))} title={tl('common.edit')}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => remove(s)} title={tl('common.remove')}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -200,24 +199,23 @@ export default function McpServersPage() {
         <Dialog open onOpenChange={(o) => { if (!o) setEditing(null); }}>
           <DialogContent className="max-w-xl">
             <DialogHeader>
-              <DialogTitle>{editing.id ? 'Edit MCP server' : 'Register MCP server'}</DialogTitle>
+              <DialogTitle>{editing.id ? tl('settingsMcpServers.editMcpServer') : tl('settingsMcpServers.registerMcpServer')}</DialogTitle>
               <DialogDescription>
-                Headers (for example an API key) are stored encrypted and shown masked; leave a masked value to keep it.
-                Private addresses are allowed (a local Burp or Caido); cloud metadata addresses are not.
+                {tl('settingsMcpServers.headersForExampleAnApi')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1 col-span-2">
-                  <Label>Name</Label>
+                  <Label>{tl('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="burp" />
                 </div>
                 <div className="space-y-1">
-                  <Label>Transport</Label>
+                  <Label>{tl('common.transport')}</Label>
                   <Select value={editing.transport} onValueChange={(v) => setEditing({ ...editing, transport: v as 'http' | 'sse' })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="http">Streamable HTTP</SelectItem>
+                      <SelectItem value="http">{tl('common.streamableHttp')}</SelectItem>
                       <SelectItem value="sse">SSE</SelectItem>
                     </SelectContent>
                   </Select>
@@ -229,24 +227,24 @@ export default function McpServersPage() {
                        placeholder="http://127.0.0.1:9876/sse" />
               </div>
               <div className="space-y-1">
-                <Label>Headers (JSON object)</Label>
+                <Label>{tl('settingsMcpServers.headersJsonObject')}</Label>
                 <Textarea rows={3} className="font-mono text-xs" value={editing.headersText}
                           onChange={(e) => setEditing({ ...editing, headersText: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label>Allowed specialists</Label>
+                <Label>{tl('common.allowedSpecialists')}</Label>
                 <Input value={editing.specialistsText} onChange={(e) => setEditing({ ...editing, specialistsText: e.target.value })}
-                       placeholder="injection, api_authz (or *); empty: main agent only" />
+                       placeholder={tl('settingsMcpServers.injectionApiAuthzOrEmpty')} />
               </div>
               <div className="flex items-center gap-2">
                 <Switch checked={editing.enabled} onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} />
-                <span className="text-sm">Enabled</span>
+                <span className="text-sm">{tl('common.enabled')}</span>
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>{tl('common.cancel')}</Button>
               <Button onClick={save} disabled={saving || !editing.name.trim() || !editing.url.trim()}>
-                {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save
+                {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{tl('common.save')}
               </Button>
             </DialogFooter>
           </DialogContent>

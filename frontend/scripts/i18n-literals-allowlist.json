@@ -13,30 +13,16 @@
     ],
     "src/app/schedules/page.tsx": [
       "192.168.1.0/24&#10;10.0.0.1&#10;example.com"
+    ],
+    "src/app/settings/llm/page.tsx": [
+      "{\n  \"access_programs\": { \"cyber\": \"daybreak_blue\" }\n}"
+    ],
+    "src/app/settings/notifications/page.tsx": [
+      "{\"summary\": \"{{title}}\", \"severity\": \"{{severity}}\", \"event\": {{event}}}"
+    ],
+    "src/components/settings/TrafficRulesCards.tsx": [
+      "{method} {host} {path} {query} {sorted_query} {path_query} {body} {body_sha256} {body_md5} {header:Name}"
     ]
   },
-  "pending": [
-    "src/app/settings/llm/page.tsx",
-    "src/app/settings/llm/usage/page.tsx",
-    "src/app/settings/mcp-servers/page.tsx",
-    "src/app/settings/notifications/page.tsx",
-    "src/app/settings/page.tsx",
-    "src/app/settings/prompts/page.tsx",
-    "src/app/settings/sandbox/page.tsx",
-    "src/app/settings/skills/page.tsx",
-    "src/app/settings/tools/page.tsx",
-    "src/app/settings/traffic/page.tsx",
-    "src/components/dashboard/ValueFunnelCard.tsx",
-    "src/components/dashboard/WhatMattersNow.tsx",
-    "src/components/map/WorldMap.tsx",
-    "src/components/sandbox/EmergencyStopBanner.tsx",
-    "src/components/settings/AdbEndpointsCard.tsx",
-    "src/components/settings/ApprovalReviewerCard.tsx",
-    "src/components/settings/InterceptionRulesCard.tsx",
-    "src/components/settings/NotificationEventsCard.tsx",
-    "src/components/settings/SeverityWeightsCard.tsx",
-    "src/components/settings/TargetGateCard.tsx",
-    "src/components/settings/TelegramNotificationsCard.tsx",
-    "src/components/settings/TrafficRulesCards.tsx"
-  ]
+  "pending": []
 }

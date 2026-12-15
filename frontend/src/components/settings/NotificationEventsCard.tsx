@@ -8,17 +8,19 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 /** Organization-wide event switches (notifications settings module). They gate
  *  every notification channel and the Telegram notifications above. */
 const EVENTS: { key: string; title: string; description: string }[] = [
-  { key: 'notify_findings', title: 'New findings', description: 'A finding is filed by the agent (each channel applies its own minimum severity).' },
-  { key: 'notify_run_finished', title: 'Run finished or failed', description: 'An agent run completes, is stopped, times out or fails.' },
-  { key: 'notify_approvals', title: 'Approval needed', description: 'The agent is waiting for a person to allow or deny an action.' },
-  { key: 'notify_retests', title: 'Retest verdicts', description: 'A retest records reproduced, fixed or inconclusive for a finding.' },
+  { key: 'notify_findings', get title() { return tr('common.newFindings'); }, get description() { return tr('notificationEventsCard.aFindingIsFiledBy'); } },
+  { key: 'notify_run_finished', get title() { return tr('notificationEventsCard.runFinishedOrFailed'); }, get description() { return tr('notificationEventsCard.anAgentRunCompletesIs'); } },
+  { key: 'notify_approvals', get title() { return tr('common.approvalNeeded'); }, get description() { return tr('notificationEventsCard.theAgentIsWaitingFor'); } },
+  { key: 'notify_retests', get title() { return tr('common.retestVerdicts'); }, get description() { return tr('notificationEventsCard.aRetestRecordsReproducedFixed'); } },
 ];
 
 export function NotificationEventsCard({ orgId }: { orgId: number | null }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [values, setValues] = useState<Record<string, boolean>>({});
   const [loaded, setLoaded] = useState(false);
@@ -46,7 +48,7 @@ export function NotificationEventsCard({ orgId }: { orgId: number | null }) {
       await api.updateProjectSettingsModule(orgId, 'notifications', { [key]: checked });
     } catch (error) {
       setValues((v) => ({ ...v, [key]: previous }));
-      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save notification setting'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, 'Failed to save notification setting'), variant: 'destructive' });
     } finally {
       setSaving(null);
     }
@@ -57,17 +59,16 @@ export function NotificationEventsCard({ orgId }: { orgId: number | null }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Bell className="h-5 w-5" />
-          Notifications
+          {t('shell.notifications')}
         </CardTitle>
         <CardDescription>
-          Which events notify anyone at all. Destinations (Slack, Teams, Discord, webhook, e-mail,
-          Telegram), per-channel filters and the delivery log are on the Notifications page. Admins only.
+          {t('notificationEventsCard.whichEventsNotifyAnyoneAt')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {!loaded ? (
           <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading settings…
+            <Loader2 className="h-4 w-4 animate-spin" /> {t('settings.commonCrawl.loading')}
           </div>
         ) : EVENTS.map(({ key, title, description }) => (
           <div key={key} className="flex items-center justify-between">
@@ -81,10 +82,10 @@ export function NotificationEventsCard({ orgId }: { orgId: number | null }) {
         ))}
         <div className="flex flex-wrap gap-2 pt-4 border-t">
           <Button asChild variant="outline">
-            <Link href="/settings/notifications"><Radio className="h-4 w-4 mr-2" />Channels, chat bot and delivery log</Link>
+            <Link href="/settings/notifications"><Radio className="h-4 w-4 mr-2" />{t('notificationEventsCard.channelsChatBotAndDelivery')}</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link href="/settings/mcp-servers"><Plug className="h-4 w-4 mr-2" />MCP servers</Link>
+            <Link href="/settings/mcp-servers"><Plug className="h-4 w-4 mr-2" />{t('common.mcpServers')}</Link>
           </Button>
         </div>
       </CardContent>

@@ -30,22 +30,23 @@ import {
   type NotificationDelivery, type NotificationsMeta,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 const TYPE_LABEL: Record<string, string> = {
-  slack: 'Slack', teams: 'Microsoft Teams', discord: 'Discord', webhook: 'Webhook', email: 'E-mail', telegram: 'Telegram',
-  dingtalk: 'DingTalk', feishu: 'Feishu / Lark', wecom: 'WeCom',
+  get slack() { return tr('common.slack'); }, get teams() { return tr('common.microsoftTeams'); }, get discord() { return tr('common.discord'); }, get webhook() { return tr('common.webhook'); }, get email() { return tr('common.eMail'); }, get telegram() { return tr('common.telegram'); },
+  get dingtalk() { return tr('common.dingtalk'); }, get feishu() { return tr('settingsNotifications.feishuLark'); }, get wecom() { return tr('common.wecom'); },
 };
 const EVENT_LABEL: Record<string, string> = {
-  'finding.created': 'New finding',
-  'run.finished': 'Run finished',
-  'run.failed': 'Run failed',
-  'approval.pending': 'Approval needed',
-  'retest.verdict': 'Retest verdict',
-  'scope.request': 'Network access request',
-  'finding.status_changed': 'Finding status changed',
+  get 'finding.created'() { return tr('common.newFinding'); },
+  get 'run.finished'() { return tr('common.runFinished'); },
+  get 'run.failed'() { return tr('common.runFailed'); },
+  get 'approval.pending'() { return tr('common.approvalNeeded'); },
+  get 'retest.verdict'() { return tr('common.retestVerdict'); },
+  get 'scope.request'() { return tr('settingsNotifications.networkAccessRequest'); },
+  get 'finding.status_changed'() { return tr('settingsNotifications.findingStatusChanged'); },
 };
 const DIGEST_LABEL: Record<string, string> = {
-  off: 'Send each event', hourly: 'Hourly digest', daily: 'Daily digest (UTC)',
+  get off() { return tr('settingsNotifications.sendEachEvent'); }, get hourly() { return tr('common.hourlyDigest'); }, get daily() { return tr('settingsNotifications.dailyDigestUtc'); },
 };
 const DEFAULT_META: NotificationsMeta = {
   channel_types: ['slack', 'teams', 'discord', 'webhook', 'email', 'telegram', 'dingtalk', 'feishu', 'wecom'],
@@ -119,6 +120,7 @@ function ChannelDialog({
 }: {
   draft: Draft; meta: NotificationsMeta; open: boolean; onClose: () => void; onSaved: () => void;
 }) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [d, setD] = useState<Draft>(draft);
   const [saving, setSaving] = useState(false);
@@ -133,7 +135,7 @@ function ChannelDialog({
       try {
         config.headers = JSON.parse(d.headersText || '{}');
       } catch {
-        toast({ title: 'Headers are not valid JSON', variant: 'destructive' });
+        toast({ title: tl('settingsMcpServers.headersAreNotValidJson'), variant: 'destructive' });
         return;
       }
     }
@@ -156,10 +158,10 @@ function ChannelDialog({
     try {
       if (d.id) await api.updateNotificationChannel(d.id, body);
       else await api.createNotificationChannel(body);
-      toast({ title: 'Saved', description: `Channel "${d.name}" saved` });
+      toast({ title: tl('common.saved'), description: tl('settingsNotifications.channelSaved', { name: d.name }) });
       onSaved();
     } catch (error) {
-      toast({ title: 'Could not save channel', description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
+      toast({ title: tl('settingsNotifications.couldNotSaveChannel'), description: getApiErrorMessage(error, 'Check the fields'), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -172,16 +174,15 @@ function ChannelDialog({
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{d.id ? 'Edit channel' : 'Add channel'}</DialogTitle>
+          <DialogTitle>{d.id ? tl('common.editChannel') : tl('common.addChannel')}</DialogTitle>
           <DialogDescription>
-            Secrets (webhook URLs, headers, passwords, tokens) are stored encrypted and shown masked;
-            leave a masked value as it is to keep it. Webhook URLs on private networks are refused.
+            {tl('settingsNotifications.secretsWebhookUrlsHeadersPasswords')}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label>Type</Label>
+              <Label>{tl('common.type')}</Label>
               <Select value={d.type} disabled={Boolean(d.id)}
                       onValueChange={(v) => setD({ ...d, type: v as Draft['type'], config: {} })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
@@ -191,14 +192,14 @@ function ChannelDialog({
               </Select>
             </div>
             <div className="space-y-1">
-              <Label>Name</Label>
-              <Input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} placeholder="SecOps alerts" />
+              <Label>{tl('common.name')}</Label>
+              <Input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} placeholder={tl('common.secopsAlerts')} />
             </div>
           </div>
 
           {['slack', 'teams', 'discord'].includes(d.type) && (
             <div className="space-y-1">
-              <Label>Incoming webhook URL</Label>
+              <Label>{tl('settingsNotifications.incomingWebhookUrl')}</Label>
               <Input value={String(cfg('webhook_url'))} onChange={(e) => setCfg('webhook_url', e.target.value)}
                      placeholder="https://hooks.slack.com/services/..." />
             </div>
@@ -208,7 +209,7 @@ function ChannelDialog({
             <>
               <div className="grid grid-cols-4 gap-3">
                 <div className="space-y-1">
-                  <Label>Method</Label>
+                  <Label>{tl('common.method')}</Label>
                   <Select value={String(cfg('method') || 'POST')} onValueChange={(v) => setCfg('method', v)}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -223,18 +224,17 @@ function ChannelDialog({
                 </div>
               </div>
               <div className="space-y-1">
-                <Label>Headers (JSON object)</Label>
+                <Label>{tl('settingsMcpServers.headersJsonObject')}</Label>
                 <Textarea rows={3} className="font-mono text-xs" value={d.headersText}
                           onChange={(e) => setD({ ...d, headersText: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label>Body template (JSON, optional)</Label>
+                <Label>{tl('settingsNotifications.bodyTemplateJsonOptional')}</Label>
                 <Textarea rows={4} className="font-mono text-xs" value={String(cfg('template'))}
                           onChange={(e) => setCfg('template', e.target.value)}
                           placeholder={'{"summary": "{{title}}", "severity": "{{severity}}", "event": {{event}}}'} />
                 <p className="text-xs text-muted-foreground">
-                  Placeholders: {meta.template_fields.map((f) => `{{${f}}}`).join(' ')}. Put string fields in quotes;
-                  {' {{event}}'} is the whole event object. Empty: the event JSON is sent as is.
+                  {tl('settingsNotifications.placeholdersPutStringFieldsIn', { value: meta.template_fields.map((f) => `{{${f}}}`).join(' '), value2: ' {{event}}' })}
                 </p>
               </div>
             </>
@@ -243,29 +243,29 @@ function ChannelDialog({
           {d.type === 'email' && (
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1 col-span-2">
-                <Label>Recipients</Label>
+                <Label>{tl('common.recipients')}</Label>
                 <Input value={d.toText} onChange={(e) => setD({ ...d, toText: e.target.value })}
-                       placeholder="secops@example.com, oncall@example.com" />
+                       placeholder={tl('settingsNotifications.secopsExampleComOncallExample')} />
               </div>
               <div className="space-y-1">
-                <Label>SMTP host (empty: server default)</Label>
+                <Label>{tl('settingsNotifications.smtpHostEmptyServerDefault')}</Label>
                 <Input value={String(cfg('smtp_host'))} onChange={(e) => setCfg('smtp_host', e.target.value)} />
               </div>
               <div className="space-y-1">
-                <Label>SMTP port</Label>
+                <Label>{tl('common.smtpPort')}</Label>
                 <Input type="number" value={String(cfg('smtp_port') || 587)}
                        onChange={(e) => setCfg('smtp_port', parseInt(e.target.value || '587', 10))} />
               </div>
               <div className="space-y-1">
-                <Label>Username</Label>
+                <Label>{tl('login.username')}</Label>
                 <Input value={String(cfg('smtp_username'))} onChange={(e) => setCfg('smtp_username', e.target.value)} />
               </div>
               <div className="space-y-1">
-                <Label>Password</Label>
+                <Label>{tl('login.password')}</Label>
                 <Input type="password" value={String(cfg('smtp_password'))} onChange={(e) => setCfg('smtp_password', e.target.value)} />
               </div>
               <div className="space-y-1">
-                <Label>From address</Label>
+                <Label>{tl('common.fromAddress')}</Label>
                 <Input value={String(cfg('from_address'))} onChange={(e) => setCfg('from_address', e.target.value)} />
               </div>
               <div className="flex items-center gap-2 pt-6">
@@ -278,13 +278,13 @@ function ChannelDialog({
           {d.type === 'telegram' && (
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>Chat ID</Label>
+                <Label>{tl('common.chatId')}</Label>
                 <Input value={String(cfg('chat_id'))} onChange={(e) => setCfg('chat_id', e.target.value)} placeholder="-1001234567890" />
               </div>
               <div className="space-y-1">
-                <Label>Bot token (optional)</Label>
+                <Label>{tl('settingsNotifications.botTokenOptional')}</Label>
                 <Input value={String(cfg('bot_token'))} onChange={(e) => setCfg('bot_token', e.target.value)}
-                       placeholder="Empty: the chat bot's or the platform token" />
+                       placeholder={tl('settingsNotifications.emptyTheChatBotS')} />
               </div>
             </div>
           )}
@@ -292,32 +292,32 @@ function ChannelDialog({
           {(d.type === 'dingtalk' || d.type === 'feishu') && (
             <div className="space-y-3">
               <div className="space-y-1">
-                <Label>Webhook URL</Label>
+                <Label>{tl('common.webhookUrl')}</Label>
                 <Input value={String(cfg('webhook'))} onChange={(e) => setCfg('webhook', e.target.value)}
                        placeholder={d.type === 'dingtalk'
                          ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
                          : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'} />
               </div>
               <div className="space-y-1">
-                <Label>Signing secret (optional)</Label>
+                <Label>{tl('settingsNotifications.signingSecretOptional')}</Label>
                 <Input value={String(cfg('secret'))} onChange={(e) => setCfg('secret', e.target.value)}
                        placeholder={d.type === 'dingtalk'
-                         ? 'HMAC-SHA256 secret (if signing is enabled)'
-                         : 'Signed-timestamp secret (if signing is enabled)'} />
+                         ? tl('settingsNotifications.hmacSha256SecretIfSigning')
+                         : tl('settingsNotifications.signedTimestampSecretIfSigning')} />
               </div>
             </div>
           )}
 
           {d.type === 'wecom' && (
             <div className="space-y-1">
-              <Label>Webhook URL</Label>
+              <Label>{tl('common.webhookUrl')}</Label>
               <Input value={String(cfg('webhook'))} onChange={(e) => setCfg('webhook', e.target.value)}
                      placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
             </div>
           )}
 
           <div className="space-y-2">
-            <Label>Events</Label>
+            <Label>{tl('common.events')}</Label>
             <div className="grid grid-cols-2 gap-2">
               {meta.event_kinds.map((kind) => (
                 <label key={kind} className="flex items-center gap-2 text-sm">
@@ -330,61 +330,60 @@ function ChannelDialog({
           </div>
           <div className="grid grid-cols-2 gap-3 items-end">
             <div className="space-y-1">
-              <Label>Minimum severity</Label>
+              <Label>{tl('common.minimumSeverity')}</Label>
               <Select value={d.min_severity} onValueChange={(v) => setD({ ...d, min_severity: v })}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {meta.severities.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">Applies to findings, status changes and retest verdicts.</p>
+              <p className="text-xs text-muted-foreground">{tl('settingsNotifications.appliesToFindingsStatusChanges')}</p>
             </div>
             <div className="flex items-center gap-2 pb-6">
               <Switch checked={d.enabled} onCheckedChange={(v) => setD({ ...d, enabled: v })} />
-              <span className="text-sm">Enabled</span>
+              <span className="text-sm">{tl('common.enabled')}</span>
             </div>
           </div>
 
           <div className="space-y-2 rounded-md border p-3">
-            <Label>Scope filters (optional)</Label>
+            <Label>{tl('settingsNotifications.scopeFiltersOptional')}</Label>
             <p className="text-xs text-muted-foreground">
-              Empty means everything. The run filter applies to every event of a run; asset, group and class
-              filters apply to finding events (new, status changed, retest verdict).
+              {tl('settingsNotifications.emptyMeansEverythingTheRun')}
             </p>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Runs (session ids or prefixes)</Label>
+                <Label className="text-xs">{tl('settingsNotifications.runsSessionIdsOrPrefixes')}</Label>
                 <Input value={d.sessionsText} onChange={(e) => setD({ ...d, sessionsText: e.target.value })}
                        placeholder="3f2a9c1e, ..." />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Asset ids</Label>
+                <Label className="text-xs">{tl('common.assetIds')}</Label>
                 <Input value={d.assetsText} onChange={(e) => setD({ ...d, assetsText: e.target.value })}
                        placeholder="12, 40" />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Asset groups (label ids)</Label>
+                <Label className="text-xs">{tl('settingsNotifications.assetGroupsLabelIds')}</Label>
                 <Input value={d.labelsText} onChange={(e) => setD({ ...d, labelsText: e.target.value })}
                        placeholder="3" />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Vulnerability class: include</Label>
+                <Label className="text-xs">{tl('settingsNotifications.vulnerabilityClassInclude')}</Label>
                 <Input value={d.includeText} onChange={(e) => setD({ ...d, includeText: e.target.value })}
-                       placeholder="CWE-89, injection" />
+                       placeholder={tl('common.cwe89Injection')} />
               </div>
               <div className="space-y-1 col-span-2">
-                <Label className="text-xs">Vulnerability class: exclude (wins over include)</Label>
+                <Label className="text-xs">{tl('settingsNotifications.vulnerabilityClassExcludeWinsOver')}</Label>
                 <Input value={d.excludeText} onChange={(e) => setD({ ...d, excludeText: e.target.value })}
-                       placeholder="CWE-200, information disclosure" />
+                       placeholder={tl('settingsNotifications.cwe200InformationDisclosure')} />
               </div>
             </div>
           </div>
 
           <div className="space-y-2 rounded-md border p-3">
-            <Label>Volume</Label>
+            <Label>{tl('common.volume')}</Label>
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Delivery</Label>
+                <Label className="text-xs">{tl('common.delivery')}</Label>
                 <Select value={d.digest} onValueChange={(v) => setD({ ...d, digest: v as Draft['digest'] })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -395,26 +394,25 @@ function ChannelDialog({
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Rate limit (messages, 0 = off)</Label>
+                <Label className="text-xs">{tl('settingsNotifications.rateLimitMessages0Off')}</Label>
                 <Input type="number" min={0} max={1000} value={d.rateCount} disabled={d.digest !== 'off'}
                        onChange={(e) => setD({ ...d, rateCount: parseInt(e.target.value || '0', 10) })} />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">per minutes</Label>
+                <Label className="text-xs">{tl('common.perMinutes')}</Label>
                 <Input type="number" min={1} max={1440} value={d.rateWindowMinutes} disabled={d.digest !== 'off'}
                        onChange={(e) => setD({ ...d, rateWindowMinutes: parseInt(e.target.value || '60', 10) })} />
               </div>
             </div>
             <p className="text-xs text-muted-foreground">
-              Events over the limit are held and sent together as one digest when the window ends. In digest mode
-              every event is held and sent in one message per hour or day.
+              {tl('settingsNotifications.eventsOverTheLimitAre')}
             </p>
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" onClick={onClose}>{tl('common.cancel')}</Button>
           <Button onClick={save} disabled={saving || !d.name.trim() || d.event_kinds.length === 0}>
-            {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save
+            {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{tl('common.save')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -427,6 +425,7 @@ function ChannelDialog({
 // ---------------------------------------------------------------------------
 
 function ChatBridgeCard() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [data, setData] = useState<ChatBridgeSettings | null>(null);
   const [token, setToken] = useState('');
@@ -451,9 +450,9 @@ function ChatBridgeCard() {
       apply(await api.updateChatBridge({
         bot_token: token, allowed_chat_ids: splitList(chats), allowed_user_ids: splitList(users), ...patch,
       }));
-      toast({ title: 'Saved', description: 'Chat bot settings updated' });
+      toast({ title: t('common.saved'), description: t('settingsNotifications.chatBotSettingsUpdated') });
     } catch (error) {
-      toast({ title: 'Could not save', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -464,10 +463,10 @@ function ChatBridgeCard() {
     try {
       const result = await api.testChatBridge();
       toast(result.ok
-        ? { title: 'Token works', description: `Bot @${result.bot_username}` }
-        : { title: 'Token check failed', description: result.error, variant: 'destructive' });
+        ? { title: t('common.tokenWorks'), description: t('settingsNotifications.bot', { bot_username: result.bot_username }) }
+        : { title: t('settingsNotifications.tokenCheckFailed'), description: result.error, variant: 'destructive' });
     } catch (error) {
-      toast({ title: 'Token check failed', description: getApiErrorMessage(error, 'No token'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.tokenCheckFailed'), description: getApiErrorMessage(error, 'No token'), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -476,7 +475,7 @@ function ChatBridgeCard() {
   if (!data) {
     return (
       <Card><CardContent className="py-6 text-sm text-muted-foreground flex items-center gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" /> Loading chat bot…
+        <Loader2 className="h-4 w-4 animate-spin" /> {t('settingsNotifications.loadingChatBot')}
       </CardContent></Card>
     );
   }
@@ -485,66 +484,63 @@ function ChatBridgeCard() {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Bot className="h-5 w-5" /> Chat bot (Telegram)
+          <Bot className="h-5 w-5" /> {t('settingsNotifications.chatBotTelegram')}
           <Badge variant={state === 'online' ? 'secondary' : state === 'error' ? 'destructive' : 'outline'}>
             {state}{data.status.bot_username ? ` @${data.status.bot_username}` : ''}
           </Badge>
         </CardTitle>
         <CardDescription>
-          Run Prowl from Telegram: /runs, /run &lt;id&gt;, /stop, /findings, /whoami, /help; other messages steer the
-          selected run, and pending approvals arrive with one-time Allow / Deny buttons. Only allowlisted chats are
-          served; in a group the sender must also be an allowed user. A chat that is not listed is told its chat ID.
+          {t('settingsNotifications.runProwlFromTelegramRuns')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {!data.worker_enabled && (
           <p className="text-sm text-amber-500">
-            The bot worker is off on this server (CHAT_BRIDGE_ENABLED=false): settings are saved but no chat is served.
+            {t('settingsNotifications.theBotWorkerIsOff')}
           </p>
         )}
         {data.status.last_error && <p className="text-sm text-destructive">{data.status.last_error}</p>}
         <div className="flex items-center justify-between">
           <div>
-            <p className="font-medium">Enable the chat bot</p>
-            <p className="text-sm text-muted-foreground">Uses long polling over outbound HTTPS; no inbound port.</p>
+            <p className="font-medium">{t('settingsNotifications.enableTheChatBot')}</p>
+            <p className="text-sm text-muted-foreground">{t('settingsNotifications.usesLongPollingOverOutbound')}</p>
           </div>
           <Switch checked={data.enabled} disabled={busy !== null} onCheckedChange={(v) => save({ enabled: v })} />
         </div>
         <div className="space-y-1">
-          <Label>Bot token</Label>
+          <Label>{t('common.botToken')}</Label>
           <Input value={token} onChange={(e) => setToken(e.target.value)}
-                 placeholder={data.platform_token_configured ? 'Empty: use the platform bot' : '123456:ABC...'} />
+                 placeholder={data.platform_token_configured ? t('settingsNotifications.emptyUseThePlatformBot') : '123456:ABC...'} />
           <p className="text-xs text-muted-foreground">
-            Give Prowl a bot of its own (Telegram allows one poller per token). Stored encrypted.
+            {t('settingsNotifications.giveProwlABotOf')}
           </p>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
-            <Label>Allowed chat IDs</Label>
+            <Label>{t('settingsNotifications.allowedChatIds')}</Label>
             <Input value={chats} onChange={(e) => setChats(e.target.value)} placeholder="123456789, -1001234567890" />
           </div>
           <div className="space-y-1">
-            <Label>Allowed user IDs (groups)</Label>
+            <Label>{t('settingsNotifications.allowedUserIdsGroups')}</Label>
             <Input value={users} onChange={(e) => setUsers(e.target.value)} placeholder="123456789" />
           </div>
         </div>
         <div className="flex items-center justify-between">
           <div>
-            <p className="font-medium">Send text excerpts</p>
+            <p className="font-medium">{t('settingsNotifications.sendTextExcerpts')}</p>
             <p className="text-sm text-muted-foreground">
-              Off: fixed wording, statuses and counts only. On: also objectives, stop reasons and approval arguments,
-              with code dropped, secrets masked and at most 1500 characters.
+              {t('settingsNotifications.offFixedWordingStatusesAnd')}
             </p>
           </div>
           <Switch checked={data.share_text} disabled={busy !== null} onCheckedChange={(v) => save({ share_text: v })} />
         </div>
         <div className="flex gap-2 pt-2 border-t">
           <Button onClick={() => save()} disabled={busy !== null}>
-            {busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save chat bot
+            {busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{t('settingsNotifications.saveChatBot')}
           </Button>
           <Button variant="outline" onClick={test} disabled={busy !== null}>
             {busy === 'test' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
-            Test token
+            {t('common.testToken')}
           </Button>
         </div>
       </CardContent>
@@ -557,6 +553,7 @@ function ChatBridgeCard() {
 // ---------------------------------------------------------------------------
 
 export default function NotificationsPage() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [meta, setMeta] = useState<NotificationsMeta>(DEFAULT_META);
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
@@ -576,11 +573,11 @@ export default function NotificationsPage() {
       setChannels(list);
       setDeliveries(log);
     } catch (error) {
-      toast({ title: 'Could not load notifications', description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotLoadNotifications'), description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, toast]);
+  }, [statusFilter, toast, t]);
 
   useEffect(() => { api.getNotificationsMeta().then(setMeta).catch(() => undefined); }, []);
   useEffect(() => { load(); }, [load]);
@@ -590,11 +587,11 @@ export default function NotificationsPage() {
     try {
       const result = await api.testNotificationChannel(channel.id);
       toast(result.ok
-        ? { title: 'Test sent', description: `Delivered to ${channel.name}` }
-        : { title: 'Test failed', description: result.error, variant: 'destructive' });
+        ? { title: t('common.testSent'), description: t('settingsNotifications.deliveredTo', { name: channel.name }) }
+        : { title: t('common.testFailed'), description: result.error, variant: 'destructive' });
       load();
     } catch (error) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     } finally {
       setBusyId(null);
     }
@@ -608,63 +605,62 @@ export default function NotificationsPage() {
       });
       load();
     } catch (error) {
-      toast({ title: 'Could not update channel', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotUpdateChannel'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     }
   };
 
   const remove = async (channel: NotificationChannel) => {
-    if (!window.confirm(`Delete channel "${channel.name}" and its delivery log?`)) return;
+    if (!window.confirm(t('settingsNotifications.deleteChannelAndItsDelivery', { name: channel.name }))) return;
     try {
       await api.deleteNotificationChannel(channel.id);
       load();
     } catch (error) {
-      toast({ title: 'Could not delete channel', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotDeleteChannel'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     }
   };
 
   const retry = async (delivery: NotificationDelivery) => {
     try {
       await api.retryNotificationDelivery(delivery.id);
-      toast({ title: 'Queued', description: 'The delivery will be sent again shortly' });
+      toast({ title: t('common.queued'), description: t('settingsNotifications.theDeliveryWillBeSent') });
       load();
     } catch (error) {
-      toast({ title: 'Could not retry', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsNotifications.couldNotRetry'), description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
     }
   };
 
   return (
     <MainLayout>
-      <Header title="Notifications" subtitle="Where Prowl sends findings, run results, approval requests and retest verdicts" />
+      <Header title={t('shell.notifications')} subtitle={t('settingsNotifications.whereProwlSendsFindingsRun')} />
       <div className="p-6 space-y-6">
         <Link href="/settings" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Settings (organization-wide event switches)
+          <ArrowLeft className="h-4 w-4" /> {t('settingsNotifications.settingsOrganizationWideEventSwitches')}
         </Link>
 
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><Radio className="h-5 w-5" /> Channels</CardTitle>
+              <CardTitle className="flex items-center gap-2"><Radio className="h-5 w-5" /> {t('common.channels')}</CardTitle>
               <CardDescription>
-                Each channel picks its events and, for findings and retests, a minimum severity. Messages carry the
-                title, severity, asset, status and a link, never evidence. Failed deliveries are retried with backoff.
+                {t('settingsNotifications.eachChannelPicksItsEvents')}
               </CardDescription>
             </div>
-            <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />Add channel</Button>
+            <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />{t('common.addChannel')}</Button>
           </CardHeader>
           <CardContent>
             {channels.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">No channels yet.</p>
+              <p className="text-sm text-muted-foreground py-4">{t('settingsNotifications.noChannelsYet')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Events</TableHead>
-                    <TableHead>Min severity</TableHead>
-                    <TableHead>Last delivery</TableHead>
-                    <TableHead>Enabled</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead>{t('common.name')}</TableHead>
+                    <TableHead>{t('common.type')}</TableHead>
+                    <TableHead>{t('common.events')}</TableHead>
+                    <TableHead>{t('common.minSeverity')}</TableHead>
+                    <TableHead>{t('common.lastDelivery')}</TableHead>
+                    <TableHead>{t('common.enabled')}</TableHead>
+                    <TableHead className="text-right">{t('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -676,8 +672,8 @@ export default function NotificationsPage() {
                         {c.event_kinds.map((k) => EVENT_LABEL[k] || k).join(', ')}
                         {(c.digest_mode !== 'off' || c.rate_limit_count > 0) && (
                           <p className="text-muted-foreground mt-1">
-                            {c.digest_mode !== 'off' ? DIGEST_LABEL[c.digest_mode] : `max ${c.rate_limit_count} per ${Math.round(c.rate_limit_window_seconds / 60)} min`}
-                            {c.held_count > 0 ? ` · ${c.held_count} held` : ''}
+                            {c.digest_mode !== 'off' ? DIGEST_LABEL[c.digest_mode] : t('settingsNotifications.maxPerMin', { rate_limit_count: c.rate_limit_count, value: Math.round(c.rate_limit_window_seconds / 60) })}
+                            {c.held_count > 0 ? ' ' + t('settingsNotifications.held', { held_count: c.held_count }) : ''}
                           </p>
                         )}
                       </TableCell>
@@ -688,11 +684,11 @@ export default function NotificationsPage() {
                       </TableCell>
                       <TableCell><Switch checked={c.enabled} onCheckedChange={(v) => toggle(c, v)} /></TableCell>
                       <TableCell className="text-right whitespace-nowrap">
-                        <Button size="sm" variant="ghost" onClick={() => test(c)} disabled={busyId === c.id} title="Send a test message">
+                        <Button size="sm" variant="ghost" onClick={() => test(c)} disabled={busyId === c.id} title={t('settingsNotifications.sendATestMessage')}>
                           {busyId === c.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(draftFrom(c))} title="Edit"><Pencil className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => remove(c)} title="Delete"><Trash2 className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(draftFrom(c))} title={t('common.edit')}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => remove(c)} title={t('common.delete')}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -705,15 +701,15 @@ export default function NotificationsPage() {
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle>Delivery log</CardTitle>
-              <CardDescription>Every message sent or attempted, with attempts and the last error.</CardDescription>
+              <CardTitle>{t('common.deliveryLog')}</CardTitle>
+              <CardDescription>{t('settingsNotifications.everyMessageSentOrAttempted')}</CardDescription>
             </div>
             <div className="flex gap-2">
               <Select value={statusFilter} onValueChange={setStatusFilter}>
                 <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {['all', 'pending', 'sending', 'sent', 'failed', 'held', 'digested'].map((s) => (
-                    <SelectItem key={s} value={s}>{s === 'all' ? 'All statuses' : s}</SelectItem>
+                    <SelectItem key={s} value={s}>{s === 'all' ? t('common.allStatuses') : s}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -724,18 +720,18 @@ export default function NotificationsPage() {
           </CardHeader>
           <CardContent>
             {deliveries.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">Nothing delivered yet.</p>
+              <p className="text-sm text-muted-foreground py-4">{t('settingsNotifications.nothingDeliveredYet')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>When</TableHead>
-                    <TableHead>Channel</TableHead>
-                    <TableHead>Event</TableHead>
-                    <TableHead>Title</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Attempts</TableHead>
-                    <TableHead>Last error / next try</TableHead>
+                    <TableHead>{t('common.when')}</TableHead>
+                    <TableHead>{t('common.channel')}</TableHead>
+                    <TableHead>{t('common.event')}</TableHead>
+                    <TableHead>{t('common.title')}</TableHead>
+                    <TableHead>{t('common.status')}</TableHead>
+                    <TableHead>{t('common.attempts')}</TableHead>
+                    <TableHead>{t('settingsNotifications.lastErrorNextTry')}</TableHead>
                     <TableHead />
                   </TableRow>
                 </TableHeader>
@@ -750,11 +746,11 @@ export default function NotificationsPage() {
                       <TableCell>{d.attempts}/{d.max_attempts}</TableCell>
                       <TableCell className="text-xs">
                         {d.last_error && <span className="text-destructive">{d.last_error}</span>}
-                        {d.status === 'pending' && d.next_attempt_at && <span className="block text-muted-foreground">next {when(d.next_attempt_at)}</span>}
+                        {d.status === 'pending' && d.next_attempt_at && <span className="block text-muted-foreground">{t('settingsNotifications.next', { next_attempt_at: when(d.next_attempt_at) })}</span>}
                       </TableCell>
                       <TableCell>
                         {d.status === 'failed' && d.event_kind !== 'test' && (
-                          <Button size="sm" variant="ghost" onClick={() => retry(d)} title="Retry"><RotateCcw className="h-4 w-4" /></Button>
+                          <Button size="sm" variant="ghost" onClick={() => retry(d)} title={t('common.retry')}><RotateCcw className="h-4 w-4" /></Button>
                         )}
                       </TableCell>
                     </TableRow>

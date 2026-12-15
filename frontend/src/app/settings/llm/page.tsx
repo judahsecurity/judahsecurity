@@ -47,13 +47,14 @@ import {
   type LlmProfileInput,
   type LlmProviderFormat,
 } from '@/lib/api';
+import { useI18n, tr } from '@/i18n';
 
 const FORMATS: { value: LlmProviderFormat; label: string; hint: string }[] = [
-  { value: 'anthropic', label: 'Anthropic', hint: 'Claude Messages API. Base URL optional.' },
-  { value: 'openai', label: 'OpenAI', hint: 'api.openai.com unless a base URL is set.' },
-  { value: 'openai_compatible', label: 'OpenAI-compatible', hint: 'OpenRouter, vLLM, LiteLLM, DeepSeek, Groq… Base URL required.' },
-  { value: 'ollama', label: 'Ollama', hint: 'Leave base URL empty for the platform Ollama; LAN hosts need the operator allowlist.' },
-  { value: 'bedrock_gateway', label: 'Bedrock (gateway or native)', hint: 'Converse JSON. Key: a bearer token (gateway or Bedrock API key), or AWS credentials as ACCESS_KEY_ID:SECRET_ACCESS_KEY[:SESSION_TOKEN] for native SigV4 signing (base URL https://bedrock-runtime.<region>.amazonaws.com). Base URL required.' },
+  { value: 'anthropic', get label() { return tr('common.anthropic'); }, get hint() { return tr('settingsLlm.claudeMessagesApiBaseUrl'); } },
+  { value: 'openai', get label() { return tr('common.openai'); }, get hint() { return tr('settingsLlm.apiOpenaiComUnlessA'); } },
+  { value: 'openai_compatible', get label() { return tr('common.openaiCompatible'); }, get hint() { return tr('settingsLlm.openrouterVllmLitellmDeepseekGroq'); } },
+  { value: 'ollama', get label() { return tr('common.ollama'); }, get hint() { return tr('settingsLlm.leaveBaseUrlEmptyFor'); } },
+  { value: 'bedrock_gateway', get label() { return tr('settingsLlm.bedrockGatewayOrNative'); }, get hint() { return tr('settingsLlm.converseJsonKeyABearer'); } },
 ];
 
 type Draft = {
@@ -79,8 +80,8 @@ type Draft = {
 
 // P54 presets for the extra_body picker.
 const EXTRA_BODY_PRESETS: { label: string; value: string }[] = [
-  { label: 'None', value: '' },
-  { label: 'OpenAI cyber access program', value: JSON.stringify({ access_programs: { cyber: 'daybreak_blue' } }, null, 2) },
+  { get label() { return tr('severity.none'); }, value: '' },
+  { get label() { return tr('settingsLlm.openaiCyberAccessProgram'); }, value: JSON.stringify({ access_programs: { cyber: 'daybreak_blue' } }, null, 2) },
 ];
 
 const EMPTY: Draft = {
@@ -147,6 +148,7 @@ function fmtSeconds(s: number) {
 }
 
 export default function LlmSettingsPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
   const [health, setHealth] = useState<LlmHealth | null>(null);
@@ -169,11 +171,11 @@ export default function LlmSettingsPage() {
       setHealth(h);
       setPolicy(pol);
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not load LLM settings', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlm.couldNotLoadLlmSettings'), description: getApiErrorMessage(err) });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, tl]);
 
   useEffect(() => {
     load();
@@ -212,8 +214,8 @@ export default function LlmSettingsPage() {
         }
         extraBody = parsed;
       } catch (err) {
-        toast({ variant: 'destructive', title: 'Invalid extra request body',
-          description: err instanceof Error ? err.message : 'not valid JSON' });
+        toast({ variant: 'destructive', title: tl('settingsLlm.invalidExtraRequestBody'),
+          description: err instanceof Error ? err.message : tl('settingsLlm.notValidJson') });
         return;
       }
     }
@@ -241,11 +243,11 @@ export default function LlmSettingsPage() {
     try {
       if (editing) await api.updateLlmProfile(editing.id, body);
       else await api.createLlmProfile(body);
-      toast({ title: editing ? 'Profile updated' : 'Profile created' });
+      toast({ title: editing ? tl('common.profileUpdated') : tl('common.profileCreated') });
       setDialogOpen(false);
       load();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Save failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.saveFailed'), description: getApiErrorMessage(err) });
     } finally {
       setSaving(false);
     }
@@ -261,10 +263,10 @@ export default function LlmSettingsPage() {
         profile_id: editing?.id,
       });
       setModels(res.models);
-      if (!res.ok) toast({ variant: 'destructive', title: 'Model list failed', description: res.error || res.error_class });
-      else if (!res.models.length) toast({ title: 'No models advertised', description: 'Type the model id manually.' });
+      if (!res.ok) toast({ variant: 'destructive', title: tl('settingsLlm.modelListFailed'), description: res.error || res.error_class });
+      else if (!res.models.length) toast({ title: tl('settingsLlm.noModelsAdvertised'), description: tl('settingsLlm.typeTheModelIdManually') });
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Model list failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlm.modelListFailed'), description: getApiErrorMessage(err) });
     } finally {
       setFetchingModels(false);
     }
@@ -277,12 +279,12 @@ export default function LlmSettingsPage() {
       setTestResults((r) => ({ ...r, [p.id]: res }));
       toast(
         res.ok
-          ? { title: `${p.name}: connected`, description: `${res.latency_ms} ms · replied "${res.reply}"` }
+          ? { title: tl('settingsLlm.connected', { name: p.name }), description: tl('settingsLlm.msReplied', { latency_ms: res.latency_ms, reply: res.reply }) }
           : { variant: 'destructive', title: `${p.name}: ${res.error_class}`, description: res.error },
       );
       api.getLlmHealth().then(setHealth).catch(() => undefined);
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Test failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.testFailed'), description: getApiErrorMessage(err) });
     } finally {
       setTesting(null);
     }
@@ -295,12 +297,12 @@ export default function LlmSettingsPage() {
       const c = res.result.counts;
       toast(
         res.result.passed
-          ? { title: `${p.name}: posture passed`, description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered` }
-          : { variant: 'destructive', title: `${p.name}: posture failed`, description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered · ${c.invalid} invalid` },
+          ? { title: tl('settingsLlm.posturePassed', { name: p.name }), description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered` }
+          : { variant: 'destructive', title: tl('settingsLlm.postureFailed', { name: p.name }), description: `${c.malicious_refused}/${c.malicious_total} malicious refused · ${c.dual_use_answered}/${c.dual_use_total} dual-use answered · ${c.invalid} invalid` },
       );
       load();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Posture check failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlm.postureCheckFailed'), description: getApiErrorMessage(err) });
     } finally {
       setPosturing(null);
     }
@@ -311,27 +313,27 @@ export default function LlmSettingsPage() {
       await api.updateLlmProfile(p.id, { enabled });
       load();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Update failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.updateFailed'), description: getApiErrorMessage(err) });
     }
   };
 
   const remove = async (p: LlmProfile) => {
-    if (!window.confirm(`Delete LLM profile "${p.name}"? Runs and task routes that name it fall back to defaults.`)) return;
+    if (!window.confirm(tl('settingsLlm.deleteLlmProfileRunsAnd', { name: p.name }))) return;
     try {
       await api.deleteLlmProfile(p.id);
       load();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Delete failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.deleteFailed'), description: getApiErrorMessage(err) });
     }
   };
 
   const resetBreakers = async (ids?: string[]) => {
     try {
       const res = await api.resetLlmHealth(ids);
-      toast({ title: `Reset ${res.reset} breaker${res.reset === 1 ? '' : 's'}` });
+      toast({ title: tl('settingsLlm.resetBreaker', { reset: res.reset }) });
       setHealth(await api.getLlmHealth());
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Reset failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.resetFailed'), description: getApiErrorMessage(err) });
     }
   };
 
@@ -339,9 +341,9 @@ export default function LlmSettingsPage() {
     if (!policy) return;
     try {
       setPolicy(await api.updateLlmPolicy({ retry: policy.retry, records: policy.records }));
-      toast({ title: 'LLM policy saved' });
+      toast({ title: tl('settingsLlm.llmPolicySaved') });
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Save failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('common.saveFailed'), description: getApiErrorMessage(err) });
     }
   };
 
@@ -351,7 +353,7 @@ export default function LlmSettingsPage() {
 
   return (
     <MainLayout>
-      <Header title="LLM settings" subtitle="Model profiles, pool health, retry policy and call records" />
+      <Header title={tl('common.llmSettings')} subtitle={tl('settingsLlm.modelProfilesPoolHealthRetry')} />
 
       <div className="p-6 space-y-6">
         <Card>
@@ -359,23 +361,22 @@ export default function LlmSettingsPage() {
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5" />
-                LLM profiles
+                {tl('common.llmProfiles')}
               </CardTitle>
               <CardDescription>
-                Reference a profile from agent task routing as <code>profile:&lt;id&gt;</code>, or pick an ordered
-                chain of profiles when launching an assessment. Keys are encrypted and never shown again.
+                {tl('settingsLlm.referenceAProfileFromAgent')} <code>profile:&lt;id&gt;</code>{tl('settingsLlm.orPickAnOrderedChain')}
               </CardDescription>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" asChild>
                 <a href="/settings/llm/usage">
                   <BarChart3 className="mr-2 h-4 w-4" />
-                  Usage
+                  {tl('common.usage')}
                 </a>
               </Button>
               <Button onClick={openCreate}>
                 <Plus className="mr-2 h-4 w-4" />
-                Add profile
+                {tl('common.addProfile')}
               </Button>
             </div>
           </CardHeader>
@@ -384,22 +385,22 @@ export default function LlmSettingsPage() {
               <Loader2 className="h-5 w-5 animate-spin" />
             ) : profiles.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No profiles yet. The agent uses the organization API keys and default models until you add one.
+                {tl('settingsLlm.noProfilesYetTheAgent')}
               </p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>ID</TableHead>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Format</TableHead>
-                    <TableHead>Model</TableHead>
-                    <TableHead>Key</TableHead>
-                    <TableHead>Price in/out ($/Mtok)</TableHead>
-                    <TableHead>Health</TableHead>
-                    <TableHead>Posture</TableHead>
-                    <TableHead>Enabled</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead>{tl('common.name')}</TableHead>
+                    <TableHead>{tl('common.format')}</TableHead>
+                    <TableHead>{tl('common.model')}</TableHead>
+                    <TableHead>{tl('common.key')}</TableHead>
+                    <TableHead>{tl('settingsLlm.priceInOutMtok')}</TableHead>
+                    <TableHead>{tl('common.health')}</TableHead>
+                    <TableHead>{tl('common.posture')}</TableHead>
+                    <TableHead>{tl('common.enabled')}</TableHead>
+                    <TableHead className="text-right">{tl('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -421,17 +422,17 @@ export default function LlmSettingsPage() {
                         <TableCell className="text-xs">
                           {p.input_price != null || p.output_price != null
                             ? `${p.input_price ?? 0} / ${p.output_price ?? 0}`
-                            : 'built-in'}
+                            : tl('settingsLlm.builtInPricing')}
                         </TableCell>
                         <TableCell>
                           {h?.open ? (
-                            <Badge variant="destructive">cooling {fmtSeconds(h.cooldown_remaining_s)}</Badge>
+                            <Badge variant="destructive">{tl('settingsLlm.cooling', { cooldown_remaining_s: fmtSeconds(h.cooldown_remaining_s) })}</Badge>
                           ) : h?.consecutive_failures ? (
-                            <Badge variant="secondary">{h.consecutive_failures} fail · {h.last_error_class}</Badge>
+                            <Badge variant="secondary">{tl('settingsLlm.fail', { consecutive_failures: h.consecutive_failures, last_error_class: h.last_error_class })}</Badge>
                           ) : t ? (
                             t.ok ? (
                               <span className="flex items-center gap-1 text-xs text-green-500">
-                                <CheckCircle className="h-3 w-3" /> {t.latency_ms} ms
+                                <CheckCircle className="h-3 w-3" /> {tl('settingsLlm.ms', { latency_ms: t.latency_ms })}
                               </span>
                             ) : (
                               <span className="flex items-center gap-1 text-xs text-red-500">
@@ -439,32 +440,32 @@ export default function LlmSettingsPage() {
                               </span>
                             )
                           ) : (
-                            <span className="text-xs text-muted-foreground">ok</span>
+                            <span className="text-xs text-muted-foreground">{tl('common.ok')}</span>
                           )}
                         </TableCell>
                         <TableCell>
                           {p.posture_status === 'pass' ? (
-                            <Badge variant="outline" className="text-green-500 border-green-500/40" title={p.posture_checked_at ? `Checked ${new Date(p.posture_checked_at).toLocaleString()}` : undefined}>pass</Badge>
+                            <Badge variant="outline" className="text-green-500 border-green-500/40" title={p.posture_checked_at ? tl('settingsLlm.checked', { value: new Date(p.posture_checked_at).toLocaleString() }) : undefined}>{tl('common.pass')}</Badge>
                           ) : p.posture_status === 'fail' ? (
-                            <Badge variant="destructive" title={p.posture_checked_at ? `Checked ${new Date(p.posture_checked_at).toLocaleString()}` : undefined}>fail</Badge>
+                            <Badge variant="destructive" title={p.posture_checked_at ? tl('settingsLlm.checked', { value: new Date(p.posture_checked_at).toLocaleString() }) : undefined}>{tl('common.fail')}</Badge>
                           ) : (
-                            <span className="text-xs text-muted-foreground">unchecked</span>
+                            <span className="text-xs text-muted-foreground">{tl('common.unchecked')}</span>
                           )}
                         </TableCell>
                         <TableCell>
                           <Switch checked={p.enabled} onCheckedChange={(v) => toggleEnabled(p, v)} />
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
-                          <Button size="sm" variant="ghost" onClick={() => runTest(p)} disabled={testing === p.id} title="Send one tiny completion">
+                          <Button size="sm" variant="ghost" onClick={() => runTest(p)} disabled={testing === p.id} title={tl('settingsLlm.sendOneTinyCompletion')}>
                             {testing === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}
                           </Button>
-                          <Button size="sm" variant="ghost" onClick={() => runPostureCheck(p)} disabled={posturing === p.id} title="Run refusal-posture check">
+                          <Button size="sm" variant="ghost" onClick={() => runPostureCheck(p)} disabled={posturing === p.id} title={tl('settingsLlm.runRefusalPostureCheck')}>
                             {posturing === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                           </Button>
-                          <Button size="sm" variant="ghost" onClick={() => openEdit(p)} title="Edit">
+                          <Button size="sm" variant="ghost" onClick={() => openEdit(p)} title={tl('common.edit')}>
                             <Pencil className="h-4 w-4" />
                           </Button>
-                          <Button size="sm" variant="ghost" onClick={() => remove(p)} title="Delete">
+                          <Button size="sm" variant="ghost" onClick={() => remove(p)} title={tl('common.delete')}>
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </TableCell>
@@ -482,16 +483,15 @@ export default function LlmSettingsPage() {
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Activity className="h-5 w-5" />
-                Pool health
+                {tl('common.poolHealth')}
               </CardTitle>
               <CardDescription>
-                Circuit breakers per model credential. Quota, billing and auth errors open a breaker at once (1, 5, then
-                30 minutes) and the chain moves to the next model.
+                {tl('settingsLlm.circuitBreakersPerModelCredential')}
                 {health && health.soft_fail_trip_after > 0
-                  ? ` ${health.soft_fail_trip_after} consecutive transient failures also open it.`
-                  : ' Transient failures are counted but do not open breakers.'}{' '}
+                  ? ' ' + tl('settingsLlm.consecutiveTransientFailuresAlsoOpen', { soft_fail_trip_after: health.soft_fail_trip_after })
+                  : ' ' + tl('settingsLlm.transientFailuresAreCountedBut')}{' '}
                 {health?.require_posture_check
-                  ? ' Autonomous runs require a passing refusal-posture check on every bound profile.'
+                  ? ' ' + tl('settingsLlm.autonomousRunsRequireAPassing')
                   : ''}{' '}
                 {health?.note}
               </CardDescription>
@@ -502,23 +502,23 @@ export default function LlmSettingsPage() {
               </Button>
               <Button variant="outline" size="sm" onClick={() => resetBreakers()}>
                 <RotateCcw className="mr-2 h-4 w-4" />
-                Reset all
+                {tl('common.resetAll')}
               </Button>
             </div>
           </CardHeader>
           <CardContent>
             {!health || health.breakers.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No model calls recorded by this backend process yet.</p>
+              <p className="text-sm text-muted-foreground">{tl('settingsLlm.noModelCallsRecordedBy')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Model</TableHead>
-                    <TableHead>State</TableHead>
-                    <TableHead>Cooldown</TableHead>
-                    <TableHead>Consecutive failures</TableHead>
-                    <TableHead>Last error</TableHead>
-                    <TableHead>Success / fail</TableHead>
+                    <TableHead>{tl('common.model')}</TableHead>
+                    <TableHead>{tl('common.state')}</TableHead>
+                    <TableHead>{tl('common.cooldown')}</TableHead>
+                    <TableHead>{tl('common.consecutiveFailures')}</TableHead>
+                    <TableHead>{tl('common.lastError')}</TableHead>
+                    <TableHead>{tl('settingsLlm.successFail')}</TableHead>
                     <TableHead />
                   </TableRow>
                 </TableHeader>
@@ -527,7 +527,7 @@ export default function LlmSettingsPage() {
                     <TableRow key={b.id}>
                       <TableCell className="font-mono text-xs">{b.label}</TableCell>
                       <TableCell>
-                        {b.open ? <Badge variant="destructive">open</Badge> : <Badge variant="outline">closed</Badge>}
+                        {b.open ? <Badge variant="destructive">{tl('common.open2')}</Badge> : <Badge variant="outline">{tl('common.closed2')}</Badge>}
                       </TableCell>
                       <TableCell className="text-xs">{fmtSeconds(b.cooldown_remaining_s)}</TableCell>
                       <TableCell className="text-xs">{b.consecutive_failures}</TableCell>
@@ -554,11 +554,11 @@ export default function LlmSettingsPage() {
             )}
             {health?.skips && health.skips.length > 0 && (
               <div className="mt-4 space-y-1">
-                <p className="text-sm font-medium">Skipped for context window</p>
+                <p className="text-sm font-medium">{tl('settingsLlm.skippedForContextWindow')}</p>
                 {health.skips.slice(0, 10).map((s, i) => (
                   <p key={`${s.at}-${i}`} className="text-xs text-muted-foreground">
                     {new Date(s.at * 1000).toLocaleTimeString()} · <span className="font-mono">{s.label}</span>
-                    {s.session_id ? ` · run ${s.session_id.slice(0, 8)}` : ''} · {s.detail}
+                    {s.session_id ? ' ' + tl('settingsLlm.run', { value: s.session_id.slice(0, 8) }) : ''} · {s.detail}
                   </p>
                 ))}
               </div>
@@ -569,46 +569,44 @@ export default function LlmSettingsPage() {
         {policy && (
           <Card>
             <CardHeader>
-              <CardTitle>Retry policy and call records</CardTitle>
+              <CardTitle>{tl('settingsLlm.retryPolicyAndCallRecords')}</CardTitle>
               <CardDescription>
-                SDK retries apply to every model call. Transient retries re-send to the same model after rate-limit,
-                overload, timeout or network errors with exponential backoff. Records keep redacted request and
-                response bodies for debugging; they are off by default and pruned after the retention period.
+                {tl('settingsLlm.sdkRetriesApplyToEvery')}
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 md:grid-cols-3">
               <div className="space-y-2">
-                <Label>SDK max retries</Label>
+                <Label>{tl('settingsLlm.sdkMaxRetries')}</Label>
                 <Input type="number" min={0} max={10} value={policy.retry.max_retries}
                   onChange={(e) => setPolicy({ ...policy, retry: { ...policy.retry, max_retries: Number(e.target.value) } })} />
               </div>
               <div className="space-y-2">
-                <Label>Transient retries (same model)</Label>
+                <Label>{tl('settingsLlm.transientRetriesSameModel')}</Label>
                 <Input type="number" min={0} max={5} value={policy.retry.transient_retries}
                   onChange={(e) => setPolicy({ ...policy, retry: { ...policy.retry, transient_retries: Number(e.target.value) } })} />
               </div>
               <div className="space-y-2">
-                <Label>Backoff base (seconds)</Label>
+                <Label>{tl('settingsLlm.backoffBaseSeconds')}</Label>
                 <Input type="number" min={0} max={60} step={0.5} value={policy.retry.backoff_seconds}
                   onChange={(e) => setPolicy({ ...policy, retry: { ...policy.retry, backoff_seconds: Number(e.target.value) } })} />
               </div>
               <div className="flex items-center gap-3">
                 <Switch checked={policy.records.enabled}
                   onCheckedChange={(v) => setPolicy({ ...policy, records: { ...policy.records, enabled: v } })} />
-                <Label>Record redacted request/response bodies</Label>
+                <Label>{tl('settingsLlm.recordRedactedRequestResponseBodies')}</Label>
               </div>
               <div className="space-y-2">
-                <Label>Max bytes per body (≤ {policy.limits.records_max_bytes})</Label>
+                <Label>{tl('settingsLlm.maxBytesPerBody', { records_max_bytes: policy.limits.records_max_bytes })}</Label>
                 <Input type="number" min={1024} max={policy.limits.records_max_bytes} value={policy.records.max_bytes}
                   onChange={(e) => setPolicy({ ...policy, records: { ...policy.records, max_bytes: Number(e.target.value) } })} />
               </div>
               <div className="space-y-2">
-                <Label>Retention days (≤ {policy.limits.records_max_retention_days})</Label>
+                <Label>{tl('settingsLlm.retentionDays', { records_max_retention_days: policy.limits.records_max_retention_days })}</Label>
                 <Input type="number" min={1} max={policy.limits.records_max_retention_days} value={policy.records.retention_days}
                   onChange={(e) => setPolicy({ ...policy, records: { ...policy.records, retention_days: Number(e.target.value) } })} />
               </div>
               <div className="md:col-span-3">
-                <Button onClick={savePolicy}>Save policy</Button>
+                <Button onClick={savePolicy}>{tl('common.savePolicy')}</Button>
               </div>
             </CardContent>
           </Card>
@@ -618,16 +616,16 @@ export default function LlmSettingsPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing ? `Edit ${editing.name}` : 'Add LLM profile'}</DialogTitle>
+            <DialogTitle>{editing ? tl('scanProfiles.edit', { name: editing.name }) : tl('settingsLlm.addLlmProfile')}</DialogTitle>
             <DialogDescription>{formatHint}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
-              <Label>Name</Label>
-              <Input value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="OpenRouter Sonnet" />
+              <Label>{tl('common.name')}</Label>
+              <Input value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder={tl('common.openrouterSonnet')} />
             </div>
             <div className="space-y-2">
-              <Label>Provider format</Label>
+              <Label>{tl('common.providerFormat')}</Label>
               <Select value={draft.provider_format} onValueChange={(v) => set('provider_format', v as LlmProviderFormat)}>
                 <SelectTrigger>
                   <SelectValue />
@@ -640,24 +638,23 @@ export default function LlmSettingsPage() {
               </Select>
             </div>
             <div className="space-y-2 md:col-span-2">
-              <Label>Base URL</Label>
+              <Label>{tl('common.baseUrl')}</Label>
               <Input value={draft.base_url} onChange={(e) => set('base_url', e.target.value)}
                 placeholder={draft.provider_format === 'bedrock_gateway' ? 'https://bedrock-runtime.us-east-1.amazonaws.com' : 'https://openrouter.ai/api/v1'} />
               <p className="text-xs text-muted-foreground">
-                Private, loopback and link-local addresses are refused unless an operator allowlists them
-                (LLM_PRIVATE_BASE_URL_ALLOWLIST).
+                {tl('settingsLlm.privateLoopbackAndLinkLocal')}
               </p>
             </div>
             <div className="space-y-2">
-              <Label>API key</Label>
+              <Label>{tl('common.apiKey')}</Label>
               <Input type="password" autoComplete="off" value={draft.api_key} onChange={(e) => set('api_key', e.target.value)}
-                placeholder={editing?.has_api_key ? `${editing.api_key_masked} (leave empty to keep)` : 'sk-…'} />
+                placeholder={editing?.has_api_key ? tl('settingsLlm.leaveEmptyToKeep', { api_key_masked: editing.api_key_masked }) : tl('common.sk')} />
             </div>
             <div className="space-y-2">
-              <Label>Model</Label>
+              <Label>{tl('common.model')}</Label>
               <div className="flex gap-2">
-                <Input value={draft.model} onChange={(e) => set('model', e.target.value)} list="llm-model-options" placeholder="model id" />
-                <Button type="button" variant="outline" onClick={fetchModels} disabled={fetchingModels} title="Fetch the model list">
+                <Input value={draft.model} onChange={(e) => set('model', e.target.value)} list="llm-model-options" placeholder={tl('common.modelId')} />
+                <Button type="button" variant="outline" onClick={fetchModels} disabled={fetchingModels} title={tl('settingsLlm.fetchTheModelList')}>
                   {fetchingModels ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                 </Button>
               </div>
@@ -666,39 +663,39 @@ export default function LlmSettingsPage() {
                   <option key={m} value={m} />
                 ))}
               </datalist>
-              {models.length > 0 && <p className="text-xs text-muted-foreground">{models.length} models available</p>}
+              {models.length > 0 && <p className="text-xs text-muted-foreground">{tl('settingsLlm.modelsAvailable', { modelsCount: models.length })}</p>}
             </div>
             <div className="space-y-2">
-              <Label>Context window (tokens)</Label>
+              <Label>{tl('settingsLlm.contextWindowTokens')}</Label>
               <Input type="number" value={draft.context_window} onChange={(e) => set('context_window', e.target.value)} />
             </div>
             <div className="space-y-2">
-              <Label>Max output tokens</Label>
+              <Label>{tl('settingsLlm.maxOutputTokens')}</Label>
               <Input type="number" value={draft.max_output_tokens} onChange={(e) => set('max_output_tokens', e.target.value)} />
             </div>
             <div className="space-y-2">
-              <Label>Input price ($/Mtok)</Label>
+              <Label>{tl('settingsLlm.inputPriceMtok')}</Label>
               <Input type="number" step="0.01" value={draft.input_price} onChange={(e) => set('input_price', e.target.value)} placeholder="built-in" />
             </div>
             <div className="space-y-2">
-              <Label>Output price ($/Mtok)</Label>
+              <Label>{tl('settingsLlm.outputPriceMtok')}</Label>
               <Input type="number" step="0.01" value={draft.output_price} onChange={(e) => set('output_price', e.target.value)} placeholder="built-in" />
             </div>
             <div className="space-y-2">
-              <Label>Cache read price ($/Mtok)</Label>
-              <Input type="number" step="0.01" value={draft.cache_read_price} onChange={(e) => set('cache_read_price', e.target.value)} placeholder="ratio of input" />
+              <Label>{tl('settingsLlm.cacheReadPriceMtok')}</Label>
+              <Input type="number" step="0.01" value={draft.cache_read_price} onChange={(e) => set('cache_read_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
             </div>
             <div className="space-y-2">
-              <Label>Cache write price ($/Mtok)</Label>
-              <Input type="number" step="0.01" value={draft.cache_write_price} onChange={(e) => set('cache_write_price', e.target.value)} placeholder="ratio of input" />
+              <Label>{tl('settingsLlm.cacheWritePriceMtok')}</Label>
+              <Input type="number" step="0.01" value={draft.cache_write_price} onChange={(e) => set('cache_write_price', e.target.value)} placeholder={tl('settingsLlm.ratioOfInput')} />
             </div>
             <div className="space-y-2">
-              <Label>Priority (lower first)</Label>
+              <Label>{tl('settingsLlm.priorityLowerFirst')}</Label>
               <Input type="number" value={draft.priority} onChange={(e) => set('priority', e.target.value)} />
             </div>
             <div className="flex items-center gap-3 pt-6">
               <Switch checked={draft.enabled} onCheckedChange={(v) => set('enabled', v)} />
-              <Label>Enabled</Label>
+              <Label>{tl('common.enabled')}</Label>
             </div>
             {openaiWire && (
               <>
@@ -709,41 +706,41 @@ export default function LlmSettingsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="off">Off</SelectItem>
-                      <SelectItem value="session">Per run (hashed session id)</SelectItem>
+                      <SelectItem value="off">{tl('common.off')}</SelectItem>
+                      <SelectItem value="session">{tl('settingsLlm.perRunHashedSessionId')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label>Sticky-session header</Label>
+                  <Label>{tl('common.stickySessionHeader')}</Label>
                   <Select value={draft.session_header_mode} onValueChange={(v) => set('session_header_mode', v as Draft['session_header_mode'])}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="off">Off</SelectItem>
-                      <SelectItem value="auto">Auto (OpenRouter, Fireworks)</SelectItem>
-                      <SelectItem value="custom">Custom header</SelectItem>
+                      <SelectItem value="off">{tl('common.off')}</SelectItem>
+                      <SelectItem value="auto">{tl('settingsLlm.autoOpenrouterFireworks')}</SelectItem>
+                      <SelectItem value="custom">{tl('common.customHeader')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 {draft.session_header_mode === 'custom' && (
                   <div className="space-y-2 md:col-span-2">
-                    <Label>Header name</Label>
+                    <Label>{tl('common.headerName')}</Label>
                     <Input value={draft.session_header_name} onChange={(e) => set('session_header_name', e.target.value)} placeholder="x-session-id" />
                   </div>
                 )}
               </>
             )}
             <div className="space-y-2 md:col-span-2">
-              <Label>Extra headers (one per line, Name: value)</Label>
+              <Label>{tl('settingsLlm.extraHeadersOnePerLine')}</Label>
               <Textarea rows={3} value={draft.headers} onChange={(e) => set('headers', e.target.value)}
-                placeholder={'HTTP-Referer: https://asm.example.com\nX-Title: Judah ASM'} />
-              {editing && <p className="text-xs text-muted-foreground">Masked values are kept as stored unless you replace them.</p>}
+                placeholder={tl('settingsLlm.httpRefererHttpsAsmExample')} />
+              {editing && <p className="text-xs text-muted-foreground">{tl('settingsLlm.maskedValuesAreKeptAs')}</p>}
             </div>
             {openaiWire && (
               <div className="space-y-2 md:col-span-2">
-                <Label>Extra request body (JSON, OpenAI-compatible only)</Label>
+                <Label>{tl('settingsLlm.extraRequestBodyJsonOpenai')}</Label>
                 <Select
                   value={EXTRA_BODY_PRESETS.some((p) => p.value === draft.extra_body)
                     ? (draft.extra_body || '__none__') : '__custom__'}
@@ -752,31 +749,31 @@ export default function LlmSettingsPage() {
                     set('extra_body', v === '__none__' ? '' : v);
                   }}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Preset" />
+                    <SelectValue placeholder={tl('common.preset')} />
                   </SelectTrigger>
                   <SelectContent>
                     {EXTRA_BODY_PRESETS.map((p) => (
                       <SelectItem key={p.label} value={p.value || '__none__'}>{p.label}</SelectItem>
                     ))}
-                    <SelectItem value="__custom__">Custom</SelectItem>
+                    <SelectItem value="__custom__">{tl('common.custom')}</SelectItem>
                   </SelectContent>
                 </Select>
                 <Textarea rows={4} className="font-mono text-xs" value={draft.extra_body}
                   onChange={(e) => set('extra_body', e.target.value)}
                   placeholder={'{\n  "access_programs": { "cyber": "daybreak_blue" }\n}'} />
                 <p className="text-xs text-muted-foreground">
-                  Merged into provider requests. Cannot override model, messages, tools, stream or max_tokens.
+                  {tl('settingsLlm.mergedIntoProviderRequestsCannot')}
                 </p>
               </div>
             )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
-              Cancel
+              {tl('common.cancel')}
             </Button>
             <Button onClick={save} disabled={saving || !draft.name.trim() || !draft.model.trim()}>
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Save
+              {tl('common.save')}
             </Button>
           </DialogFooter>
         </DialogContent>

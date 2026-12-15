@@ -23,19 +23,20 @@ import {
   type LlmUsageRow,
   type LlmUsageSummary,
 } from '@/lib/api';
+import { useI18n, tr } from '@/i18n';
 
 const usd = (v: number) => `$${v.toFixed(v >= 1 ? 2 : 4)}`;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const n = (v: number) => v.toLocaleString();
 
 const SECTION_LABELS: Record<string, string> = {
-  system_static_bytes: 'System (cached)',
-  system_dynamic_bytes: 'System (per step)',
-  tools_bytes: 'Tools',
-  messages_user_bytes: 'User messages',
-  messages_assistant_bytes: 'Assistant messages',
-  messages_tool_bytes: 'Tool results',
-  messages_other_bytes: 'Other',
+  get system_static_bytes() { return tr('common.systemCached'); },
+  get system_dynamic_bytes() { return tr('settingsLlmUsage.systemPerStep'); },
+  get tools_bytes() { return tr('settings.agent.tools'); },
+  get messages_user_bytes() { return tr('common.userMessages'); },
+  get messages_assistant_bytes() { return tr('common.assistantMessages'); },
+  get messages_tool_bytes() { return tr('common.toolResults'); },
+  get messages_other_bytes() { return tr('common.other'); },
 };
 
 function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -58,6 +59,7 @@ function Bar({ value, max }: { value: number; max: number }) {
 }
 
 export default function LlmUsagePage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [days, setDays] = useState('30');
   const [sessionFilter, setSessionFilter] = useState('');
@@ -83,7 +85,7 @@ export default function LlmUsagePage() {
       setContext(c);
       setCalls(rows.rows);
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not load usage', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlmUsage.couldNotLoadUsage'), description: getApiErrorMessage(err) });
     } finally {
       setLoading(false);
     }
@@ -97,7 +99,7 @@ export default function LlmUsagePage() {
         setRecords(null);
         setRecordsError(getApiErrorMessage(err));
       });
-  }, [days, sessionFilter, toast]);
+  }, [days, sessionFilter, toast, tl]);
 
   useEffect(() => {
     load();
@@ -107,7 +109,7 @@ export default function LlmUsagePage() {
     try {
       setRecord(await api.getLlmRecord(id));
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not load record', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlmUsage.couldNotLoadRecord'), description: getApiErrorMessage(err) });
     }
   };
 
@@ -115,7 +117,7 @@ export default function LlmUsagePage() {
     try {
       setResolution(await api.getSessionLlmResolution(sessionId));
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Could not load resolution', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('settingsLlmUsage.couldNotLoadResolution'), description: getApiErrorMessage(err) });
     }
   };
 
@@ -124,7 +126,7 @@ export default function LlmUsagePage() {
 
   return (
     <MainLayout>
-      <Header title="LLM usage" subtitle="Per-call tokens, cache hits, cost, errors and prompt composition" />
+      <Header title={tl('settings.llm.usage')} subtitle={tl('settingsLlmUsage.perCallTokensCacheHits')} />
 
       <div className="p-6 space-y-6">
         <div className="flex flex-wrap items-center gap-2">
@@ -134,56 +136,56 @@ export default function LlmUsagePage() {
             </SelectTrigger>
             <SelectContent>
               {['1', '7', '30', '90', '365'].map((d) => (
-                <SelectItem key={d} value={d}>Last {d} day{d === '1' ? '' : 's'}</SelectItem>
+                <SelectItem key={d} value={d}>{tl('settingsLlmUsage.lastDay', { d: Number(d) })}</SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Input className="w-80" placeholder="Filter by run (session id)" value={sessionFilter}
+          <Input className="w-80" placeholder={tl('settingsLlmUsage.filterByRunSessionId')} value={sessionFilter}
             onChange={(e) => setSessionFilter(e.target.value)} />
           <Button variant="outline" onClick={load} disabled={loading}>
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
           </Button>
           <Button variant="ghost" asChild>
-            <a href="/settings/llm">LLM profiles</a>
+            <a href="/settings/llm">{tl('common.llmProfiles')}</a>
           </Button>
         </div>
 
         {t && (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
-            <Tile label="Cost" value={usd(t.cost_usd)} />
-            <Tile label="Calls" value={n(t.calls)} sub={t.errors ? `${n(t.errors)} errors` : undefined} />
-            <Tile label="Input tokens" value={n(t.input_tokens)} />
-            <Tile label="Output tokens" value={n(t.output_tokens)} />
-            <Tile label="Cache hit ratio" value={pct(t.cache_hit_ratio)} sub={`${n(t.cache_read_tokens)} read · ${n(t.cache_write_tokens)} written`} />
-            <Tile label="Avg latency" value={`${n(t.avg_latency_ms)} ms`} />
+            <Tile label={tl('common.cost')} value={usd(t.cost_usd)} />
+            <Tile label={tl('common.calls')} value={n(t.calls)} sub={t.errors ? `${n(t.errors)} errors` : undefined} />
+            <Tile label={tl('common.inputTokens')} value={n(t.input_tokens)} />
+            <Tile label={tl('common.outputTokens')} value={n(t.output_tokens)} />
+            <Tile label={tl('settingsLlmUsage.cacheHitRatio')} value={pct(t.cache_hit_ratio)} sub={`${n(t.cache_read_tokens)} read · ${n(t.cache_write_tokens)} written`} />
+            <Tile label={tl('common.avgLatency')} value={`${n(t.avg_latency_ms)} ms`} />
           </div>
         )}
 
         <Tabs defaultValue="daily">
           <TabsList>
-            <TabsTrigger value="daily">Daily</TabsTrigger>
-            <TabsTrigger value="models">Models</TabsTrigger>
-            <TabsTrigger value="runs">Runs</TabsTrigger>
-            <TabsTrigger value="context">Context</TabsTrigger>
-            <TabsTrigger value="calls">Calls</TabsTrigger>
-            <TabsTrigger value="records">Records</TabsTrigger>
+            <TabsTrigger value="daily">{tl('common.daily')}</TabsTrigger>
+            <TabsTrigger value="models">{tl('common.models')}</TabsTrigger>
+            <TabsTrigger value="runs">{tl('common.runs')}</TabsTrigger>
+            <TabsTrigger value="context">{tl('common.context')}</TabsTrigger>
+            <TabsTrigger value="calls">{tl('common.calls')}</TabsTrigger>
+            <TabsTrigger value="records">{tl('common.records')}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="daily">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2"><BarChart3 className="h-5 w-5" />Daily</CardTitle>
+                <CardTitle className="flex items-center gap-2"><BarChart3 className="h-5 w-5" />{tl('common.daily')}</CardTitle>
               </CardHeader>
               <CardContent>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Day (UTC)</TableHead>
-                      <TableHead className="w-1/3">Cost</TableHead>
-                      <TableHead>Calls</TableHead>
-                      <TableHead>Input</TableHead>
-                      <TableHead>Output</TableHead>
-                      <TableHead>Cache hit</TableHead>
+                      <TableHead>{tl('common.dayUtc')}</TableHead>
+                      <TableHead className="w-1/3">{tl('common.cost')}</TableHead>
+                      <TableHead>{tl('common.calls')}</TableHead>
+                      <TableHead>{tl('common.input2')}</TableHead>
+                      <TableHead>{tl('common.output')}</TableHead>
+                      <TableHead>{tl('common.cacheHit')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -214,14 +216,14 @@ export default function LlmUsagePage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Model</TableHead>
-                      <TableHead>Profile</TableHead>
-                      <TableHead>Calls</TableHead>
-                      <TableHead>Input</TableHead>
-                      <TableHead>Output</TableHead>
-                      <TableHead>Cache hit</TableHead>
-                      <TableHead>Latency</TableHead>
-                      <TableHead>Cost</TableHead>
+                      <TableHead>{tl('common.model')}</TableHead>
+                      <TableHead>{tl('common.profile')}</TableHead>
+                      <TableHead>{tl('common.calls')}</TableHead>
+                      <TableHead>{tl('common.input2')}</TableHead>
+                      <TableHead>{tl('common.output')}</TableHead>
+                      <TableHead>{tl('common.cacheHit')}</TableHead>
+                      <TableHead>{tl('common.latency')}</TableHead>
+                      <TableHead>{tl('common.cost')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -233,7 +235,7 @@ export default function LlmUsagePage() {
                         <TableCell className="tabular-nums">{n(m.input_tokens)}</TableCell>
                         <TableCell className="tabular-nums">{n(m.output_tokens)}</TableCell>
                         <TableCell className="tabular-nums">{pct(m.cache_hit_ratio)}</TableCell>
-                        <TableCell className="tabular-nums">{n(m.avg_latency_ms)} ms</TableCell>
+                        <TableCell className="tabular-nums">{tl('settingsLlmUsage.ms', { avg_latency_ms: n(m.avg_latency_ms) })}</TableCell>
                         <TableCell className="tabular-nums">{usd(m.cost_usd)}</TableCell>
                       </TableRow>
                     ))}
@@ -242,7 +244,7 @@ export default function LlmUsagePage() {
                 {summary && summary.errors.length > 0 && (
                   <div className="mt-4 flex flex-wrap gap-2">
                     {summary.errors.map((e) => (
-                      <Badge key={e.error_class ?? 'none'} variant="destructive">{e.error_class ?? 'unknown'}: {e.count}</Badge>
+                      <Badge key={e.error_class ?? 'none'} variant="destructive">{e.error_class ?? tl('common.unknown2')}: {e.count}</Badge>
                     ))}
                   </div>
                 )}
@@ -256,12 +258,12 @@ export default function LlmUsagePage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Run</TableHead>
-                      <TableHead>Started</TableHead>
-                      <TableHead>Calls</TableHead>
-                      <TableHead>Input</TableHead>
-                      <TableHead>Cache hit</TableHead>
-                      <TableHead>Cost</TableHead>
+                      <TableHead>{tl('common.run')}</TableHead>
+                      <TableHead>{tl('common.started')}</TableHead>
+                      <TableHead>{tl('common.calls')}</TableHead>
+                      <TableHead>{tl('common.input2')}</TableHead>
+                      <TableHead>{tl('common.cacheHit')}</TableHead>
+                      <TableHead>{tl('common.cost')}</TableHead>
                       <TableHead />
                     </TableRow>
                   </TableHeader>
@@ -279,7 +281,7 @@ export default function LlmUsagePage() {
                         <TableCell className="tabular-nums">{pct(r.cache_hit_ratio)}</TableCell>
                         <TableCell className="tabular-nums">{usd(r.cost_usd)}</TableCell>
                         <TableCell className="text-right">
-                          <Button size="sm" variant="ghost" title="Model resolution" onClick={() => openResolution(r.session_id)}>
+                          <Button size="sm" variant="ghost" title={tl('common.modelResolution')} onClick={() => openResolution(r.session_id)}>
                             <Route className="h-4 w-4" />
                           </Button>
                         </TableCell>
@@ -294,10 +296,9 @@ export default function LlmUsagePage() {
           <TabsContent value="context">
             <Card>
               <CardHeader>
-                <CardTitle>Prompt composition</CardTitle>
+                <CardTitle>{tl('common.promptComposition')}</CardTitle>
                 <CardDescription>
-                  Byte sizes per prompt section (no content is stored) and each section&apos;s share of input tokens,
-                  attributed per call by byte proportion.
+                  {tl('settingsLlmUsage.byteSizesPerPromptSection')}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
@@ -306,8 +307,7 @@ export default function LlmUsagePage() {
                     <div className="flex flex-wrap items-baseline gap-3">
                       <span className="font-mono text-sm">{m.model}</span>
                       <span className="text-xs text-muted-foreground">
-                        {n(m.calls)} calls · input p50 {n(m.input_p50)} / p90 {n(m.input_p90)} / max {n(m.input_max)} ·
-                        cache read {pct(m.cache_read_ratio)} · {m.avg_tool_count} tools · {m.avg_message_count} messages avg
+                        {tl('settingsLlmUsage.callsInputP50P90Max', { calls: n(m.calls), input_p50: n(m.input_p50), input_p90: n(m.input_p90), input_max: n(m.input_max), cache_read_ratio: pct(m.cache_read_ratio), avg_tool_count: m.avg_tool_count, avg_message_count: m.avg_message_count })}
                       </span>
                     </div>
                     <div className="grid gap-1">
@@ -323,7 +323,7 @@ export default function LlmUsagePage() {
                   </div>
                 ))}
                 {context && context.models.length === 0 && (
-                  <p className="text-sm text-muted-foreground">No context telemetry in this window.</p>
+                  <p className="text-sm text-muted-foreground">{tl('settingsLlmUsage.noContextTelemetryInThis')}</p>
                 )}
               </CardContent>
             </Card>
@@ -335,13 +335,13 @@ export default function LlmUsagePage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Time</TableHead>
-                      <TableHead>Task / agent</TableHead>
-                      <TableHead>Model</TableHead>
-                      <TableHead>In / cached / out</TableHead>
-                      <TableHead>Latency</TableHead>
-                      <TableHead>Cost</TableHead>
-                      <TableHead>Status</TableHead>
+                      <TableHead>{tl('common.time')}</TableHead>
+                      <TableHead>{tl('settingsLlmUsage.taskAgent')}</TableHead>
+                      <TableHead>{tl('common.model')}</TableHead>
+                      <TableHead>{tl('settingsLlmUsage.inCachedOut')}</TableHead>
+                      <TableHead>{tl('common.latency')}</TableHead>
+                      <TableHead>{tl('common.cost')}</TableHead>
+                      <TableHead>{tl('common.status')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -353,10 +353,10 @@ export default function LlmUsagePage() {
                         <TableCell className="text-xs tabular-nums">
                           {n(c.input_tokens)} / {n(c.cache_read_tokens)} / {n(c.output_tokens)}
                         </TableCell>
-                        <TableCell className="text-xs tabular-nums">{n(c.latency_ms)} ms</TableCell>
+                        <TableCell className="text-xs tabular-nums">{tl('settingsLlm.ms', { latency_ms: n(c.latency_ms) })}</TableCell>
                         <TableCell className="text-xs tabular-nums">{usd(c.cost_usd)}</TableCell>
                         <TableCell>
-                          {c.status === 'ok' ? <Badge variant="outline">ok</Badge> : <Badge variant="destructive">{c.error_class ?? 'error'}</Badge>}
+                          {c.status === 'ok' ? <Badge variant="outline">{tl('common.ok')}</Badge> : <Badge variant="destructive">{c.error_class ?? tl('common.error2')}</Badge>}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -369,26 +369,26 @@ export default function LlmUsagePage() {
           <TabsContent value="records">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" />Call records</CardTitle>
+                <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" />{tl('common.callRecords')}</CardTitle>
                 <CardDescription>
-                  Redacted request/response bodies, written only while recording is on in LLM settings (admins only).
+                  {tl('settingsLlmUsage.redactedRequestResponseBodiesWritten')}
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 {recordsError ? (
                   <p className="text-sm text-muted-foreground">{recordsError}</p>
                 ) : !records || records.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No records.</p>
+                  <p className="text-sm text-muted-foreground">{tl('common.noRecords')}</p>
                 ) : (
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Time</TableHead>
-                        <TableHead>Run</TableHead>
-                        <TableHead>Task</TableHead>
-                        <TableHead>Model</TableHead>
-                        <TableHead>Size</TableHead>
-                        <TableHead>Status</TableHead>
+                        <TableHead>{tl('common.time')}</TableHead>
+                        <TableHead>{tl('common.run')}</TableHead>
+                        <TableHead>{tl('common.task')}</TableHead>
+                        <TableHead>{tl('common.model')}</TableHead>
+                        <TableHead>{tl('common.size')}</TableHead>
+                        <TableHead>{tl('common.status')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -416,19 +416,19 @@ export default function LlmUsagePage() {
       <Dialog open={record !== null} onOpenChange={(o) => !o && setRecord(null)}>
         <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Call record</DialogTitle>
+            <DialogTitle>{tl('common.callRecord')}</DialogTitle>
             <DialogDescription>
               {record?.model} · {record?.task} · {record?.ts}
-              {record?.usage ? ` · ${n(record.usage.input_tokens)} in / ${n(record.usage.output_tokens)} out · ${usd(record.usage.cost_usd)}` : ''}
+              {record?.usage ? ' ' + tl('settingsLlmUsage.inOut', { input_tokens: n(record.usage.input_tokens), output_tokens: n(record.usage.output_tokens), cost_usd: usd(record.usage.cost_usd) }) : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div>
-              <div className="mb-1 text-xs font-medium">Request</div>
+              <div className="mb-1 text-xs font-medium">{tl('common.request')}</div>
               <pre className="max-h-96 overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap">{record?.request_body}</pre>
             </div>
             <div>
-              <div className="mb-1 text-xs font-medium">Response</div>
+              <div className="mb-1 text-xs font-medium">{tl('common.response')}</div>
               <pre className="max-h-72 overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap">{record?.response_body}</pre>
             </div>
           </div>
@@ -438,19 +438,19 @@ export default function LlmUsagePage() {
       <Dialog open={resolution !== null} onOpenChange={(o) => !o && setResolution(null)}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>Model resolution</DialogTitle>
+            <DialogTitle>{tl('common.modelResolution')}</DialogTitle>
             <DialogDescription>
               {resolution?.chain
-                ? `Run chain: profiles ${resolution.chain.profile_ids.join(' → ')}${resolution.chain.rotate ? ' (rotating)' : ''}`
-                : 'No per-run chain; organization task routing applies.'}
+                ? tl('settingsLlmUsage.runChainProfiles', { value: resolution.chain.profile_ids.join(' → '), value2: resolution.chain.rotate ? ' (rotating)' : '' })
+                : tl('settingsLlmUsage.noPerRunChainOrganization')}
             </DialogDescription>
           </DialogHeader>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Task</TableHead>
-                <TableHead>Source</TableHead>
-                <TableHead>Chain</TableHead>
+                <TableHead>{tl('common.task')}</TableHead>
+                <TableHead>{tl('common.source')}</TableHead>
+                <TableHead>{tl('common.chain')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -471,7 +471,7 @@ export default function LlmUsagePage() {
           </Table>
           {resolution && resolution.used.length > 0 && (
             <div className="text-xs text-muted-foreground">
-              Called so far:{' '}
+              {tl('settingsLlmUsage.calledSoFar')}
               {resolution.used.map((u) => `${u.task ?? '?'}${u.agent ? `/${u.agent}` : ''} → ${u.model} ×${u.calls}${u.errors ? ` (${u.errors} err)` : ''}`).join(' · ')}
             </div>
           )}
