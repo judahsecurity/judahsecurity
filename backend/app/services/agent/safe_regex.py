@@ -10,6 +10,11 @@ dependency), patterns compile with it and every search or substitution runs
 with a timeout. Without it, a conservative static check refuses patterns
 with nested quantifiers and subjects are capped; callers that run on the
 event loop additionally evaluate off it with a time budget.
+
+f8: ``backend/probe_sandbox/safe_regex.py`` is a byte copy for the sandbox's
+egress relay (which applies the same rewrite rules to sandboxed tools'
+traffic); ``backend/tests/test_f8_sandbox_rules.py`` fails when they differ.
+Standard library only, plus the optional ``regex`` module.
 """
 
 from __future__ import annotations
