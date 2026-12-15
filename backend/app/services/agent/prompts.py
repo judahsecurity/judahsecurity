@@ -1068,6 +1068,7 @@ TOOL_PHASE_MAP = {
     # g1 read-only analyzers over recorded traffic
     "traffic_surface": ["informational", "exploitation", "post_exploitation"],
     "ai_surface": ["informational", "exploitation", "post_exploitation"],
+    "object_flow": ["informational", "exploitation", "post_exploitation"],
     # N2 Android static surface: workspace APK analysis, no target traffic
     "android_surface": ["informational", "exploitation", "post_exploitation"],
     "ingest_android_surface": ["informational", "exploitation", "post_exploitation"],

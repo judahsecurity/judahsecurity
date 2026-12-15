@@ -16,11 +16,13 @@ from typing import Any, Dict
 TRAFFIC_ANALYZER_TOOLS = (
     "traffic_surface",
     "ai_surface",
+    "object_flow",
 )
 
 TOOL_DOCS = """
 - **traffic_surface**: Route inventory of one host from traffic this session already recorded (backend and sandbox): per method + route template the count, statuses, content types, query/body parameter names, credential header names, actors and a sample evidence id. Args: **host** (bare host, host:port or URL; subdomains included), limit (default 50, max 200). Names only, no values; sends no traffic.
 - **ai_surface**: Find LLM chat, MCP server (JSON-RPC initialize / tools/list ...), RAG ingest/retrieval and agent-tool surfaces in recorded traffic of one host. Returns routes with categories and indicators (weak_path: generic paths that count only on a host with a strong signal), observed model and tool names, credential header names, test vectors per category and ready execute_llm_red_team / execute_garak calls. Args: **host**, limit (default 40, max 100). No prompts, bodies or secrets returned; sends no traffic.
+- **object_flow**: Producer-consumer object ids across actors in recorded traffic of one host: ids a route returned in a 2xx (JSON id fields, Location) and another route later used (path, query, body), grouped by actor (identity label or credential-header fingerprint). Leads: cross_actor_2xx_overlap (another actor used it and got 2xx: likely BOLA, confirm ownership then diff_identity), cross_actor_untested, same_actor; state_changing consumers flagged. Args: **host**, limit (default 30, max 100). Id values never returned; sends no traffic.
 """
 
 _NO_SESSION = json.dumps({"ok": False, "error": "no agent session in context"})
@@ -65,6 +67,16 @@ class TrafficAnalyzerTools:
         if store is None:
             return _NO_SESSION
         result = await asyncio.to_thread(ai_surface, store, host, limit=limit)
+        return _dump(result)
+
+    async def object_flow(self, host: str = "", limit: int = 30, **_: Any) -> str:
+        """Ids produced by one actor and consumed by another (BOLA/IDOR leads)."""
+        from app.services.agent.object_flow import object_flow
+
+        store = self._analyzer_store()
+        if store is None:
+            return _NO_SESSION
+        result = await asyncio.to_thread(object_flow, store, host, limit=limit)
         return _dump(result)
 
 

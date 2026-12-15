@@ -241,3 +241,60 @@ def test_ai_surface_sse_stream_and_messages_list_hint(store):
     assert "agent_tools" in route["categories"]
     red = next(r for r in out["recommended_tools"] if r["tool"] == "execute_llm_red_team")
     assert "message_field" not in red["args"] and "garak" in red["note"]
+
+
+# ------------------------------------------------------------ object flow
+
+
+def _orders(store):
+    alice = {"Authorization": "Bearer " + "a" * 30}
+    bob = {"Authorization": "Bearer " + "b" * 30}
+    carol = {"Cookie": "sid=" + "c" * 20}
+    oid = "3f2b8c1e-9a4d-4e21-8f00-1234567890ab"
+    rec(store, "POST", "https://shop.test/api/orders", headers=alice, status=201,
+        req_body=json.dumps({"item": "x"}),
+        body=json.dumps({"order": {"id": oid, "total": 3}, "token": "tok_" + "9" * 20}),
+        resp_headers={"Location": "/api/orders/" + oid})
+    rec(store, "GET", f"https://shop.test/api/orders/{oid}", headers=alice)
+    rec(store, "GET", f"https://shop.test/api/orders/{oid}", headers=bob,
+        body=json.dumps({"id": oid}))
+    rec(store, "DELETE", f"https://shop.test/api/orders/{oid}", headers=alice, status=204)
+    rec(store, "GET", "https://shop.test/api/me", headers=carol, body="{}")
+    # a 4xx producer is never tracked
+    rec(store, "GET", "https://shop.test/api/users", headers=alice, status=403,
+        body=json.dumps({"user_id": 98765}))
+    rec(store, "GET", "https://shop.test/api/profile?user_id=98765", headers=bob)
+    return oid
+
+
+def test_object_flow_leads_rank_and_flags(store):
+    from app.services.agent.object_flow import object_flow
+
+    oid = _orders(store)
+    out = object_flow(store, "shop.test")
+    assert out["ok"] and len(out["observed_actors"]) == 3
+    kinds = [lead["kind"] for lead in out["leads"]]
+    assert kinds[0] == "cross_actor_2xx_overlap"
+    first = out["leads"][0]
+    assert first["consumer_route"] == "GET /api/orders/{id}" and first["consumer_location"] == "path"
+    assert first["producer_route"] == "POST /api/orders" and first["id_type"] == "uuid"
+    assert any(a != first["producer_actor"] for a in first["consumer_actors"])
+    deletes = [lead for lead in out["leads"] if lead["consumer_route"].startswith("DELETE")]
+    assert deletes and all(lead["state_changing"] for lead in deletes)
+    assert all(lead["kind"] == "cross_actor_untested" for lead in deletes)
+    assert "created for this test" in deletes[0]["next_step"]
+    assert not any(lead["consumer_route"].startswith("GET /api/profile") for lead in out["leads"])
+    text = json.dumps(out)
+    assert oid not in text and "9" * 20 not in text and "a" * 30 not in text
+
+
+def test_object_flow_same_actor_and_empty_host(store):
+    from app.services.agent.object_flow import object_flow
+
+    rec(store, "GET", "https://solo.test/api/items", body=json.dumps({"items": [{"id": 4242}]}))
+    rec(store, "GET", "https://solo.test/api/items/4242")
+    out = object_flow(store, "solo.test")
+    assert [lead["kind"] for lead in out["leads"]] == ["same_actor"]
+    assert out["leads"][0]["producer_field"] == "items[].id"
+    assert object_flow(store, "none.test")["leads"] == []
+    assert object_flow(store, "")["ok"] is False
