@@ -51,6 +51,20 @@ Strix documents these features in its [README](https://github.com/usestrix/strix
 
 The existing [source-aware workflow](SOURCE_AWARE_PROWL.md), [assessment capabilities](ASSESSMENT_CAPABILITIES.md), [tester process](TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md), [autonomy worker](PROWL_AUTONOMY.md), [Caido capture](PROWL_CAIDO_CAPTURE.md), and [report service](../backend/app/services/report_service.py) provide the main reuse points. The detailed pipeline contract is in [Judah pipeline scanning](PROWL_PIPELINE_SCANNING.md).
 
+## Priority by expected effect
+
+The ordering favors changes that turn existing detection work into dependable developer decisions. Re-rank after collecting real customer and benchmark results.
+
+| Order | Update | Why now | Measure of success |
+| --- | --- | --- | --- |
+| 1 | Reusable Prowl PR source check | Existing scanner and SARIF need a low-friction customer entry point. | Successful customer runs, median scan time, actionable lead rate, and zero silent scan failures. |
+| 2 | Durable Lavi post-deploy CI scan | Judah's live proof is most valuable when tied to the exact code a team is shipping. | Independently verified findings per run and dollar, false positives, completion rate, and time to result. |
+| 3 | Explicit API-contract targets | Contract coverage can reach declared operations a crawl misses. | Operations exercised and verified findings per API, with bounded requests. |
+| 4 | Fix proposal and retest | Shortens the path from proven finding to resolved issue. | Accepted patches and verified retest closures, not just generated patches. |
+| 5 | More integrations and tool packs | Distribution and breadth matter after the result contract is reliable. | Active connected repos and incremental verified coverage. |
+
+Avoid adding another full planner or large tool bundle before these measures show a concrete coverage gap. A present capability is not necessarily a high-performing one; benchmark current behavior before replacing it.
+
 ## Build sequence
 
 ### 1. Establish names and a baseline
