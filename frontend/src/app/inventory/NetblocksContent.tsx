@@ -57,6 +57,7 @@ import { useAuth } from '@/store/auth';
 import { domainInventoryContext } from './domain-inventory';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate, downloadCSV } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface Netblock {
   id: number;
@@ -97,6 +98,7 @@ interface NetblockSummary {
 }
 
 export default function NetblocksContent() {
+  const { t: tl } = useI18n();
   const router = useRouter();
   const [netblocks, setNetblocks] = useState<Netblock[]>([]);
   const [summary, setSummary] = useState<NetblockSummary | null>(null);
@@ -134,10 +136,10 @@ export default function NetblocksContent() {
       await api.post('/netblocks/inventory', { organization_id: organizationId, cidr: cidrInput.trim() });
       setAddCidrOpen(false);
       setCidrInput('');
-      toast({ title: 'CIDR added to inventory' });
+      toast({ title: tl('inventoryNetblocksContent.cidrAddedToInventory') });
       void fetchData();
     } catch (error) {
-      toast({ title: 'Could not add CIDR', description: getApiErrorMessage(error, 'Try again.'), variant: 'destructive' });
+      toast({ title: tl('inventoryNetblocksContent.couldNotAddCidr'), description: getApiErrorMessage(error, 'Try again.'), variant: 'destructive' });
     } finally {
       setAddingCidr(false);
     }
@@ -197,21 +199,21 @@ export default function NetblocksContent() {
       const failures = [netblocksResult, summaryResult, orgsResult].filter(r => r.status === 'rejected');
       if (failures.length > 0 && failures.length < 3) {
         toast({
-          title: 'Partial Load',
-          description: 'Some data could not be loaded. Check console for details.',
+          title: tl('common.partialLoad'),
+          description: tl('inventoryNetblocksContent.someDataCouldNotBe'),
         });
       } else if (failures.length === 3) {
         toast({
-          title: 'Error',
-          description: 'Failed to fetch netblocks data',
+          title: tl('common.error'),
+          description: tl('inventoryNetblocksContent.failedToFetchNetblocksData'),
           variant: 'destructive',
         });
       }
     } catch (error) {
       console.error('Error fetching netblocks:', error);
       toast({
-        title: 'Error',
-        description: 'Failed to fetch netblocks',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.failedToFetchNetblocks'),
         variant: 'destructive',
       });
     } finally {
@@ -226,8 +228,8 @@ export default function NetblocksContent() {
   const handleDiscover = async () => {
     if (!selectedOrg || selectedOrg === 'all') {
       toast({
-        title: 'Error',
-        description: 'Please select an organization first',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.pleaseSelectAnOrganizationFirst'),
         variant: 'destructive',
       });
       return;
@@ -236,8 +238,8 @@ export default function NetblocksContent() {
     const terms = searchTerms.split(',').map(t => t.trim()).filter(t => t);
     if (terms.length === 0) {
       toast({
-        title: 'Error',
-        description: 'Please enter at least one search term',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.pleaseEnterAtLeastOne'),
         variant: 'destructive',
       });
       return;
@@ -252,8 +254,8 @@ export default function NetblocksContent() {
       });
 
       toast({
-        title: 'Discovery Complete',
-        description: `Found ${result.netblocks_found} netblocks, created ${result.netblocks_created} new. ${result.owned_count} owned by organization.`,
+        title: tl('common.discoveryComplete'),
+        description: tl('inventoryNetblocksContent.foundNetblocksCreatedNewOwned', { netblocks_found: result.netblocks_found, netblocks_created: result.netblocks_created, owned_count: result.owned_count }),
       });
 
       setDiscoverDialogOpen(false);
@@ -261,8 +263,8 @@ export default function NetblocksContent() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Discovery Failed',
-        description: error.response?.data?.detail || 'Failed to discover netblocks',
+        title: tl('common.discoveryFailed'),
+        description: error.response?.data?.detail || tl('inventoryNetblocksContent.failedToDiscoverNetblocks'),
         variant: 'destructive',
       });
     } finally {
@@ -279,13 +281,13 @@ export default function NetblocksContent() {
         )
       );
       toast({
-        title: 'Updated',
+        title: tl('common.updated'),
         description: `${netblock.cidr_notation || netblock.inetnum} is now ${!netblock.in_scope ? 'in scope' : 'out of scope'}`,
       });
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to update scope',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.failedToUpdateScope'),
         variant: 'destructive',
       });
     }
@@ -300,13 +302,13 @@ export default function NetblocksContent() {
         )
       );
       toast({
-        title: 'Updated',
+        title: tl('common.updated'),
         description: `${netblock.cidr_notation || netblock.inetnum} ownership ${!netblock.is_owned ? 'confirmed' : 'removed'}`,
       });
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to update ownership',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.failedToUpdateOwnership'),
         variant: 'destructive',
       });
     }
@@ -330,8 +332,8 @@ export default function NetblocksContent() {
       'netblocks'
     );
     toast({
-      title: 'Export Started',
-      description: 'Your CSV file is being downloaded.',
+      title: tl('common.exportStarted'),
+      description: tl('assets.yourCsvFileIsBeing'),
     });
   };
 
@@ -363,8 +365,8 @@ export default function NetblocksContent() {
   const handleScanSelected = async () => {
     if (selectedIds.size === 0) {
       toast({
-        title: 'Error',
-        description: 'Please select at least one netblock',
+        title: tl('common.error'),
+        description: tl('inventoryNetblocksContent.pleaseSelectAtLeastOne'),
         variant: 'destructive',
       });
       return;
@@ -384,8 +386,8 @@ export default function NetblocksContent() {
 
       if (!targetsResponse.targets || targetsResponse.targets.length === 0) {
         toast({
-          title: 'Error',
-          description: 'No valid CIDR targets found in selected netblocks',
+          title: tl('common.error'),
+          description: tl('inventoryNetblocksContent.noValidCidrTargetsFound'),
           variant: 'destructive',
         });
         return;
@@ -401,8 +403,8 @@ export default function NetblocksContent() {
       });
 
       toast({
-        title: 'Scan Created',
-        description: `Scan queued for ${targetsResponse.count} CIDR blocks (${formatIpCount(targetsResponse.total_ips)} IPs)`,
+        title: tl('common.scanCreated'),
+        description: tl('inventoryNetblocksContent.scanQueuedForCidrBlocks', { count: targetsResponse.count, total_ips: formatIpCount(targetsResponse.total_ips) }),
       });
 
       setScanDialogOpen(false);
@@ -411,8 +413,8 @@ export default function NetblocksContent() {
       router.push('/scans');
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create scan',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('inventoryNetblocksContent.failedToCreateScan'),
         variant: 'destructive',
       });
     } finally {
@@ -450,7 +452,7 @@ export default function NetblocksContent() {
                 <div className="flex items-center gap-2">
                   <Network className="h-5 w-5 text-primary" />
                   <div>
-                    <p className="text-sm text-muted-foreground">Total Ranges</p>
+                    <p className="text-sm text-muted-foreground">{tl('common.totalRanges')}</p>
                     <p className="text-2xl font-bold">{summary.total_netblocks}</p>
                   </div>
                 </div>
@@ -461,7 +463,7 @@ export default function NetblocksContent() {
                 <div className="flex items-center gap-2">
                   <CheckCircle className="h-5 w-5 text-green-500" />
                   <div>
-                    <p className="text-sm text-muted-foreground">Owned</p>
+                    <p className="text-sm text-muted-foreground">{tl('dashboard.coverage.owned')}</p>
                     <p className="text-2xl font-bold">{summary.owned_netblocks}</p>
                   </div>
                 </div>
@@ -472,7 +474,7 @@ export default function NetblocksContent() {
                 <div className="flex items-center gap-2">
                   <Shield className="h-5 w-5 text-blue-500" />
                   <div>
-                    <p className="text-sm text-muted-foreground">In Scope</p>
+                    <p className="text-sm text-muted-foreground">{tl('dashboard.coverage.inScope')}</p>
                     <p className="text-2xl font-bold">{summary.in_scope_netblocks}</p>
                   </div>
                 </div>
@@ -483,7 +485,7 @@ export default function NetblocksContent() {
                 <div className="flex items-center gap-2">
                   <Globe className="h-5 w-5 text-purple-500" />
                   <div>
-                    <p className="text-sm text-muted-foreground">Total IPs</p>
+                    <p className="text-sm text-muted-foreground">{tl('dashboard.coverage.totalIps')}</p>
                     <p className="text-2xl font-bold">{formatIpCount(summary.total_ips)}</p>
                   </div>
                 </div>
@@ -492,7 +494,7 @@ export default function NetblocksContent() {
             <Card>
               <CardContent className="p-4">
                 <div>
-                  <p className="text-sm text-muted-foreground">IPv4 / IPv6</p>
+                  <p className="text-sm text-muted-foreground">{tl('inventoryNetblocksContent.ipv4Ipv6')}</p>
                   <p className="text-2xl font-bold">{summary.ipv4_netblocks} / {summary.ipv6_netblocks}</p>
                 </div>
               </CardContent>
@@ -500,7 +502,7 @@ export default function NetblocksContent() {
             <Card>
               <CardContent className="p-4">
                 <div>
-                  <p className="text-sm text-muted-foreground">Scanned</p>
+                  <p className="text-sm text-muted-foreground">{tl('dashboard.coverage.scanned')}</p>
                   <p className="text-2xl font-bold">{summary.scanned_netblocks} / {summary.total_netblocks}</p>
                 </div>
               </CardContent>
@@ -514,7 +516,7 @@ export default function NetblocksContent() {
             <div className="relative min-w-[250px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search CIDR, IP, ASN, org..."
+                placeholder={tl('inventoryNetblocksContent.searchCidrIpAsnOrg')}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-9"
@@ -524,10 +526,10 @@ export default function NetblocksContent() {
             <Select value={selectedOrg} onValueChange={setSelectedOrg}>
               <SelectTrigger className="w-[180px]">
                 <Building2 className="h-4 w-4 mr-2" />
-                <SelectValue placeholder="Organization" />
+                <SelectValue placeholder={tl('dashboard.breakdown.group.organization')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Organizations</SelectItem>
+                <SelectItem value="all">{tl('common.allOrganizations2')}</SelectItem>
                 {organizations.map((org) => (
                   <SelectItem key={org.id} value={org.id.toString()}>
                     {org.name}
@@ -538,34 +540,34 @@ export default function NetblocksContent() {
 
             <Select value={ownershipFilter} onValueChange={setOwnershipFilter}>
               <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Ownership" />
+                <SelectValue placeholder={tl('common.ownership')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All</SelectItem>
-                <SelectItem value="owned">Owned</SelectItem>
-                <SelectItem value="not_owned">Not Owned</SelectItem>
+                <SelectItem value="all">{tl('common.all2')}</SelectItem>
+                <SelectItem value="owned">{tl('dashboard.coverage.owned')}</SelectItem>
+                <SelectItem value="not_owned">{tl('common.notOwned')}</SelectItem>
               </SelectContent>
             </Select>
 
             <Select value={scopeFilter} onValueChange={setScopeFilter}>
               <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Scope" />
+                <SelectValue placeholder={tl('common.scope')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All</SelectItem>
-                <SelectItem value="in_scope">In Scope</SelectItem>
-                <SelectItem value="out_of_scope">Out of Scope</SelectItem>
+                <SelectItem value="all">{tl('common.all2')}</SelectItem>
+                <SelectItem value="in_scope">{tl('dashboard.coverage.inScope')}</SelectItem>
+                <SelectItem value="out_of_scope">{tl('inventoryDomainsContent.outOfScope')}</SelectItem>
               </SelectContent>
             </Select>
 
             <Select value={ipVersionFilter} onValueChange={setIpVersionFilter}>
               <SelectTrigger className="w-[120px]">
-                <SelectValue placeholder="IP Version" />
+                <SelectValue placeholder={tl('common.ipVersion')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All IPs</SelectItem>
-                <SelectItem value="ipv4">IPv4 Only</SelectItem>
-                <SelectItem value="ipv6">IPv6 Only</SelectItem>
+                <SelectItem value="all">{tl('common.allIps')}</SelectItem>
+                <SelectItem value="ipv4">{tl('common.ipv4Only')}</SelectItem>
+                <SelectItem value="ipv6">{tl('common.ipv6Only')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -575,7 +577,7 @@ export default function NetblocksContent() {
               <div className="flex items-center gap-2 mr-2 px-3 py-1 bg-primary/10 rounded-lg">
                 <Target className="h-4 w-4 text-primary" />
                 <span className="text-sm font-medium">
-                  {selectedIds.size} selected ({formatIpCount(getSelectedIpCount())} IPs)
+                  {tl('inventoryNetblocksContent.selectedIps', { size: selectedIds.size, value: formatIpCount(getSelectedIpCount()) })}
                 </span>
                 <Button 
                   size="sm" 
@@ -583,31 +585,31 @@ export default function NetblocksContent() {
                   className="ml-2"
                 >
                   <Play className="h-4 w-4 mr-1" />
-                  Scan Selected
+                  {tl('common.scanSelected')}
                 </Button>
                 <Button 
                   variant="ghost" 
                   size="sm" 
                   onClick={() => setSelectedIds(new Set())}
                 >
-                  Clear
+                  {tl('common.clear')}
                 </Button>
               </div>
             )}
             <Button variant="outline" size="sm" onClick={fetchData}>
               <RefreshCw className="h-4 w-4 mr-2" />
-              Refresh
+              {tl('common.refresh')}
             </Button>
             <Button variant="outline" size="sm" onClick={handleExport}>
               <Download className="h-4 w-4 mr-2" />
-              Export
+              {tl('common.export')}
             </Button>
             {canWrite && (
-              <Button variant="outline" onClick={() => setAddCidrOpen(true)}>Add CIDR</Button>
+              <Button variant="outline" onClick={() => setAddCidrOpen(true)}>{tl('common.addCidr')}</Button>
             )}
             <Button onClick={() => setDiscoverDialogOpen(true)}>
               <Network className="h-4 w-4 mr-2" />
-              Discover CIDR Blocks
+              {tl('inventoryNetblocksContent.discoverCidrBlocks')}
             </Button>
           </div>
         </div>
@@ -629,15 +631,15 @@ export default function NetblocksContent() {
                     )}
                   </button>
                 </TableHead>
-                <TableHead>CIDR / Range</TableHead>
-                <TableHead>IPs</TableHead>
+                <TableHead>{tl('inventoryNetblocksContent.cidrRange')}</TableHead>
+                <TableHead>{tl('common.ips')}</TableHead>
                 <TableHead>ASN</TableHead>
-                <TableHead>Organization</TableHead>
-                <TableHead>Country</TableHead>
-                <TableHead className="text-center">Owned</TableHead>
-                <TableHead className="text-center">In Scope</TableHead>
-                <TableHead>Scanned</TableHead>
-                <TableHead>Actions</TableHead>
+                <TableHead>{tl('dashboard.breakdown.group.organization')}</TableHead>
+                <TableHead>{tl('dashboard.breakdown.group.country')}</TableHead>
+                <TableHead className="text-center">{tl('dashboard.coverage.owned')}</TableHead>
+                <TableHead className="text-center">{tl('dashboard.coverage.inScope')}</TableHead>
+                <TableHead>{tl('dashboard.coverage.scanned')}</TableHead>
+                <TableHead>{tl('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -650,7 +652,7 @@ export default function NetblocksContent() {
               ) : filteredNetblocks.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
-                    No netblocks found. Click &quot;Discover CIDR Blocks&quot; to find IP ranges.
+                    {tl('inventoryNetblocksContent.noNetblocksFoundClickDiscover')}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -721,7 +723,7 @@ export default function NetblocksContent() {
                       {netblock.last_scanned ? (
                         <Badge variant="secondary">{netblock.scan_count}x</Badge>
                       ) : (
-                        <Badge variant="outline" className="text-muted-foreground">Never</Badge>
+                        <Badge variant="outline" className="text-muted-foreground">{tl('common.never')}</Badge>
                       )}
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
@@ -731,7 +733,7 @@ export default function NetblocksContent() {
                         onClick={() => router.push(`/netblocks/${netblock.id}`)}
                       >
                         <Eye className="h-4 w-4 mr-1" />
-                        View
+                        {tl('common.view')}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -744,19 +746,19 @@ export default function NetblocksContent() {
         <Dialog open={addCidrOpen} onOpenChange={(open) => { if (!addingCidr) setAddCidrOpen(open); }}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Add CIDR</DialogTitle>
-              <DialogDescription>Save a known IP range to inventory, out of scope and without starting discovery.</DialogDescription>
+              <DialogTitle>{tl('common.addCidr')}</DialogTitle>
+              <DialogDescription>{tl('inventoryNetblocksContent.saveAKnownIpRange')}</DialogDescription>
             </DialogHeader>
             <form onSubmit={(event) => { event.preventDefault(); void handleAddCidr(); }} className="space-y-4">
               <div>
-                <Label htmlFor="inventory-cidr">CIDR block</Label>
+                <Label htmlFor="inventory-cidr">{tl('common.cidrBlock')}</Label>
                 <Input id="inventory-cidr" placeholder="192.0.2.0/24" value={cidrInput}
                        onChange={(event) => setCidrInput(event.target.value)} maxLength={60} required />
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={addingCidr}
-                        onClick={() => setAddCidrOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={addingCidr || !cidrInput.trim()}>Save CIDR</Button>
+                        onClick={() => setAddCidrOpen(false)}>{tl('common.cancel')}</Button>
+                <Button type="submit" disabled={addingCidr || !cidrInput.trim()}>{tl('common.saveCidr')}</Button>
               </DialogFooter>
             </form>
           </DialogContent>
@@ -766,19 +768,18 @@ export default function NetblocksContent() {
         <Dialog open={discoverDialogOpen} onOpenChange={setDiscoverDialogOpen}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Discover CIDR Blocks</DialogTitle>
+              <DialogTitle>{tl('inventoryNetblocksContent.discoverCidrBlocks')}</DialogTitle>
               <DialogDescription>
-                Search WhoisXML API to find IP ranges owned by an organization.
-                Requires WhoisXML API key configured in Settings.
+                {tl('inventoryNetblocksContent.searchWhoisxmlApiToFind')}
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label>Organization</Label>
+                <Label>{tl('dashboard.breakdown.group.organization')}</Label>
                 <Select value={selectedOrg} onValueChange={setSelectedOrg}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Select organization" />
+                    <SelectValue placeholder={tl('settings.org.select')} />
                   </SelectTrigger>
                   <SelectContent>
                     {organizations.map((org) => (
@@ -791,22 +792,21 @@ export default function NetblocksContent() {
               </div>
 
               <div className="space-y-2">
-                <Label>Search Terms (comma-separated)</Label>
+                <Label>{tl('inventoryNetblocksContent.searchTermsCommaSeparated')}</Label>
                 <Input
-                  placeholder="e.g., Rockwell Automation, Rockwell"
+                  placeholder={tl('inventoryNetblocksContent.eGRockwellAutomationRockwell')}
                   value={searchTerms}
                   onChange={(e) => setSearchTerms(e.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Enter organization names to search for in WHOIS records.
-                  Variations like &quot;Inc&quot;, &quot;Inc.&quot; are automatically included.
+                  {tl('inventoryNetblocksContent.enterOrganizationNamesToSearch')}
                 </p>
               </div>
             </div>
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setDiscoverDialogOpen(false)}>
-                Cancel
+                {tl('common.cancel')}
               </Button>
               <Button onClick={handleDiscover} disabled={discovering || selectedOrg === 'all'}>
                 {discovering ? (
@@ -817,7 +817,7 @@ export default function NetblocksContent() {
                 ) : (
                   <>
                     <Network className="h-4 w-4 mr-2" />
-                    Discover
+                    {tl('common.discover')}
                   </>
                 )}
               </Button>
@@ -829,38 +829,38 @@ export default function NetblocksContent() {
         <Dialog open={scanDialogOpen} onOpenChange={setScanDialogOpen}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Scan Selected CIDR Blocks</DialogTitle>
+              <DialogTitle>{tl('inventoryNetblocksContent.scanSelectedCidrBlocks')}</DialogTitle>
               <DialogDescription>
-                Create a scan for {selectedIds.size} selected netblocks ({formatIpCount(getSelectedIpCount())} total IPs)
+                {tl('inventoryNetblocksContent.createAScanForSelected', { size: selectedIds.size, value: formatIpCount(getSelectedIpCount()) })}
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label>Scan Name</Label>
+                <Label>{tl('common.scanName')}</Label>
                 <Input
-                  placeholder="e.g., Weekly Port Scan"
+                  placeholder={tl('inventoryNetblocksContent.eGWeeklyPortScan')}
                   value={scanName}
                   onChange={(e) => setScanName(e.target.value)}
                 />
               </div>
 
               <div className="space-y-2">
-                <Label>Scan Type</Label>
+                <Label>{tl('common.scanType')}</Label>
                 <Select value={scanType} onValueChange={setScanType}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="port_scan">Port Scan (Fast)</SelectItem>
-                    <SelectItem value="vulnerability">Vulnerability Scan (Nuclei)</SelectItem>
-                    <SelectItem value="full">Full Scan</SelectItem>
+                    <SelectItem value="port_scan">{tl('inventoryNetblocksContent.portScanFast')}</SelectItem>
+                    <SelectItem value="vulnerability">{tl('inventoryNetblocksContent.vulnerabilityScanNuclei')}</SelectItem>
+                    <SelectItem value="full">{tl('common.fullScan')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               <div className="p-3 bg-muted/50 rounded-lg space-y-1">
-                <p className="text-sm font-medium">Selected Targets:</p>
+                <p className="text-sm font-medium">{tl('common.selectedTargets')}</p>
                 <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
                   {filteredNetblocks
                     .filter(n => selectedIds.has(n.id))
@@ -872,7 +872,7 @@ export default function NetblocksContent() {
                     ))}
                   {selectedIds.size > 10 && (
                     <Badge variant="outline" className="text-xs">
-                      +{selectedIds.size - 10} more
+                      {tl('assetsIdDetail.more', { value: selectedIds.size - 10 })}
                     </Badge>
                   )}
                 </div>
@@ -881,18 +881,18 @@ export default function NetblocksContent() {
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setScanDialogOpen(false)}>
-                Cancel
+                {tl('common.cancel')}
               </Button>
               <Button onClick={handleScanSelected} disabled={submittingScan}>
                 {submittingScan ? (
                   <>
                     <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Creating Scan...
+                    {tl('common.creatingScan')}
                   </>
                 ) : (
                   <>
                     <Play className="h-4 w-4 mr-2" />
-                    Start Scan
+                    {tl('common.startScan')}
                   </>
                 )}
               </Button>

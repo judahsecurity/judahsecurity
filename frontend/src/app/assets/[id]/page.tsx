@@ -81,6 +81,7 @@ import { AppGraphView } from '@/components/assets/AppGraphView';
 import { DiscoveryPath } from '@/components/assets/DiscoveryPath';
 import { AddFindingDialog } from '@/components/findings/AddFindingDialog';
 import { LaunchAssessmentDialog } from '@/components/agent/LaunchAssessmentDialog';
+import { useI18n, tr } from '@/i18n';
 
 interface Technology {
   name: string;
@@ -267,16 +268,17 @@ const assetTypeIcons: Record<string, any> = {
 };
 
 const TABS = [
-  { id: 'details', label: 'Details', icon: FileText },
-  { id: 'discovery', label: 'Discovery', icon: Radar },
-  { id: 'app-structure', label: 'App Structure', icon: FolderSearch },
-  { id: 'findings', label: 'Findings', icon: Shield },
-  { id: 'ports', label: 'Open Ports', icon: Network },
-  { id: 'activity', label: 'Activity', icon: Activity },
-  { id: 'mitigations', label: 'Mitigations', icon: Settings },
+  { id: 'details', get label() { return tr('common.details'); }, icon: FileText },
+  { id: 'discovery', get label() { return tr('nav.discovery'); }, icon: Radar },
+  { id: 'app-structure', get label() { return tr('common.appStructure'); }, icon: FolderSearch },
+  { id: 'findings', get label() { return tr('nav.findings'); }, icon: Shield },
+  { id: 'ports', get label() { return tr('common.openPorts'); }, icon: Network },
+  { id: 'activity', get label() { return tr('common.activity'); }, icon: Activity },
+  { id: 'mitigations', get label() { return tr('common.mitigations'); }, icon: Settings },
 ];
 
 export default function AssetDetailPage() {
+  const { t: tl } = useI18n();
   const params = useParams();
   const router = useRouter();
   const assetId = params.id as string;
@@ -352,8 +354,8 @@ export default function AssetDetailPage() {
       });
       
       toast({
-        title: 'Port Verified',
-        description: `Port ${response.port} is ${response.state?.toUpperCase() || 'UNKNOWN'}${response.service ? ` (${response.service})` : ''}`,
+        title: tl('common.portVerified'),
+        description: tl('assetsIdDetail.portIs', { port: response.port, value: response.state?.toUpperCase() || 'UNKNOWN', value2: response.service ? ` (${response.service})` : '' }),
         variant: response.state === 'open' ? 'default' : 'destructive',
       });
       
@@ -361,8 +363,8 @@ export default function AssetDetailPage() {
       fetchAsset();
     } catch (error: any) {
       toast({
-        title: 'Verification Failed',
-        description: error?.response?.data?.detail || 'Failed to verify port with nmap',
+        title: tl('common.verificationFailed'),
+        description: error?.response?.data?.detail || tl('assetsIdDetail.failedToVerifyPortWith'),
         variant: 'destructive',
       });
     } finally {
@@ -382,8 +384,8 @@ export default function AssetDetailPage() {
     
     if (unverifiedPorts.length === 0) {
       toast({
-        title: 'All Ports Verified',
-        description: 'All open ports on this asset have already been verified.',
+        title: tl('assetsIdDetail.allPortsVerified'),
+        description: tl('assetsIdDetail.allOpenPortsOnThis'),
       });
       return;
     }
@@ -397,13 +399,13 @@ export default function AssetDetailPage() {
         });
         
         toast({
-          title: 'Bulk Verification Queued',
-          description: `Background scan created to verify ${unverifiedPorts.length} ports. Check Scans page for progress.`,
+          title: tl('assetsIdDetail.bulkVerificationQueued'),
+          description: tl('assetsIdDetail.backgroundScanCreatedToVerify', { unverifiedPortsCount: unverifiedPorts.length }),
         });
       } catch (error: any) {
         toast({
-          title: 'Bulk Verification Failed',
-          description: error?.response?.data?.detail || 'Failed to queue bulk verification',
+          title: tl('assetsIdDetail.bulkVerificationFailed'),
+          description: error?.response?.data?.detail || tl('assetsIdDetail.failedToQueueBulkVerification'),
           variant: 'destructive',
         });
       }
@@ -422,14 +424,14 @@ export default function AssetDetailPage() {
     try {
       const result = await api.lookupVirusTotal(asset.id);
       toast({ 
-        title: 'VirusTotal Lookup Complete',
-        description: result.message || 'Reputation data retrieved'
+        title: tl('assetsIdDetail.virustotalLookupComplete'),
+        description: result.message || tl('assetsIdDetail.reputationDataRetrieved')
       });
       fetchAsset(); // Refresh to show new VT data
     } catch (error: any) {
       toast({
-        title: 'VirusTotal Lookup Failed',
-        description: error?.response?.data?.detail || 'Failed to lookup reputation',
+        title: tl('assetsIdDetail.virustotalLookupFailed'),
+        description: error?.response?.data?.detail || tl('assetsIdDetail.failedToLookupReputation'),
         variant: 'destructive',
       });
     } finally {
@@ -449,15 +451,15 @@ export default function AssetDetailPage() {
       setAsset(enriched);
       const hostedCount = enriched.metadata_?.ip_intelligence?.hosted_domain_count || 0;
       toast({
-        title: 'IP intelligence updated',
+        title: tl('assetsIdDetail.ipIntelligenceUpdated'),
         description: hostedCount
-          ? `Network and location enriched; ${hostedCount} co-hosted domain candidate${hostedCount === 1 ? '' : 's'} found.`
-          : 'Network and location enrichment completed.',
+          ? tl('assetsIdDetail.networkAndLocationEnrichedCo', { hostedCount })
+          : tl('assetsIdDetail.networkAndLocationEnrichmentCompleted'),
       });
     } catch (error: any) {
       toast({
-        title: 'IP intelligence lookup failed',
-        description: error?.response?.data?.detail || 'Could not enrich this asset with IPinfo.',
+        title: tl('assetsIdDetail.ipIntelligenceLookupFailed'),
+        description: error?.response?.data?.detail || tl('assetsIdDetail.couldNotEnrichThisAsset'),
         variant: 'destructive',
       });
     } finally {
@@ -485,8 +487,8 @@ export default function AssetDetailPage() {
       setVulnerabilities(sortedVulns);
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to fetch asset details',
+        title: tl('common.error'),
+        description: tl('assetsIdDetail.failedToFetchAssetDetails'),
         variant: 'destructive',
       });
     } finally {
@@ -530,12 +532,12 @@ export default function AssetDetailPage() {
     setCapturingScreenshot(true);
     try {
       await api.captureScreenshot(asset.id);
-      toast({ title: 'Screenshot captured successfully' });
+      toast({ title: tl('assetsIdDetail.screenshotCapturedSuccessfully') });
       fetchAsset();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to capture screenshot',
+        title: tl('common.error'),
+        description: tl('assetsIdDetail.failedToCaptureScreenshot'),
         variant: 'destructive',
       });
     } finally {
@@ -556,13 +558,13 @@ export default function AssetDetailPage() {
     setSavingAcs(true);
     try {
       await api.updateAsset(asset.id, { acs_score: editingAcs } as any);
-      toast({ title: 'ACS score updated successfully' });
+      toast({ title: tl('assetsIdDetail.acsScoreUpdatedSuccessfully') });
       setAcsDialogOpen(false);
       fetchAsset();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to update ACS score',
+        title: tl('common.error'),
+        description: tl('assetsIdDetail.failedToUpdateAcsScore'),
         variant: 'destructive',
       });
     } finally {
@@ -577,15 +579,15 @@ export default function AssetDetailPage() {
     try {
       const result = await api.post(`/assets/${asset.id}/calculate-risk-drivers`);
       toast({ 
-        title: 'Risk drivers calculated',
+        title: tl('assetsIdDetail.riskDriversCalculated'),
         description: `Risk level: ${result.data?.risk_drivers?.overall_risk?.level || 'unknown'}`
       });
       setAcsDialogOpen(false);
       fetchAsset();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to calculate risk drivers',
+        title: tl('common.error'),
+        description: tl('assetsIdDetail.failedToCalculateRiskDrivers'),
         variant: 'destructive',
       });
     } finally {
@@ -631,12 +633,12 @@ export default function AssetDetailPage() {
       document.body.removeChild(a);
       
       toast({
-        title: 'Report Downloaded',
-        description: `${label} report has been downloaded successfully.`,
+        title: tl('common.reportDownloaded'),
+        description: tl('assetsIdDetail.reportHasBeenDownloadedSuccessfully', { label }),
       });
     } catch (error) {
       toast({
-        title: 'Export Failed',
+        title: tl('common.exportFailed2'),
         description: getApiErrorMessage(error, `Failed to generate ${label} report`),
         variant: 'destructive',
       });
@@ -653,7 +655,7 @@ export default function AssetDetailPage() {
     navigator.clipboard.writeText(value);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-      toast({ title: 'Copied to clipboard' });
+      toast({ title: tl('assetsIdDetail.copiedToClipboard') });
   };
 
   const getSeverityColor = (severity: string) => {
@@ -716,10 +718,10 @@ export default function AssetDetailPage() {
       <MainLayout>
         <div className="flex flex-col items-center justify-center h-96 gap-4">
           <AlertTriangle className="h-12 w-12 text-muted-foreground" />
-          <p className="text-muted-foreground">Asset not found</p>
+          <p className="text-muted-foreground">{tl('assetsIdDetail.assetNotFound')}</p>
           <Button variant="outline" onClick={() => router.push('/assets')}>
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Assets
+            {tl('assetsIdDetail.backToAssets')}
           </Button>
         </div>
       </MainLayout>
@@ -760,7 +762,7 @@ export default function AssetDetailPage() {
                 <div>
                   <h1 className="text-2xl font-bold font-mono">{asset.value}</h1>
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <span>Asset ID: {asset.id}</span>
+                    <span>{tl('assetsIdDetail.assetId', { id: asset.id })}</span>
                     <Button variant="ghost" size="icon" className="h-5 w-5" onClick={() => handleCopyValue(String(asset.id))}>
                       <Copy className="h-3 w-3" />
             </Button>
@@ -771,21 +773,21 @@ export default function AssetDetailPage() {
             <div className="flex items-center gap-2">
               <Badge variant="outline" className="gap-1">
                 <Database className="h-3 w-3" />
-                Data Sources
+                {tl('common.dataSources')}
               </Badge>
               <LaunchAssessmentDialog
                 defaultTarget={asset.value}
                 trigger={
                   <Button variant="default">
                     <MessageSquare className="h-4 w-4 mr-2" />
-                    Run agent assessment
+                    {tl('assetsIdDetail.runAgentAssessment')}
                   </Button>
                 }
               />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline">
-                    Run scan
+                    {tl('common.runScan')}
                     <ChevronDown className="h-4 w-4 ml-2" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -799,13 +801,13 @@ export default function AssetDetailPage() {
                           scan_type: 'login_portal',
                           targets: [asset.value],
                         });
-                        toast({ title: 'Scan started', description: 'Login portal scan queued. Results will populate this asset when complete.' });
+                        toast({ title: tl('common.scanStarted'), description: tl('assetsIdDetail.loginPortalScanQueuedResults') });
                       } catch (e: unknown) {
-                        toast({ variant: 'destructive', title: 'Failed to start scan', description: getApiErrorMessage(e) });
+                        toast({ variant: 'destructive', title: tl('assetsIdDetail.failedToStartScan'), description: getApiErrorMessage(e) });
                       }
                     }}
                   >
-                    Login portal
+                    {tl('common.loginPortal')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={async () => {
@@ -816,13 +818,13 @@ export default function AssetDetailPage() {
                           scan_type: 'technology',
                           targets: [asset.value],
                         });
-                        toast({ title: 'Scan started', description: 'Technology scan queued. Results will populate this asset when complete.' });
+                        toast({ title: tl('common.scanStarted'), description: tl('assetsIdDetail.technologyScanQueuedResultsWill') });
                       } catch (e: unknown) {
-                        toast({ variant: 'destructive', title: 'Failed to start scan', description: getApiErrorMessage(e) });
+                        toast({ variant: 'destructive', title: tl('assetsIdDetail.failedToStartScan'), description: getApiErrorMessage(e) });
                       }
                     }}
                   >
-                    Technology
+                    {tl('common.technology')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={async () => {
@@ -833,19 +835,19 @@ export default function AssetDetailPage() {
                           scan_type: 'port_scan',
                           targets: [asset.value],
                         });
-                        toast({ title: 'Scan started', description: 'Port scan queued. Results will populate this asset when complete.' });
+                        toast({ title: tl('common.scanStarted'), description: tl('assetsIdDetail.portScanQueuedResultsWill') });
                       } catch (e: unknown) {
-                        toast({ variant: 'destructive', title: 'Failed to start scan', description: getApiErrorMessage(e) });
+                        toast({ variant: 'destructive', title: tl('assetsIdDetail.failedToStartScan'), description: getApiErrorMessage(e) });
                       }
                     }}
                   >
-                    Port scan
+                    {tl('common.portScan')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             <Button variant="outline" onClick={handleRefresh} disabled={refreshing}>
               <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
-              Refresh
+              {tl('common.refresh')}
             </Button>
           </div>
         </div>
@@ -876,7 +878,7 @@ export default function AssetDetailPage() {
               <CardContent className="p-4">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-sm text-muted-foreground">ACS</span>
-                  <Button variant="ghost" size="icon" className="h-5 w-5" onClick={handleOpenAcsDialog} title="Edit ACS Score">
+                  <Button variant="ghost" size="icon" className="h-5 w-5" onClick={handleOpenAcsDialog} title={tl('assetsIdDetail.editAcsScore')}>
                     <Settings className="h-3 w-3" />
                   </Button>
                 </div>
@@ -896,7 +898,7 @@ export default function AssetDetailPage() {
             {/* Risk Drivers */}
             <Card className="border-2">
               <CardContent className="p-4">
-                <div className="text-sm text-muted-foreground mb-2">Risk Drivers</div>
+                <div className="text-sm text-muted-foreground mb-2">{tl('common.riskDrivers')}</div>
                 <div className="flex flex-wrap gap-1">
                   {/* System type profile — data sensitivity classification */}
                   {asset.acs_drivers?.system_type_profile && (
@@ -918,7 +920,7 @@ export default function AssetDetailPage() {
                   {/* Login Portal */}
                   {asset.acs_drivers?.login_portal && (
                     <Badge className="text-xs bg-red-500/20 text-red-400 border-red-500/30">
-                      Login Portal
+                      {tl('common.loginPortal2')}
                     </Badge>
                   )}
                   {/* High-risk Technologies */}
@@ -928,7 +930,7 @@ export default function AssetDetailPage() {
                       asset.acs_drivers?.technologies?.risk === 'high' ? 'bg-orange-500/20 text-orange-400 border-orange-500/30' :
                       'bg-yellow-500/20 text-yellow-400 border-yellow-500/30'
                     }`}>
-                      {asset.acs_drivers?.technologies?.items?.[0]?.reason || 'High-risk Tech'}
+                      {asset.acs_drivers?.technologies?.items?.[0]?.reason || tl('common.highRiskTech')}
                     </Badge>
                   )}
                   {/* Risky Ports */}
@@ -937,25 +939,25 @@ export default function AssetDetailPage() {
                       asset.acs_drivers?.risky_ports?.risk === 'critical' ? 'bg-red-500/20 text-red-400 border-red-500/30' :
                       'bg-orange-500/20 text-orange-400 border-orange-500/30'
                     }`}>
-                      {asset.acs_drivers?.risky_ports?.count} Risky Port(s)
+                      {asset.acs_drivers?.risky_ports?.count} {tl('common.riskyPortS')}
                     </Badge>
                   )}
                   {/* Vulnerabilities */}
                   {asset.acs_drivers?.vulnerabilities?.critical > 0 && (
                     <Badge className="text-xs bg-red-500/20 text-red-400 border-red-500/30">
-                      {asset.acs_drivers?.vulnerabilities?.critical} Critical Vuln(s)
+                      {asset.acs_drivers?.vulnerabilities?.critical} {tl('common.criticalVulnS')}
                     </Badge>
                   )}
                   {/* Public Facing */}
                   {asset.acs_drivers?.public_facing && (
                     <Badge variant="secondary" className="text-xs">
-                      Public
+                      {tl('common.public')}
                     </Badge>
                   )}
                   {/* Owned Infrastructure */}
                   {asset.acs_drivers?.owned_infrastructure && (
                     <Badge variant="secondary" className="text-xs">
-                      Owned Infra
+                      {tl('common.ownedInfra')}
                     </Badge>
                   )}
                   {/* Device Class fallback if no drivers */}
@@ -964,7 +966,7 @@ export default function AssetDetailPage() {
                   )}
                   {/* No drivers message */}
                   {(!asset.acs_drivers || Object.keys(asset.acs_drivers).length === 0) && !asset.device_class && (
-                    <span className="text-xs text-muted-foreground">Run risk analysis to populate</span>
+                    <span className="text-xs text-muted-foreground">{tl('assetsIdDetail.runRiskAnalysisToPopulate')}</span>
                   )}
               </div>
             </CardContent>
@@ -974,7 +976,7 @@ export default function AssetDetailPage() {
             <Card className="border-2">
               <CardContent className="p-4">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-sm text-muted-foreground">Vulnerabilities</span>
+                  <span className="text-sm text-muted-foreground">{tl('common.vulnerabilities')}</span>
                   <AlertCircle className="h-4 w-4 text-muted-foreground" />
                 </div>
                 <div className="text-3xl font-bold">{vulnCount}</div>
@@ -1016,26 +1018,26 @@ export default function AssetDetailPage() {
           <CardHeader>
                 <div className="flex items-center gap-2">
                   <Monitor className="h-5 w-5" />
-                  <CardTitle>Asset</CardTitle>
+                  <CardTitle>{tl('common.asset')}</CardTitle>
                 </div>
-                <CardDescription>General information and properties</CardDescription>
+                <CardDescription>{tl('assetsIdDetail.generalInformationAndProperties')}</CardDescription>
           </CardHeader>
           <CardContent>
                 <div className="grid grid-cols-2 gap-x-8 gap-y-4">
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">System Type</span>
+                    <span className="text-muted-foreground">{tl('common.systemType')}</span>
                     <span className="font-medium">{asset.system_type || asset.asset_type?.replace(/_/g, ' ')}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Operating System</span>
+                    <span className="text-muted-foreground">{tl('common.operatingSystem')}</span>
                     <span className="font-medium">{asset.operating_system || '—'}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Public</span>
-                    <span className="font-medium">{asset.is_public !== false ? 'Yes' : 'No'}</span>
+                    <span className="text-muted-foreground">{tl('common.public')}</span>
+                    <span className="font-medium">{asset.is_public !== false ? tl('common.yes') : tl('common.no')}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Observed IP addresses</span>
+                    <span className="text-muted-foreground">{tl('assetsIdDetail.observedIpAddresses')}</span>
                     <span className="font-mono text-sm">
                       {(asset.ip_relationships?.length ?? 0) > 0
                         ? asset.ip_relationships!.map(link => `${link.ip}${link.role === 'cdn_edge' ? ' (CDN edge)' : ''}`).join(', ')
@@ -1049,11 +1051,11 @@ export default function AssetDetailPage() {
                     </span>
                   </div>
                   {asset.ip_relationships?.some(link => link.role === 'cdn_edge') && (
-                    <div className="col-span-2 text-xs text-muted-foreground">Origin IP is unverified. A CDN DNS answer identifies an edge, not the origin.</div>
+                    <div className="col-span-2 text-xs text-muted-foreground">{tl('assetsIdDetail.originIpIsUnverifiedA')}</div>
                   )}
                   {asset.acs_drivers?.overall_risk && (
                     <div className="col-span-2 flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Risk Level</span>
+                      <span className="text-muted-foreground">{tl('common.riskLevel')}</span>
                       <Badge className={`${
                         asset.acs_drivers?.overall_risk?.level === 'critical' ? 'bg-red-500' :
                         asset.acs_drivers?.overall_risk?.level === 'high' ? 'bg-orange-500' :
@@ -1066,7 +1068,7 @@ export default function AssetDetailPage() {
                   )}
                   {asset.acs_drivers?.overall_risk?.factors?.length > 0 && (
                     <div className="col-span-2 py-2 border-b">
-                      <span className="text-muted-foreground block mb-2">Risk Factors</span>
+                      <span className="text-muted-foreground block mb-2">{tl('common.riskFactors')}</span>
                       <div className="flex flex-wrap gap-1">
                         {asset.acs_drivers?.overall_risk?.factors?.map((factor: string, idx: number) => (
                           <Badge key={idx} variant="outline" className="text-xs">
@@ -1077,11 +1079,11 @@ export default function AssetDetailPage() {
                     </div>
                   )}
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Device Class</span>
+                    <span className="text-muted-foreground">{tl('common.deviceClass')}</span>
                     <span className="font-medium">{asset.device_class || '—'}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Device Subclasses</span>
+                    <span className="text-muted-foreground">{tl('common.deviceSubclasses')}</span>
                     <span className="font-medium">{asset.device_subclass || '—'}</span>
                   </div>
                 </div>
@@ -1093,34 +1095,34 @@ export default function AssetDetailPage() {
             <CardHeader>
                 <div className="flex items-center gap-2">
                   <Clock className="h-5 w-5" />
-                  <CardTitle>Last Seen</CardTitle>
+                  <CardTitle>{tl('common.lastSeen')}</CardTitle>
                 </div>
-                <CardDescription>General information and properties</CardDescription>
+                <CardDescription>{tl('assetsIdDetail.generalInformationAndProperties')}</CardDescription>
             </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-2 gap-x-8 gap-y-4">
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Scan Name</span>
+                    <span className="text-muted-foreground">{tl('common.scanName')}</span>
                     <span className="font-medium">{asset.last_scan_name || asset.discovery_source || '—'}</span>
               </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Last Scan ID</span>
+                    <span className="text-muted-foreground">{tl('assetsIdDetail.lastScanId')}</span>
                     <span className="font-mono text-xs">{asset.last_scan_id || '—'}</span>
               </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Last Seen</span>
+                    <span className="text-muted-foreground">{tl('common.lastSeen')}</span>
                     <span className="font-medium">{formatDate(asset.last_seen)}</span>
               </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Last Licensed Scan</span>
+                    <span className="text-muted-foreground">{tl('assetsIdDetail.lastLicensedScan')}</span>
                     <span className="font-medium">{asset.last_scan_date ? formatDate(asset.last_scan_date) : formatDate(asset.last_seen)}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b">
-                <span className="text-muted-foreground">First Seen</span>
+                <span className="text-muted-foreground">{tl('common.firstSeen')}</span>
                     <span className="font-medium">{formatDate(asset.first_seen)}</span>
               </div>
                   <div className="flex justify-between py-2 border-b">
-                    <span className="text-muted-foreground">Last Scan Target</span>
+                    <span className="text-muted-foreground">{tl('assetsIdDetail.lastScanTarget')}</span>
                     <span className="font-mono text-sm">{asset.last_scan_target || asset.value}</span>
               </div>
               </div>
@@ -1132,7 +1134,7 @@ export default function AssetDetailPage() {
               <CardHeader>
                 <div className="flex items-center gap-2">
                   <Tag className="h-5 w-5" />
-                  <CardTitle>Tags</CardTitle>
+                  <CardTitle>{tl('common.tags')}</CardTitle>
               </div>
               </CardHeader>
               <CardContent>
@@ -1143,7 +1145,7 @@ export default function AssetDetailPage() {
                     ))}
                 </div>
                 ) : (
-                  <p className="text-muted-foreground text-sm">No tags assigned</p>
+                  <p className="text-muted-foreground text-sm">{tl('assetsIdDetail.noTagsAssigned')}</p>
               )}
             </CardContent>
           </Card>
@@ -1154,7 +1156,7 @@ export default function AssetDetailPage() {
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-2">
                     <MapPin className="h-5 w-5" />
-                    <CardTitle>Network & Location</CardTitle>
+                    <CardTitle>{tl('assetsIdDetail.networkLocation')}</CardTitle>
                   </div>
                   <Button
                     variant="outline"
@@ -1167,7 +1169,7 @@ export default function AssetDetailPage() {
                     ) : (
                       <RefreshCw className="h-4 w-4 mr-2" />
                     )}
-                    Enrich with IPinfo
+                    {tl('assetsIdDetail.enrichWithIpinfo')}
                   </Button>
                 </div>
             </CardHeader>
@@ -1189,11 +1191,11 @@ export default function AssetDetailPage() {
                     
                     return ips.length > 0 ? (
                       <div className="col-span-2 flex justify-between py-2 border-b">
-                        <span className="text-muted-foreground">Observed IP address{ips.length > 1 ? 'es' : ''}</span>
+                        <span className="text-muted-foreground">{tl('assetsIdDetail.observedIpAddress', { count: ips.length })}</span>
                         <div className="flex flex-wrap gap-1 justify-end">
                           {ips.filter(Boolean).map((ip, idx) => (
                             <Badge key={idx} variant="outline" className="font-mono text-xs">
-                              {ip}{asset.ip_relationships?.find(link => link.ip === ip)?.role === 'cdn_edge' ? ' · CDN edge' : ''}
+                              {ip}{asset.ip_relationships?.find(link => link.ip === ip)?.role === 'cdn_edge' ? ' ' + tl('assetsIdDetail.cdnEdge') : ''}
                             </Badge>
                     ))}
                   </div>
@@ -1204,9 +1206,9 @@ export default function AssetDetailPage() {
                   {/* Show netblock link if asset is linked to a netblock */}
                   {asset.netblock_id && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Netblock</span>
+                      <span className="text-muted-foreground">{tl('common.netblock')}</span>
                       <a href={`/netblocks/${asset.netblock_id}`} className="text-primary hover:underline font-mono text-sm">
-                        View CIDR Block →
+                        {tl('assetsIdDetail.viewCidrBlock')}
                       </a>
                 </div>
                   )}
@@ -1225,57 +1227,57 @@ export default function AssetDetailPage() {
               )}
                   {ipIntelligence.as_type && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Network Type</span>
+                      <span className="text-muted-foreground">{tl('common.networkType')}</span>
                       <span className="font-medium capitalize">{ipIntelligence.as_type}</span>
                     </div>
                   )}
                   {ipIntelligence.accuracy_radius && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Geo Accuracy Radius</span>
-                      <span className="font-medium">{ipIntelligence.accuracy_radius} km</span>
+                      <span className="text-muted-foreground">{tl('assetsIdDetail.geoAccuracyRadius')}</span>
+                      <span className="font-medium">{ipIntelligence.accuracy_radius} {tl('common.km')}</span>
                     </div>
                   )}
                   {asset.city && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">City</span>
+                      <span className="text-muted-foreground">{tl('common.city')}</span>
                       <span className="font-medium">{asset.city}</span>
                 </div>
               )}
                   {asset.country && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Country</span>
+                      <span className="text-muted-foreground">{tl('dashboard.breakdown.group.country')}</span>
                       <span className="font-medium">{asset.country} {asset.country_code && `(${asset.country_code})`}</span>
                 </div>
               )}
                   {asset.region && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Region</span>
+                      <span className="text-muted-foreground">{tl('common.region')}</span>
                       <span className="font-medium">{asset.region}</span>
                     </div>
                   )}
                   {ipIntelligence.provider && (
                     <div className="flex justify-between py-2 border-b">
-                      <span className="text-muted-foreground">Intelligence Source</span>
+                      <span className="text-muted-foreground">{tl('common.intelligenceSource')}</span>
                       <span className="font-medium capitalize">{ipIntelligence.provider}</span>
                     </div>
                   )}
                   {(['is_anonymous', 'is_hosting', 'is_anycast', 'is_mobile', 'is_satellite'] as const)
                     .some((flag) => ipIntelligence[flag]) && (
                     <div className="col-span-2 py-2 border-b">
-                      <span className="text-muted-foreground block mb-2">Network Signals</span>
+                      <span className="text-muted-foreground block mb-2">{tl('common.networkSignals')}</span>
                       <div className="flex flex-wrap gap-2">
-                        {ipIntelligence.is_anonymous && <Badge variant="destructive">Anonymous</Badge>}
-                        {ipIntelligence.is_hosting && <Badge variant="secondary">Hosting</Badge>}
-                        {ipIntelligence.is_anycast && <Badge variant="secondary">Anycast</Badge>}
-                        {ipIntelligence.is_mobile && <Badge variant="secondary">Mobile</Badge>}
-                        {ipIntelligence.is_satellite && <Badge variant="secondary">Satellite</Badge>}
+                        {ipIntelligence.is_anonymous && <Badge variant="destructive">{tl('common.anonymous')}</Badge>}
+                        {ipIntelligence.is_hosting && <Badge variant="secondary">{tl('common.hosting')}</Badge>}
+                        {ipIntelligence.is_anycast && <Badge variant="secondary">{tl('common.anycast')}</Badge>}
+                        {ipIntelligence.is_mobile && <Badge variant="secondary">{tl('common.mobile')}</Badge>}
+                        {ipIntelligence.is_satellite && <Badge variant="secondary">{tl('common.satellite')}</Badge>}
                       </div>
                     </div>
                   )}
                   {ipIntelligence.hosted_domains?.length > 0 && (
                     <div className="col-span-2 py-3 border-b">
                       <div className="flex items-center justify-between mb-2">
-                        <span className="text-muted-foreground">Co-hosted Domain Candidates</span>
+                        <span className="text-muted-foreground">{tl('assetsIdDetail.coHostedDomainCandidates')}</span>
                         <Badge variant="outline">{ipIntelligence.hosted_domain_count || ipIntelligence.hosted_domains.length}</Badge>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -1286,7 +1288,7 @@ export default function AssetDetailPage() {
                         ))}
                       </div>
                       <p className="text-xs text-muted-foreground mt-2">
-                        Domains sharing this IP are discovery candidates only; shared hosting does not prove company ownership.
+                        {tl('assetsIdDetail.domainsSharingThisIpAre')}
                       </p>
                     </div>
                   )}
@@ -1296,7 +1298,7 @@ export default function AssetDetailPage() {
                    !asset.ip_address && (!asset.ip_addresses || asset.ip_addresses.length === 0) && 
                    !asset.asn && !asset.isp && !asset.city && !asset.country && !asset.netblock_id && (
                     <div className="col-span-2 text-center py-4 text-muted-foreground">
-                      No network information available. Run a discovery scan to populate this data.
+                      {tl('assetsIdDetail.noNetworkInformationAvailableRun')}
                     </div>
               )}
                 </div>
@@ -1309,12 +1311,12 @@ export default function AssetDetailPage() {
             <CardHeader>
                   <div className="flex items-center gap-2">
                     <Globe className="h-5 w-5" />
-                    <CardTitle>DNS Records</CardTitle>
+                    <CardTitle>{tl('common.dnsRecords')}</CardTitle>
                   </div>
                   <CardDescription>
                     {asset.metadata_?.dns_fetched_at 
-                      ? `Last fetched: ${formatDate(asset.metadata_.dns_fetched_at)}`
-                      : 'DNS information for this domain'}
+                      ? tl('assetsIdDetail.lastFetched', { dns_fetched_at: formatDate(asset.metadata_.dns_fetched_at) })
+                      : tl('assetsIdDetail.dnsInformationForThisDomain')}
                   </CardDescription>
             </CardHeader>
                 <CardContent className="space-y-4">
@@ -1324,7 +1326,7 @@ export default function AssetDetailPage() {
                       {asset.metadata_.dns_summary?.has_mail && (
                         <Badge className="bg-blue-500/20 text-blue-600">
                           <Mail className="h-3 w-3 mr-1" />
-                          {asset.metadata_.dns_summary?.mail_providers?.join(', ') || 'Email Enabled'}
+                          {asset.metadata_.dns_summary?.mail_providers?.join(', ') || tl('common.emailEnabled')}
                         </Badge>
                       )}
                       {asset.metadata_.dns_analysis?.uses_cdn && (
@@ -1343,7 +1345,7 @@ export default function AssetDetailPage() {
                   {/* A Records */}
                   {asset.metadata_.dns_records?.A?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">A Records (IPv4)</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('assetsIdDetail.aRecordsIpv4')}</h4>
                       <div className="flex flex-wrap gap-2">
                         {asset.metadata_.dns_records.A.map((record: any, idx: number) => (
                           <Badge key={idx} variant="outline" className="font-mono">
@@ -1357,7 +1359,7 @@ export default function AssetDetailPage() {
                   {/* AAAA Records */}
                   {asset.metadata_.dns_records?.AAAA?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">AAAA Records (IPv6)</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('assetsIdDetail.aaaaRecordsIpv6')}</h4>
                       <div className="flex flex-wrap gap-2">
                         {asset.metadata_.dns_records.AAAA.map((record: any, idx: number) => (
                           <Badge key={idx} variant="outline" className="font-mono text-xs">
@@ -1371,7 +1373,7 @@ export default function AssetDetailPage() {
                   {/* MX Records */}
                   {asset.metadata_.dns_records?.MX?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">MX Records (Mail)</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('assetsIdDetail.mxRecordsMail')}</h4>
                       <div className="space-y-1">
                         {asset.metadata_.dns_records.MX
                           .sort((a: any, b: any) => a.priority - b.priority)
@@ -1388,7 +1390,7 @@ export default function AssetDetailPage() {
                   {/* NS Records */}
                   {asset.metadata_.dns_records?.NS?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">NS Records (Nameservers)</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('assetsIdDetail.nsRecordsNameservers')}</h4>
                       <div className="flex flex-wrap gap-2">
                         {asset.metadata_.dns_records.NS.map((record: any, idx: number) => (
                           <Badge key={idx} variant="outline" className="font-mono">
@@ -1402,7 +1404,7 @@ export default function AssetDetailPage() {
                   {/* TXT Records */}
                   {asset.metadata_.dns_records?.TXT?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">TXT Records ({asset.metadata_.dns_records.TXT.length})</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('assetsIdDetail.txtRecords')}{asset.metadata_.dns_records.TXT.length})</h4>
                       <div className="space-y-2 max-h-40 overflow-y-auto">
                         {asset.metadata_.dns_records.TXT.slice(0, 10).map((record: any, idx: number) => (
                           <div key={idx} className="p-2 bg-muted/50 rounded text-xs font-mono break-all">
@@ -1411,7 +1413,7 @@ export default function AssetDetailPage() {
                         ))}
                         {asset.metadata_.dns_records.TXT.length > 10 && (
                           <p className="text-xs text-muted-foreground">
-                            +{asset.metadata_.dns_records.TXT.length - 10} more records
+                            {tl('assetsIdDetail.moreRecords', { value: asset.metadata_.dns_records.TXT.length - 10 })}
                           </p>
                         )}
                       </div>
@@ -1421,7 +1423,7 @@ export default function AssetDetailPage() {
                   {/* TXT Verifications Summary */}
                   {asset.metadata_.dns_summary?.txt_verifications?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">Detected Services</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('common.detectedServices')}</h4>
                       <div className="flex flex-wrap gap-2">
                         {asset.metadata_.dns_summary.txt_verifications.map((svc: string, idx: number) => (
                           <Badge key={idx} variant="secondary" className="text-xs">
@@ -1442,7 +1444,7 @@ export default function AssetDetailPage() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Shield className="h-5 w-5" />
-                  <CardTitle>VirusTotal Reputation</CardTitle>
+                  <CardTitle>{tl('common.virustotalReputation')}</CardTitle>
                 </div>
                 <Button 
                   variant="outline" 
@@ -1455,11 +1457,11 @@ export default function AssetDetailPage() {
                   ) : (
                     <Search className="h-4 w-4 mr-2" />
                   )}
-                  {lookingUpVT ? 'Looking up...' : 'Lookup VT'}
+                  {lookingUpVT ? tl('common.lookingUp') : tl('common.lookupVt')}
                 </Button>
               </div>
               <CardDescription>
-                Malware detection and security categorization from VirusTotal
+                {tl('assetsIdDetail.malwareDetectionAndSecurityCategorization')}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -1485,18 +1487,18 @@ export default function AssetDetailPage() {
                         {asset.metadata_.virustotal.detection_ratio}
                       </div>
                       <div className="text-sm text-muted-foreground">
-                        Detection Ratio
+                        {tl('common.detectionRatio')}
                       </div>
                     </div>
                     <div className="ml-auto text-right">
                       <div className="text-sm">
-                        <span className="text-red-500 font-medium">{asset.metadata_.virustotal.malicious}</span> malicious
+                        <span className="text-red-500 font-medium">{asset.metadata_.virustotal.malicious}</span> {tl('common.malicious')}
                         {asset.metadata_.virustotal.suspicious > 0 && (
-                          <>, <span className="text-yellow-500 font-medium">{asset.metadata_.virustotal.suspicious}</span> suspicious</>
+                          <>, <span className="text-yellow-500 font-medium">{asset.metadata_.virustotal.suspicious}</span> {tl('common.suspicious')}</>
                         )}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {asset.metadata_.virustotal.harmless} harmless, {asset.metadata_.virustotal.undetected} undetected
+                        {asset.metadata_.virustotal.harmless} {tl('common.harmless')} {asset.metadata_.virustotal.undetected} {tl('common.undetected')}
                       </div>
                     </div>
                   </div>
@@ -1504,7 +1506,7 @@ export default function AssetDetailPage() {
                   {/* Reputation Score */}
                   {asset.metadata_.virustotal.reputation_score !== undefined && (
                     <div className="flex items-center gap-2">
-                      <span className="text-sm text-muted-foreground">Reputation Score:</span>
+                      <span className="text-sm text-muted-foreground">{tl('common.reputationScore')}</span>
                       <Badge 
                         variant="outline"
                         className={
@@ -1518,7 +1520,7 @@ export default function AssetDetailPage() {
                         {asset.metadata_.virustotal.reputation_score}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
-                        (negative = bad, positive = good)
+                        {tl('assetsIdDetail.negativeBadPositiveGood')}
                       </span>
                     </div>
                   )}
@@ -1526,7 +1528,7 @@ export default function AssetDetailPage() {
                   {/* Categories */}
                   {asset.metadata_.virustotal.categories?.length > 0 && (
                     <div>
-                      <h4 className="text-sm font-medium mb-2">Categories</h4>
+                      <h4 className="text-sm font-medium mb-2">{tl('common.categories')}</h4>
                       <div className="flex flex-wrap gap-2">
                         {asset.metadata_.virustotal.categories.map((cat: string, idx: number) => (
                           <Badge key={idx} variant="secondary" className="text-xs">
@@ -1541,12 +1543,12 @@ export default function AssetDetailPage() {
                   {(asset.metadata_.virustotal.community_votes?.harmless > 0 || 
                     asset.metadata_.virustotal.community_votes?.malicious > 0) && (
                     <div className="flex items-center gap-4 text-sm">
-                      <span className="text-muted-foreground">Community Votes:</span>
+                      <span className="text-muted-foreground">{tl('common.communityVotes')}</span>
                       <span className="text-green-500">
-                        👍 {asset.metadata_.virustotal.community_votes.harmless} harmless
+                        👍 {asset.metadata_.virustotal.community_votes.harmless} {tl('common.harmless2')}
                       </span>
                       <span className="text-red-500">
-                        👎 {asset.metadata_.virustotal.community_votes.malicious} malicious
+                        👎 {asset.metadata_.virustotal.community_votes.malicious} {tl('common.malicious')}
                       </span>
                     </div>
                   )}
@@ -1554,9 +1556,9 @@ export default function AssetDetailPage() {
                   {/* Last Analysis */}
                   {asset.metadata_.virustotal.last_analysis_date && (
                     <div className="text-xs text-muted-foreground">
-                      Last analyzed: {formatDate(asset.metadata_.virustotal.last_analysis_date)}
+                      {tl('assetsIdDetail.lastAnalyzed', { last_analysis_date: formatDate(asset.metadata_.virustotal.last_analysis_date) })}
                       {asset.metadata_.virustotal.lookup_date && (
-                        <> • Fetched: {formatDate(asset.metadata_.virustotal.lookup_date)}</>
+                        <> {tl('assetsIdDetail.fetched', { lookup_date: formatDate(asset.metadata_.virustotal.lookup_date) })}</>
                       )}
                     </div>
                   )}
@@ -1569,9 +1571,9 @@ export default function AssetDetailPage() {
               ) : (
                 <div className="flex flex-col items-center justify-center py-6 text-center">
                   <Shield className="h-10 w-10 text-muted-foreground mb-3" />
-                  <p className="text-muted-foreground">No VirusTotal data available</p>
+                  <p className="text-muted-foreground">{tl('assetsIdDetail.noVirustotalDataAvailable')}</p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Click &quot;Lookup VT&quot; to check reputation
+                    {tl('assetsIdDetail.clickLookupVtToCheck')}
                   </p>
                 </div>
               )}
@@ -1585,9 +1587,9 @@ export default function AssetDetailPage() {
             <CardHeader>
                   <div className="flex items-center gap-2">
                 <Cpu className="h-5 w-5" />
-                    <CardTitle>Technologies ({asset.technologies.length})</CardTitle>
+                    <CardTitle>{tl('assetsIdDetail.technologies', { technologiesCount: asset.technologies.length })}</CardTitle>
                   </div>
-                  <CardDescription>Detected technologies and frameworks</CardDescription>
+                  <CardDescription>{tl('assetsIdDetail.detectedTechnologiesAndFrameworks')}</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="flex flex-wrap gap-2">
@@ -1615,39 +1617,39 @@ export default function AssetDetailPage() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <FolderSearch className="h-5 w-5" />
-                  <CardTitle>Site map &amp; App Structure</CardTitle>
+                  <CardTitle>{tl('assetsIdDetail.siteMapAppStructure')}</CardTitle>
                 </div>
                 <Badge variant="outline" className="text-xs">
-                  Click to view details →
+                  {tl('assetsIdDetail.clickToViewDetails')}
                 </Badge>
               </div>
               <CardDescription>
-                Discovered technologies, endpoints, parameters, and JavaScript files for this asset
+                {tl('assetsIdDetail.discoveredTechnologiesEndpointsParametersAnd')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="text-center p-3 bg-muted/30 rounded-lg">
                   <p className="text-2xl font-bold text-purple-500">{asset.technologies?.length || 0}</p>
-                  <p className="text-xs text-muted-foreground">Technologies</p>
+                  <p className="text-xs text-muted-foreground">{tl('common.technologies')}</p>
                 </div>
                 <div className="text-center p-3 bg-muted/30 rounded-lg">
                   <p className="text-2xl font-bold text-blue-500">{asset.endpoints?.length || 0}</p>
-                  <p className="text-xs text-muted-foreground">Endpoints</p>
+                  <p className="text-xs text-muted-foreground">{tl('common.endpoints')}</p>
                 </div>
                 <div className="text-center p-3 bg-muted/30 rounded-lg">
                   <p className="text-2xl font-bold text-orange-500">{asset.parameters?.length || 0}</p>
-                  <p className="text-xs text-muted-foreground">Parameters</p>
+                  <p className="text-xs text-muted-foreground">{tl('common.parameters')}</p>
                 </div>
                 <div className="text-center p-3 bg-muted/30 rounded-lg">
                   <p className="text-2xl font-bold text-yellow-500">{asset.js_files?.length || 0}</p>
-                  <p className="text-xs text-muted-foreground">JS files</p>
+                  <p className="text-xs text-muted-foreground">{tl('common.jsFiles')}</p>
                 </div>
               </div>
               {/* Show first few JS files on the asset site map */}
               {asset.js_files && asset.js_files.length > 0 && (
                 <div className="rounded-lg border bg-muted/20 p-3">
-                  <p className="text-sm font-medium text-muted-foreground mb-2">JS files on this site (first 10)</p>
+                  <p className="text-sm font-medium text-muted-foreground mb-2">{tl('assetsIdDetail.jsFilesOnThisSite')}</p>
                   <ul className="text-sm space-y-1 break-all">
                     {(typeof asset.js_files[0] === 'string' ? asset.js_files : asset.js_files.map(String))
                       .slice(0, 10)
@@ -1660,7 +1662,7 @@ export default function AssetDetailPage() {
                       ))}
                   </ul>
                   {asset.js_files.length > 10 && (
-                    <p className="text-xs text-muted-foreground mt-2">+{asset.js_files.length - 10} more in App Structure tab</p>
+                    <p className="text-xs text-muted-foreground mt-2">{tl('assetsIdDetail.moreInAppStructureTab', { value: asset.js_files.length - 10 })}</p>
                   )}
                 </div>
               )}
@@ -1675,11 +1677,11 @@ export default function AssetDetailPage() {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Camera className="h-5 w-5" />
-                      <CardTitle>Screenshot</CardTitle>
+                      <CardTitle>{tl('common.screenshot')}</CardTitle>
                     </div>
                     <Button variant="outline" size="sm" onClick={handleCaptureScreenshot} disabled={capturingScreenshot}>
                       {capturingScreenshot ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Camera className="h-4 w-4 mr-2" />}
-                      {capturingScreenshot ? 'Capturing...' : 'Capture New'}
+                      {capturingScreenshot ? 'Capturing...' : tl('common.captureNew')}
                     </Button>
                   </div>
                 </CardHeader>
@@ -1688,14 +1690,14 @@ export default function AssetDetailPage() {
                     <a href={api.getScreenshotImageUrl(screenshots[0].id)} target="_blank" rel="noopener noreferrer">
                       <img
                         src={api.getScreenshotImageUrl(screenshots[0].id)}
-                        alt={`Screenshot of ${asset.value}`}
+                        alt={tl('assetsIdDetail.screenshotOf', { value: asset.value })}
                         className="w-full max-h-96 object-contain rounded-lg border"
                       />
                     </a>
                   ) : (
                     <div className="flex flex-col items-center justify-center py-8">
                       <ImageIcon className="h-12 w-12 text-muted-foreground mb-3" />
-                      <p className="text-muted-foreground">No screenshots captured yet</p>
+                      <p className="text-muted-foreground">{tl('assetsIdDetail.noScreenshotsCapturedYet')}</p>
                     </div>
                   )}
                 </CardContent>
@@ -1711,10 +1713,10 @@ export default function AssetDetailPage() {
             <CardHeader>
               <div className="flex items-center gap-2">
                 <Radar className="h-5 w-5 text-primary" />
-                <CardTitle>How This Asset Was Discovered</CardTitle>
+                <CardTitle>{tl('assetsIdDetail.howThisAssetWasDiscovered')}</CardTitle>
               </div>
               <CardDescription>
-                The attribution path tracing this asset back to your organization, plus the source that surfaced it
+                {tl('assetsIdDetail.theAttributionPathTracingThis')}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -1743,7 +1745,7 @@ export default function AssetDetailPage() {
               <div className="flex items-center justify-between">
                 <CardTitle className="flex items-center gap-2">
                   <Shield className="h-5 w-5" />
-                  Security Findings ({vulnerabilities.length})
+                  {tl('assetsIdDetail.securityFindings', { vulnerabilitiesCount: vulnerabilities.length })}
                 </CardTitle>
                 <div className="flex items-center gap-2">
                   <Button
@@ -1752,7 +1754,7 @@ export default function AssetDetailPage() {
                     onClick={() => setAddFindingDialogOpen(true)}
                   >
                     <Plus className="h-4 w-4 mr-1" />
-                    Add Finding
+                    {tl('common.addFinding')}
                   </Button>
                   <Button
                     variant="outline"
@@ -1765,7 +1767,7 @@ export default function AssetDetailPage() {
                     ) : (
                       <FileDown className="h-4 w-4 mr-1" />
                     )}
-                    Export PDF
+                    {tl('common.exportPdf')}
                   </Button>
                   <Button
                     variant="outline"
@@ -1774,7 +1776,7 @@ export default function AssetDetailPage() {
                     disabled={exportingReport || vulnerabilities.length === 0}
                   >
                     <FileDown className="h-4 w-4 mr-1" />
-                    Export Word
+                    {tl('common.exportWord')}
                   </Button>
                 </div>
               </div>
@@ -1828,38 +1830,38 @@ export default function AssetDetailPage() {
 
                         {selectedVuln.description && (
                           <div>
-                            <h4 className="text-sm font-medium text-muted-foreground mb-1">Description</h4>
+                            <h4 className="text-sm font-medium text-muted-foreground mb-1">{tl('common.description')}</h4>
                             <p className="text-sm">{selectedVuln.description}</p>
                           </div>
                         )}
 
                         <div className="space-y-2 pt-2 border-t">
-                          <h4 className="text-sm font-medium text-muted-foreground">Vulnerability Information</h4>
+                          <h4 className="text-sm font-medium text-muted-foreground">{tl('assetsIdDetail.vulnerabilityInformation')}</h4>
                           <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                             {selectedVuln.cvss_score && (
                               <>
-                                <span className="text-muted-foreground">CVSS Score</span>
+                                <span className="text-muted-foreground">{tl('common.cvssScore')}</span>
                                 <span className="font-bold">{selectedVuln.cvss_score}/10</span>
                               </>
                             )}
                             {selectedVuln.cve_id && (
                               <>
-                                <span className="text-muted-foreground">CVE ID</span>
+                                <span className="text-muted-foreground">{tl('common.cveId')}</span>
                                 <a href={`https://nvd.nist.gov/vuln/detail/${selectedVuln.cve_id}`} target="_blank" className="text-primary hover:underline font-mono">{selectedVuln.cve_id}</a>
                               </>
                             )}
-                            <span className="text-muted-foreground">First Seen</span>
+                            <span className="text-muted-foreground">{tl('common.firstSeen')}</span>
                             <span>{formatDate(selectedVuln.first_detected)}</span>
-                            <span className="text-muted-foreground">Last Seen</span>
+                            <span className="text-muted-foreground">{tl('common.lastSeen')}</span>
                             <span>{formatDate(selectedVuln.last_detected)}</span>
-                            <span className="text-muted-foreground">Age</span>
+                            <span className="text-muted-foreground">{tl('common.age')}</span>
                             <span>{formatVulnAge(selectedVuln.first_detected)}</span>
                           </div>
                         </div>
 
                         {selectedVuln.remediation && (
                           <div className="pt-2 border-t">
-                            <h4 className="text-sm font-medium text-muted-foreground mb-1">Solution</h4>
+                            <h4 className="text-sm font-medium text-muted-foreground mb-1">{tl('common.solution')}</h4>
                             <p className="text-sm">{selectedVuln.remediation}</p>
                           </div>
                         )}
@@ -1867,7 +1869,7 @@ export default function AssetDetailPage() {
                     ) : (
                       <div className="flex flex-col items-center justify-center h-full py-12">
                         <Shield className="h-12 w-12 text-muted-foreground mb-3" />
-                        <p className="text-muted-foreground">Select a finding to view details</p>
+                        <p className="text-muted-foreground">{tl('assetsIdDetail.selectAFindingToView')}</p>
                       </div>
                     )}
                   </div>
@@ -1875,7 +1877,7 @@ export default function AssetDetailPage() {
               ) : (
                 <div className="text-center py-12">
                   <CheckCircle className="h-12 w-12 text-green-500 mx-auto mb-4" />
-                  <p className="text-muted-foreground">No security findings detected for this asset</p>
+                  <p className="text-muted-foreground">{tl('assetsIdDetail.noSecurityFindingsDetectedFor')}</p>
                 </div>
               )}
             </CardContent>
@@ -1888,7 +1890,7 @@ export default function AssetDetailPage() {
             {appStructureLoading ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-8 w-8 animate-spin" />
-                <span className="ml-2 text-muted-foreground">Loading app structure data...</span>
+                <span className="ml-2 text-muted-foreground">{tl('assetsIdDetail.loadingAppStructureData')}</span>
               </div>
             ) : (
               <>
@@ -1897,11 +1899,11 @@ export default function AssetDetailPage() {
                   <CardHeader>
                     <CardTitle className="text-sm flex items-center gap-2">
                       <FolderSearch className="h-4 w-4" />
-                      Application structure
+                      {tl('common.applicationStructure')}
                     </CardTitle>
                     <CardDescription>
-                      Saved paths, REST APIs, and JavaScript files for <code className="text-primary">{asset.value}</code>
-                      {' · '}{appStructure?.summary?.scans_included || 0} completed scans included
+                      {tl('assetsIdDetail.savedPathsRestApisAnd')} <code className="text-primary">{asset.value}</code>
+                      {tl('assetsIdDetail.completedScansIncluded', { value: ' · ', value2: appStructure?.summary?.scans_included || 0 })}
                     </CardDescription>
                   </CardHeader>
                 </Card>
@@ -1911,17 +1913,16 @@ export default function AssetDetailPage() {
                     <CardHeader>
                       <CardTitle className="text-sm flex items-center gap-2">
                         <Shield className="h-4 w-4" />
-                        Engagement observations
+                        {tl('common.engagementObservations')}
                       </CardTitle>
-                      <CardDescription>Passive API signals and JavaScript review receipts saved on this asset</CardDescription>
+                      <CardDescription>{tl('assetsIdDetail.passiveApiSignalsAndJavascript')}</CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4 text-sm">
                       {assessmentFingerprint && (
                         <div className="space-y-2">
-                          <p className="font-medium">API fingerprint</p>
+                          <p className="font-medium">{tl('common.apiFingerprint')}</p>
                           <p className="text-muted-foreground">
-                            {assessmentFingerprint.observed_api_metadata_count || 0} observed API rows
-                            {' · '}{assessmentFingerprint.captured_sample_count || 0} captured samples
+                            {tl('assetsIdDetail.observedApiRowsCapturedSamples', { value: assessmentFingerprint.observed_api_metadata_count || 0, value2: ' · ', value3: assessmentFingerprint.captured_sample_count || 0 })}
                           </p>
                           {assessmentFingerprint.technology_indicators?.length ? (
                             <div className="flex flex-wrap gap-2">
@@ -1936,16 +1937,16 @@ export default function AssetDetailPage() {
                       )}
                       {jsReviews.length > 0 && (
                         <div className="space-y-2">
-                          <p className="font-medium">JavaScript reviews ({jsReviews.length})</p>
+                          <p className="font-medium">{tl('assetsIdDetail.javascriptReviews', { jsReviewsCount: jsReviews.length })}</p>
                           <div className="max-h-64 overflow-y-auto space-y-2">
                             {jsReviews.slice(-20).reverse().map((review, index) => (
                               <div key={`${review.url}-${index}`} className="rounded-md border p-2">
                                 <p className="font-mono text-xs break-all">{review.url}</p>
                                 <p className="text-xs text-muted-foreground mt-1">
-                                  {review.status === 'in_focus' ? 'Needs review' :
-                                   review.status === 'tested_clean' ? 'Tested clean' : 'Inconclusive'}
-                                  {' · '}{(review.counts?.gitleaks || 0) + (review.counts?.regex || 0) +
-                                    (review.counts?.client_signing || 0)} candidate signals
+                                  {review.status === 'in_focus' ? tl('common.needsReview') :
+                                   review.status === 'tested_clean' ? tl('common.testedClean') : tl('common.inconclusive')}
+                                  {tl('assetsIdDetail.candidateSignals', { value: ' · ', value2: (review.counts?.gitleaks || 0) + (review.counts?.regex || 0) +
+                                    (review.counts?.client_signing || 0) })}
                                 </p>
                               </div>
                             ))}
@@ -1963,7 +1964,7 @@ export default function AssetDetailPage() {
                         <Link2 className="h-6 w-6 text-blue-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_paths || 0}</p>
-                          <p className="text-xs text-muted-foreground">Paths</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.paths')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1974,7 +1975,7 @@ export default function AssetDetailPage() {
                         <Globe className="h-6 w-6 text-green-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_urls || 0}</p>
-                          <p className="text-xs text-muted-foreground">URLs</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.urls')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1985,7 +1986,7 @@ export default function AssetDetailPage() {
                         <Hash className="h-6 w-6 text-orange-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_parameters || 0}</p>
-                          <p className="text-xs text-muted-foreground">Parameters</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.parameters')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1996,7 +1997,7 @@ export default function AssetDetailPage() {
                         <Code className="h-6 w-6 text-yellow-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_js_files || 0}</p>
-                          <p className="text-xs text-muted-foreground">JS Files</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.jsFiles2')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -2007,7 +2008,7 @@ export default function AssetDetailPage() {
                         <Server className="h-6 w-6 text-cyan-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_api_endpoints || 0}</p>
-                          <p className="text-xs text-muted-foreground">API Endpoints</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.apiEndpoints')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -2018,7 +2019,7 @@ export default function AssetDetailPage() {
                         <AlertTriangle className="h-6 w-6 text-red-500" />
                         <div>
                           <p className="text-2xl font-bold">{appStructure?.summary?.total_interesting_urls || 0}</p>
-                          <p className="text-xs text-muted-foreground">Interesting</p>
+                          <p className="text-xs text-muted-foreground">{tl('common.interesting')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -2052,9 +2053,9 @@ export default function AssetDetailPage() {
                     <CardHeader>
                       <div className="flex items-center gap-2">
                         <Cpu className="h-5 w-5" />
-                        <CardTitle>Technologies ({asset.technologies.length})</CardTitle>
+                        <CardTitle>{tl('assetsIdDetail.technologies', { technologiesCount: asset.technologies.length })}</CardTitle>
                       </div>
-                      <CardDescription>Detected technologies, frameworks, and libraries</CardDescription>
+                      <CardDescription>{tl('assetsIdDetail.detectedTechnologiesFrameworksAndLibraries')}</CardDescription>
                     </CardHeader>
                     <CardContent>
                       <div className="flex flex-wrap gap-2">
@@ -2077,9 +2078,9 @@ export default function AssetDetailPage() {
                   <CardHeader>
                     <div className="flex items-center gap-2">
                       <Globe className="h-5 w-5 text-green-500" />
-                      <CardTitle>URLs ({appStructure?.urls?.length || 0})</CardTitle>
+                      <CardTitle>{tl('assetsIdDetail.urls', { value: appStructure?.urls?.length || 0 })}</CardTitle>
                     </div>
-                    <CardDescription>Full URLs discovered from web crawling</CardDescription>
+                    <CardDescription>{tl('assetsIdDetail.fullUrlsDiscoveredFromWeb')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {appStructure?.urls && appStructure.urls.length > 0 ? (
@@ -2098,15 +2099,15 @@ export default function AssetDetailPage() {
                         ))}
                         {appStructure.urls.length > 100 && (
                           <div className="text-xs text-muted-foreground pt-2 border-t">
-                            +{appStructure.urls.length - 100} more URLs
+                            {tl('assetsIdDetail.moreUrls', { value: appStructure.urls.length - 100 })}
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="text-center py-8">
                         <Globe className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                        <p className="text-muted-foreground">No URLs discovered yet</p>
-                        <p className="text-xs text-muted-foreground mt-1">Run Katana or WaybackURLs scan on this domain</p>
+                        <p className="text-muted-foreground">{tl('assetsIdDetail.noUrlsDiscoveredYet')}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{tl('assetsIdDetail.runKatanaOrWaybackurlsScan')}</p>
                       </div>
                     )}
                   </CardContent>
@@ -2117,9 +2118,9 @@ export default function AssetDetailPage() {
                   <CardHeader>
                     <div className="flex items-center gap-2">
                       <Link2 className="h-5 w-5 text-blue-500" />
-                      <CardTitle>Paths ({appStructure?.paths?.length || 0})</CardTitle>
+                      <CardTitle>{tl('assetsIdDetail.paths', { value: appStructure?.paths?.length || 0 })}</CardTitle>
                     </div>
-                    <CardDescription>Discovered URL paths and routes</CardDescription>
+                    <CardDescription>{tl('assetsIdDetail.discoveredUrlPathsAndRoutes')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {appStructure?.paths && appStructure.paths.length > 0 ? (
@@ -2131,15 +2132,15 @@ export default function AssetDetailPage() {
                         ))}
                         {appStructure.paths.length > 100 && (
                           <div className="text-xs text-muted-foreground pt-2 border-t">
-                            +{appStructure.paths.length - 100} more paths
+                            {tl('assetsIdDetail.morePaths', { value: appStructure.paths.length - 100 })}
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="text-center py-8">
                         <Link2 className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                        <p className="text-muted-foreground">No paths discovered yet</p>
-                        <p className="text-xs text-muted-foreground mt-1">Run a Katana scan to discover paths</p>
+                        <p className="text-muted-foreground">{tl('assetsIdDetail.noPathsDiscoveredYet')}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{tl('assetsIdDetail.runAKatanaScanTo')}</p>
                       </div>
                     )}
                   </CardContent>
@@ -2150,9 +2151,9 @@ export default function AssetDetailPage() {
                   <CardHeader>
                     <div className="flex items-center gap-2">
                       <Hash className="h-5 w-5 text-orange-500" />
-                      <CardTitle>URL Parameters ({appStructure?.parameters?.length || 0})</CardTitle>
+                      <CardTitle>{tl('assetsIdDetail.urlParameters', { value: appStructure?.parameters?.length || 0 })}</CardTitle>
                     </div>
-                    <CardDescription>Query parameters that may be vulnerable to injection attacks</CardDescription>
+                    <CardDescription>{tl('assetsIdDetail.queryParametersThatMayBe')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {appStructure?.parameters && appStructure.parameters.length > 0 ? (
@@ -2169,19 +2170,19 @@ export default function AssetDetailPage() {
                           ))}
                           {appStructure.parameters.length > 150 && (
                             <Badge variant="outline" className="text-xs">
-                              +{appStructure.parameters.length - 150} more
+                              {tl('assetsIdDetail.more', { value: appStructure.parameters.length - 150 })}
                             </Badge>
                           )}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          Test for XSS, SQLi, SSRF, or other injection attacks using Burp Suite or SQLMap.
+                          {tl('assetsIdDetail.testForXssSqliSsrf')}
                         </p>
                       </div>
                     ) : (
                       <div className="text-center py-8">
                         <Hash className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                        <p className="text-muted-foreground">No parameters discovered yet</p>
-                        <p className="text-xs text-muted-foreground mt-1">Run ParamSpider or Katana to discover URL parameters</p>
+                        <p className="text-muted-foreground">{tl('assetsIdDetail.noParametersDiscoveredYet')}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{tl('assetsIdDetail.runParamspiderOrKatanaTo')}</p>
                       </div>
                     )}
                   </CardContent>
@@ -2192,9 +2193,9 @@ export default function AssetDetailPage() {
                   <CardHeader>
                     <div className="flex items-center gap-2">
                       <Code className="h-5 w-5 text-yellow-500" />
-                      <CardTitle>JavaScript Files ({appStructure?.js_files?.length || 0})</CardTitle>
+                      <CardTitle>{tl('assetsIdDetail.javascriptFiles', { value: appStructure?.js_files?.length || 0 })}</CardTitle>
                     </div>
-                    <CardDescription>JS files that may contain API endpoints, secrets, or sensitive information</CardDescription>
+                    <CardDescription>{tl('assetsIdDetail.jsFilesThatMayContain')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {appStructure?.js_files && appStructure.js_files.length > 0 ? (
@@ -2213,15 +2214,15 @@ export default function AssetDetailPage() {
                         ))}
                         {appStructure.js_files.length > 50 && (
                           <div className="text-xs text-muted-foreground pt-2 border-t">
-                            +{appStructure.js_files.length - 50} more JS files
+                            {tl('assetsIdDetail.moreJsFiles', { value: appStructure.js_files.length - 50 })}
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="text-center py-8">
                         <Code className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                        <p className="text-muted-foreground">No JavaScript files discovered yet</p>
-                        <p className="text-xs text-muted-foreground mt-1">Run a Katana scan to discover JS files</p>
+                        <p className="text-muted-foreground">{tl('assetsIdDetail.noJavascriptFilesDiscoveredYet')}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{tl('assetsIdDetail.runAKatanaScanTo2')}</p>
                       </div>
                     )}
                   </CardContent>
@@ -2233,9 +2234,9 @@ export default function AssetDetailPage() {
                     <CardHeader>
                       <div className="flex items-center gap-2">
                         <AlertTriangle className="h-5 w-5 text-red-500" />
-                        <CardTitle>Interesting URLs ({appStructure.interesting_urls.length})</CardTitle>
+                        <CardTitle>{tl('assetsIdDetail.interestingUrls', { interesting_urlsCount: appStructure.interesting_urls.length })}</CardTitle>
                       </div>
-                      <CardDescription>Potentially sensitive URLs discovered from Wayback Machine</CardDescription>
+                      <CardDescription>{tl('assetsIdDetail.potentiallySensitiveUrlsDiscoveredFrom')}</CardDescription>
                     </CardHeader>
                     <CardContent>
                       <div className="max-h-80 overflow-y-auto space-y-1 bg-muted/30 rounded-lg p-3">
@@ -2253,7 +2254,7 @@ export default function AssetDetailPage() {
                         ))}
                         {appStructure.interesting_urls.length > 50 && (
                           <div className="text-xs text-muted-foreground pt-2 border-t">
-                            +{appStructure.interesting_urls.length - 50} more interesting URLs
+                            {tl('assetsIdDetail.moreInterestingUrls', { value: appStructure.interesting_urls.length - 50 })}
                           </div>
                         )}
                       </div>
@@ -2265,8 +2266,8 @@ export default function AssetDetailPage() {
                 {appStructure?.source_breakdown && Object.keys(appStructure.source_breakdown).length > 0 && (
                   <Card>
                     <CardHeader>
-                      <CardTitle className="text-sm">Source Breakdown</CardTitle>
-                      <CardDescription>Where this data was discovered from</CardDescription>
+                      <CardTitle className="text-sm">{tl('common.sourceBreakdown')}</CardTitle>
+                      <CardDescription>{tl('assetsIdDetail.whereThisDataWasDiscovered')}</CardDescription>
                     </CardHeader>
                     <CardContent>
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -2290,25 +2291,25 @@ export default function AssetDetailPage() {
                 {/* Testing Recommendations */}
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-sm">Testing Recommendations</CardTitle>
+                    <CardTitle className="text-sm">{tl('common.testingRecommendations')}</CardTitle>
                   </CardHeader>
                   <CardContent className="text-sm text-muted-foreground space-y-2">
-                    <p>Based on the discovered application structure, consider the following testing approaches:</p>
+                    <p>{tl('assetsIdDetail.basedOnTheDiscoveredApplication')}</p>
                     <ul className="list-disc pl-6 space-y-1">
                       {(appStructure?.parameters?.length || 0) > 0 && (
-                        <li><strong>Parameter Testing:</strong> {appStructure?.parameters?.length} parameters found - test for XSS, SQLi, SSRF, IDOR</li>
+                        <li><strong>{tl('common.parameterTesting')}</strong> {tl('assetsIdDetail.parametersFoundTestForXss', { parametersCount: appStructure?.parameters?.length })}</li>
                       )}
                       {(appStructure?.js_files?.length || 0) > 0 && (
-                        <li><strong>JS Analysis:</strong> {appStructure?.js_files?.length} JS files - search for hardcoded secrets, API keys, and internal endpoints</li>
+                        <li><strong>{tl('common.jsAnalysis')}</strong> {tl('assetsIdDetail.jsFilesSearchForHardcoded', { js_filesCount: appStructure?.js_files?.length })}</li>
                       )}
                       {(appStructure?.paths?.length || 0) > 0 && (
-                        <li><strong>Endpoint Fuzzing:</strong> {appStructure?.paths?.length} paths - test for authentication bypass, authorization flaws</li>
+                        <li><strong>{tl('common.endpointFuzzing')}</strong> {tl('assetsIdDetail.pathsTestForAuthenticationBypass', { pathsCount: appStructure?.paths?.length })}</li>
                       )}
                       {asset.technologies && asset.technologies.length > 0 && (
-                        <li><strong>Technology-specific:</strong> Check for known CVEs in {asset.technologies.slice(0, 3).map((t: Technology) => t.name).join(', ')}</li>
+                        <li><strong>Technology-specific:</strong> {tl('assetsIdDetail.checkForKnownCvesIn', { value: asset.technologies.slice(0, 3).map((t: Technology) => t.name).join(', ') })}</li>
                       )}
                       {(appStructure?.interesting_urls?.length || 0) > 0 && (
-                        <li><strong>Historical URLs:</strong> {appStructure?.interesting_urls?.length} interesting URLs from Wayback - check for exposed configs, backups, admin panels</li>
+                        <li><strong>{tl('common.historicalUrls')}</strong> {tl('assetsIdDetail.interestingUrlsFromWaybackCheck', { interesting_urlsCount: appStructure?.interesting_urls?.length })}</li>
                       )}
                     </ul>
                   </CardContent>
@@ -2325,7 +2326,7 @@ export default function AssetDetailPage() {
               <div className="flex items-center justify-between">
                 <CardTitle className="flex items-center gap-2">
                   <Network className="h-5 w-5" />
-                  Open Ports ({asset.port_services?.length || 0})
+                  {tl('assetsIdDetail.openPorts', { value: asset.port_services?.length || 0 })}
                 </CardTitle>
                 {asset.port_services && asset.port_services.length > 0 && (
                   <Button 
@@ -2335,12 +2336,12 @@ export default function AssetDetailPage() {
                     disabled={asset.port_services.every(p => p.verified)}
                   >
                     <ScanLine className="h-4 w-4 mr-2" />
-                    Verify All with Nmap
+                    {tl('assetsIdDetail.verifyAllWithNmap')}
                   </Button>
                 )}
               </div>
               <CardDescription>
-                {asset.port_services?.filter(p => p.verified).length || 0} of {asset.port_services?.length || 0} ports verified with nmap
+                {tl('assetsIdDetail.ofPortsVerifiedWithNmap', { value: asset.port_services?.filter(p => p.verified).length || 0, value2: asset.port_services?.length || 0 })}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -2348,15 +2349,15 @@ export default function AssetDetailPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Port</TableHead>
-                    <TableHead>Protocol</TableHead>
-                    <TableHead>Service</TableHead>
-                    <TableHead>Found at IP</TableHead>
-                    <TableHead>Product</TableHead>
-                    <TableHead>State</TableHead>
-                    <TableHead>Verified</TableHead>
-                    <TableHead>Risk</TableHead>
-                    <TableHead>Actions</TableHead>
+                    <TableHead>{tl('common.port')}</TableHead>
+                    <TableHead>{tl('common.protocol')}</TableHead>
+                    <TableHead>{tl('common.service')}</TableHead>
+                    <TableHead>{tl('assetsIdDetail.foundAtIp')}</TableHead>
+                    <TableHead>{tl('common.product')}</TableHead>
+                    <TableHead>{tl('common.state')}</TableHead>
+                    <TableHead>{tl('common.verified')}</TableHead>
+                    <TableHead>{tl('common.risk')}</TableHead>
+                    <TableHead>{tl('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2395,19 +2396,19 @@ export default function AssetDetailPage() {
                                 port.verified_state === 'closed' ? 'bg-red-500/20 text-red-400' :
                                 'bg-gray-500/20 text-gray-400'
                               }>
-                                {port.verified_state || 'verified'}
+                                {port.verified_state || tl('common.verified2')}
                               </Badge>
                             </div>
                           </div>
                         ) : (
-                          <span className="text-muted-foreground text-xs">Not verified</span>
+                          <span className="text-muted-foreground text-xs">{tl('common.notVerified')}</span>
                         )}
                       </TableCell>
                       <TableCell>
                         {port.is_risky ? (
                           <Badge className="bg-red-500/20 text-red-400">
                             <AlertTriangle className="h-3 w-3 mr-1" />
-                            Risky
+                            {tl('common.risky')}
                           </Badge>
                         ) : '—'}
                       </TableCell>
@@ -2418,14 +2419,14 @@ export default function AssetDetailPage() {
                           className="h-7 px-2 text-xs"
                           onClick={() => handleVerifyPort(port.id)}
                           disabled={verifyingPorts.has(port.id)}
-                          title={port.verified ? 'Re-verify with nmap' : 'Verify with nmap'}
+                          title={port.verified ? tl('assetsIdDetail.reVerifyWithNmap') : tl('assetsIdDetail.verifyWithNmap')}
                         >
                           {verifyingPorts.has(port.id) ? (
                             <Loader2 className="h-3 w-3 animate-spin" />
                           ) : (
                             <>
                               <ScanLine className="h-3 w-3 mr-1" />
-                              {port.verified ? 'Re-verify' : 'Verify'}
+                              {port.verified ? tl('common.reVerify') : tl('common.verify')}
                             </>
                           )}
                         </Button>
@@ -2437,8 +2438,8 @@ export default function AssetDetailPage() {
               ) : (
                 <div className="text-center py-12">
                   <Network className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                  <p className="text-muted-foreground">No open ports detected for this asset</p>
-                  <p className="text-xs text-muted-foreground mt-2">Run a port scan to discover open ports</p>
+                  <p className="text-muted-foreground">{tl('assetsIdDetail.noOpenPortsDetectedFor')}</p>
+                  <p className="text-xs text-muted-foreground mt-2">{tl('assetsIdDetail.runAPortScanTo')}</p>
                 </div>
               )}
             </CardContent>
@@ -2451,7 +2452,7 @@ export default function AssetDetailPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Activity className="h-5 w-5" />
-                Activity Timeline
+                {tl('common.activityTimeline')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -2462,8 +2463,8 @@ export default function AssetDetailPage() {
                       <Shield className="h-4 w-4 text-primary" />
                     </div>
                     <div>
-                      <p className="font-medium">Last Scan</p>
-                      <p className="text-sm text-muted-foreground">{asset.last_scan_name || 'Security scan'}</p>
+                      <p className="font-medium">{tl('common.lastScan')}</p>
+                      <p className="text-sm text-muted-foreground">{asset.last_scan_name || tl('common.securityScan')}</p>
                       <p className="text-xs text-muted-foreground mt-1">{formatDate(asset.last_scan_date)}</p>
                     </div>
                   </div>
@@ -2473,8 +2474,8 @@ export default function AssetDetailPage() {
                     <Eye className="h-4 w-4 text-blue-500" />
                     </div>
                   <div>
-                    <p className="font-medium">Last Seen</p>
-                    <p className="text-sm text-muted-foreground">Asset was last observed</p>
+                    <p className="font-medium">{tl('common.lastSeen')}</p>
+                    <p className="text-sm text-muted-foreground">{tl('assetsIdDetail.assetWasLastObserved')}</p>
                     <p className="text-xs text-muted-foreground mt-1">{formatDate(asset.last_seen)}</p>
                   </div>
                 </div>
@@ -2483,8 +2484,8 @@ export default function AssetDetailPage() {
                     <Calendar className="h-4 w-4 text-green-500" />
                   </div>
                   <div>
-                    <p className="font-medium">First Discovered</p>
-                    <p className="text-sm text-muted-foreground">Asset was first discovered via {asset.discovery_source || 'external discovery'}</p>
+                    <p className="font-medium">{tl('common.firstDiscovered')}</p>
+                    <p className="text-sm text-muted-foreground">{tl('assetsIdDetail.assetWasFirstDiscoveredVia')} {asset.discovery_source || tl('common.externalDiscovery')}</p>
                     <p className="text-xs text-muted-foreground mt-1">{formatDate(asset.first_seen)}</p>
                   </div>
                 </div>
@@ -2499,14 +2500,14 @@ export default function AssetDetailPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Settings className="h-5 w-5" />
-                Mitigations
+                {tl('common.mitigations')}
               </CardTitle>
             </CardHeader>
             <CardContent>
               <div className="text-center py-12">
                 <Settings className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                <p className="text-muted-foreground">No mitigations configured for this asset</p>
-                <p className="text-sm text-muted-foreground mt-2">Mitigations can be added to document remediation steps</p>
+                <p className="text-muted-foreground">{tl('assetsIdDetail.noMitigationsConfiguredForThis')}</p>
+                <p className="text-sm text-muted-foreground mt-2">{tl('assetsIdDetail.mitigationsCanBeAddedTo')}</p>
               </div>
             </CardContent>
           </Card>
@@ -2528,14 +2529,14 @@ export default function AssetDetailPage() {
       <Dialog open={acsDialogOpen} onOpenChange={setAcsDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Edit Asset Criticality Score (ACS)</DialogTitle>
+            <DialogTitle>{tl('assetsIdDetail.editAssetCriticalityScoreAcs')}</DialogTitle>
             <DialogDescription>
-              Set the criticality score for this asset (0-10). Higher scores indicate more critical assets.
+              {tl('assetsIdDetail.setTheCriticalityScoreFor')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label htmlFor="acs-score">ACS Score</Label>
+              <Label htmlFor="acs-score">{tl('common.acsScore')}</Label>
               <div className="flex items-center gap-4">
                 <Input
                   id="acs-score"
@@ -2567,20 +2568,20 @@ export default function AssetDetailPage() {
               </div>
             </div>
             <div className="text-xs text-muted-foreground space-y-1">
-              <p><strong>0-3:</strong> Low criticality (static pages, dev/test systems)</p>
-              <p><strong>4-5:</strong> Medium criticality (standard business systems)</p>
-              <p><strong>6-7:</strong> High criticality (login portals, customer-facing apps)</p>
-              <p><strong>8-10:</strong> Critical (payment systems, admin panels, databases)</p>
+              <p><strong>0-3:</strong> {tl('assetsIdDetail.lowCriticalityStaticPagesDev')}</p>
+              <p><strong>4-5:</strong> {tl('assetsIdDetail.mediumCriticalityStandardBusinessSystems')}</p>
+              <p><strong>6-7:</strong> {tl('assetsIdDetail.highCriticalityLoginPortalsCustomer')}</p>
+              <p><strong>8-10:</strong> {tl('assetsIdDetail.criticalPaymentSystemsAdminPanels')}</p>
             </div>
           </div>
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <Button variant="outline" onClick={handleCalculateRiskDrivers} disabled={savingAcs}>
               {savingAcs ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-              Auto-Calculate
+              {tl('common.autoCalculate')}
             </Button>
             <Button onClick={handleSaveAcs} disabled={savingAcs}>
               {savingAcs ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Save Score
+              {tl('common.saveScore')}
             </Button>
           </DialogFooter>
         </DialogContent>

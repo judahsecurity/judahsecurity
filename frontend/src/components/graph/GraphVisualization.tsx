@@ -21,6 +21,7 @@ import {
   Route,
   GitBranch,
 } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 // Dynamically import ForceGraph2D to avoid SSR issues
 const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), {
@@ -157,6 +158,7 @@ export function GraphVisualization({
   loading = false,
   height = 600,
 }: GraphVisualizationProps) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<any>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height });
@@ -328,9 +330,9 @@ export function GraphVisualization({
 
       {/* Legend */}
       <div className="absolute bottom-4 left-4 z-10 bg-background/80 backdrop-blur rounded-lg p-3 max-w-[260px] max-h-48 overflow-y-auto">
-        <div className="text-xs font-semibold mb-2 text-muted-foreground uppercase tracking-wide">Legend</div>
+        <div className="text-xs font-semibold mb-2 text-muted-foreground uppercase tracking-wide">{t('common.legend')}</div>
         <div className="mb-2">
-          <div className="text-xs text-muted-foreground mb-1">Infrastructure</div>
+          <div className="text-xs text-muted-foreground mb-1">{t('common.infrastructure')}</div>
           <div className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs">
             {(['domain', 'subdomain', 'ip', 'port', 'service', 'technology'] as const).map((type) => (
               <div key={type} className="flex items-center gap-1">
@@ -341,7 +343,7 @@ export function GraphVisualization({
           </div>
         </div>
         <div className="mb-2">
-          <div className="text-xs text-muted-foreground mb-1">Vulnerabilities</div>
+          <div className="text-xs text-muted-foreground mb-1">{t('common.vulnerabilities')}</div>
           <div className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs">
             {(['vulnerability', 'cve', 'cwe'] as const).map((type) => (
               <div key={type} className="flex items-center gap-1">
@@ -352,7 +354,7 @@ export function GraphVisualization({
           </div>
         </div>
         <div>
-          <div className="text-xs text-muted-foreground mb-1">Discovery Provenance</div>
+          <div className="text-xs text-muted-foreground mb-1">{t('common.discoveryProvenance')}</div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             {(['discovery_source', 'asn', 'hosting_provider', 'certificate'] as const).map((type) => (
               <div key={type} className="flex items-center gap-1">
@@ -363,7 +365,7 @@ export function GraphVisualization({
           </div>
         </div>
         <div className="mt-2">
-          <div className="text-xs text-muted-foreground mb-1">Web, Code &amp; Memory</div>
+          <div className="text-xs text-muted-foreground mb-1">{t('graphVisualization.webCodeMemory')}</div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             {(['script', 'endpoint', 'source_file', 'source_route', 'package', 'memory'] as const).map((type) => (
               <div key={type} className="flex items-center gap-1">
@@ -434,8 +436,8 @@ export function GraphVisualization({
         >
           <div className="text-center">
             <Target className="h-12 w-12 mx-auto mb-4 opacity-50" />
-            <p>No graph data available</p>
-            <p className="text-sm mt-2">Sync data from PostgreSQL to Neo4j first</p>
+            <p>{t('graphVisualization.noGraphDataAvailable')}</p>
+            <p className="text-sm mt-2">{t('graphVisualization.syncDataFromPostgresqlTo')}</p>
           </div>
         </div>
       )}
@@ -454,30 +456,31 @@ interface GraphStatsProps {
 }
 
 export function GraphStats({ stats }: GraphStatsProps) {
+  const { t } = useI18n();
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
       <Card>
         <CardContent className="pt-4">
           <div className="text-2xl font-bold">{stats.total_nodes}</div>
-          <div className="text-sm text-muted-foreground">Total Nodes</div>
+          <div className="text-sm text-muted-foreground">{t('common.totalNodes')}</div>
         </CardContent>
       </Card>
       <Card>
         <CardContent className="pt-4">
           <div className="text-2xl font-bold">{stats.total_relationships}</div>
-          <div className="text-sm text-muted-foreground">Relationships</div>
+          <div className="text-sm text-muted-foreground">{t('common.relationships')}</div>
         </CardContent>
       </Card>
       <Card>
         <CardContent className="pt-4">
           <div className="text-2xl font-bold">{Object.keys(stats.node_types).length}</div>
-          <div className="text-sm text-muted-foreground">Node Types</div>
+          <div className="text-sm text-muted-foreground">{t('common.nodeTypes')}</div>
         </CardContent>
       </Card>
       <Card>
         <CardContent className="pt-4">
           <div className="text-2xl font-bold">{Object.keys(stats.relationship_types).length}</div>
-          <div className="text-sm text-muted-foreground">Relationship Types</div>
+          <div className="text-sm text-muted-foreground">{t('common.relationshipTypes')}</div>
         </CardContent>
       </Card>
     </div>

@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 type FactorSource = 'auto' | 'assumed' | 'agent' | 'analyst';
 
@@ -57,7 +58,7 @@ export interface RiskFactorsView {
 
 const GROUPS: { title: string; keys: [string, string][] }[] = [
   {
-    title: 'Impact',
+    get title() { return tr('common.impact'); },
     keys: [
       ['business_impact', 'Business Impact'],
       ['network_location', 'Network Location'],
@@ -65,7 +66,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
     ],
   },
   {
-    title: 'Likelihood',
+    get title() { return tr('common.likelihood'); },
     keys: [
       ['skill_level', 'Skill Level'],
       ['ease_of_discovery', 'Ease of Discovery'],
@@ -93,8 +94,8 @@ const LEVEL_STYLE: Record<string, string> = {
 
 const SOURCE_LABEL: Record<FactorSource, string> = {
   auto: 'auto',
-  assumed: 'needs analyst',
-  agent: 'agent proposal',
+  get assumed() { return tr('common.needsAnalyst'); },
+  get agent() { return tr('common.agentProposal'); },
   analyst: 'analyst',
 };
 
@@ -111,6 +112,7 @@ interface RiskFactorTriagePanelProps {
 }
 
 export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdated, onDirtyChange }: RiskFactorTriagePanelProps) {
+  const { t: tl } = useI18n();
   const [view, setView] = useState<RiskFactorsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -159,7 +161,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-xs text-muted-foreground p-3">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading risk factors…
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> {tl('riskFactorTriagePanel.loadingRiskFactors')}
       </div>
     );
   }
@@ -188,9 +190,9 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       onUpdated?.(next);
       setEdits({});
       setRealismEdit({ score: '', note: '' });
-      toast({ title: 'Risk factors saved' });
+      toast({ title: tl('riskFactorTriagePanel.riskFactorsSaved') });
     } catch (err) {
-      toast({ title: 'Could not save risk factors', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('riskFactorTriagePanel.couldNotSaveRiskFactors'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -202,9 +204,9 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       const next = await api.proposeRiskFactors(findingId);
       setView(next);
       onUpdated?.(next);
-      toast({ title: 'Agent proposals ready', description: 'Review each proposal, then accept or correct it.' });
+      toast({ title: tl('riskFactorTriagePanel.agentProposalsReady'), description: tl('riskFactorTriagePanel.reviewEachProposalThenAccept') });
     } catch (err) {
-      toast({ title: 'Severity agent unavailable', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('riskFactorTriagePanel.severityAgentUnavailable'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setAsking(false);
     }
@@ -225,14 +227,14 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       setView(next);
       onUpdated?.(next, linked);
       toast({
-        title: appId ? 'Business application linked' : 'Business application cleared',
+        title: appId ? tl('riskFactorTriagePanel.businessApplicationLinked') : tl('riskFactorTriagePanel.businessApplicationCleared'),
         description:
           target === 'asset' && res.findings_updated !== undefined
-            ? `${res.findings_updated} open finding(s) on this asset re-evaluated.`
+            ? tl('riskFactorTriagePanel.openFindingSOnThis', { findings_updated: res.findings_updated })
             : undefined,
       });
     } catch (err) {
-      toast({ title: 'Could not link business application', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('riskFactorTriagePanel.couldNotLinkBusinessApplication'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setLinking(false);
     }
@@ -243,7 +245,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
   return (
     <div className="rounded-lg border p-3 space-y-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <p className="text-sm font-semibold">Risk Scoring</p>
+        <p className="text-sm font-semibold">{tl('common.riskScoring')}</p>
         {view.level && (
           <Badge variant="outline" className={cn('capitalize', LEVEL_STYLE[view.level])}>
             {view.level} · {view.score?.toFixed(1)}/100
@@ -252,16 +254,16 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
         {view.needs_analyst.length > 0 && (
           <Badge variant="outline" className="border-amber-500/40 text-amber-400">
             <AlertTriangle className="h-3 w-3 mr-1" />
-            {view.needs_analyst.length} factor{view.needs_analyst.length > 1 ? 's' : ''} need triage
+            {tl('riskFactorTriagePanel.factorNeedTriage', { needs_analystCount: view.needs_analyst.length })}
           </Badge>
         )}
         {view.status === 'triaged' && (
-          <Badge variant="outline" className="border-green-500/40 text-green-400">Triaged</Badge>
+          <Badge variant="outline" className="border-green-500/40 text-green-400">{tl('common.triaged')}</Badge>
         )}
         {view.needs_analyst.length > 0 && (
           <Button size="sm" variant="outline" className="ml-auto h-7 text-xs" disabled={asking} onClick={askAgent}>
             {asking ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Bot className="h-3.5 w-3.5 mr-1" />}
-            Ask agent to estimate
+            {tl('riskFactorTriagePanel.askAgentToEstimate')}
           </Button>
         )}
       </div>
@@ -269,13 +271,13 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       <div className="rounded-md border p-2 space-y-1.5">
         <div className="flex items-center gap-2 text-xs flex-wrap">
           <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="font-medium">Business application</span>
+          <span className="font-medium">{tl('common.businessApplication')}</span>
           {app ? (
             <>
               <span className="font-mono">{app.app_id}</span>
               <span>{app.name}</span>
               {app.business_criticality && <span className="text-muted-foreground">· {app.business_criticality}</span>}
-              {app.inherited_from_asset && <span className="text-muted-foreground">(from asset)</span>}
+              {app.inherited_from_asset && <span className="text-muted-foreground">{tl('common.fromAsset')}</span>}
               {app.external_url && (
                 <a href={app.external_url} target="_blank" rel="noopener noreferrer" className="text-primary">
                   <ExternalLink className="h-3 w-3" />
@@ -283,17 +285,17 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
               )}
               {!app.inherited_from_asset && (
                 <Button size="sm" variant="ghost" className="h-6 text-xs" disabled={linking} onClick={() => link('finding', null)}>
-                  Clear
+                  {tl('common.clear')}
                 </Button>
               )}
             </>
           ) : (
-            <span className="text-amber-400">not linked</span>
+            <span className="text-amber-400">{tl('common.notLinked')}</span>
           )}
         </div>
         <Input
           className="h-8 text-xs"
-          placeholder="Search by application id (e.g. APM0001234) or name"
+          placeholder={tl('riskFactorTriagePanel.searchByApplicationIdE')}
           value={appQuery}
           onChange={(e) => setAppQuery(e.target.value)}
         />
@@ -306,11 +308,11 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
                 {a.business_criticality && <span className="text-muted-foreground shrink-0">{a.business_criticality}</span>}
                 <div className="ml-auto flex gap-1 shrink-0">
                   <Button size="sm" variant="outline" className="h-6 text-xs" disabled={linking} onClick={() => link('finding', a.id)}>
-                    This finding
+                    {tl('common.thisFinding')}
                   </Button>
                   {assetId && (
                     <Button size="sm" variant="outline" className="h-6 text-xs" disabled={linking} onClick={() => link('asset', a.id)}>
-                      Whole asset
+                      {tl('common.wholeAsset')}
                     </Button>
                   )}
                 </div>
@@ -321,21 +323,21 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       </div>
       {view.impact !== undefined && (
         <p className="text-xs text-muted-foreground">
-          Impact {view.impact.toFixed(2)}/4 × Likelihood {view.likelihood?.toFixed(2)}/4
-          <span className="opacity-70"> (weighted averages of the factors below)</span>
+          {tl('riskFactorTriagePanel.impact4Likelihood4', { value: view.impact.toFixed(2), value2: view.likelihood?.toFixed(2) })}
+          <span className="opacity-70"> {tl('riskFactorTriagePanel.weightedAveragesOfTheFactors')}</span>
           {view.likelihood_uncapped !== undefined && view.likelihood !== undefined && view.likelihood_uncapped > view.likelihood && (
-            <span className="text-yellow-400"> (capped from {view.likelihood_uncapped.toFixed(2)} by exploit realism)</span>
+            <span className="text-yellow-400"> {tl('riskFactorTriagePanel.cappedFromByExploitRealism', { value: view.likelihood_uncapped.toFixed(2) })}</span>
           )}
         </p>
       )}
       {view.status === 'incomplete' && (
         <p className="text-xs text-amber-400">
-          No automatic scoring for this finding yet — score the missing factors below, or run Oracle analysis.
+          {tl('riskFactorTriagePanel.noAutomaticScoringForThis')}
         </p>
       )}
 
       <p className="text-xs text-muted-foreground">
-        Select a rating scored 1–4 for each factor. Network Location uses 2 or 4.
+        {tl('riskFactorTriagePanel.selectARatingScored1')}
       </p>
       {GROUPS.map((group) => (
         <div key={group.title} className="space-y-1.5">
@@ -366,7 +368,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
                         )}
                       >
                         {SOURCE_LABEL[f.source]}
-                        {f.source === 'agent' && f.confidence ? ` · ${f.confidence} confidence` : ''}
+                        {f.source === 'agent' && f.confidence ? ' ' + tl('riskFactorTriagePanel.confidence', { confidence: f.confidence }) : ''}
                         {f.source === 'analyst' && f.by ? ` · ${f.by}` : ''}
                       </Badge>
                       {f.source === 'agent' && edit.score === '' && (
@@ -374,20 +376,20 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
                           size="sm"
                           variant="ghost"
                           className="h-6 text-xs"
-                          onClick={() => setEdit(key, { score: String(f.score), note: `Accepted agent proposal: ${f.reason}` })}
+                          onClick={() => setEdit(key, { score: String(f.score), note: tl('riskFactorTriagePanel.acceptedAgentProposal', { reason: f.reason }) })}
                         >
-                          Accept
+                          {tl('common.accept')}
                         </Button>
                       )}
                     </>
                   ) : (
-                    <span className="text-amber-400">not scored</span>
+                    <span className="text-amber-400">{tl('common.notScored')}</span>
                   )}
                 </div>
                 {f && (
                   <p className="text-xs text-muted-foreground">
                     {f.reason}
-                    {f.source === 'analyst' && f.auto && ` (automatic: ${f.auto.score} ${f.auto.rating})`}
+                    {f.source === 'analyst' && f.auto && ' ' + tl('riskFactorTriagePanel.automatic', { score: f.auto.score, rating: f.auto.rating })}
                   </p>
                 )}
                 <div className="flex gap-2">
@@ -397,18 +399,18 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
                     value={edit.score}
                     onChange={(e) => setEdit(key, { score: e.target.value })}
                   >
-                    <option value="">{needs ? 'Select rating…' : 'Keep rating'}</option>
+                    <option value="">{needs ? tl('common.selectRating') : tl('common.keepRating')}</option>
                     {options.map(([score, rating]) => (
                       <option key={score} value={score}>
                         {rating} ({score})
                       </option>
                     ))}
-                    {f?.source === 'analyst' && <option value="auto">Use automatic rating</option>}
+                    {f?.source === 'analyst' && <option value="auto">{tl('riskFactorTriagePanel.useAutomaticRating')}</option>}
                   </select>
                   {edit.score !== '' && edit.score !== 'auto' && (
                     <Input
                       className="h-8 text-xs"
-                      placeholder="Why? (e.g. customer data, vendor-hosted)"
+                      placeholder={tl('riskFactorTriagePanel.whyEGCustomerData')}
                       value={edit.note}
                       onChange={(e) => setEdit(key, { note: e.target.value })}
                     />
@@ -421,13 +423,13 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       ))}
 
       <div className="space-y-1.5">
-        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Exploit Realism</p>
+        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{tl('common.exploitRealism')}</p>
         <div className="rounded-md border p-2 space-y-1.5">
           <div className="flex items-center gap-2 text-xs flex-wrap">
-            <span className="font-medium capitalize">{realism?.tier ?? 'unknown'}</span>
+            <span className="font-medium capitalize">{realism?.tier ?? tl('common.unknown2')}</span>
             {realism?.source === 'analyst' && (
               <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-blue-500/40 text-blue-400">
-                verified{realism.by ? ` · ${realism.by}` : ''}
+                {tl('riskFactorTriagePanel.verified', { value: realism.by ? ` · ${realism.by}` : '' })}
               </Badge>
             )}
           </div>
@@ -436,23 +438,23 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
           ))}
           <div className="flex gap-2">
             <select
-              aria-label="Exploit realism"
+              aria-label={tl('common.exploitRealism2')}
               className="h-8 rounded-md border bg-background px-2 text-xs"
               value={realismEdit.score}
               onChange={(e) => setRealismEdit((p) => ({ ...p, score: e.target.value }))}
             >
-              <option value="">Keep</option>
+              <option value="">{tl('common.keep')}</option>
               {REALISM_TIERS.map(([tier, label]) => (
                 <option key={tier} value={tier}>
                   {label}
                 </option>
               ))}
-              {realism?.source === 'analyst' && <option value="auto">Use automatic</option>}
+              {realism?.source === 'analyst' && <option value="auto">{tl('common.useAutomatic')}</option>}
             </select>
             {realismEdit.score !== '' && realismEdit.score !== 'auto' && (
               <Input
                 className="h-8 text-xs"
-                placeholder="How was this verified?"
+                placeholder={tl('riskFactorTriagePanel.howWasThisVerified')}
                 value={realismEdit.note}
                 onChange={(e) => setRealismEdit((p) => ({ ...p, note: e.target.value }))}
               />
@@ -464,7 +466,7 @@ export function RiskFactorTriagePanel({ findingId, assetId, businessApp, onUpdat
       <div className="flex justify-end">
         <Button size="sm" disabled={!dirty || saving} onClick={save}>
           {saving && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />}
-          Save triage
+          {tl('common.saveTriage')}
         </Button>
       </div>
     </div>

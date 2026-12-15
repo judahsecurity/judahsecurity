@@ -31,6 +31,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import Link from 'next/link';
+import { useI18n } from '@/i18n';
 
 interface WorkloadSummary {
   total_findings: number;
@@ -84,6 +85,7 @@ interface Playbook {
 }
 
 export default function RemediationPage() {
+  const { t } = useI18n();
   const [workload, setWorkload] = useState<WorkloadData | null>(null);
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,8 +102,8 @@ export default function RemediationPage() {
       setPlaybooks(playbooksRes.data.playbooks || []);
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to load remediation data',
+        title: t('common.error'),
+        description: t('remediation.failedToLoadRemediationData'),
         variant: 'destructive',
       });
     } finally {
@@ -169,42 +171,42 @@ export default function RemediationPage() {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-bold">Remediation Workload</h1>
+            <h1 className="text-2xl font-bold">{t('common.remediationWorkload')}</h1>
             <p className="text-muted-foreground">
-              Plan and prioritize your security remediation efforts
+              {t('remediation.planAndPrioritizeYourSecurity')}
             </p>
             <p className="text-xs text-muted-foreground mt-1">
-              Informational findings excluded — they typically don&apos;t require remediation
+              {t('remediation.informationalFindingsExcludedTheyTypically')}
             </p>
           </div>
           <Button onClick={handleRefresh} disabled={refreshing} variant="outline">
             <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
+            {t('common.refresh')}
           </Button>
         </div>
 
         {/* Exposure at a glance (Averlon-style metrics) */}
         <Card className="border-2 border-cyan-600/20 bg-gradient-to-b from-cyan-600/5 to-transparent">
           <CardContent className="p-6">
-            <p className="text-sm font-medium text-cyan-400 mb-4">Exposure at a glance</p>
+            <p className="text-sm font-medium text-cyan-400 mb-4">{t('remediation.exposureAtAGlance')}</p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div>
                 <div className="text-3xl font-bold text-foreground">{summary?.total_findings ?? 0}</div>
-                <p className="text-sm text-muted-foreground mt-1">Open findings to remediate</p>
+                <p className="text-sm text-muted-foreground mt-1">{t('remediation.openFindingsToRemediate')}</p>
               </div>
               <div>
                 <div className="text-3xl font-bold text-amber-400">
                   {summary?.total_work_weeks != null ? `${summary.total_work_weeks.toFixed(1)}` : '0'}
                 </div>
-                <p className="text-sm text-muted-foreground mt-1">Work weeks to close (vs 40h/week)</p>
+                <p className="text-sm text-muted-foreground mt-1">{t('remediation.workWeeksToCloseVs')}</p>
               </div>
               <div>
                 <div className="text-3xl font-bold text-green-500">{workload?.quick_wins?.length ?? 0}</div>
-                <p className="text-sm text-muted-foreground mt-1">Quick wins (low effort, high impact)</p>
+                <p className="text-sm text-muted-foreground mt-1">{t('remediation.quickWinsLowEffortHigh')}</p>
               </div>
             </div>
             <p className="text-xs text-muted-foreground mt-4">
-              Finding-specific CWE (MITRE) remediation guidance is available on each finding — open a finding to see recommendations from <a href="https://cwe.mitre.org/data/downloads.html" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline">CWE</a>.
+              {t('remediation.findingSpecificCweMitreRemediation')} <a href="https://cwe.mitre.org/data/downloads.html" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:underline">CWE</a>.
             </p>
           </CardContent>
         </Card>
@@ -216,11 +218,11 @@ export default function RemediationPage() {
             <CardContent className="p-6">
               <div className="flex items-center justify-between mb-2">
                 <Clock className="h-5 w-5 text-primary" />
-                <Badge variant="outline">vs 40hr week</Badge>
+                <Badge variant="outline">{t('remediation.vs40hrWeek')}</Badge>
               </div>
               <div className="text-3xl font-bold">{summary?.hours_display || '0h'}</div>
               <p className="text-sm text-muted-foreground mt-1">
-                {summary?.weeks_display || '0 weeks'} of work
+                {summary?.weeks_display || t('common.n0Weeks')} {t('common.ofWork')}
               </p>
               <div className="mt-3 h-2 bg-muted rounded-full overflow-hidden">
                 <div 
@@ -233,8 +235,8 @@ export default function RemediationPage() {
               </div>
               <p className="text-xs text-muted-foreground mt-1">
                 {workWeekProgress > 100 
-                  ? `${(summary?.total_work_weeks || 0).toFixed(1)}x your weekly capacity`
-                  : `${workWeekProgress.toFixed(0)}% of one work week`
+                  ? t('remediation.xYourWeeklyCapacity', { value: (summary?.total_work_weeks || 0).toFixed(1) })
+                  : t('remediation.ofOneWorkWeek', { value: workWeekProgress.toFixed(0) })
                 }
               </p>
             </CardContent>
@@ -247,7 +249,7 @@ export default function RemediationPage() {
                 <AlertTriangle className="h-5 w-5 text-orange-500" />
               </div>
               <div className="text-3xl font-bold">{summary?.total_findings || 0}</div>
-              <p className="text-sm text-muted-foreground">Open findings</p>
+              <p className="text-sm text-muted-foreground">{t('dashboard.delphi.openFindings')}</p>
             </CardContent>
           </Card>
 
@@ -260,7 +262,7 @@ export default function RemediationPage() {
               <div className="text-3xl font-bold text-red-500">
                 {(workload?.by_severity?.counts?.critical || 0) + (workload?.by_severity?.counts?.high || 0)}
               </div>
-              <p className="text-sm text-muted-foreground">Critical & High severity</p>
+              <p className="text-sm text-muted-foreground">{t('remediation.criticalHighSeverity')}</p>
             </CardContent>
           </Card>
 
@@ -273,7 +275,7 @@ export default function RemediationPage() {
               <div className="text-3xl font-bold text-green-500">
                 {workload?.quick_wins?.length || 0}
               </div>
-              <p className="text-sm text-muted-foreground">Quick wins available</p>
+              <p className="text-sm text-muted-foreground">{t('remediation.quickWinsAvailable')}</p>
             </CardContent>
           </Card>
         </div>
@@ -285,9 +287,9 @@ export default function RemediationPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Target className="h-5 w-5" />
-                Hours by Severity
+                {t('remediation.hoursBySeverity')}
               </CardTitle>
-              <CardDescription>Estimated remediation time by finding severity</CardDescription>
+              <CardDescription>{t('remediation.estimatedRemediationTimeByFinding')}</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
@@ -305,7 +307,7 @@ export default function RemediationPage() {
                           {severity}
                         </span>
                         <span className="text-sm text-muted-foreground">
-                          {count} findings • {hours.toFixed(1)}h
+                          {t('remediation.findingsH', { count, value: hours.toFixed(1) })}
                         </span>
                       </div>
                       <div className="h-2 bg-muted rounded-full overflow-hidden">
@@ -326,18 +328,18 @@ export default function RemediationPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <TrendingDown className="h-5 w-5" />
-                Findings by Effort Level
+                {t('remediation.findingsByEffortLevel')}
               </CardTitle>
-              <CardDescription>How much work each finding requires</CardDescription>
+              <CardDescription>{t('remediation.howMuchWorkEachFinding')}</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
                 {[
-                  { key: 'minimal', label: 'Minimal (<30 min)', time: '0.5h' },
-                  { key: 'low', label: 'Low (1-2 hours)', time: '1.5h' },
-                  { key: 'medium', label: 'Medium (half day)', time: '4h' },
-                  { key: 'high', label: 'High (1-2 days)', time: '12h' },
-                  { key: 'significant', label: 'Significant (week+)', time: '40h' },
+                  { key: 'minimal', label: t('remediation.minimal30Min'), time: '0.5h' },
+                  { key: 'low', label: t('remediation.low12Hours'), time: '1.5h' },
+                  { key: 'medium', label: t('remediation.mediumHalfDay'), time: '4h' },
+                  { key: 'high', label: t('remediation.high12Days'), time: '12h' },
+                  { key: 'significant', label: t('common.significantWeek'), time: '40h' },
                 ].map(({ key, label, time }) => {
                   const count = workload?.by_effort?.[key] || 0;
                   const maxCount = Math.max(...Object.values(workload?.by_effort || { a: 1 }));
@@ -348,7 +350,7 @@ export default function RemediationPage() {
                       <div className="flex justify-between mb-1">
                         <span className="text-sm font-medium">{label}</span>
                         <span className="text-sm text-muted-foreground">
-                          {count} findings
+                          {t('remediation.findings', { count })}
                         </span>
                       </div>
                       <div className="h-2 bg-muted rounded-full overflow-hidden">
@@ -374,10 +376,10 @@ export default function RemediationPage() {
         <div>
           <h2 className="text-lg font-semibold mb-2 flex items-center gap-2">
             <Target className="h-5 w-5 text-cyan-400" />
-            Prioritize fixes that matter
+            {t('remediation.prioritizeFixesThatMatter')}
           </h2>
           <p className="text-sm text-muted-foreground mb-4">
-            Focus on exploitable exposure. Open any finding to see step-by-step playbooks and CWE (MITRE) remediation recommendations.
+            {t('remediation.focusOnExploitableExposureOpen')}
           </p>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -386,13 +388,13 @@ export default function RemediationPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Zap className="h-5 w-5 text-green-500" />
-                Quick Wins
+                {t('common.quickWins')}
               </CardTitle>
-              <CardDescription>Low effort, high impact fixes - start here!</CardDescription>
+              <CardDescription>{t('remediation.lowEffortHighImpactFixes')}</CardDescription>
             </CardHeader>
             <CardContent>
               {workload?.quick_wins?.length === 0 ? (
-                <p className="text-muted-foreground text-sm">No quick wins identified</p>
+                <p className="text-muted-foreground text-sm">{t('remediation.noQuickWinsIdentified')}</p>
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
                   {workload?.quick_wins?.slice(0, 10).map((item) => (
@@ -426,15 +428,15 @@ export default function RemediationPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <AlertCircle className="h-5 w-5 text-red-500" />
-                High Priority
+                {t('common.highPriority')}
               </CardTitle>
-              <CardDescription>Critical and high severity findings to address first</CardDescription>
+              <CardDescription>{t('remediation.criticalAndHighSeverityFindings')}</CardDescription>
             </CardHeader>
             <CardContent>
               {workload?.high_priority?.length === 0 ? (
                 <div className="flex items-center gap-2 text-green-500">
                   <CheckCircle className="h-5 w-5" />
-                  <span>No critical/high findings!</span>
+                  <span>{t('remediation.noCriticalHighFindings')}</span>
                 </div>
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
@@ -470,17 +472,17 @@ export default function RemediationPage() {
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
               <BookOpen className="h-5 w-5" />
-              Remediation Playbooks
+              {t('common.remediationPlaybooks')}
             </CardTitle>
             <CardDescription>
-              Step-by-step guides for fixing common security issues
+              {t('remediation.stepByStepGuidesFor')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             {/* Playbooks by Finding Count */}
             {workload?.by_playbook && workload.by_playbook.length > 0 && (
               <div className="mb-6">
-                <h4 className="text-sm font-medium mb-3">Most Used Playbooks</h4>
+                <h4 className="text-sm font-medium mb-3">{t('remediation.mostUsedPlaybooks')}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {workload.by_playbook.slice(0, 6).map((pb) => (
                     <div 
@@ -491,11 +493,11 @@ export default function RemediationPage() {
                         <Badge className={getPriorityColor(pb.priority)} variant="outline">
                           {pb.priority}
                         </Badge>
-                        <span className="text-sm font-bold">{pb.count} findings</span>
+                        <span className="text-sm font-bold">{t('remediation.findings', { count: pb.count })}</span>
                       </div>
                       <p className="font-medium text-sm">{pb.title}</p>
                       <p className="text-xs text-muted-foreground mt-1">
-                        {pb.total_hours.toFixed(1)} hours total
+                        {t('remediation.hoursTotal', { value: pb.total_hours.toFixed(1) })}
                       </p>
                     </div>
                   ))}
@@ -505,16 +507,16 @@ export default function RemediationPage() {
 
             {/* All Playbooks Table */}
             <div>
-              <h4 className="text-sm font-medium mb-3">All Available Playbooks ({playbooks.length})</h4>
+              <h4 className="text-sm font-medium mb-3">{t('remediation.allAvailablePlaybooks', { playbooksCount: playbooks.length })}</h4>
               <div className="rounded-lg border overflow-hidden">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Playbook</TableHead>
-                      <TableHead>Priority</TableHead>
-                      <TableHead>Effort</TableHead>
-                      <TableHead>Est. Time</TableHead>
-                      <TableHead>Tags</TableHead>
+                      <TableHead>{t('common.playbook')}</TableHead>
+                      <TableHead>{t('common.priority')}</TableHead>
+                      <TableHead>{t('common.effort')}</TableHead>
+                      <TableHead>{t('common.estTime')}</TableHead>
+                      <TableHead>{t('common.tags')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -567,57 +569,57 @@ export default function RemediationPage() {
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
               <Calendar className="h-5 w-5" />
-              Weekly Planning Guide
+              {t('remediation.weeklyPlanningGuide')}
             </CardTitle>
             <CardDescription>
-              Suggested approach for a 40-hour work week
+              {t('remediation.suggestedApproachForA40')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
               <div className="p-4 border rounded-lg bg-red-500/10">
-                <h4 className="font-medium text-red-400">Day 1: Critical</h4>
+                <h4 className="font-medium text-red-400">{t('remediation.day1Critical')}</h4>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Focus on {workload?.by_severity?.counts?.critical || 0} critical findings
+                  {t('remediation.focusOnCriticalFindings', { value: workload?.by_severity?.counts?.critical || 0 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  ~{workload?.by_severity?.hours?.critical?.toFixed(1) || 0}h estimated
+                  {t('remediation.hEstimated', { value: workload?.by_severity?.hours?.critical?.toFixed(1) || 0 })}
                 </p>
               </div>
               <div className="p-4 border rounded-lg bg-orange-500/10">
-                <h4 className="font-medium text-orange-400">Day 2-3: High</h4>
+                <h4 className="font-medium text-orange-400">{t('remediation.day23High')}</h4>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Address {workload?.by_severity?.counts?.high || 0} high severity issues
+                  {t('remediation.addressHighSeverityIssues', { value: workload?.by_severity?.counts?.high || 0 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  ~{workload?.by_severity?.hours?.high?.toFixed(1) || 0}h estimated
+                  {t('remediation.hEstimated', { value: workload?.by_severity?.hours?.high?.toFixed(1) || 0 })}
                 </p>
               </div>
               <div className="p-4 border rounded-lg bg-yellow-500/10">
-                <h4 className="font-medium text-yellow-400">Day 4: Medium</h4>
+                <h4 className="font-medium text-yellow-400">{t('remediation.day4Medium')}</h4>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Work through {workload?.by_severity?.counts?.medium || 0} medium findings
+                  {t('remediation.workThroughMediumFindings', { value: workload?.by_severity?.counts?.medium || 0 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  ~{workload?.by_severity?.hours?.medium?.toFixed(1) || 0}h estimated
+                  {t('remediation.hEstimated', { value: workload?.by_severity?.hours?.medium?.toFixed(1) || 0 })}
                 </p>
               </div>
               <div className="p-4 border rounded-lg bg-blue-500/10">
-                <h4 className="font-medium text-blue-400">Day 5: Low/Cleanup</h4>
+                <h4 className="font-medium text-blue-400">{t('remediation.day5LowCleanup')}</h4>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Handle {workload?.by_severity?.counts?.low || 0} low priority items
+                  {t('remediation.handleLowPriorityItems', { value: workload?.by_severity?.counts?.low || 0 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  ~{workload?.by_severity?.hours?.low?.toFixed(1) || 0}h estimated
+                  {t('remediation.hEstimated', { value: workload?.by_severity?.hours?.low?.toFixed(1) || 0 })}
                 </p>
               </div>
               <div className="p-4 border rounded-lg bg-green-500/10">
-                <h4 className="font-medium text-green-400">Quick Wins</h4>
+                <h4 className="font-medium text-green-400">{t('common.quickWins')}</h4>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Sprinkle in {workload?.quick_wins?.length || 0} easy fixes
+                  {t('remediation.sprinkleInEasyFixes', { value: workload?.quick_wins?.length || 0 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  Great for momentum!
+                  {t('remediation.greatForMomentum')}
                 </p>
               </div>
             </div>

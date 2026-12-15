@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface GraphStatus {
   connected: boolean;
@@ -67,6 +68,7 @@ interface Asset {
 }
 
 export default function GraphPage() {
+  const { t } = useI18n();
   const [status, setStatus] = useState<GraphStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -172,8 +174,8 @@ export default function GraphPage() {
       const result = await api.syncGraph(orgId);
       if (result.error) throw new Error(result.error);
       toast({
-        title: 'Graph Synced',
-        description: `Synced ${result.assets_synced || 0} assets to Neo4j`,
+        title: t('common.graphSynced'),
+        description: t('graph.syncedAssetsToNeo4j', { value: result.assets_synced || 0 }),
       });
       await fetchStatus();
       const assetsRes = await api.getAssets({ organization_id: orgId, limit: 500, active_only: true }).catch(() => ({ items: [] }));
@@ -192,8 +194,8 @@ export default function GraphPage() {
       }
     } catch (error: any) {
       toast({
-        title: 'Sync Failed',
-        description: error?.response?.data?.detail || error?.message || 'Failed to sync graph data',
+        title: t('common.syncFailed'),
+        description: error?.response?.data?.detail || error?.message || t('graph.failedToSyncGraphData'),
         variant: 'destructive',
       });
     } finally {
@@ -229,8 +231,8 @@ export default function GraphPage() {
     } catch (error: any) {
       if (requestId === relationshipRequestId.current) {
         toast({
-          title: 'Failed to load relationships',
-          description: error?.response?.data?.detail || 'Could not fetch asset relationships',
+          title: t('graph.failedToLoadRelationships'),
+          description: error?.response?.data?.detail || t('graph.couldNotFetchAssetRelationships'),
           variant: 'destructive',
         });
         setGraphData({ nodes: [], links: [] });
@@ -244,8 +246,8 @@ export default function GraphPage() {
   const findAttackPaths = async () => {
     if (!attackPathSource || !attackPathTarget) {
       toast({
-        title: 'Select Assets',
-        description: 'Please select both source and target assets',
+        title: t('common.selectAssets'),
+        description: t('graph.pleaseSelectBothSourceAnd'),
         variant: 'destructive',
       });
       return;
@@ -287,14 +289,14 @@ export default function GraphPage() {
       }
       
       toast({
-        title: 'Attack Paths Found',
-        description: `Found ${data.paths?.length || 0} potential attack paths`,
+        title: t('graph.attackPathsFound'),
+        description: t('graph.foundPotentialAttackPaths', { value: data.paths?.length || 0 }),
       });
     } catch (error: any) {
       if (requestId !== pathRequestId.current) return;
       toast({
-        title: 'Search Failed',
-        description: error?.response?.data?.detail || 'Could not find attack paths',
+        title: t('common.searchFailed'),
+        description: error?.response?.data?.detail || t('graph.couldNotFindAttackPaths'),
         variant: 'destructive',
       });
     } finally {
@@ -324,8 +326,8 @@ export default function GraphPage() {
       console.error('Failed to fetch attack surface:', error);
       if (requestId === surfaceRequestId.current) {
         toast({
-          title: 'Error loading attack surface',
-          description: 'Failed to fetch grouping data. Try syncing the graph first.',
+          title: t('graph.errorLoadingAttackSurface'),
+          description: t('graph.failedToFetchGroupingData'),
           variant: 'destructive',
         });
       }
@@ -464,8 +466,8 @@ export default function GraphPage() {
   return (
     <MainLayout>
       <Header 
-        title="Asset Relationship Graph" 
-        subtitle="Visualize connections between assets, vulnerabilities, and attack paths"
+        title={t('graph.assetRelationshipGraph')} 
+        subtitle={t('graph.visualizeConnectionsBetweenAssetsVulnerabilities')}
       />
 
       <div className="p-6 space-y-6">
@@ -475,29 +477,29 @@ export default function GraphPage() {
             <div>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Database className="h-5 w-5" />
-                Neo4j Graph Database
+                {t('graph.neo4jGraphDatabase')}
               </CardTitle>
               <CardDescription>
-                Relationship mapping for attack surface analysis
+                {t('graph.relationshipMappingForAttackSurface')}
               </CardDescription>
             </div>
             <div className="flex items-center gap-4">
               <Badge variant={status?.connected ? 'default' : 'destructive'}>
                 {status?.connected ? (
-                  <><CheckCircle className="h-3 w-3 mr-1" /> Connected</>
+                  <><CheckCircle className="h-3 w-3 mr-1" /> {t('common.connected')}</>
                 ) : (
-                  <><XCircle className="h-3 w-3 mr-1" /> Disconnected</>
+                  <><XCircle className="h-3 w-3 mr-1" /> {t('common.disconnected')}</>
                 )}
               </Badge>
               <Button
                 onClick={handleSync}
                 disabled={syncing || !status?.connected || selectedOrg === 'all'}
-                title={selectedOrg === 'all' ? 'Select an organization to sync (sync runs for one org at a time)' : undefined}
+                title={selectedOrg === 'all' ? t('graph.selectAnOrganizationToSync') : undefined}
               >
                 {syncing ? (
                   <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Syncing...</>
                 ) : (
-                  <><RefreshCw className="h-4 w-4 mr-2" /> Sync Data</>
+                  <><RefreshCw className="h-4 w-4 mr-2" /> {t('common.syncData')}</>
                 )}
               </Button>
             </div>
@@ -507,11 +509,11 @@ export default function GraphPage() {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <div className="text-2xl font-bold">{status.node_count || 0}</div>
-                  <div className="text-sm text-muted-foreground">Total Nodes</div>
+                  <div className="text-sm text-muted-foreground">{t('common.totalNodes')}</div>
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <div className="text-2xl font-bold">{status.relationship_count || 0}</div>
-                  <div className="text-sm text-muted-foreground">Relationships</div>
+                  <div className="text-sm text-muted-foreground">{t('common.relationships')}</div>
                 </div>
               </div>
             </CardContent>
@@ -524,15 +526,14 @@ export default function GraphPage() {
               <div className="flex items-start gap-4">
                 <AlertTriangle className="h-6 w-6 text-yellow-500 flex-shrink-0" />
                 <div>
-                  <h3 className="font-semibold text-yellow-500">Neo4j Not Connected (Using PostgreSQL)</h3>
+                  <h3 className="font-semibold text-yellow-500">{t('graph.neo4jNotConnectedUsingPostgresql')}</h3>
                   <p className="text-sm text-muted-foreground mt-1">
-                    The graph database is not connected. Attack Surface grouping still works using PostgreSQL.
-                    For full graph visualization and attack path analysis, enable Neo4j:
+                    {t('graph.theGraphDatabaseIsNot')}
                   </p>
                   <ol className="list-decimal list-inside text-sm text-muted-foreground mt-2 space-y-1">
-                    <li>Set NEO4J_URI, NEO4J_USER, and NEO4J_PASSWORD environment variables</li>
-                    <li>Start Neo4j with: <code className="bg-muted px-1 rounded">docker compose --profile graph up -d</code></li>
-                    <li>Refresh this page, select an organization (not “All”), then click “Sync Data”</li>
+                    <li>{t('graph.setNeo4jUriNeo4jUser')}</li>
+                    <li>{t('graph.startNeo4jWith')} <code className="bg-muted px-1 rounded">docker compose --profile graph up -d</code></li>
+                    <li>{t('graph.refreshThisPageSelectAn')}</li>
                   </ol>
                 </div>
               </div>
@@ -544,25 +545,25 @@ export default function GraphPage() {
           <TabsList>
             <TabsTrigger value="attack-surface" className="flex items-center gap-2">
               <Layers className="h-4 w-4" />
-              Attack Surface
+              {t('common.attackSurface')}
             </TabsTrigger>
             {status?.connected && (
               <>
                 <TabsTrigger value="discovery" className="flex items-center gap-2">
                   <Search className="h-4 w-4" />
-                  Discovery
+                  {t('nav.discovery')}
                 </TabsTrigger>
                 <TabsTrigger value="explorer" className="flex items-center gap-2">
                   <GitBranch className="h-4 w-4" />
-                  Relationships
+                  {t('common.relationships')}
                 </TabsTrigger>
                 <TabsTrigger value="attack-paths" className="flex items-center gap-2">
                   <Route className="h-4 w-4" />
-                  Attack Paths
+                  {t('common.attackPaths')}
                 </TabsTrigger>
                 <TabsTrigger value="impact" className="flex items-center gap-2">
                   <Shield className="h-4 w-4" />
-                  Vulnerability Impact
+                  {t('common.vulnerabilityImpact')}
                 </TabsTrigger>
               </>
             )}
@@ -576,7 +577,7 @@ export default function GraphPage() {
               {attackSurfaceLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin" />
-                  <span className="ml-2 text-muted-foreground">Loading attack surface data...</span>
+                  <span className="ml-2 text-muted-foreground">{t('graph.loadingAttackSurfaceData')}</span>
                 </div>
               ) : (
                 <>
@@ -587,7 +588,7 @@ export default function GraphPage() {
                         <CardContent className="p-0">
                           <ThreatExposureCard
                             value={attackSurface.risk_distribution.total_assets ?? 0}
-                            label="Total assets"
+                            label={t('common.totalAssets')}
                             variant="info"
                             animate={true}
                           />
@@ -597,7 +598,7 @@ export default function GraphPage() {
                         <CardContent className="p-0">
                           <ThreatExposureCard
                             value={attackSurface.risk_distribution.critical_risk ?? 0}
-                            label="Critical risk"
+                            label={t('common.criticalRisk')}
                             variant="danger"
                             animate={false}
                           />
@@ -607,7 +608,7 @@ export default function GraphPage() {
                         <CardContent className="p-0">
                           <ThreatExposureCard
                             value={attackSurface.risk_distribution.high_risk ?? 0}
-                            label="High risk"
+                            label={t('common.highRisk')}
                             variant="warning"
                             animate={false}
                           />
@@ -617,7 +618,7 @@ export default function GraphPage() {
                         <CardContent className="p-0">
                           <ThreatExposureCard
                             value={attackSurface.risk_distribution.medium_risk ?? 0}
-                            label="Medium risk"
+                            label={t('common.mediumRisk')}
                             variant="neutral"
                             animate={false}
                           />
@@ -627,7 +628,7 @@ export default function GraphPage() {
                         <CardContent className="p-0">
                           <ThreatExposureCard
                             value={attackSurface.risk_distribution.low_risk ?? 0}
-                            label="Low risk"
+                            label={t('common.lowRisk')}
                             variant="success"
                             animate={false}
                           />
@@ -643,10 +644,10 @@ export default function GraphPage() {
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Cpu className="h-5 w-5 text-cyan-500" />
-                            <CardTitle className="text-base">Technologies ({techGrouping?.total_technologies || 0})</CardTitle>
+                            <CardTitle className="text-base">{t('common.technologies2')}{techGrouping?.total_technologies || 0})</CardTitle>
                           </div>
                         </div>
-                        <CardDescription>Assets grouped by CMS, frameworks, and libraries</CardDescription>
+                        <CardDescription>{t('graph.assetsGroupedByCmsFrameworks')}</CardDescription>
                       </CardHeader>
                       <CardContent>
                         {techGrouping?.technologies && techGrouping.technologies.length > 0 ? (
@@ -658,7 +659,7 @@ export default function GraphPage() {
                               >
                                 <div className="flex items-center justify-between mb-2">
                                   <span className="font-medium">{tech.technology}</span>
-                                  <Badge variant="secondary">{tech.asset_count} assets</Badge>
+                                  <Badge variant="secondary">{tech.asset_count} {t('common.assets')}</Badge>
                                 </div>
                                 {tech.categories && (
                                   <div className="text-xs text-muted-foreground mb-2">{tech.categories}</div>
@@ -672,7 +673,7 @@ export default function GraphPage() {
                                   ))}
                                   {tech.assets?.length > 5 && (
                                     <Badge variant="outline" className="text-xs">
-                                      +{tech.assets.length - 5} more
+                                      {t('assetsIdDetail.more', { value: tech.assets.length - 5 })}
                                     </Badge>
                                   )}
                                 </div>
@@ -682,8 +683,8 @@ export default function GraphPage() {
                         ) : (
                           <div className="text-center py-8 text-muted-foreground">
                             <Cpu className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                            <p>No technology data available</p>
-                            <p className="text-xs">Sync data to populate</p>
+                            <p>{t('graph.noTechnologyDataAvailable')}</p>
+                            <p className="text-xs">{t('graph.syncDataToPopulate')}</p>
                           </div>
                         )}
                       </CardContent>
@@ -695,15 +696,15 @@ export default function GraphPage() {
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Network className="h-5 w-5 text-amber-500" />
-                            <CardTitle className="text-base">Open Ports ({portGrouping?.total_unique_ports || 0})</CardTitle>
+                            <CardTitle className="text-base">{t('graph.openPorts')}{portGrouping?.total_unique_ports || 0})</CardTitle>
                           </div>
                           {portGrouping?.risky_summary && (
                             <Badge variant="destructive" className="text-xs">
-                              {portGrouping.risky_summary.risky_port_count} risky
+                              {portGrouping.risky_summary.risky_port_count} {t('common.risky2')}
                             </Badge>
                           )}
                         </div>
-                        <CardDescription>Assets grouped by exposed ports and services</CardDescription>
+                        <CardDescription>{t('graph.assetsGroupedByExposedPorts')}</CardDescription>
                       </CardHeader>
                       <CardContent>
                         {portGrouping?.ports && portGrouping.ports.length > 0 ? (
@@ -733,7 +734,7 @@ export default function GraphPage() {
                                     {port.is_risky && !isFiltered && (
                                       <AlertTriangle className="h-4 w-4 text-red-500" />
                                     )}
-                                    <Badge variant="secondary">{port.asset_count} assets</Badge>
+                                    <Badge variant="secondary">{port.asset_count} {t('common.assets')}</Badge>
                                   </div>
                                 </div>
                                 <div className="flex flex-wrap gap-1">
@@ -744,7 +745,7 @@ export default function GraphPage() {
                                   ))}
                                   {port.assets?.length > 5 && (
                                     <Badge variant="outline" className="text-xs">
-                                      +{port.assets.length - 5} more
+                                      {t('assetsIdDetail.more', { value: port.assets.length - 5 })}
                                     </Badge>
                                   )}
                                 </div>
@@ -755,8 +756,8 @@ export default function GraphPage() {
                         ) : (
                           <div className="text-center py-8 text-muted-foreground">
                             <Network className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                            <p>No port data available</p>
-                            <p className="text-xs">Run port scans to populate</p>
+                            <p>{t('graph.noPortDataAvailable')}</p>
+                            <p className="text-xs">{t('graph.runPortScansToPopulate')}</p>
                           </div>
                         )}
                       </CardContent>
@@ -769,9 +770,9 @@ export default function GraphPage() {
                       <CardHeader>
                         <div className="flex items-center gap-2">
                           <Globe className="h-5 w-5 text-green-500" />
-                          <CardTitle className="text-base">Entry Points</CardTitle>
+                          <CardTitle className="text-base">{t('common.entryPoints')}</CardTitle>
                         </div>
-                        <CardDescription>Live assets with open ports - potential attack entry points</CardDescription>
+                        <CardDescription>{t('graph.liveAssetsWithOpenPorts')}</CardDescription>
                       </CardHeader>
                       <CardContent>
                         {attackSurface?.entry_points && attackSurface.entry_points.length > 0 ? (
@@ -783,10 +784,10 @@ export default function GraphPage() {
                                   {entry.has_login && <Lock className="h-3 w-3 text-yellow-500" />}
                                 </div>
                                 <div className="flex items-center gap-2">
-                                  <Badge variant="outline" className="text-xs">{entry.port_count} ports</Badge>
+                                  <Badge variant="outline" className="text-xs">{entry.port_count} {t('common.ports')}</Badge>
                                   {entry.critical_vulns > 0 && (
                                     <Badge variant="destructive" className="text-xs">
-                                      {entry.critical_vulns} critical
+                                      {entry.critical_vulns} {t('common.critical')}
                                     </Badge>
                                   )}
                                 </div>
@@ -795,7 +796,7 @@ export default function GraphPage() {
                           </div>
                         ) : (
                           <div className="text-center py-6 text-muted-foreground">
-                            <p>No entry points found</p>
+                            <p>{t('graph.noEntryPointsFound')}</p>
                           </div>
                         )}
                       </CardContent>
@@ -806,9 +807,9 @@ export default function GraphPage() {
                       <CardHeader>
                         <div className="flex items-center gap-2">
                           <Target className="h-5 w-5 text-red-500" />
-                          <CardTitle className="text-base">High-Value Targets</CardTitle>
+                          <CardTitle className="text-base">{t('common.highValueTargets')}</CardTitle>
                         </div>
-                        <CardDescription>Login portals and critical assets</CardDescription>
+                        <CardDescription>{t('graph.loginPortalsAndCriticalAssets')}</CardDescription>
                       </CardHeader>
                       <CardContent>
                         {attackSurface?.high_value_targets && attackSurface.high_value_targets.length > 0 ? (
@@ -822,11 +823,11 @@ export default function GraphPage() {
                                   {target.has_login && (
                                     <Badge className="text-xs bg-yellow-500/20 text-yellow-600 border-yellow-500/30">
                                       <Lock className="h-3 w-3 mr-1" />
-                                      Login
+                                      {t('common.login')}
                                     </Badge>
                                   )}
                                   {target.criticality === 'critical' && (
-                                    <Badge variant="destructive" className="text-xs">Critical</Badge>
+                                    <Badge variant="destructive" className="text-xs">{t('severity.critical')}</Badge>
                                   )}
                                 </div>
                               </div>
@@ -834,7 +835,7 @@ export default function GraphPage() {
                           </div>
                         ) : (
                           <div className="text-center py-6 text-muted-foreground">
-                            <p>No high-value targets identified</p>
+                            <p>{t('graph.noHighValueTargetsIdentified')}</p>
                           </div>
                         )}
                       </CardContent>
@@ -847,15 +848,15 @@ export default function GraphPage() {
                       <CardHeader>
                         <div className="flex items-center gap-2">
                           <Search className="h-5 w-5" />
-                          <CardTitle className="text-base">Discovery Sources</CardTitle>
+                          <CardTitle className="text-base">{t('common.discoverySources')}</CardTitle>
                         </div>
-                        <CardDescription>How assets were discovered</CardDescription>
+                        <CardDescription>{t('graph.howAssetsWereDiscovered')}</CardDescription>
                       </CardHeader>
                       <CardContent>
                         <div className="flex flex-wrap gap-3">
                           {attackSurface.discovery_sources.map((source: any, idx: number) => (
                             <div key={idx} className="flex items-center gap-2 p-2 bg-muted/50 rounded">
-                              <span className="capitalize">{source.source?.replace(/_/g, ' ') || 'Unknown'}</span>
+                              <span className="capitalize">{source.source?.replace(/_/g, ' ') || t('common.unknown')}</span>
                               <Badge variant="secondary">{source.count}</Badge>
                             </div>
                           ))}
@@ -876,9 +877,9 @@ export default function GraphPage() {
                   <CardHeader>
                     <div className="flex items-center gap-2">
                       <Search className="h-5 w-5 text-lime-500" />
-                      <CardTitle className="text-base">Discovery Sources</CardTitle>
+                      <CardTitle className="text-base">{t('common.discoverySources')}</CardTitle>
                     </div>
-                    <CardDescription>How assets were found — registrar lookups, DNS enumeration, cert transparency</CardDescription>
+                    <CardDescription>{t('graph.howAssetsWereFoundRegistrar')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {discoverySources.length > 0 ? (
@@ -886,14 +887,14 @@ export default function GraphPage() {
                         {discoverySources.map((src: any, i: number) => (
                           <div key={i} className="flex items-center justify-between p-2 bg-muted/50 rounded">
                             <span className="text-sm">{src.display_name || src.source?.replace(/_/g, ' ')}</span>
-                            <Badge variant="secondary">{src.asset_count} assets</Badge>
+                            <Badge variant="secondary">{src.asset_count} {t('common.assets')}</Badge>
                           </div>
                         ))}
                       </div>
                     ) : (
                       <div className="text-center py-6 text-muted-foreground text-sm">
                         <Search className="h-6 w-6 mx-auto mb-2 opacity-40" />
-                        Sync data to populate discovery sources
+                        {t('graph.syncDataToPopulateDiscovery')}
                       </div>
                     )}
                   </CardContent>
@@ -901,19 +902,19 @@ export default function GraphPage() {
 
                 <Card className="lg:col-span-2">
                   <CardHeader>
-                    <CardTitle className="text-base">Asset Discovery Provenance</CardTitle>
+                    <CardTitle className="text-base">{t('graph.assetDiscoveryProvenance')}</CardTitle>
                     <CardDescription>
-                      Select an asset to visualize its discovery chain — registrar → domain → subdomain → IP → hosting provider → ASN
+                      {t('graph.selectAnAssetToVisualize')}
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
                     <div className="flex gap-4 mb-4">
                       <Select value={selectedOrg} onValueChange={changeOrganization}>
                         <SelectTrigger className="w-[180px]">
-                          <SelectValue placeholder="Organization" />
+                          <SelectValue placeholder={t('dashboard.breakdown.group.organization')} />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="all">All Organizations</SelectItem>
+                          <SelectItem value="all">{t('common.allOrganizations2')}</SelectItem>
                           {organizations.map((org) => (
                             <SelectItem key={org.id} value={org.id.toString()}>{org.name}</SelectItem>
                           ))}
@@ -927,7 +928,7 @@ export default function GraphPage() {
                         }}
                       >
                         <SelectTrigger className="flex-1">
-                          <SelectValue placeholder="Select an asset to trace..." />
+                          <SelectValue placeholder={t('graph.selectAnAssetToTrace')} />
                         </SelectTrigger>
                         <SelectContent>
                           {assets.map((asset) => (
@@ -939,10 +940,10 @@ export default function GraphPage() {
                       </Select>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Dashed-ring nodes (
+                      {t('graph.dashedRingNodes')}
                       <span className="inline-flex items-center gap-1">
                         <span className="inline-block w-2.5 h-2.5 rounded-full border border-dashed border-lime-500 bg-lime-500/40" />
-                        Discovery source
+                        {t('common.discoverySource')}
                       </span>,{' '}
                       <span className="inline-flex items-center gap-1">
                         <span className="inline-block w-2.5 h-2.5 rounded-full border border-dashed border-teal-500 bg-teal-500/40" />
@@ -950,13 +951,13 @@ export default function GraphPage() {
                       </span>,{' '}
                       <span className="inline-flex items-center gap-1">
                         <span className="inline-block w-2.5 h-2.5 rounded-full border border-dashed border-indigo-500 bg-indigo-500/40" />
-                        Hosting provider
+                        {t('common.hostingProvider')}
                       </span>,{' '}
                       <span className="inline-flex items-center gap-1">
                         <span className="inline-block w-2.5 h-2.5 rounded-full border border-dashed border-pink-500 bg-pink-500/40" />
-                        Certificate
+                        {t('common.certificate')}
                       </span>
-                      ) represent provenance context, not scanned infrastructure.
+                      {t('graph.representProvenanceContextNotScanned')}
                     </p>
                   </CardContent>
                 </Card>
@@ -1009,16 +1010,16 @@ export default function GraphPage() {
             <TabsContent value="explorer" className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Select Asset to Explore</CardTitle>
+                  <CardTitle className="text-base">{t('graph.selectAssetToExplore')}</CardTitle>
                 </CardHeader>
                 <CardContent>
                   <div className="flex gap-4">
                     <Select value={selectedOrg} onValueChange={changeOrganization}>
                       <SelectTrigger className="w-[200px]">
-                        <SelectValue placeholder="All Organizations" />
+                        <SelectValue placeholder={t('common.allOrganizations2')} />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="all">All Organizations</SelectItem>
+                        <SelectItem value="all">{t('common.allOrganizations2')}</SelectItem>
                         {organizations.map((org) => (
                           <SelectItem key={org.id} value={org.id.toString()}>
                             {org.name}
@@ -1029,7 +1030,7 @@ export default function GraphPage() {
 
                     <Select value={selectedAssetId} onValueChange={setSelectedAssetId}>
                       <SelectTrigger className="flex-1">
-                        <SelectValue placeholder="Select an asset to explore..." />
+                        <SelectValue placeholder={t('graph.selectAnAssetToExplore')} />
                       </SelectTrigger>
                       <SelectContent>
                         {assets.map((asset) => (
@@ -1061,24 +1062,24 @@ export default function GraphPage() {
                 {/* Selected Node Details */}
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">Node Details</CardTitle>
+                    <CardTitle className="text-base">{t('common.nodeDetails')}</CardTitle>
                   </CardHeader>
                   <CardContent>
                     {selectedNode ? (
                       <div className="space-y-4">
                         <div>
-                          <div className="text-sm text-muted-foreground">Label</div>
+                          <div className="text-sm text-muted-foreground">{t('common.label')}</div>
                           <div className="font-medium break-all">{selectedNode.label}</div>
                         </div>
                         <div>
-                          <div className="text-sm text-muted-foreground">Type</div>
+                          <div className="text-sm text-muted-foreground">{t('common.type')}</div>
                           <Badge variant="outline" className="capitalize">
                             {selectedNode.type}
                           </Badge>
                         </div>
                         {selectedNode.properties && Object.keys(selectedNode.properties).length > 0 && (
                           <div>
-                            <div className="text-sm text-muted-foreground mb-2">Properties</div>
+                            <div className="text-sm text-muted-foreground mb-2">{t('common.properties')}</div>
                             <div className="space-y-2 text-sm">
                               {Object.entries(selectedNode.properties).map(([key, value]) => (
                                 <div key={key} className="flex justify-between">
@@ -1095,7 +1096,7 @@ export default function GraphPage() {
                     ) : (
                       <div className="text-center text-muted-foreground py-8">
                         <Target className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                        <p>Click a node to view details</p>
+                        <p>{t('graph.clickANodeToView')}</p>
                       </div>
                     )}
                   </CardContent>
@@ -1109,20 +1110,20 @@ export default function GraphPage() {
             <TabsContent value="attack-paths" className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Find Attack Paths</CardTitle>
+                  <CardTitle className="text-base">{t('graph.findAttackPaths')}</CardTitle>
                   <CardDescription>
-                    Discover potential attack paths between assets
+                    {t('graph.discoverPotentialAttackPathsBetween')}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div className="flex gap-4 items-end">
                     <div className="flex-1">
                       <label className="text-sm text-muted-foreground mb-2 block">
-                        Source Asset (Entry Point)
+                        {t('graph.sourceAssetEntryPoint')}
                       </label>
                       <Select value={attackPathSource} onValueChange={setAttackPathSource}>
                         <SelectTrigger>
-                          <SelectValue placeholder="Select source asset..." />
+                          <SelectValue placeholder={t('graph.selectSourceAsset')} />
                         </SelectTrigger>
                         <SelectContent>
                           {assets.map((asset) => (
@@ -1135,11 +1136,11 @@ export default function GraphPage() {
                     </div>
                     <div className="flex-1">
                       <label className="text-sm text-muted-foreground mb-2 block">
-                        Target Asset (Goal)
+                        {t('graph.targetAssetGoal')}
                       </label>
                       <Select value={attackPathTarget} onValueChange={setAttackPathTarget}>
                         <SelectTrigger>
-                          <SelectValue placeholder="Select target asset..." />
+                          <SelectValue placeholder={t('graph.selectTargetAsset')} />
                         </SelectTrigger>
                         <SelectContent>
                           {assets.map((asset) => (
@@ -1154,7 +1155,7 @@ export default function GraphPage() {
                       {graphLoading ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <><Search className="h-4 w-4 mr-2" /> Find Paths</>
+                        <><Search className="h-4 w-4 mr-2" /> {t('common.findPaths')}</>
                       )}
                     </Button>
                   </div>
@@ -1165,7 +1166,7 @@ export default function GraphPage() {
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-base">
-                      Found {attackPaths.length} Attack Path{attackPaths.length > 1 ? 's' : ''}
+                      {t('graph.foundAttackPath', { attackPathsCount: attackPaths.length })}
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -1180,16 +1181,16 @@ export default function GraphPage() {
                           }}
                         >
                           <div className="flex items-center gap-2 text-sm">
-                            <Badge variant="outline">Path {index + 1}</Badge>
+                            <Badge variant="outline">{t('attackScenarioPanel.path', { value: index + 1 })}</Badge>
                             <span className="text-muted-foreground">
-                              {path.nodes?.length || 0} nodes, {path.relationships?.length || 0} hops
+                              {path.nodes?.length || 0} {t('common.nodes')} {path.relationships?.length || 0} {t('common.hops')}
                             </span>
                           </div>
                           <div className="mt-2 text-xs text-muted-foreground flex items-center gap-1 flex-wrap">
                             {path.nodes?.map((node: any, i: number) => (
                               <span key={i} className="flex items-center gap-1">
                                 <Badge variant="secondary" className="text-xs">
-                                  {node.properties?.value || node.labels?.[0] || 'Unknown'}
+                                  {node.properties?.value || node.labels?.[0] || t('common.unknown')}
                                 </Badge>
                                 {i < (path.nodes?.length || 0) - 1 && <span>→</span>}
                               </span>
@@ -1222,14 +1223,14 @@ export default function GraphPage() {
             <TabsContent value="impact" className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Vulnerability Impact Analysis</CardTitle>
+                  <CardTitle className="text-base">{t('graph.vulnerabilityImpactAnalysis')}</CardTitle>
                   <CardDescription>
-                    See which assets are affected by a vulnerability and understand the blast radius
+                    {t('graph.seeWhichAssetsAreAffected')}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <p className="text-sm text-muted-foreground">
-                    Select a vulnerability from the Findings page to analyze its impact across your attack surface.
+                    {t('graph.selectAVulnerabilityFromThe')}
                   </p>
                 </CardContent>
               </Card>

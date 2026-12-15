@@ -20,6 +20,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface PortService {
   id: number;
@@ -160,6 +161,7 @@ export function ApplicationMap({
   httpStatus,
   httpTitle,
 }: ApplicationMapProps) {
+  const { t } = useI18n();
   // Group services by category
   const servicesByCategory: Record<string, PortService[]> = {};
   
@@ -190,10 +192,10 @@ export function ApplicationMap({
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2">
             <Code className="h-5 w-5" />
-            Application Stack
+            {t('common.applicationStack')}
           </CardTitle>
           <CardDescription>
-            No services or technologies detected yet. Run a port scan or technology detection scan.
+            {t('applicationMap.noServicesOrTechnologiesDetected')}
           </CardDescription>
         </CardHeader>
       </Card>
@@ -205,10 +207,10 @@ export function ApplicationMap({
       <CardHeader>
         <CardTitle className="text-lg flex items-center gap-2">
           <Code className="h-5 w-5" />
-          Application Stack
+          {t('common.applicationStack')}
         </CardTitle>
         <CardDescription>
-          Visual map of services, ports, and technologies running on this asset
+          {t('applicationMap.visualMapOfServicesPorts')}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -246,7 +248,7 @@ export function ApplicationMap({
         {Object.keys(servicesByCategory).length > 0 && (
           <div className="mb-6">
             <h4 className="text-sm font-semibold mb-3 text-muted-foreground uppercase tracking-wider">
-              Network Services
+              {t('common.networkServices')}
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {Object.entries(servicesByCategory).map(([category, services]) => (
@@ -309,7 +311,7 @@ export function ApplicationMap({
         {loginPortals.length > 0 && (
           <div className="mb-6">
             <h4 className="text-sm font-semibold mb-3 text-muted-foreground uppercase tracking-wider">
-              Discovered endpoints
+              {t('common.discoveredEndpoints')}
             </h4>
             <div className="rounded-lg border border-border bg-secondary/20 overflow-hidden">
               <div className="divide-y divide-border max-h-[320px] overflow-y-auto">
@@ -369,7 +371,7 @@ export function ApplicationMap({
               </div>
             </div>
             <p className="text-xs text-muted-foreground mt-2">
-              Paths identified on this host — open links in new tab to visit.
+              {t('applicationMap.pathsIdentifiedOnThisHost')}
             </p>
           </div>
         )}
@@ -378,7 +380,7 @@ export function ApplicationMap({
         {Object.keys(techsByCategory).length > 0 && (
           <div>
             <h4 className="text-sm font-semibold mb-3 text-muted-foreground uppercase tracking-wider">
-              Detected Technologies
+              {t('common.detectedTechnologies')}
             </h4>
             <div className="space-y-4">
               {Object.entries(techsByCategory).map(([category, techs]) => (
@@ -411,22 +413,22 @@ export function ApplicationMap({
           {loginPortals.length > 0 && (
             <div className="flex items-center gap-2">
               <Link2 className="h-4 w-4 text-muted-foreground" />
-              <span className="text-muted-foreground">{loginPortals.length} endpoints</span>
+              <span className="text-muted-foreground">{t('applicationMap.endpoints', { loginPortalsCount: loginPortals.length })}</span>
             </div>
           )}
           <div className="flex items-center gap-2">
             <Server className="h-4 w-4 text-muted-foreground" />
-            <span className="text-muted-foreground">{portServices.length} ports</span>
+            <span className="text-muted-foreground">{t('applicationMap.ports', { portServicesCount: portServices.length })}</span>
           </div>
           <div className="flex items-center gap-2">
             <Code className="h-4 w-4 text-muted-foreground" />
-            <span className="text-muted-foreground">{technologies.length} technologies</span>
+            <span className="text-muted-foreground">{t('applicationMap.technologies', { technologiesCount: technologies.length })}</span>
           </div>
           {portServices.filter(p => p.is_risky).length > 0 && (
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-red-400" />
               <span className="text-red-400">
-                {portServices.filter(p => p.is_risky).length} risky
+                {t('applicationMap.risky', { count: portServices.filter(p => p.is_risky).length })}
               </span>
             </div>
           )}
@@ -434,7 +436,7 @@ export function ApplicationMap({
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-green-400" />
               <span className="text-green-400">
-                {portServices.filter(p => p.is_ssl).length} encrypted
+                {t('applicationMap.encrypted', { count: portServices.filter(p => p.is_ssl).length })}
               </span>
             </div>
           )}

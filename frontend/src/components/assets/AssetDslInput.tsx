@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { HelpCircle, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useI18n, tr } from '@/i18n';
 
 /** Error the server returns for an invalid query (HTTP 400, detail object). */
 export interface AssetDslError {
@@ -16,7 +17,7 @@ export function assetDslErrorFrom(error: unknown): AssetDslError | null {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   if (detail && typeof detail === 'object' && (detail as { error?: string }).error === 'invalid_dsl') {
     const d = detail as { message?: string; position?: number };
-    return { message: d.message || 'Invalid query', position: Number(d.position) || 0 };
+    return { message: d.message || tr('common.invalidQuery'), position: Number(d.position) || 0 };
   }
   return null;
 }
@@ -48,6 +49,7 @@ export function AssetDslInput({
   error: AssetDslError | null;
   onApply: (query: string) => void;
 }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState(value);
   const [help, setHelp] = useState(false);
 
@@ -66,15 +68,15 @@ export function AssetDslInput({
             onKeyDown={(e) => {
               if (e.key === 'Enter') apply();
             }}
-            placeholder='Query, e.g. tech=nginx && port>=8000 || title="admin"'
+            placeholder={t('assetDslInput.queryEGTechNginx')}
             className={`pl-8 font-mono text-xs ${error ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
             maxLength={1000}
-            aria-label="Asset query"
+            aria-label={t('common.assetQuery')}
             aria-invalid={!!error}
           />
         </div>
         <Button size="sm" variant="secondary" onClick={apply}>
-          Run query
+          {t('common.runQuery')}
         </Button>
         {value && (
           <Button
@@ -84,12 +86,12 @@ export function AssetDslInput({
               setDraft('');
               onApply('');
             }}
-            aria-label="Clear query"
+            aria-label={t('common.clearQuery')}
           >
             <X className="h-4 w-4" />
           </Button>
         )}
-        <Button size="sm" variant="ghost" onClick={() => setHelp((h) => !h)} aria-label="Query help">
+        <Button size="sm" variant="ghost" onClick={() => setHelp((h) => !h)} aria-label={t('common.queryHelp')}>
           <HelpCircle className="h-4 w-4" />
         </Button>
       </div>
@@ -110,14 +112,11 @@ export function AssetDslInput({
       {help && (
         <div className="space-y-2 rounded border bg-muted/30 p-3 text-xs">
           <p>
-            <strong>Operators:</strong> <code>=</code> contains · <code>==</code> equals · <code>!=</code> does not
-            contain (not equal for numbers) · <code>&gt; &gt;= &lt; &lt;=</code> numbers (port, status_code, risk).
-            Combine with <code>&amp;&amp;</code>/<code>AND</code>, <code>||</code>/<code>OR</code> and parentheses;
-            AND binds tighter. A bare word searches host, value, address and title. Quote values with spaces:
-            <code> title=&quot;log in&quot;</code> (escape with <code>\&quot;</code>).
+            <strong>Operators:</strong> <code>=</code> {t('common.contains')} <code>==</code> {t('common.equals')} <code>!=</code> {t('assetDslInput.doesNotContainNotEqual')} <code>&gt; &gt;= &lt; &lt;=</code> {t('assetDslInput.numbersPortStatusCodeRisk')} <code>&amp;&amp;</code>/<code>AND</code>, <code>||</code>/<code>OR</code> {t('assetDslInput.andParenthesesAndBindsTighter')}
+            <code> title=&quot;log in&quot;</code> {t('common.escapeWith')} <code>\&quot;</code>).
           </p>
           <p>
-            <strong>Fields:</strong> {FIELDS}. Ports and services count only open ports.
+            <strong>Fields:</strong> {t('assetDslInput.portsAndServicesCountOnly', { FIELDS })}
           </p>
           <ul className="space-y-1">
             {EXAMPLES.map((ex) => (
@@ -137,7 +136,7 @@ export function AssetDslInput({
             ))}
           </ul>
           <p className="text-muted-foreground">
-            The query is combined (AND) with the filters above and can be saved in a view.
+            {t('assetDslInput.theQueryIsCombinedAnd')}
           </p>
         </div>
       )}

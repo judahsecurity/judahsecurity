@@ -2,6 +2,7 @@
 
 import { STATUS_META, STATUS_ORDER, type AttackNarrativeStep } from './types';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 export function AttackPathNarrative({
   steps,
@@ -10,6 +11,7 @@ export function AttackPathNarrative({
   steps: AttackNarrativeStep[];
   notDemonstrated?: string;
 }) {
+  const { t } = useI18n();
   return (
     <div className="h-full min-h-[420px] overflow-y-auto rounded-md border border-border/60 bg-[#070b12] p-6">
       <ol className="relative space-y-5 border-l border-slate-700/80 pl-6">
@@ -32,7 +34,7 @@ export function AttackPathNarrative({
       </ol>
       {notDemonstrated ? (
         <div className="mt-6 rounded-md border border-border/70 bg-card/40 px-4 py-3">
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Not demonstrated</p>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t('common.notDemonstrated')}</p>
           <p className="mt-1 text-sm text-muted-foreground">{notDemonstrated}</p>
         </div>
       ) : null}

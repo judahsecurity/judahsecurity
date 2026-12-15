@@ -23,6 +23,7 @@ import {
   Info,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 interface RemediationStep {
   order: number;
@@ -91,36 +92,36 @@ const priorityConfig: Record<string, { color: string; icon: React.ReactNode; lab
   critical: {
     color: 'bg-red-600/20 text-red-400 border-red-600/30',
     icon: <AlertCircle className="h-4 w-4" />,
-    label: 'Fix Immediately',
+    get label() { return tr('common.fixImmediately'); },
   },
   high: {
     color: 'bg-orange-600/20 text-orange-400 border-orange-600/30',
     icon: <AlertTriangle className="h-4 w-4" />,
-    label: 'Fix Within 24-48 Hours',
+    get label() { return tr('remediationPanel.fixWithin2448Hours'); },
   },
   medium: {
     color: 'bg-yellow-600/20 text-yellow-400 border-yellow-600/30',
     icon: <Clock className="h-4 w-4" />,
-    label: 'Fix Within 1-2 Weeks',
+    get label() { return tr('remediationPanel.fixWithin12Weeks'); },
   },
   low: {
     color: 'bg-green-600/20 text-green-400 border-green-600/30',
     icon: <Info className="h-4 w-4" />,
-    label: 'Fix When Convenient',
+    get label() { return tr('remediationPanel.fixWhenConvenient'); },
   },
   informational: {
     color: 'bg-blue-600/20 text-blue-400 border-blue-600/30',
     icon: <BookOpen className="h-4 w-4" />,
-    label: 'Awareness Only',
+    get label() { return tr('common.awarenessOnly'); },
   },
 };
 
 const effortConfig: Record<string, { color: string; label: string }> = {
-  minimal: { color: 'bg-green-600/20 text-green-400', label: '< 30 min' },
-  low: { color: 'bg-green-600/20 text-green-400', label: '1-2 hours' },
-  medium: { color: 'bg-yellow-600/20 text-yellow-400', label: 'Half to full day' },
-  high: { color: 'bg-orange-600/20 text-orange-400', label: 'Multiple days' },
-  significant: { color: 'bg-red-600/20 text-red-400', label: 'Week+' },
+  minimal: { color: 'bg-green-600/20 text-green-400', get label() { return tr('remediationPanel.n30Min'); } },
+  low: { color: 'bg-green-600/20 text-green-400', get label() { return tr('common.n12Hours'); } },
+  medium: { color: 'bg-yellow-600/20 text-yellow-400', get label() { return tr('remediationPanel.halfToFullDay'); } },
+  high: { color: 'bg-orange-600/20 text-orange-400', get label() { return tr('common.multipleDays'); } },
+  significant: { color: 'bg-red-600/20 text-red-400', get label() { return tr('common.week'); } },
 };
 
 const accessConfig: Record<string, string> = {
@@ -132,6 +133,7 @@ const accessConfig: Record<string, string> = {
 };
 
 export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, className }: RemediationPanelProps) {
+  const { t } = useI18n();
   const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set([1]));
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const [showVerification, setShowVerification] = useState(false);
@@ -174,8 +176,8 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
         <Card className={cn("border-muted", className)}>
           <CardContent className="py-8 text-center text-muted-foreground">
             <Shield className="h-12 w-12 mx-auto mb-4 opacity-50" />
-            <p>No remediation guidance available for this finding.</p>
-            <p className="text-sm mt-2">Check the references for more information.</p>
+            <p>{t('remediationPanel.noRemediationGuidanceAvailableFor')}</p>
+            <p className="text-sm mt-2">{t('remediationPanel.checkTheReferencesForMore')}</p>
           </CardContent>
         </Card>
       );
@@ -188,7 +190,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Shield className="h-5 w-5 text-green-400" />
-                Remediation Guidance
+                {t('common.remediationGuidance')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -239,7 +241,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                 {priority.icon}
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Priority</p>
+                <p className="text-xs text-muted-foreground">{t('common.priority')}</p>
                 <p className="text-sm font-medium capitalize">{playbook.priority}</p>
               </div>
             </div>
@@ -249,7 +251,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                 <Clock className="h-4 w-4" />
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Effort</p>
+                <p className="text-xs text-muted-foreground">{t('common.effort')}</p>
                 <p className="text-sm font-medium">{playbook.estimated_time}</p>
               </div>
             </div>
@@ -259,8 +261,8 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                 <Target className="h-4 w-4" />
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Steps</p>
-                <p className="text-sm font-medium">{playbook.steps.length} steps</p>
+                <p className="text-xs text-muted-foreground">{t('common.steps')}</p>
+                <p className="text-sm font-medium">{t('remediationPanel.steps', { stepsCount: playbook.steps.length })}</p>
               </div>
             </div>
             
@@ -269,7 +271,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                 <Users className="h-4 w-4" />
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Access Needed</p>
+                <p className="text-xs text-muted-foreground">{t('common.accessNeeded')}</p>
                 <p className="text-sm font-medium">
                   {playbook.required_access.map(a => accessConfig[a] || a).join(', ')}
                 </p>
@@ -280,12 +282,12 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
           {/* Progress Bar */}
           <div className="space-y-2">
             <div className="flex justify-between text-xs">
-              <span className="text-muted-foreground">Progress</span>
+              <span className="text-muted-foreground">{t('common.progress')}</span>
               <span className="text-muted-foreground">
-                {completedSteps.size} of {playbook.steps.length} steps complete
+                {t('remediationPanel.ofStepsComplete', { size: completedSteps.size, stepsCount: playbook.steps.length })}
                 {sufficientSteps.length > 0 && (
                   <span className="ml-2 text-cyan-400">
-                    ({sufficientSteps.length} sufficient option{sufficientSteps.length > 1 ? 's' : ''})
+                    {t('remediationPanel.sufficientOption', { sufficientStepsCount: sufficientSteps.length })}
                   </span>
                 )}
               </span>
@@ -305,7 +307,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
               <div className="flex items-center gap-2 p-2 bg-green-600/20 border border-green-600/30 rounded-lg mt-2">
                 <CheckCircle className="h-4 w-4 text-green-400" />
                 <span className="text-sm text-green-400 font-medium">
-                  Ready to resolve - a sufficient remediation step has been completed
+                  {t('remediationPanel.readyToResolveASufficient')}
                 </span>
               </div>
             )}
@@ -315,15 +317,15 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
               <div className="flex flex-wrap gap-3 text-xs text-muted-foreground mt-2">
                 <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-cyan-500" />
-                  Sufficient alone
+                  {t('common.sufficientAlone')}
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-gray-500" />
-                  Optional
+                  {t('common.optional')}
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-yellow-500" />
-                  Required
+                  {t('common.required')}
                 </span>
               </div>
             )}
@@ -347,7 +349,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
         <CardHeader className="pb-2">
           <CardTitle className="text-base flex items-center gap-2">
             <Zap className="h-4 w-4 text-yellow-400" />
-            Remediation Steps
+            {t('common.remediationSteps')}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -406,12 +408,12 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                         {/* Step type badges */}
                         {step.is_sufficient && (
                           <Badge className="text-xs bg-cyan-600/20 text-cyan-400 border-cyan-600/30">
-                            Sufficient
+                            {t('common.sufficient')}
                           </Badge>
                         )}
                         {step.is_required === false && !step.is_sufficient && (
                           <Badge variant="outline" className="text-xs text-muted-foreground">
-                            Optional
+                            {t('common.optional')}
                           </Badge>
                         )}
                       </div>
@@ -433,7 +435,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                       <div className="flex items-center justify-between bg-secondary/50 rounded-t-lg px-3 py-1.5 border-b border-muted">
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
                           <Terminal className="h-3 w-3" />
-                          Command
+                          {t('common.command')}
                         </div>
                         <Button
                           variant="ghost"
@@ -446,7 +448,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                           ) : (
                             <Copy className="h-3 w-3 mr-1" />
                           )}
-                          {copiedCommand === `step-${step.order}` ? 'Copied!' : 'Copy'}
+                          {copiedCommand === `step-${step.order}` ? t('common.copied2') : t('common.copy')}
                         </Button>
                       </div>
                       <pre className="bg-secondary/50 rounded-b-lg p-3 overflow-x-auto text-xs font-mono whitespace-pre-wrap">
@@ -458,7 +460,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                   {step.code_snippet && (
                     <div className="relative">
                       <div className="flex items-center justify-between bg-secondary/50 rounded-t-lg px-3 py-1.5 border-b border-muted">
-                        <span className="text-xs text-muted-foreground">Code Example</span>
+                        <span className="text-xs text-muted-foreground">{t('common.codeExample')}</span>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -470,7 +472,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                           ) : (
                             <Copy className="h-3 w-3 mr-1" />
                           )}
-                          Copy
+                          {t('common.copy')}
                         </Button>
                       </div>
                       <pre className="bg-secondary/50 rounded-b-lg p-3 overflow-x-auto text-xs font-mono whitespace-pre-wrap">
@@ -503,7 +505,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
           >
             <CardTitle className="text-base flex items-center gap-2">
               <CheckSquare className="h-4 w-4 text-blue-400" />
-              Verification Steps
+              {t('common.verificationSteps')}
               <Badge variant="outline" className="ml-2 text-xs">
                 {playbook.verification.length}
               </Badge>
@@ -524,7 +526,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
                   <p className="text-sm font-medium">{v.order}. {v.description}</p>
                   {v.automated && (
                     <Badge className="bg-blue-600/20 text-blue-400 border-blue-600/30 text-xs">
-                      Auto-verified
+                      {t('common.autoVerified')}
                     </Badge>
                   )}
                 </div>
@@ -560,7 +562,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
             <CardHeader className="pb-2">
               <CardTitle className="text-base flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-orange-400" />
-                Common Mistakes
+                {t('common.commonMistakes')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -582,7 +584,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
             <CardHeader className="pb-2">
               <CardTitle className="text-base flex items-center gap-2">
                 <BookOpen className="h-4 w-4 text-blue-400" />
-                References
+                {t('common.references')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -635,6 +637,7 @@ export function RemediationPanel({ playbook, fallbackRemediation, cwe, cweId, cl
 
 /** Card showing CWE description and potential mitigations from MITRE (remediation recommendations). */
 function CweGuidanceCard({ cwe, cweId }: { cwe?: CweInfo | null; cweId?: string | null }) {
+  const { t } = useI18n();
   const id = cwe?.id || cweId;
   const url = cwe?.url || (id ? `https://cwe.mitre.org/data/definitions/${id.replace('CWE-', '')}.html` : undefined);
 
@@ -645,7 +648,7 @@ function CweGuidanceCard({ cwe, cweId }: { cwe?: CweInfo | null; cweId?: string 
       <CardHeader className="pb-2">
         <CardTitle className="text-base flex items-center gap-2">
           <BookOpen className="h-4 w-4 text-cyan-400" />
-          CWE guidance (MITRE)
+          {t('remediationPanel.cweGuidanceMitre')}
           {id && (
             <Badge variant="outline" className="text-xs font-mono">
               {id}
@@ -662,7 +665,7 @@ function CweGuidanceCard({ cwe, cweId }: { cwe?: CweInfo | null; cweId?: string 
         )}
         {cwe?.mitigations && cwe.mitigations.length > 0 && (
           <div>
-            <p className="text-xs font-medium text-cyan-400 mb-2">Potential mitigations</p>
+            <p className="text-xs font-medium text-cyan-400 mb-2">{t('common.potentialMitigations')}</p>
             <ul className="space-y-2">
               {cwe.mitigations.map((m, i) => (
                 <li key={i} className="text-sm text-muted-foreground flex flex-col gap-0.5 pl-2 border-l-2 border-cyan-600/30">
@@ -685,7 +688,7 @@ function CweGuidanceCard({ cwe, cweId }: { cwe?: CweInfo | null; cweId?: string 
             className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
           >
             <ExternalLink className="h-3 w-3" />
-            View on CWE.mitre.org
+            {t('remediationPanel.viewOnCweMitreOrg')}
           </a>
         )}
       </CardContent>

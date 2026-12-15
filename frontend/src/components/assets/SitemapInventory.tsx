@@ -30,6 +30,7 @@ import {
 import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { PAGE_TYPE_LABEL, SitemapEntryDetail } from '@/components/assets/SitemapEntryDetail';
+import { useI18n, tr } from '@/i18n';
 
 export type SitemapNode = {
   kind: string;
@@ -64,11 +65,11 @@ type OnSelect = (row: SitemapNode) => void;
 type FilterKey = 'secrets' | 'login' | 'sso' | 'screenshots' | 'response';
 
 const FILTERS: { key: FilterKey; label: string }[] = [
-  { key: 'secrets', label: 'Secrets' },
-  { key: 'login', label: 'Login' },
+  { key: 'secrets', get label() { return tr('common.secrets'); } },
+  { key: 'login', get label() { return tr('common.login'); } },
   { key: 'sso', label: 'SSO' },
-  { key: 'screenshots', label: 'Screenshots' },
-  { key: 'response', label: 'Response' },
+  { key: 'screenshots', get label() { return tr('nav.screenshots'); } },
+  { key: 'response', get label() { return tr('common.response'); } },
 ];
 
 function matchesFilters(row: SitemapNode, active: Set<FilterKey>) {
@@ -105,10 +106,11 @@ function LoginFlag({ row }: { row: SitemapNode }) {
 }
 
 function SecretsFlag({ row }: { row: SitemapNode }) {
+  const { t } = useI18n();
   if (!row.has_secrets) return <Flag on={false} />;
   const rules = row.secret_rules || [];
   return (
-    <span title={rules.length ? rules.join(', ') : 'Secret-like path or content'}>
+    <span title={rules.length ? rules.join(', ') : t('sitemapInventory.secretLikePathOrContent')}>
       <Flag on />
     </span>
   );
@@ -161,6 +163,7 @@ function RestApiTable({
   primaryHost?: string;
   onSelect?: OnSelect;
 }) {
+  const { t } = useI18n();
   const [methodFilter, setMethodFilter] = useState<string | null>(null);
   const [accessFilter, setAccessFilter] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -224,15 +227,15 @@ function RestApiTable({
       <CardHeader className="py-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <CardTitle className="text-base">REST API Endpoints</CardTitle>
+            <CardTitle className="text-base">{t('sitemapInventory.restApiEndpoints')}</CardTitle>
             <CardDescription>
-              Discovered by {discovered}
-              {summary?.last_captured ? ` · Last captured ${relativeCaptured(summary.last_captured)}` : ''}
+              {t('common.discoveredBy')} {discovered}
+              {summary?.last_captured ? ' ' + t('sitemapInventory.lastCaptured', { last_captured: relativeCaptured(summary.last_captured) }) : ''}
             </CardDescription>
             <div className="flex flex-wrap gap-2 mt-2 text-xs text-muted-foreground">
-              <span>{summary?.endpoint_count ?? rows.length} Endpoints</span>
-              <span>· {summary?.method_count ?? new Set(rows.map((r) => r.method)).size} Methods</span>
-              <span>· {summary?.unauthenticated_count ?? 0} Unauthenticated</span>
+              <span>{summary?.endpoint_count ?? rows.length} {t('common.endpoints')}</span>
+              <span>· {summary?.method_count ?? new Set(rows.map((r) => r.method)).size} {t('common.methods')}</span>
+              <span>· {summary?.unauthenticated_count ?? 0} {t('common.unauthenticated2')}</span>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -240,11 +243,11 @@ function RestApiTable({
               <>
                 <Button variant="outline" size="sm" onClick={downloadYaml}>
                   <Download className="h-3.5 w-3.5 mr-1.5" />
-                  Download OpenAPI YAML
+                  {t('sitemapInventory.downloadOpenapiYaml')}
                 </Button>
                 <Button variant="outline" size="sm" onClick={viewSpec}>
                   <FileJson className="h-3.5 w-3.5 mr-1.5" />
-                  View Spec
+                  {t('common.viewSpec')}
                 </Button>
               </>
             )}
@@ -260,7 +263,7 @@ function RestApiTable({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search endpoints"
+              placeholder={t('common.searchEndpoints')}
               className="max-w-xs h-8"
             />
             {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
@@ -280,7 +283,7 @@ function RestApiTable({
               className="h-8"
               onClick={() => setAccessFilter((cur) => (cur === 'no_auth' ? null : 'no_auth'))}
             >
-              No Auth
+              {t('common.noAuth')}
             </Button>
             <Button
               size="sm"
@@ -288,25 +291,25 @@ function RestApiTable({
               className="h-8"
               onClick={() => setAccessFilter((cur) => (cur === 'auth_required' ? null : 'auth_required'))}
             >
-              Auth Required
+              {t('common.authRequired')}
             </Button>
           </div>
           <div className="rounded-md border border-border max-h-[480px] overflow-auto">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-24">Method</TableHead>
-                  <TableHead>Path</TableHead>
-                  <TableHead className="w-28">Parameters</TableHead>
-                  <TableHead className="w-32">Access</TableHead>
-                  <TableHead className="w-24">Response</TableHead>
+                  <TableHead className="w-24">{t('common.method')}</TableHead>
+                  <TableHead>{t('common.path')}</TableHead>
+                  <TableHead className="w-28">{t('common.parameters')}</TableHead>
+                  <TableHead className="w-32">{t('common.access2')}</TableHead>
+                  <TableHead className="w-24">{t('common.response')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-6">
-                      No endpoints match the current filters
+                      {t('sitemapInventory.noEndpointsMatchTheCurrent')}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -326,8 +329,7 @@ function RestApiTable({
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {row.param_count ?? row.parameters?.length ?? 0} param
-                      {(row.param_count ?? row.parameters?.length ?? 0) === 1 ? '' : 's'}
+                      {t('sitemapInventory.param', { value: row.param_count ?? row.parameters?.length ?? 0 })}
                     </TableCell>
                     <TableCell className="text-xs">{accessLabel(row.access)}</TableCell>
                     <TableCell className={cn('font-mono text-xs', statusClass(row.http_status))}>
@@ -520,6 +522,7 @@ function SitemapTree({
   onSelect: OnSelect;
   forceExpand: boolean;
 }) {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const tree = useMemo(() => buildTree(rows), [rows]);
   const allKeys = useMemo(() => allFolderKeys(tree), [tree]);
@@ -539,14 +542,14 @@ function SitemapTree({
       <CardHeader className="py-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <CardTitle className="text-base">Sitemap ({rows.length})</CardTitle>
-            <CardDescription>Select a path for login, secret and response evidence</CardDescription>
+            <CardTitle className="text-base">{t('sitemapInventory.sitemap', { rowsCount: rows.length })}</CardTitle>
+            <CardDescription>{t('sitemapInventory.selectAPathForLogin')}</CardDescription>
           </div>
           <div className="flex items-center gap-2">
             {allKeys.length > 0 && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => setExpanded(new Set(allKeys))}>Show all</Button>
-                <Button variant="ghost" size="sm" onClick={() => setExpanded(new Set())}>Collapse all</Button>
+                <Button variant="ghost" size="sm" onClick={() => setExpanded(new Set(allKeys))}>{t('common.showAll')}</Button>
+                <Button variant="ghost" size="sm" onClick={() => setExpanded(new Set())}>{t('common.collapseAll')}</Button>
               </>
             )}
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setCollapsed((v) => !v)}>
@@ -558,18 +561,18 @@ function SitemapTree({
       {!collapsed && (
         <CardContent className="pt-0">
           {rows.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">None discovered yet</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">{t('sitemapInventory.noneDiscoveredYet')}</p>
           ) : (
             <div className="max-h-[560px] overflow-auto rounded-md border border-border">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Path</TableHead>
-                    <TableHead className="w-20 text-center">Secrets</TableHead>
-                    <TableHead className="w-28 text-center">Login</TableHead>
+                    <TableHead>{t('common.path')}</TableHead>
+                    <TableHead className="w-20 text-center">{t('common.secrets')}</TableHead>
+                    <TableHead className="w-28 text-center">{t('common.login')}</TableHead>
                     <TableHead className="w-16 text-center">SSO</TableHead>
-                    <TableHead className="w-24 text-center">Screenshots</TableHead>
-                    <TableHead className="w-24 text-center">Response</TableHead>
+                    <TableHead className="w-24 text-center">{t('nav.screenshots')}</TableHead>
+                    <TableHead className="w-24 text-center">{t('common.response')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -585,6 +588,7 @@ function SitemapTree({
 }
 
 function ExternalTable({ rows, onSelect }: { rows: SitemapNode[]; onSelect: OnSelect }) {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const visible = showAll ? rows : rows.slice(0, 200);
@@ -594,13 +598,13 @@ function ExternalTable({ rows, onSelect }: { rows: SitemapNode[]; onSelect: OnSe
       <CardHeader className="py-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <CardTitle className="text-base">External URLs ({rows.length})</CardTitle>
-            <CardDescription>Other hosts this application links to or loads</CardDescription>
+            <CardTitle className="text-base">{t('sitemapInventory.externalUrls', { rowsCount: rows.length })}</CardTitle>
+            <CardDescription>{t('sitemapInventory.otherHostsThisApplicationLinks')}</CardDescription>
           </div>
           <div className="flex items-center gap-2">
             {rows.length > 200 && (
               <Button variant="ghost" size="sm" onClick={() => setShowAll((v) => !v)}>
-                {showAll ? 'Collapse all' : 'Show all'}
+                {showAll ? t('common.collapseAll') : t('common.showAll')}
               </Button>
             )}
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setCollapsed((v) => !v)}>
@@ -612,18 +616,18 @@ function ExternalTable({ rows, onSelect }: { rows: SitemapNode[]; onSelect: OnSe
       {!collapsed && (
         <CardContent className="pt-0">
           {rows.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">None discovered yet</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">{t('sitemapInventory.noneDiscoveredYet')}</p>
           ) : (
             <div className="max-h-[480px] overflow-auto rounded-md border border-border">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
                     <TableHead>URL</TableHead>
-                    <TableHead className="w-20 text-center">Secrets</TableHead>
-                    <TableHead className="w-28 text-center">Login</TableHead>
+                    <TableHead className="w-20 text-center">{t('common.secrets')}</TableHead>
+                    <TableHead className="w-28 text-center">{t('common.login')}</TableHead>
                     <TableHead className="w-16 text-center">SSO</TableHead>
-                    <TableHead className="w-24 text-center">Screenshots</TableHead>
-                    <TableHead className="w-24 text-center">Response</TableHead>
+                    <TableHead className="w-24 text-center">{t('nav.screenshots')}</TableHead>
+                    <TableHead className="w-24 text-center">{t('common.response')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -652,7 +656,7 @@ function ExternalTable({ rows, onSelect }: { rows: SitemapNode[]; onSelect: OnSe
             </div>
           )}
           {!showAll && rows.length > 200 && (
-            <p className="mt-2 text-xs text-muted-foreground">Showing 200 of {rows.length}. Use Show all to expand.</p>
+            <p className="mt-2 text-xs text-muted-foreground">{t('sitemapInventory.showing200OfUseShow', { rowsCount: rows.length })}</p>
           )}
         </CardContent>
       )}
@@ -661,6 +665,7 @@ function ExternalTable({ rows, onSelect }: { rows: SitemapNode[]; onSelect: OnSe
 }
 
 function ImportEvidenceButton({ assetId, onImported }: { assetId: number; onImported?: () => void }) {
+  const { t } = useI18n();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -707,7 +712,7 @@ function ImportEvidenceButton({ assetId, onImported }: { assetId: number; onImpo
       />
       <Button variant="outline" size="sm" className="h-8" disabled={busy} onClick={() => input.current?.click()}>
         {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
-        Import capture
+        {t('common.importCapture')}
       </Button>
       {message && <span className="text-xs text-muted-foreground">{message}</span>}
     </div>
@@ -747,6 +752,7 @@ export function SitemapInventory({
   assetId?: number;
   onChanged?: () => void;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState<Set<FilterKey>>(new Set());
   const [selected, setSelected] = useState<SitemapNode | null>(null);
@@ -785,9 +791,9 @@ export function SitemapInventory({
     return (
       <Card>
         <CardHeader className="py-4">
-          <CardTitle className="text-base">Sitemap</CardTitle>
+          <CardTitle className="text-base">{t('common.sitemap')}</CardTitle>
           <CardDescription>
-            No paths yet. Run a crawl or screenshot, or import a captured page load ({'{"requests": [...]}'}).
+            {t('sitemapInventory.noPathsYetRunA')}{'{"requests": [...]}'}).
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-0">
@@ -805,7 +811,7 @@ export function SitemapInventory({
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search sitemap paths…"
+            placeholder={t('sitemapInventory.searchSitemapPaths')}
             className="pl-9"
           />
         </div>

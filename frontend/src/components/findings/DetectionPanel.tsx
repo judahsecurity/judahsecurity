@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 export interface ScannerDetection {
   request?: string;
@@ -24,6 +25,7 @@ interface DetectionPanelProps {
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   const onCopy = async () => {
@@ -43,7 +45,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       size="sm"
       className="h-7 px-2 text-xs"
       onClick={onCopy}
-      aria-label={`Copy ${label}`}
+      aria-label={t('detectionPanel.copy', { label })}
     >
       {copied ? (
         <Check className="h-3.5 w-3.5 text-green-400" />
@@ -65,6 +67,7 @@ function DumpBlock({
   copyable?: boolean;
   collapsed?: boolean;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(!collapsed);
   const large = collapsed || text.length > 4000;
 
@@ -81,7 +84,7 @@ function DumpBlock({
               className="h-7 text-xs"
               onClick={() => setOpen((v) => !v)}
             >
-              {open ? 'Collapse' : 'Expand'}
+              {open ? t('common.collapse') : t('common.expand')}
             </Button>
           )}
           {copyable && <CopyButton text={text} label={title} />}
@@ -109,6 +112,7 @@ export function hasScannerDetection(detection?: ScannerDetection | null): boolea
 }
 
 export function DetectionPanel({ detection, className }: DetectionPanelProps) {
+  const { t } = useI18n();
   if (!hasScannerDetection(detection)) {
     return null;
   }
@@ -118,31 +122,31 @@ export function DetectionPanel({ detection, className }: DetectionPanelProps) {
   return (
     <div className={cn('space-y-5', className)}>
       <div className="space-y-1">
-        <p className="text-sm font-semibold">Detection</p>
+        <p className="text-sm font-semibold">{t('common.detection')}</p>
         <p className="text-xs text-muted-foreground">
-          How this vulnerability was detected and matched
+          {t('detectionPanel.howThisVulnerabilityWasDetected')}
         </p>
       </div>
 
-      {d.request && <DumpBlock title="Request" text={d.request} />}
-      {d.curl_command && <DumpBlock title="cURL Command" text={d.curl_command} />}
-      {d.response && <DumpBlock title="Response" text={d.response} />}
+      {d.request && <DumpBlock title={t('common.request')} text={d.request} />}
+      {d.curl_command && <DumpBlock title={t('common.curlCommand')} text={d.curl_command} />}
+      {d.response && <DumpBlock title={t('common.response')} text={d.response} />}
       {d.match && (
         <div className="space-y-2">
-          <p className="text-sm font-semibold">Match</p>
+          <p className="text-sm font-semibold">{t('common.match')}</p>
           <p className="text-sm font-mono break-all text-muted-foreground">{d.match}</p>
         </div>
       )}
       {d.match_criteria && (
         <div className="space-y-2">
-          <p className="text-sm font-semibold">Match Criteria</p>
+          <p className="text-sm font-semibold">{t('common.matchCriteria')}</p>
           <pre className="text-xs font-mono whitespace-pre-wrap break-all rounded-md bg-black/40 border border-border/50 p-3 overflow-x-auto">
             {d.match_criteria}
           </pre>
         </div>
       )}
       {d.template_yaml && (
-        <DumpBlock title="Template" text={d.template_yaml} collapsed />
+        <DumpBlock title={t('common.template')} text={d.template_yaml} collapsed />
       )}
     </div>
   );

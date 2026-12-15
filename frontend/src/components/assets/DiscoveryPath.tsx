@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 // Enhanced discovery step with relationship information
 interface DiscoveryStep {
@@ -68,52 +69,52 @@ const entityTypeConfig: Record<string, {
   parent_company: {
     icon: Building2,
     colorClass: 'bg-violet-500/10 text-violet-500 border-violet-500/20',
-    label: 'Parent Company'
+    get label() { return tr('common.parentCompany'); }
   },
   organization: {
     icon: Building,
     colorClass: 'bg-blue-600/10 text-blue-600 border-blue-600/20',
-    label: 'Organization'
+    get label() { return tr('dashboard.breakdown.group.organization'); }
   },
   subsidiary: {
     icon: Building,
     colorClass: 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20',
-    label: 'Subsidiary'
+    get label() { return tr('common.subsidiary'); }
   },
   domain: {
     icon: Globe,
     colorClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-    label: 'Domain'
+    get label() { return tr('common.domain'); }
   },
   subdomain: {
     icon: Globe,
     colorClass: 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20',
-    label: 'Subdomain'
+    get label() { return tr('common.subdomain'); }
   },
   ip_address: {
     icon: Server,
     colorClass: 'bg-green-500/10 text-green-500 border-green-500/20',
-    label: 'IP Address'
+    get label() { return tr('common.ipAddress'); }
   },
   ip_range: {
     icon: Network,
     colorClass: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-    label: 'IP Range (CIDR)'
+    get label() { return tr('discoveryPath.ipRangeCidr'); }
   },
   certificate: {
     icon: Lock,
     colorClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
-    label: 'SSL Certificate'
+    get label() { return tr('common.sslCertificate'); }
   },
   registrant: {
     icon: Users,
     colorClass: 'bg-purple-500/10 text-purple-500 border-purple-500/20',
-    label: 'Registrant'
+    get label() { return tr('common.registrant'); }
   },
   default: {
     icon: Search,
     colorClass: 'bg-gray-500/10 text-gray-500 border-gray-500/20',
-    label: 'Asset'
+    get label() { return tr('common.asset'); }
   }
 };
 
@@ -365,6 +366,7 @@ function buildAttributionChain(props: DiscoveryPathProps): Array<{
 }
 
 export function DiscoveryPath(props: DiscoveryPathProps) {
+  const { t } = useI18n();
   const {
     value,
     assetType,
@@ -397,14 +399,13 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
             <AlertTriangle className="h-5 w-5 text-orange-500 flex-shrink-0 mt-0.5" />
             <div>
               <p className="font-medium text-orange-600 dark:text-orange-400">
-                Ephemeral Cloud IP - Do Not Scan Directly
+                {t('discoveryPath.ephemeralCloudIpDoNot')}
               </p>
               <p className="text-sm text-muted-foreground mt-1">
-                This IP ({value}) is hosted on <span className="font-medium">{hostingProvider?.toUpperCase() || 'cloud infrastructure'}</span> and 
-                could change at any time. Scanning this IP directly may target someone else&apos;s infrastructure.
+                {t('discoveryPath.thisIpIsHostedOn', { value })} <span className="font-medium">{hostingProvider?.toUpperCase() || t('common.cloudInfrastructure')}</span> {t('discoveryPath.andCouldChangeAtAny')}
                 {resolvedFrom && (
                   <span className="block mt-1">
-                    <span className="font-medium">Scan by hostname instead:</span> {resolvedFrom}
+                    <span className="font-medium">{t('discoveryPath.scanByHostnameInstead')}</span> {resolvedFrom}
                   </span>
                 )}
               </p>
@@ -420,11 +421,10 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
             <CheckCircle className="h-5 w-5 text-green-500 flex-shrink-0 mt-0.5" />
             <div>
               <p className="font-medium text-green-600 dark:text-green-400">
-                Owned Infrastructure - Safe to Scan
+                {t('discoveryPath.ownedInfrastructureSafeToScan')}
               </p>
               <p className="text-sm text-muted-foreground mt-1">
-                This IP is within your organization&apos;s allocated CIDR blocks (from WhoisXML). 
-                It is static infrastructure that you control.
+                {t('discoveryPath.thisIpIsWithinYour')}
               </p>
             </div>
           </div>
@@ -441,13 +441,13 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
             <sourceInfo.icon className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-xs text-muted-foreground uppercase tracking-wide">Discovered via</p>
+            <p className="text-xs text-muted-foreground uppercase tracking-wide">{t('common.discoveredVia')}</p>
             <p className="text-sm font-medium">{sourceInfo.name}</p>
           </div>
         </div>
         {associationConfidence != null && (
           <Badge variant="outline" className="text-xs">
-            {associationConfidence}% confidence
+            {t('discoveryPath.confidence', { associationConfidence })}
           </Badge>
         )}
       </div>
@@ -479,12 +479,12 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
         <details className="group">
           <summary className="text-sm text-muted-foreground cursor-pointer hover:text-foreground flex items-center gap-1">
             <ChevronRight className="h-4 w-4 group-open:rotate-90 transition-transform" />
-            View raw discovery chain data ({discoveryChain.length} steps)
+            {t('discoveryPath.viewRawDiscoveryChainData', { discoveryChainCount: discoveryChain.length })}
           </summary>
           <div className="mt-2 pl-5 space-y-2">
             {discoveryChain.map((step, index) => (
               <div key={index} className="text-sm bg-muted/30 rounded p-2 font-mono">
-                <span className="text-muted-foreground">Step {step.step}:</span>{' '}
+                <span className="text-muted-foreground">{t('discoveryPath.step', { step: step.step })}</span>{' '}
                 <span className="text-primary">{step.source}</span>
                 {step.entity_type && (
                   <span className="text-muted-foreground"> [{step.entity_type}]</span>
@@ -492,28 +492,28 @@ export function DiscoveryPath(props: DiscoveryPathProps) {
                 {step.entity_value && (
                   <>
                     <br />
-                    <span className="text-muted-foreground ml-4">→ entity: </span>
+                    <span className="text-muted-foreground ml-4">{t('common.entity')} </span>
                     <span className="text-blue-500">{step.entity_value}</span>
                   </>
                 )}
                 {step.relationship && (
                   <>
                     <br />
-                    <span className="text-muted-foreground ml-4">→ relationship: </span>
+                    <span className="text-muted-foreground ml-4">{t('common.relationship')} </span>
                     <span className="text-green-500">{step.relationship}</span>
                   </>
                 )}
                 {step.match_type && (
                   <>
                     <br />
-                    <span className="text-muted-foreground ml-4">→ match_type: </span>
+                    <span className="text-muted-foreground ml-4">{t('common.matchType')} </span>
                     <span>{step.match_type}</span>
                   </>
                 )}
                 {step.match_value && (
                   <>
                     <br />
-                    <span className="text-muted-foreground ml-4">→ matched: </span>
+                    <span className="text-muted-foreground ml-4">{t('common.matched')} </span>
                     <span className="text-yellow-500">{step.match_value}</span>
                   </>
                 )}

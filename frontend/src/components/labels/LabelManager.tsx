@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface LabelManagerProps {
   assetId?: number;
@@ -57,6 +58,7 @@ export function LabelManager({
   onLabelsChange,
   mode = 'inline',
 }: LabelManagerProps) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [labels, setLabels] = useState<Label[]>([]);
   const [currentLabels, setCurrentLabels] = useState<Label[]>(selectedLabels);
@@ -103,7 +105,7 @@ export function LabelManager({
       setLabels([...labels, label]);
       setNewLabelName('');
       setShowCreateDialog(false);
-      toast({ title: `Label "${label.name}" created` });
+      toast({ title: t('labelManager.labelCreated', { name: label.name }) });
       
       // Auto-assign to current asset if in inline mode
       if (assetId && mode === 'inline') {
@@ -111,8 +113,8 @@ export function LabelManager({
       }
     } catch (error: any) {
       toast({
-        title: 'Failed to create label',
-        description: error.response?.data?.detail || 'Unknown error',
+        title: t('labelManager.failedToCreateLabel'),
+        description: error.response?.data?.detail || t('common.unknownError'),
         variant: 'destructive',
       });
     } finally {
@@ -138,7 +140,7 @@ export function LabelManager({
         await handleToggleLabel(label);
       }
     } catch (error) {
-      toast({ title: 'Failed to create label', variant: 'destructive' });
+      toast({ title: t('labelManager.failedToCreateLabel'), variant: 'destructive' });
     } finally {
       setCreating(false);
     }
@@ -183,7 +185,7 @@ export function LabelManager({
         }
       }
     } catch (error) {
-      toast({ title: 'Failed to update label', variant: 'destructive' });
+      toast({ title: t('labelManager.failedToUpdateLabel'), variant: 'destructive' });
     }
   };
 
@@ -192,9 +194,9 @@ export function LabelManager({
       await api.deleteLabel(label.id);
       setLabels(labels.filter(l => l.id !== label.id));
       setCurrentLabels(currentLabels.filter(l => l.id !== label.id));
-      toast({ title: `Label "${label.name}" deleted` });
+      toast({ title: t('labelManager.labelDeleted', { name: label.name }) });
     } catch (error) {
-      toast({ title: 'Failed to delete label', variant: 'destructive' });
+      toast({ title: t('labelManager.failedToDeleteLabel'), variant: 'destructive' });
     }
   };
 
@@ -210,9 +212,9 @@ export function LabelManager({
       setCurrentLabels(currentLabels.map(l => l.id === updated.id ? updated : l));
       setEditingLabel(null);
       setNewLabelName('');
-      toast({ title: 'Label updated' });
+      toast({ title: t('common.labelUpdated') });
     } catch (error) {
-      toast({ title: 'Failed to update label', variant: 'destructive' });
+      toast({ title: t('labelManager.failedToUpdateLabel'), variant: 'destructive' });
     }
   };
 
@@ -253,7 +255,7 @@ export function LabelManager({
                 <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   ref={inputRef}
-                  placeholder="Search or create label..."
+                  placeholder={t('labelManager.searchOrCreateLabel')}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="pl-8 h-8"
@@ -304,14 +306,14 @@ export function LabelManager({
                         className="cursor-pointer"
                       >
                         <Plus className="h-4 w-4 mr-2" />
-                        Create &quot;{search.trim()}&quot;
+                        {t('labelManager.create', { value: search.trim() })}
                       </DropdownMenuItem>
                     </>
                   )}
                   
                   {filteredLabels.length === 0 && !showQuickCreate && (
                     <div className="p-4 text-center text-sm text-muted-foreground">
-                      No labels found
+                      {t('labelManager.noLabelsFound')}
                     </div>
                   )}
                 </>
@@ -321,7 +323,7 @@ export function LabelManager({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setShowCreateDialog(true)}>
               <Plus className="h-4 w-4 mr-2" />
-              Create new label...
+              {t('labelManager.createNewLabel')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -339,25 +341,25 @@ export function LabelManager({
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>{editingLabel ? 'Edit Label' : 'Create New Label'}</DialogTitle>
+              <DialogTitle>{editingLabel ? t('common.editLabel') : t('labelManager.createNewLabel2')}</DialogTitle>
               <DialogDescription>
-                {editingLabel ? 'Update the label name and color.' : 'Create a new label to organize your assets.'}
+                {editingLabel ? t('labelManager.updateTheLabelNameAnd') : t('labelManager.createANewLabelTo')}
               </DialogDescription>
             </DialogHeader>
             
             <div className="space-y-4 py-4">
               <div>
-                <label className="text-sm font-medium">Label Name</label>
+                <label className="text-sm font-medium">{t('common.labelName')}</label>
                 <Input
                   value={newLabelName}
                   onChange={(e) => setNewLabelName(e.target.value)}
-                  placeholder="e.g., Production, Critical, External"
+                  placeholder={t('labelManager.eGProductionCriticalExternal')}
                   className="mt-1"
                 />
               </div>
               
               <div>
-                <label className="text-sm font-medium">Color</label>
+                <label className="text-sm font-medium">{t('common.color')}</label>
                 <div className="flex flex-wrap gap-2 mt-2">
                   {PRESET_COLORS.map(color => (
                     <button
@@ -373,10 +375,10 @@ export function LabelManager({
               </div>
               
               <div>
-                <label className="text-sm font-medium">Preview</label>
+                <label className="text-sm font-medium">{t('common.preview')}</label>
                 <div className="mt-2">
                   <Badge style={{ backgroundColor: newLabelColor }} className="text-white">
-                    {newLabelName || 'Label Name'}
+                    {newLabelName || t('common.labelName')}
                   </Badge>
                 </div>
               </div>
@@ -388,14 +390,14 @@ export function LabelManager({
                 setEditingLabel(null);
                 setNewLabelName('');
               }}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button 
                 onClick={editingLabel ? handleUpdateLabel : handleCreateLabel}
                 disabled={!newLabelName.trim() || creating}
               >
                 {creating && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-                {editingLabel ? 'Update' : 'Create'}
+                {editingLabel ? t('common.update') : t('common.create')}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -411,7 +413,7 @@ export function LabelManager({
         <div className="relative flex-1 max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search labels..."
+            placeholder={t('common.searchLabels')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-9"
@@ -419,7 +421,7 @@ export function LabelManager({
         </div>
         <Button onClick={() => setShowCreateDialog(true)}>
           <Plus className="h-4 w-4 mr-2" />
-          New Label
+          {t('common.newLabel')}
         </Button>
       </div>
 
@@ -437,7 +439,7 @@ export function LabelManager({
               <div>
                 <div className="font-medium">{label.name}</div>
                 <div className="text-xs text-muted-foreground">
-                  {label.asset_count || 0} assets
+                  {t('labelManager.assets', { value: label.asset_count || 0 })}
                 </div>
               </div>
             </div>
@@ -455,14 +457,14 @@ export function LabelManager({
                   setNewLabelColor(label.color);
                 }}>
                   <Pencil className="h-4 w-4 mr-2" />
-                  Edit
+                  {t('common.edit')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => handleDeleteLabel(label)}
                   className="text-destructive"
                 >
                   <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
+                  {t('common.delete')}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -483,22 +485,22 @@ export function LabelManager({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editingLabel ? 'Edit Label' : 'Create New Label'}</DialogTitle>
+            <DialogTitle>{editingLabel ? t('common.editLabel') : t('labelManager.createNewLabel2')}</DialogTitle>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
             <div>
-              <label className="text-sm font-medium">Label Name</label>
+              <label className="text-sm font-medium">{t('common.labelName')}</label>
               <Input
                 value={newLabelName}
                 onChange={(e) => setNewLabelName(e.target.value)}
-                placeholder="e.g., Production, Critical, External"
+                placeholder={t('labelManager.eGProductionCriticalExternal')}
                 className="mt-1"
               />
             </div>
             
             <div>
-              <label className="text-sm font-medium">Color</label>
+              <label className="text-sm font-medium">{t('common.color')}</label>
               <div className="flex flex-wrap gap-2 mt-2">
                 {PRESET_COLORS.map(color => (
                   <button
@@ -519,13 +521,13 @@ export function LabelManager({
               setShowCreateDialog(false);
               setEditingLabel(null);
             }}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button 
               onClick={editingLabel ? handleUpdateLabel : handleCreateLabel}
               disabled={!newLabelName.trim()}
             >
-              {editingLabel ? 'Update' : 'Create'}
+              {editingLabel ? t('common.update') : t('common.create')}
             </Button>
           </DialogFooter>
         </DialogContent>

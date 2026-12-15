@@ -21,6 +21,7 @@ import {
   foldEndpoints,
   provenOnly,
 } from './agentGraph';
+import { useI18n } from '@/i18n';
 
 /** Below this zoom node labels are unreadable; pan instead of shrinking further. */
 const MIN_READABLE_ZOOM = 0.62;
@@ -91,6 +92,7 @@ function Legend({ graph }: { graph: AgentAttackGraphData }) {
 }
 
 function Inspector({ node, onClose }: { node: AgentGraphNode; onClose: () => void }) {
+  const { t } = useI18n();
   const kind = KIND_META[node.kind];
   const status = STATUS_STYLE[node.status];
   const ev = node.evidence;
@@ -116,32 +118,33 @@ function Inspector({ node, onClose }: { node: AgentGraphNode; onClose: () => voi
             href={`/findings?id=${node.finding_id}`}
             className="flex items-center gap-1 text-primary hover:underline"
           >
-            Open finding #{node.finding_id}
+            {t('agentAttackGraph.openFinding', { finding_id: node.finding_id })}
             <ExternalLink className="h-3 w-3" />
           </Link>
         ) : null}
-        {node.verification ? <Field label="Verification" value={node.verification.replace(/_/g, ' ')} /> : null}
-        {node.host ? <Field label="Host" value={node.host} mono /> : null}
-        {node.severity ? <Field label="Severity" value={node.severity} /> : null}
+        {node.verification ? <Field label={t('common.verification')} value={node.verification.replace(/_/g, ' ')} /> : null}
+        {node.host ? <Field label={t('common.host')} value={node.host} mono /> : null}
+        {node.severity ? <Field label={t('dashboard.breakdown.group.severity')} value={node.severity} /> : null}
         {node.occurrences && node.occurrences > 1 ? (
-          <Field label="Seen" value={`${node.occurrences} times by the agent`} />
+          <Field label={t('common.seen')} value={`${node.occurrences} times by the agent`} />
         ) : null}
-        {ev ? <EvidenceFields ev={ev} title={node.finding_id ? 'Proof' : 'Step'} /> : null}
-        {node.step_evidence ? <EvidenceFields ev={node.step_evidence} title="First reported" /> : null}
+        {ev ? <EvidenceFields ev={ev} title={node.finding_id ? t('common.proof') : t('common.step')} /> : null}
+        {node.step_evidence ? <EvidenceFields ev={node.step_evidence} title={t('common.firstReported')} /> : null}
       </div>
     </div>
   );
 }
 
 function EvidenceFields({ ev, title }: { ev: AgentGraphEvidence; title: string }) {
+  const { t } = useI18n();
   const where = ev.iteration ? `#${ev.iteration} · ${ev.phase || 'unknown phase'}` : ev.phase;
   return (
     <div className="space-y-2.5 border-t border-border pt-2.5">
       <Field label={title} value={where || '—'} />
-      {ev.tool ? <Field label="Tool" value={ev.tool} mono /> : null}
-      {ev.thought ? <Field label={ev.iteration ? 'Agent reasoning' : 'Not demonstrated'} value={ev.thought} /> : null}
-      {ev.args ? <Field label="Request" value={ev.args} mono block /> : null}
-      {ev.output ? <Field label="Result" value={ev.output} mono block /> : null}
+      {ev.tool ? <Field label={t('common.tool')} value={ev.tool} mono /> : null}
+      {ev.thought ? <Field label={ev.iteration ? t('common.agentReasoning') : t('common.notDemonstrated')} value={ev.thought} /> : null}
+      {ev.args ? <Field label={t('common.request')} value={ev.args} mono block /> : null}
+      {ev.output ? <Field label={t('common.result2')} value={ev.output} mono block /> : null}
     </div>
   );
 }
@@ -182,6 +185,7 @@ function Canvas({
   className?: string;
   onExpand?: () => void;
 }) {
+  const { t } = useI18n();
   const flow = useMemo(() => toFlow(graph), [graph]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = graph.nodes.find((n) => n.id === selectedId) || null;
@@ -263,7 +267,7 @@ function Canvas({
             onClick={onExpand}
           >
             <Maximize2 className="h-3 w-3" />
-            Full path
+            {t('common.fullPath')}
           </Button>
         </div>
       ) : null}
@@ -279,6 +283,7 @@ export function AgentAttackGraph({
   graph: AgentAttackGraphData | null | undefined;
   className?: string;
 }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [onlyProven, setOnlyProven] = useState(false);
   const meta = graph?.meta || {};
@@ -293,10 +298,10 @@ export function AgentAttackGraph({
       <div className={cn('flex flex-1 items-center justify-center p-6 text-center', className)}>
         <div>
           <Route className="mx-auto mb-2 h-8 w-8 text-muted-foreground opacity-40" />
-          <p className="text-xs text-muted-foreground">No attack path yet</p>
+          <p className="text-xs text-muted-foreground">{t('agentAttackGraph.noAttackPathYet')}</p>
           <p className="mt-1 text-[10px] text-muted-foreground/70">
-            The path appears when the agent confirms a vulnerability or captures access.
-            {meta.failed_attempts ? ` ${meta.failed_attempts} failed attempts so far.` : ''}
+            {t('agentAttackGraph.thePathAppearsWhenThe')}
+            {meta.failed_attempts ? ' ' + t('agentAttackGraph.failedAttemptsSoFar', { failed_attempts: meta.failed_attempts }) : ''}
           </p>
         </div>
       </div>
@@ -323,14 +328,14 @@ export function AgentAttackGraph({
               className="h-6 px-2 text-[10px]"
               onClick={() => setOnlyProven((v) => !v)}
             >
-              Proven paths
+              {t('common.provenPaths')}
             </Button>
           ) : null}
           <Button
           variant="ghost"
           size="icon"
           className="h-6 w-6"
-          title="Expand"
+          title={t('common.expand')}
           onClick={() => setExpanded(true)}
         >
             <Maximize2 className="h-3 w-3" />
@@ -348,7 +353,7 @@ export function AgentAttackGraph({
         <DialogContent className="flex h-[85vh] max-w-[92vw] flex-col gap-3 p-5">
           <DialogTitle className="flex items-center gap-2 text-base">
             <Route className="h-4 w-4 text-primary" />
-            Attack path
+            {t('common.attackPath')}
             <span className="ml-2 font-mono text-[11px] font-normal text-muted-foreground">{summary}</span>
           </DialogTitle>
           {meta.objective ? (

@@ -24,6 +24,7 @@ import { Loader2, Plus, ShieldAlert } from 'lucide-react';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { SeverityLevel } from '@/types/asm';
+import { useI18n, tr } from '@/i18n';
 
 interface AddFindingDialogProps {
   assetId: number;
@@ -66,11 +67,11 @@ const initialFormData: FindingFormData = {
 };
 
 const severityOptions: { value: SeverityLevel; label: string; color: string }[] = [
-  { value: 'critical', label: 'Critical', color: 'bg-red-500' },
-  { value: 'high', label: 'High', color: 'bg-orange-500' },
-  { value: 'medium', label: 'Medium', color: 'bg-yellow-500' },
-  { value: 'low', label: 'Low', color: 'bg-blue-500' },
-  { value: 'info', label: 'Informational', color: 'bg-gray-500' },
+  { value: 'critical', get label() { return tr('severity.critical'); }, color: 'bg-red-500' },
+  { value: 'high', get label() { return tr('severity.high'); }, color: 'bg-orange-500' },
+  { value: 'medium', get label() { return tr('severity.medium'); }, color: 'bg-yellow-500' },
+  { value: 'low', get label() { return tr('severity.low'); }, color: 'bg-blue-500' },
+  { value: 'info', get label() { return tr('common.informational'); }, color: 'bg-gray-500' },
 ];
 
 export function AddFindingDialog({
@@ -80,6 +81,7 @@ export function AddFindingDialog({
   onOpenChange,
   onFindingAdded,
 }: AddFindingDialogProps) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formData, setFormData] = useState<FindingFormData>(initialFormData);
@@ -100,8 +102,8 @@ export function AddFindingDialog({
 
     if (!formData.title.trim()) {
       toast({
-        title: 'Validation Error',
-        description: 'Title is required',
+        title: t('common.validationError'),
+        description: t('addFindingDialog.titleIsRequired'),
         variant: 'destructive',
       });
       return;
@@ -139,8 +141,8 @@ export function AddFindingDialog({
       await api.createVulnerability(payload);
 
       toast({
-        title: 'Finding Added',
-        description: 'Manual finding has been successfully created.',
+        title: t('common.findingAdded'),
+        description: t('addFindingDialog.manualFindingHasBeenSuccessfully'),
       });
 
       setFormData(initialFormData);
@@ -148,7 +150,7 @@ export function AddFindingDialog({
       onFindingAdded?.();
     } catch (error) {
       toast({
-        title: 'Error',
+        title: t('common.error'),
         description: getApiErrorMessage(error, 'Failed to create finding'),
         variant: 'destructive',
       });
@@ -170,35 +172,35 @@ export function AddFindingDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldAlert className="h-5 w-5" />
-            Add Manual Finding
+            {t('addFindingDialog.addManualFinding')}
           </DialogTitle>
           <DialogDescription>
-            Create a manual pentest finding for <strong>{assetValue}</strong>
+            {t('addFindingDialog.createAManualPentestFinding')} <strong>{assetValue}</strong>
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div className="col-span-2">
-              <Label htmlFor="title">Title *</Label>
+              <Label htmlFor="title">{t('common.title2')}</Label>
               <Input
                 id="title"
                 name="title"
                 value={formData.title}
                 onChange={handleInputChange}
-                placeholder="e.g., SQL Injection in Login Form"
+                placeholder={t('addFindingDialog.eGSqlInjectionIn')}
                 required
               />
             </div>
 
             <div>
-              <Label htmlFor="severity">Severity *</Label>
+              <Label htmlFor="severity">{t('common.severity')}</Label>
               <Select
                 value={formData.severity}
                 onValueChange={handleSeverityChange}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="Select severity" />
+                  <SelectValue placeholder={t('common.selectSeverity')} />
                 </SelectTrigger>
                 <SelectContent>
                   {severityOptions.map((option) => (
@@ -216,7 +218,7 @@ export function AddFindingDialog({
             </div>
 
             <div>
-              <Label htmlFor="cvss_score">CVSS Score (0.0 - 10.0)</Label>
+              <Label htmlFor="cvss_score">{t('addFindingDialog.cvssScore0010')}</Label>
               <Input
                 id="cvss_score"
                 name="cvss_score"
@@ -231,112 +233,112 @@ export function AddFindingDialog({
             </div>
 
             <div>
-              <Label htmlFor="cve_id">CVE ID</Label>
+              <Label htmlFor="cve_id">{t('common.cveId')}</Label>
               <Input
                 id="cve_id"
                 name="cve_id"
                 value={formData.cve_id}
                 onChange={handleInputChange}
-                placeholder="e.g., CVE-2024-1234"
+                placeholder={t('common.eGCve20241234')}
               />
             </div>
 
             <div>
-              <Label htmlFor="cwe_id">CWE ID</Label>
+              <Label htmlFor="cwe_id">{t('common.cweId')}</Label>
               <Input
                 id="cwe_id"
                 name="cwe_id"
                 value={formData.cwe_id}
                 onChange={handleInputChange}
-                placeholder="e.g., CWE-89"
+                placeholder={t('common.eGCwe89')}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="affected_component">Affected Component</Label>
+              <Label htmlFor="affected_component">{t('common.affectedComponent2')}</Label>
               <Input
                 id="affected_component"
                 name="affected_component"
                 value={formData.affected_component}
                 onChange={handleInputChange}
-                placeholder="e.g., /api/v1/users/login endpoint"
+                placeholder={t('addFindingDialog.eGApiV1Users')}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="description">Description</Label>
+              <Label htmlFor="description">{t('common.description')}</Label>
               <Textarea
                 id="description"
                 name="description"
                 value={formData.description}
                 onChange={handleInputChange}
-                placeholder="Detailed description of the vulnerability..."
+                placeholder={t('addFindingDialog.detailedDescriptionOfTheVulnerability')}
                 rows={3}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="impact">Impact</Label>
+              <Label htmlFor="impact">{t('common.impact')}</Label>
               <Textarea
                 id="impact"
                 name="impact"
                 value={formData.impact}
                 onChange={handleInputChange}
-                placeholder="What is the business impact of this vulnerability?"
+                placeholder={t('addFindingDialog.whatIsTheBusinessImpact')}
                 rows={2}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="steps_to_reproduce">Steps to Reproduce</Label>
+              <Label htmlFor="steps_to_reproduce">{t('addFindingDialog.stepsToReproduce')}</Label>
               <Textarea
                 id="steps_to_reproduce"
                 name="steps_to_reproduce"
                 value={formData.steps_to_reproduce}
                 onChange={handleInputChange}
-                placeholder="1. Navigate to...&#10;2. Enter...&#10;3. Click..."
+                placeholder={t('addFindingDialog.n1NavigateTo2Enter')}
                 rows={4}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="evidence">Evidence</Label>
+              <Label htmlFor="evidence">{t('common.evidence')}</Label>
               <Textarea
                 id="evidence"
                 name="evidence"
                 value={formData.evidence}
                 onChange={handleInputChange}
-                placeholder="HTTP request/response, error messages, etc."
+                placeholder={t('addFindingDialog.httpRequestResponseErrorMessages')}
                 rows={3}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="proof_of_concept">Proof of Concept</Label>
+              <Label htmlFor="proof_of_concept">{t('addFindingDialog.proofOfConcept')}</Label>
               <Textarea
                 id="proof_of_concept"
                 name="proof_of_concept"
                 value={formData.proof_of_concept}
                 onChange={handleInputChange}
-                placeholder="Code, payload, or commands to demonstrate the vulnerability..."
+                placeholder={t('addFindingDialog.codePayloadOrCommandsTo')}
                 rows={3}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="remediation">Remediation</Label>
+              <Label htmlFor="remediation">{t('nav.remediation')}</Label>
               <Textarea
                 id="remediation"
                 name="remediation"
                 value={formData.remediation}
                 onChange={handleInputChange}
-                placeholder="Recommended steps to fix this vulnerability..."
+                placeholder={t('addFindingDialog.recommendedStepsToFixThis')}
                 rows={3}
               />
             </div>
 
             <div className="col-span-2">
-              <Label htmlFor="references">References (one per line)</Label>
+              <Label htmlFor="references">{t('addFindingDialog.referencesOnePerLine')}</Label>
               <Textarea
                 id="references"
                 name="references"
@@ -355,7 +357,7 @@ export function AddFindingDialog({
               onClick={handleClose}
               disabled={isSubmitting}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="submit" disabled={isSubmitting}>
               {isSubmitting ? (
@@ -366,7 +368,7 @@ export function AddFindingDialog({
               ) : (
                 <>
                   <Plus className="mr-2 h-4 w-4" />
-                  Add Finding
+                  {t('common.addFinding')}
                 </>
               )}
             </Button>

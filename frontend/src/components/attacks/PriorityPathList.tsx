@@ -5,11 +5,12 @@ import { ShieldCheck } from 'lucide-react';
 import { SeverityChip } from '@/components/ui/severity-chip';
 import { cn } from '@/lib/utils';
 import type { AttackPath, PriorityTier } from './types';
+import { useI18n, tr } from '@/i18n';
 
 export const TIER_META: Record<PriorityTier, { label: string; color: string; hint: string }> = {
-  fix_now: { label: 'Fix now', color: '#ef4444', hint: 'Proven or known-exploited, and reaches something that matters' },
-  high: { label: 'High', color: '#f97316', hint: 'Serious, but missing proof, exposure or impact' },
-  monitor: { label: 'Monitor', color: '#64748b', hint: 'Low impact, unproven or already resolved' },
+  fix_now: { get label() { return tr('common.fixNow'); }, color: '#ef4444', get hint() { return tr('priorityPathList.provenOrKnownExploitedAnd'); } },
+  high: { get label() { return tr('severity.high'); }, color: '#f97316', get hint() { return tr('priorityPathList.seriousButMissingProofExposure'); } },
+  monitor: { get label() { return tr('common.monitor'); }, color: '#64748b', get hint() { return tr('priorityPathList.lowImpactUnprovenOrAlready'); } },
 };
 
 const TIERS: PriorityTier[] = ['fix_now', 'high', 'monitor'];
@@ -42,6 +43,7 @@ export function PriorityPathList({
   selectedId?: string;
   onSelect: (id: string) => void;
 }) {
+  const { t: tl } = useI18n();
   const [filter, setFilter] = useState<PriorityTier | 'all'>('all');
   const counts = useMemo(
     () => Object.fromEntries(TIERS.map((t) => [t, paths.filter((p) => tierOf(p) === t).length])) as Record<PriorityTier, number>,
@@ -65,7 +67,7 @@ export function PriorityPathList({
               )}
             >
               {meta ? <span className="h-1.5 w-1.5 rounded-full" style={{ background: meta.color }} /> : null}
-              {meta ? meta.label : 'All'}
+              {meta ? meta.label : tl('common.all2')}
               <span className="tabular-nums opacity-70">{t === 'all' ? paths.length : counts[t]}</span>
             </button>
           );
@@ -88,7 +90,7 @@ export function PriorityPathList({
                 <div className="flex items-start gap-2">
                   <SeverityChip severity={p.severity} className="mt-0.5" />
                   <span className={cn('line-clamp-2 flex-1 text-sm leading-snug', selected && 'text-foreground')}>{p.title}</span>
-                  {p.verified ? <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" aria-label="Exploit verified" /> : null}
+                  {p.verified ? <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" aria-label={tl('common.exploitVerified')} /> : null}
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{p.priority?.score ?? ''}</span>
                 </div>
                 {p.priority?.reasons?.length ? (
@@ -100,7 +102,7 @@ export function PriorityPathList({
             </li>
           );
         })}
-        {shown.length === 0 ? <li className="py-6 text-center text-xs text-muted-foreground">No paths in this tier.</li> : null}
+        {shown.length === 0 ? <li className="py-6 text-center text-xs text-muted-foreground">{tl('priorityPathList.noPathsInThisTier')}</li> : null}
       </ul>
     </div>
   );

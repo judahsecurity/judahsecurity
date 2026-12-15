@@ -51,6 +51,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate, cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 interface Exception {
   id: number;
@@ -93,27 +94,28 @@ interface Stats {
 }
 
 const exceptionTypeConfig: Record<string, { label: string; icon: any; color: string }> = {
-  risk_accepted: { label: 'Risk Accepted', icon: ShieldX, color: 'text-blue-400 bg-blue-600/20 border-blue-600/30' },
-  mitigated: { label: 'Mitigated', icon: ShieldCheck, color: 'text-cyan-400 bg-cyan-600/20 border-cyan-600/30' },
-  false_positive: { label: 'False Positive', icon: XCircle, color: 'text-gray-400 bg-gray-600/20 border-gray-600/30' },
-  deferred: { label: 'Deferred', icon: Clock, color: 'text-yellow-400 bg-yellow-600/20 border-yellow-600/30' },
+  risk_accepted: { get label() { return tr('common.riskAccepted'); }, icon: ShieldX, color: 'text-blue-400 bg-blue-600/20 border-blue-600/30' },
+  mitigated: { get label() { return tr('common.mitigated'); }, icon: ShieldCheck, color: 'text-cyan-400 bg-cyan-600/20 border-cyan-600/30' },
+  false_positive: { get label() { return tr('common.falsePositive2'); }, icon: XCircle, color: 'text-gray-400 bg-gray-600/20 border-gray-600/30' },
+  deferred: { get label() { return tr('common.deferred'); }, icon: Clock, color: 'text-yellow-400 bg-yellow-600/20 border-yellow-600/30' },
 };
 
 const statusConfig: Record<string, { label: string; color: string }> = {
-  pending_approval: { label: 'Pending Approval', color: 'bg-yellow-600/20 text-yellow-400 border-yellow-600/30' },
-  approved: { label: 'Approved', color: 'bg-green-600/20 text-green-400 border-green-600/30' },
-  rejected: { label: 'Rejected', color: 'bg-red-600/20 text-red-400 border-red-600/30' },
-  expired: { label: 'Expired', color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
+  pending_approval: { get label() { return tr('common.pendingApproval'); }, color: 'bg-yellow-600/20 text-yellow-400 border-yellow-600/30' },
+  approved: { get label() { return tr('common.approved'); }, color: 'bg-green-600/20 text-green-400 border-green-600/30' },
+  rejected: { get label() { return tr('common.rejected'); }, color: 'bg-red-600/20 text-red-400 border-red-600/30' },
+  expired: { get label() { return tr('common.expired'); }, color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
 };
 
 const residualRiskConfig: Record<string, { label: string; color: string }> = {
-  critical: { label: 'Critical', color: 'text-red-400' },
-  high: { label: 'High', color: 'text-orange-400' },
-  medium: { label: 'Medium', color: 'text-yellow-400' },
-  low: { label: 'Low', color: 'text-green-400' },
+  critical: { get label() { return tr('severity.critical'); }, color: 'text-red-400' },
+  high: { get label() { return tr('severity.high'); }, color: 'text-orange-400' },
+  medium: { get label() { return tr('severity.medium'); }, color: 'text-yellow-400' },
+  low: { get label() { return tr('severity.low'); }, color: 'text-green-400' },
 };
 
 export default function ExceptionsPage() {
+  const { t } = useI18n();
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +156,7 @@ export default function ExceptionsPage() {
       setStats(statsData);
     } catch (err: any) {
       console.error('Failed to fetch exceptions:', err);
-      setError(err.message || 'Failed to fetch exceptions');
+      setError(err.message || t('exceptions.failedToFetchExceptions'));
     } finally {
       setLoading(false);
     }
@@ -167,8 +169,8 @@ export default function ExceptionsPage() {
   const handleCreateException = async () => {
     if (!newException.title.trim() || !newException.justification.trim()) {
       toast({
-        title: 'Validation Error',
-        description: 'Title and justification are required',
+        title: t('common.validationError'),
+        description: t('exceptions.titleAndJustificationAreRequired'),
         variant: 'destructive',
       });
       return;
@@ -188,8 +190,8 @@ export default function ExceptionsPage() {
       });
 
       toast({
-        title: 'Exception Created',
-        description: 'The exception has been created successfully',
+        title: t('common.exceptionCreated'),
+        description: t('exceptions.theExceptionHasBeenCreated'),
       });
 
       setCreateDialogOpen(false);
@@ -206,7 +208,7 @@ export default function ExceptionsPage() {
       fetchData();
     } catch (err: any) {
       toast({
-        title: 'Error',
+        title: t('common.error'),
         description: `Failed to create exception: ${err.message || 'Unknown error'}`,
         variant: 'destructive',
       });
@@ -219,14 +221,14 @@ export default function ExceptionsPage() {
     try {
       await api.deleteException(exceptionId);
       toast({
-        title: 'Exception Deleted',
-        description: 'The exception has been deleted and linked findings reset to open',
+        title: t('common.exceptionDeleted'),
+        description: t('exceptions.theExceptionHasBeenDeleted'),
       });
       setSelectedException(null);
       fetchData();
     } catch (err: any) {
       toast({
-        title: 'Error',
+        title: t('common.error'),
         description: `Failed to delete: ${err.message || 'Unknown error'}`,
         variant: 'destructive',
       });
@@ -256,7 +258,7 @@ export default function ExceptionsPage() {
 
   return (
     <MainLayout>
-      <Header title="Exceptions" subtitle="Manage risk accepted, mitigated, and false positive findings" />
+      <Header title={t('nav.exceptions')} subtitle={t('exceptions.manageRiskAcceptedMitigatedAnd')} />
 
       <div className="space-y-6">
         {/* Stats Cards */}
@@ -269,7 +271,7 @@ export default function ExceptionsPage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold">{stats?.total || 0}</p>
-                  <p className="text-sm text-muted-foreground">Total Exceptions</p>
+                  <p className="text-sm text-muted-foreground">{t('common.totalExceptions')}</p>
                 </div>
               </div>
             </CardContent>
@@ -282,7 +284,7 @@ export default function ExceptionsPage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold">{stats?.active || 0}</p>
-                  <p className="text-sm text-muted-foreground">Active</p>
+                  <p className="text-sm text-muted-foreground">{t('common.active')}</p>
                 </div>
               </div>
             </CardContent>
@@ -295,7 +297,7 @@ export default function ExceptionsPage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold">{stats?.expired || 0}</p>
-                  <p className="text-sm text-muted-foreground">Expired</p>
+                  <p className="text-sm text-muted-foreground">{t('common.expired')}</p>
                 </div>
               </div>
             </CardContent>
@@ -308,7 +310,7 @@ export default function ExceptionsPage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold">{stats?.total_linked_findings || 0}</p>
-                  <p className="text-sm text-muted-foreground">Linked Findings</p>
+                  <p className="text-sm text-muted-foreground">{t('common.linkedFindings')}</p>
                 </div>
               </div>
             </CardContent>
@@ -320,7 +322,7 @@ export default function ExceptionsPage() {
           <div className="relative flex-1 min-w-[250px] max-w-md">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search exceptions..."
+              placeholder={t('common.searchExceptions')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-10 bg-secondary/50"
@@ -328,14 +330,14 @@ export default function ExceptionsPage() {
           </div>
           <Select value={selectedType} onValueChange={setSelectedType}>
             <SelectTrigger className="w-[180px]">
-              <SelectValue placeholder="Filter by type" />
+              <SelectValue placeholder={t('exceptions.filterByType')} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Types</SelectItem>
-              <SelectItem value="risk_accepted">Risk Accepted</SelectItem>
-              <SelectItem value="mitigated">Mitigated</SelectItem>
-              <SelectItem value="false_positive">False Positive</SelectItem>
-              <SelectItem value="deferred">Deferred</SelectItem>
+              <SelectItem value="all">{t('common.allTypes')}</SelectItem>
+              <SelectItem value="risk_accepted">{t('common.riskAccepted')}</SelectItem>
+              <SelectItem value="mitigated">{t('common.mitigated')}</SelectItem>
+              <SelectItem value="false_positive">{t('common.falsePositive2')}</SelectItem>
+              <SelectItem value="deferred">{t('common.deferred')}</SelectItem>
             </SelectContent>
           </Select>
           <div className="flex items-center gap-2">
@@ -345,13 +347,13 @@ export default function ExceptionsPage() {
               onCheckedChange={(checked) => setIncludeExpired(checked === true)}
             />
             <label htmlFor="include-expired" className="text-sm text-muted-foreground cursor-pointer">
-              Include expired
+              {t('common.includeExpired')}
             </label>
           </div>
           <div className="flex-1" />
           <Button onClick={() => setCreateDialogOpen(true)}>
             <Plus className="h-4 w-4 mr-2" />
-            Create Exception
+            {t('common.createException')}
           </Button>
         </div>
 
@@ -361,11 +363,11 @@ export default function ExceptionsPage() {
             <CardContent className="p-4 flex items-center gap-3">
               <AlertCircle className="h-5 w-5 text-red-400" />
               <div>
-                <p className="text-red-400 font-medium">Failed to load exceptions</p>
+                <p className="text-red-400 font-medium">{t('exceptions.failedToLoadExceptions')}</p>
                 <p className="text-sm text-muted-foreground">{error}</p>
               </div>
               <Button variant="outline" size="sm" onClick={fetchData} className="ml-auto">
-                Retry
+                {t('common.retry')}
               </Button>
             </CardContent>
           </Card>
@@ -376,13 +378,13 @@ export default function ExceptionsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead>Title</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Residual Risk</TableHead>
-                <TableHead>Findings</TableHead>
-                <TableHead>Requested By</TableHead>
-                <TableHead>Expires</TableHead>
+                <TableHead>{t('common.type')}</TableHead>
+                <TableHead>{t('common.title')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('common.residualRisk')}</TableHead>
+                <TableHead>{t('nav.findings')}</TableHead>
+                <TableHead>{t('common.requestedBy')}</TableHead>
+                <TableHead>{t('common.expires')}</TableHead>
                 <TableHead className="w-[50px]"></TableHead>
               </TableRow>
             </TableHeader>
@@ -392,7 +394,7 @@ export default function ExceptionsPage() {
                   <TableCell colSpan={8} className="text-center py-12">
                     <div className="flex flex-col items-center gap-2">
                       <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                      <p className="text-muted-foreground">Loading exceptions...</p>
+                      <p className="text-muted-foreground">{t('common.loadingExceptions')}</p>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -403,12 +405,12 @@ export default function ExceptionsPage() {
                       <FileText className="h-12 w-12 text-muted-foreground/50" />
                       <p className="text-muted-foreground">
                         {searchQuery
-                          ? 'No exceptions match your search.'
-                          : 'No exceptions created yet.'}
+                          ? t('exceptions.noExceptionsMatchYourSearch')
+                          : t('exceptions.noExceptionsCreatedYet')}
                       </p>
                       <Button variant="outline" size="sm" onClick={() => setCreateDialogOpen(true)}>
                         <Plus className="h-4 w-4 mr-2" />
-                        Create First Exception
+                        {t('exceptions.createFirstException')}
                       </Button>
                     </div>
                   </TableCell>
@@ -462,7 +464,7 @@ export default function ExceptionsPage() {
                             {formatDate(exc.expiration_date)}
                           </span>
                         ) : (
-                          <span className="text-muted-foreground">Never</span>
+                          <span className="text-muted-foreground">{t('common.never')}</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -487,17 +489,17 @@ export default function ExceptionsPage() {
                       {exceptionTypeConfig[selectedException.exception_type]?.label || selectedException.exception_type}
                     </Badge>
                     <Badge className={cn('border', selectedException.is_expired ? statusConfig.expired.color : statusConfig[selectedException.status]?.color)}>
-                      {selectedException.is_expired ? 'Expired' : statusConfig[selectedException.status]?.label}
+                      {selectedException.is_expired ? t('common.expired') : statusConfig[selectedException.status]?.label}
                     </Badge>
                   </div>
                   <DialogTitle className="text-xl mt-2">{selectedException.title}</DialogTitle>
-                  <DialogDescription>Exception details and linked findings</DialogDescription>
+                  <DialogDescription>{t('exceptions.exceptionDetailsAndLinkedFindings')}</DialogDescription>
                 </DialogHeader>
 
                 <div className="space-y-6 py-4">
                   {/* Justification */}
                   <div className="space-y-2">
-                    <p className="text-sm font-medium">Justification</p>
+                    <p className="text-sm font-medium">{t('common.justification')}</p>
                     <p className="text-sm text-muted-foreground whitespace-pre-wrap">
                       {selectedException.justification}
                     </p>
@@ -506,7 +508,7 @@ export default function ExceptionsPage() {
                   {/* Business Impact */}
                   {selectedException.business_impact && (
                     <div className="space-y-2">
-                      <p className="text-sm font-medium">Business Impact</p>
+                      <p className="text-sm font-medium">{t('common.businessImpact')}</p>
                       <p className="text-sm text-muted-foreground whitespace-pre-wrap">
                         {selectedException.business_impact}
                       </p>
@@ -518,7 +520,7 @@ export default function ExceptionsPage() {
                     <div className="space-y-2">
                       <p className="text-sm font-medium flex items-center gap-2">
                         <ShieldCheck className="h-4 w-4 text-green-400" />
-                        Compensating Controls
+                        {t('common.compensatingControls')}
                       </p>
                       <p className="text-sm text-muted-foreground whitespace-pre-wrap">
                         {selectedException.compensating_controls}
@@ -529,33 +531,33 @@ export default function ExceptionsPage() {
                   {/* Metadata Grid */}
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Residual Risk</p>
+                      <p className="text-xs text-muted-foreground">{t('common.residualRisk')}</p>
                       <p className={cn('font-medium capitalize', residualRiskConfig[selectedException.residual_risk || 'medium']?.color)}>
-                        {selectedException.residual_risk || 'Not specified'}
+                        {selectedException.residual_risk || t('common.notSpecified')}
                       </p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Requested By</p>
+                      <p className="text-xs text-muted-foreground">{t('common.requestedBy')}</p>
                       <p className="font-medium">{selectedException.requested_by}</p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Approved By</p>
+                      <p className="text-xs text-muted-foreground">{t('common.approvedBy')}</p>
                       <p className="font-medium">{selectedException.approved_by || '-'}</p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Created</p>
+                      <p className="text-xs text-muted-foreground">{t('common.created')}</p>
                       <p className="font-medium">{formatDate(selectedException.created_at)}</p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Expires</p>
+                      <p className="text-xs text-muted-foreground">{t('common.expires')}</p>
                       <p className={cn('font-medium', selectedException.is_expired && 'text-red-400')}>
-                        {selectedException.expiration_date ? formatDate(selectedException.expiration_date) : 'Never'}
+                        {selectedException.expiration_date ? formatDate(selectedException.expiration_date) : t('common.never')}
                       </p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Review Date</p>
+                      <p className="text-xs text-muted-foreground">{t('common.reviewDate')}</p>
                       <p className="font-medium">
-                        {selectedException.review_date ? formatDate(selectedException.review_date) : 'Not set'}
+                        {selectedException.review_date ? formatDate(selectedException.review_date) : t('common.notSet')}
                       </p>
                     </div>
                   </div>
@@ -565,7 +567,7 @@ export default function ExceptionsPage() {
                     <div className="space-y-2">
                       <p className="text-sm font-medium flex items-center gap-2">
                         <Shield className="h-4 w-4" />
-                        Linked Findings ({selectedException.findings.length})
+                        {t('exceptions.linkedFindings', { findingsCount: selectedException.findings.length })}
                       </p>
                       <div className="border rounded-lg divide-y">
                         {selectedException.findings.map((finding) => (
@@ -597,7 +599,7 @@ export default function ExceptionsPage() {
                     variant="destructive"
                     onClick={() => handleDeleteException(selectedException.id)}
                   >
-                    Delete Exception
+                    {t('common.deleteException')}
                   </Button>
                 </DialogFooter>
               </>
@@ -609,17 +611,17 @@ export default function ExceptionsPage() {
         <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
-              <DialogTitle>Create Exception</DialogTitle>
+              <DialogTitle>{t('common.createException')}</DialogTitle>
               <DialogDescription>
-                Document a risk acceptance, mitigation, or false positive for findings.
+                {t('exceptions.documentARiskAcceptanceMitigation')}
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">Title *</label>
+                <label className="text-sm font-medium">{t('common.title2')}</label>
                 <Input
-                  placeholder="e.g., Legacy system SSL certificate exception"
+                  placeholder={t('exceptions.eGLegacySystemSsl')}
                   value={newException.title}
                   onChange={(e) => setNewException({ ...newException, title: e.target.value })}
                 />
@@ -627,7 +629,7 @@ export default function ExceptionsPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Exception Type *</label>
+                  <label className="text-sm font-medium">{t('exceptions.exceptionType')}</label>
                   <Select
                     value={newException.exception_type}
                     onValueChange={(value) => setNewException({ ...newException, exception_type: value })}
@@ -636,16 +638,16 @@ export default function ExceptionsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="risk_accepted">Risk Accepted</SelectItem>
-                      <SelectItem value="mitigated">Mitigated</SelectItem>
-                      <SelectItem value="false_positive">False Positive</SelectItem>
-                      <SelectItem value="deferred">Deferred</SelectItem>
+                      <SelectItem value="risk_accepted">{t('common.riskAccepted')}</SelectItem>
+                      <SelectItem value="mitigated">{t('common.mitigated')}</SelectItem>
+                      <SelectItem value="false_positive">{t('common.falsePositive2')}</SelectItem>
+                      <SelectItem value="deferred">{t('common.deferred')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
 
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Residual Risk</label>
+                  <label className="text-sm font-medium">{t('common.residualRisk')}</label>
                   <Select
                     value={newException.residual_risk}
                     onValueChange={(value) => setNewException({ ...newException, residual_risk: value })}
@@ -654,40 +656,40 @@ export default function ExceptionsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="low">{t('severity.low')}</SelectItem>
+                      <SelectItem value="medium">{t('severity.medium')}</SelectItem>
+                      <SelectItem value="high">{t('severity.high')}</SelectItem>
+                      <SelectItem value="critical">{t('severity.critical')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Justification *</label>
+                <label className="text-sm font-medium">{t('common.justification2')}</label>
                 <textarea
                   className="w-full min-h-[100px] rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  placeholder="Why is this exception being requested? What is the business justification?"
+                  placeholder={t('exceptions.whyIsThisExceptionBeing')}
                   value={newException.justification}
                   onChange={(e) => setNewException({ ...newException, justification: e.target.value })}
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Business Impact</label>
+                <label className="text-sm font-medium">{t('common.businessImpact')}</label>
                 <textarea
                   className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  placeholder="What is the business impact of not remediating?"
+                  placeholder={t('exceptions.whatIsTheBusinessImpact')}
                   value={newException.business_impact}
                   onChange={(e) => setNewException({ ...newException, business_impact: e.target.value })}
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Compensating Controls</label>
+                <label className="text-sm font-medium">{t('common.compensatingControls')}</label>
                 <textarea
                   className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  placeholder="What controls are in place to mitigate the risk?"
+                  placeholder={t('exceptions.whatControlsAreInPlace')}
                   value={newException.compensating_controls}
                   onChange={(e) => setNewException({ ...newException, compensating_controls: e.target.value })}
                 />
@@ -695,7 +697,7 @@ export default function ExceptionsPage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Expiration Date</label>
+                  <label className="text-sm font-medium">{t('common.expirationDate')}</label>
                   <Input
                     type="date"
                     value={newException.expiration_date}
@@ -703,7 +705,7 @@ export default function ExceptionsPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Review Date</label>
+                  <label className="text-sm font-medium">{t('common.reviewDate')}</label>
                   <Input
                     type="date"
                     value={newException.review_date}
@@ -715,11 +717,11 @@ export default function ExceptionsPage() {
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button onClick={handleCreateException} disabled={creating}>
                 {creating ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                Create Exception
+                {t('common.createException')}
               </Button>
             </DialogFooter>
           </DialogContent>

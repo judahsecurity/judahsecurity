@@ -38,6 +38,7 @@ import type { AttackPath, AttackWorkspace } from '@/components/attacks/types';
 import { AgentAttackGraph } from '@/components/attacks/AgentAttackGraph';
 import type { AgentAttackGraphData } from '@/components/attacks/agentGraph';
 import { PriorityPathList, TierBadge } from '@/components/attacks/PriorityPathList';
+import { useI18n } from '@/i18n';
 
 type Org = { id: number; name: string };
 
@@ -58,6 +59,7 @@ export default function AttacksPage() {
 }
 
 function AttacksPageInner() {
+  const { t } = useI18n();
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const [orgs, setOrgs] = useState<Org[]>([]);
@@ -89,14 +91,14 @@ function AttacksPageInner() {
           setLoading(false);
         }
       } catch (err) {
-        toast({ title: 'Could not load organizations', description: getApiErrorMessage(err), variant: 'destructive' });
+        toast({ title: t('attacks.couldNotLoadOrganizations'), description: getApiErrorMessage(err), variant: 'destructive' });
         setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [searchParams, toast]);
+  }, [searchParams, t, toast]);
 
   const loadWorkspace = useCallback(async (id: string) => {
     if (!id) return;
@@ -111,12 +113,12 @@ function AttacksPageInner() {
         return data.paths?.[0]?.id || '';
       });
     } catch (err) {
-      toast({ title: 'Could not load attacks', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('attacks.couldNotLoadAttacks'), description: getApiErrorMessage(err), variant: 'destructive' });
       setWorkspace(null);
     } finally {
       setLoading(false);
     }
-  }, [toast, searchParams]);
+  }, [toast, searchParams, t]);
 
   useEffect(() => {
     if (orgId) loadWorkspace(orgId);
@@ -153,7 +155,7 @@ function AttacksPageInner() {
       const slug = path.title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60);
       await exportAttackPathPng(`${slug || 'attack-path'}.png`);
     } catch (err) {
-      toast({ title: 'Export failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setExporting(false);
     }
@@ -169,15 +171,15 @@ function AttacksPageInner() {
               <ChevronRight className="h-3 w-3 opacity-50" />
               <span className="truncate">{orgName}</span>
               <ChevronRight className="h-3 w-3 opacity-50" />
-              <span className="text-foreground">Attacks</span>
+              <span className="text-foreground">{t('nav.attacks')}</span>
             </div>
-            <h1 className="page-title text-2xl font-bold tracking-tight">Attacks</h1>
+            <h1 className="page-title text-2xl font-bold tracking-tight">{t('nav.attacks')}</h1>
           </div>
           <div className="flex items-center gap-2">
             {orgs.length > 1 && (
               <Select value={orgId} onValueChange={setOrgId}>
                 <SelectTrigger className="h-9 w-[220px]">
-                  <SelectValue placeholder="Organization" />
+                  <SelectValue placeholder={t('dashboard.breakdown.group.organization')} />
                 </SelectTrigger>
                 <SelectContent>
                   {orgs.map((org) => (
@@ -224,15 +226,15 @@ function AttacksPageInner() {
             ) : !path ? (
               <div className="flex-1 px-6 py-4">
                 <EmptyState
-                  title="No attack paths yet"
-                  body="Demonstrated-compromise findings from the agent will compose into named campaigns here — attacker, MITRE technique, host, and vulnerability."
+                  title={t('attacks.noAttackPathsYet')}
+                  body={t('attacks.demonstratedCompromiseFindingsFromThe')}
                 />
               </div>
             ) : (
               <>
                 <aside className="flex w-[340px] shrink-0 flex-col border-r border-border px-4 py-4">
                   <p className="mb-2 text-xs text-muted-foreground">
-                    Ranked by proof, impact reached, exposure and known exploitation.
+                    {t('attacks.rankedByProofImpactReached')}
                   </p>
                   <PriorityPathList paths={workspace?.paths || []} selectedId={path.id} onSelect={setPathId} />
                 </aside>
@@ -243,11 +245,11 @@ function AttacksPageInner() {
                       <div className="mb-1 flex flex-wrap items-center gap-2">
                         <TierBadge path={path} />
                         {path.verified ? (
-                          <Badge variant="outline" className="border-red-500/40 text-red-300">Exploit verified</Badge>
+                          <Badge variant="outline" className="border-red-500/40 text-red-300">{t('common.exploitVerified')}</Badge>
                         ) : path.demonstrated ? (
-                          <Badge variant="outline" className="border-amber-500/40 text-amber-300">Demonstrated</Badge>
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-300">{t('common.demonstrated')}</Badge>
                         ) : (
-                          <Badge variant="outline">Inferred</Badge>
+                          <Badge variant="outline">{t('common.inferred')}</Badge>
                         )}
                       </div>
                       <h2 className="text-lg font-semibold leading-snug">{path.title}</h2>
@@ -257,12 +259,12 @@ function AttacksPageInner() {
                         <DropdownMenuTrigger asChild>
                           <Button variant="outline" size="sm" disabled={exporting || view !== 'graph'}>
                             {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-                            Export PNG
+                            {t('common.exportPng')}
                             <ChevronDown className="ml-1 h-3.5 w-3.5 opacity-60" />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={handleExport}>Download PNG</DropdownMenuItem>
+                          <DropdownMenuItem onClick={handleExport}>{t('common.downloadPng')}</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                       <div className="flex overflow-hidden rounded-md border border-border">
@@ -274,7 +276,7 @@ function AttacksPageInner() {
                             className="rounded-none"
                             onClick={() => setView(mode)}
                           >
-                            {mode === 'agent' ? 'Agent Path' : mode === 'graph' ? 'MITRE View' : 'Narrative'}
+                            {mode === 'agent' ? t('common.agentPath') : mode === 'graph' ? t('common.mitreView') : t('common.narrative')}
                           </Button>
                         ))}
                       </div>
@@ -284,7 +286,7 @@ function AttacksPageInner() {
                   <div className="mb-3 rounded-md border border-border/70 bg-muted/30 px-4 py-3">
                     {path.priority?.reasons?.length ? (
                       <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                        <span className="mr-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Why it ranks here</span>
+                        <span className="mr-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{t('attacks.whyItRanksHere')}</span>
                         {path.priority.reasons.map((r) => (
                           <span key={r} className="rounded-full border border-border bg-background/60 px-2 py-0.5 text-xs text-foreground">
                             {r}
@@ -295,15 +297,15 @@ function AttacksPageInner() {
                     <p className="text-sm leading-relaxed text-muted-foreground">{path.summary}</p>
                     <div className="mt-3 flex flex-wrap gap-x-8 gap-y-1 text-xs text-muted-foreground">
                       <span>
-                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">Target</span>
+                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">{t('common.target')}</span>
                         <span className="font-mono text-foreground">{path.target || '—'}</span>
                       </span>
                       <span>
-                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">Timeframe</span>
+                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">{t('common.timeframe')}</span>
                         <span className="text-foreground">{path.timeframe ? formatDate(path.timeframe) : '—'}</span>
                       </span>
                       <span>
-                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">Findings</span>
+                        <span className="mr-2 font-semibold uppercase tracking-wide text-slate-400">{t('nav.findings')}</span>
                         <span className="text-foreground">{path.finding_ids.length}</span>
                       </span>
                     </div>
@@ -331,7 +333,7 @@ function AttacksPageInner() {
 
           <TabsContent value="capabilities" className="mt-0 flex-1 overflow-y-auto px-6 py-4">
             {!workspace?.capabilities?.length ? (
-              <EmptyState title="No capability maps" body="Run an agent assessment with deep crawl / interceptor recon and capability maps will land here." />
+              <EmptyState title={t('attacks.noCapabilityMaps')} body={t('attacks.runAnAgentAssessmentWith')} />
             ) : (
               <div className="grid gap-3 md:grid-cols-2">
                 {workspace.capabilities.map((cap) => (
@@ -339,7 +341,7 @@ function AttacksPageInner() {
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <p className="truncate font-mono text-sm">{cap.target}</p>
                       <Badge variant={cap.ready_for_attack ? 'default' : 'outline'}>
-                        {cap.ready_for_attack ? 'ready' : 'thin'}
+                        {cap.ready_for_attack ? t('common.ready') : t('common.thin')}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -362,7 +364,7 @@ function AttacksPageInner() {
 
           <TabsContent value="signatures" className="mt-0 flex-1 overflow-y-auto px-6 py-4">
             {!workspace?.signatures?.length ? (
-              <EmptyState title="No detection signatures" body="Nuclei template IDs from findings will show here." />
+              <EmptyState title={t('attacks.noDetectionSignatures')} body={t('attacks.nucleiTemplateIdsFromFindings')} />
             ) : (
               <div className="space-y-2">
                 {workspace.signatures.map((sig) => (
@@ -383,7 +385,7 @@ function AttacksPageInner() {
 
           <TabsContent value="red-team" className="mt-0 flex-1 overflow-y-auto px-6 py-4">
             {!workspace?.red_team?.length ? (
-              <EmptyState title="No red-team sessions" body="Autonomous pentest sessions for this organization will appear here." />
+              <EmptyState title={t('attacks.noRedTeamSessions')} body={t('attacks.autonomousPentestSessionsForThis')} />
             ) : (
               <div className="space-y-2">
                 {workspace.red_team.map((s) => (
@@ -398,7 +400,7 @@ function AttacksPageInner() {
                     </div>
                     <div className="text-right text-xs text-muted-foreground">
                       <p className="capitalize">{s.phase.replace(/_/g, ' ')}</p>
-                      <p>{s.total_exploits_confirmed} confirmed / {s.total_exploits_attempted} attempted</p>
+                      <p>{t('attacks.confirmedAttempted', { total_exploits_confirmed: s.total_exploits_confirmed, total_exploits_attempted: s.total_exploits_attempted })}</p>
                     </div>
                   </Link>
                 ))}
@@ -408,7 +410,7 @@ function AttacksPageInner() {
 
           <TabsContent value="phishing" className="mt-0 flex-1 overflow-y-auto px-6 py-4">
             {!workspace?.phishing?.length ? (
-              <EmptyState title="No phishing paths" body="Findings classified as phishing delivery will appear here." />
+              <EmptyState title={t('attacks.noPhishingPaths')} body={t('attacks.findingsClassifiedAsPhishingDelivery')} />
             ) : (
               <FindingList rows={workspace.phishing} />
             )}
@@ -416,7 +418,7 @@ function AttacksPageInner() {
 
           <TabsContent value="juicy" className="mt-0 flex-1 overflow-y-auto px-6 py-4">
             {!workspace?.juicy_fruit?.length ? (
-              <EmptyState title="No juicy fruit" body="Critical and high demonstrated findings land in this tray." />
+              <EmptyState title={t('attacks.noJuicyFruit')} body={t('attacks.criticalAndHighDemonstratedFindings')} />
             ) : (
               <FindingList rows={workspace.juicy_fruit} />
             )}
@@ -442,6 +444,7 @@ function FindingList({
 }: {
   rows: { finding_id: number; title: string; host: string; severity: string; status?: string; demonstrated?: boolean }[];
 }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-2">
       {rows.map((row) => (
@@ -457,7 +460,7 @@ function FindingList({
             <p className="font-mono text-[11px] text-muted-foreground">{row.host}</p>
           </div>
           <div className="ml-3 flex items-center gap-2">
-            {row.demonstrated ? <Badge variant="outline" className="border-red-500/40 text-red-300">shown</Badge> : null}
+            {row.demonstrated ? <Badge variant="outline" className="border-red-500/40 text-red-300">{t('common.shown2')}</Badge> : null}
             <Badge variant="outline">{row.severity}</Badge>
           </div>
         </Link>
