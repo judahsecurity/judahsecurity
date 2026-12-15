@@ -114,7 +114,13 @@ class KubeSettings(_cb.Settings):
         self.api_url = (os.environ.get("PROBE_KUBE_API_URL", "")
                         or (f"https://{host}:{port}" if host else "")).rstrip("/")
         self.token_file = os.environ.get("PROBE_KUBE_TOKEN_FILE", f"{SA_DIR}/token")
-        self.ca_file = os.environ.get("PROBE_KUBE_CA_FILE", f"{SA_DIR}/ca.crt")
+        # f1: an explicitly configured CA must exist (no silent fallback to the
+        # system trust store); only the in-cluster default may be absent.
+        self.ca_file_explicit = bool(os.environ.get("PROBE_KUBE_CA_FILE", "").strip())
+        self.ca_file = os.environ.get("PROBE_KUBE_CA_FILE", "").strip() or f"{SA_DIR}/ca.crt"
+        # f1: plain-http API servers (a bearer token in clear) only on request.
+        self.allow_plain_http = os.environ.get("PROBE_KUBE_ALLOW_PLAIN_HTTP", "").strip().lower() in (
+            "1", "true", "yes", "on")
         self.namespace = (os.environ.get("PROBE_KUBE_NAMESPACE", "")
                           or _read(f"{SA_DIR}/namespace") or "default")
         self.pull_policy = os.environ.get("PROBE_KUBE_IMAGE_PULL_POLICY", "IfNotPresent")
@@ -161,6 +167,12 @@ class KubeAPI:
             raise KubeError("no Kubernetes API (KUBERNETES_SERVICE_HOST / PROBE_KUBE_API_URL)")
         parts = urlsplit(settings.api_url)
         self.scheme = parts.scheme
+        if self.scheme not in ("https", "http"):
+            raise KubeError(f"Kubernetes API URL must be https:// (got {self.scheme or 'no'} scheme)")
+        if self.scheme == "http" and not getattr(settings, "allow_plain_http", False):
+            raise KubeError("refusing a plain http:// Kubernetes API (the ServiceAccount token would "
+                            "travel in clear); use https:// or set PROBE_KUBE_ALLOW_PLAIN_HTTP=1 "
+                            "for a local test API")
         self.host = parts.hostname or ""
         self.port = parts.port or (443 if parts.scheme == "https" else 80)
         self.settings = settings
@@ -168,8 +180,15 @@ class KubeAPI:
         self._token_at = 0.0
         self._ctx: Optional[ssl.SSLContext] = None
         if self.scheme == "https":
-            ctx = ssl.create_default_context(cafile=settings.ca_file if os.path.exists(settings.ca_file) else None)
-            self._ctx = ctx
+            ca_file = settings.ca_file
+            if not os.path.isfile(ca_file):
+                if getattr(settings, "ca_file_explicit", True):
+                    raise KubeError(f"PROBE_KUBE_CA_FILE {ca_file} does not exist; refusing to fall "
+                                    "back to the system trust store")
+                # In-cluster default missing: the API cannot be verified with
+                # the cluster CA either. Refuse instead of trusting public CAs.
+                raise KubeError(f"no cluster CA at {ca_file} (set PROBE_KUBE_CA_FILE)")
+            self._ctx = ssl.create_default_context(cafile=ca_file)
 
     def token(self) -> str:
         now = time.time()
@@ -471,12 +490,31 @@ def worker_pod(settings: KubeSettings, name: str, session_key: str, token: str) 
     }]
     spec["volumes"] = [{"name": "tmp", "emptyDir": {"medium": "Memory",
                                                      "sizeLimit": f"{settings.tmpfs_mb}Mi"}}]
+    _apply_extra_binds(settings, spec)
     extra_labels = None
     if settings.kvm:
         _apply_kvm(settings, spec)
         extra_labels = {"sandbox.prowl.io/kvm": "1"}
     return {"apiVersion": "v1", "kind": "Pod",
             "metadata": _metadata(settings, name, "worker", session_key, extra_labels), "spec": spec}
+
+
+def _apply_extra_binds(settings: KubeSettings, spec: Dict[str, Any]) -> None:
+    """f1: PROBE_WORKER_EXTRA_BINDS as read-only hostPath volumes (directories).
+
+    The runner cannot see node paths, so the checks are lexical (roots, the
+    refused system trees, /mnt/extra targets); the chart's admission policy
+    pins the exact list. hostPath volumes are refused by Pod Security
+    "restricted" and "baseline": the chart requires a dedicated sandbox
+    namespace at "privileged" when extra binds are set.
+    """
+    binds, problems = _cb.resolve_extra_binds(settings.extra_binds_raw, settings.extra_bind_roots_raw,
+                                              resolve=False)
+    _cb._note_bind_problems(settings, problems)
+    container = spec["containers"][0]
+    for index, (host, target) in enumerate(binds):
+        spec["volumes"].append({"name": f"extra-{index}", "hostPath": {"path": host, "type": "Directory"}})
+        container["volumeMounts"].append({"name": f"extra-{index}", "mountPath": target, "readOnly": True})
 
 
 KVM_MODES = ("resource", "hostpath")
@@ -640,6 +678,9 @@ class SessionPods(_cb.SessionContainers):
 
     def start_mcp(self, session_key: str, profile: Dict[str, Any]) -> Tuple[str, Any]:
         """Create a stdio MCP Pod and attach to its stdin/stdout; (pod name, channel)."""
+        why = _cb.image_refusal(str(profile.get("image") or ""), self.settings.mcp_allowed_images)
+        if why:
+            raise KubeError(why)
         name = pod_name(f"prowl-mcp-{str(profile.get('name') or 'x')[:16]}", session_key)
         self._check(*self.api.request("POST", self._pods, mcp_pod(self.settings, name, session_key, profile)),
                     "create MCP pod")

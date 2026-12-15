@@ -60,6 +60,7 @@ def _load_sibling(name: str, alias: str):
 
 
 adb_proto = _load_sibling("adb_proto", "prowl_adb_proto")
+never_list = _load_sibling("never_list", "prowl_never_list")
 
 RELAY_TOKEN = os.environ.get("PROBE_RELAY_TOKEN", "")
 RUNNER_TOKEN = os.environ.get("PROBE_RUNNER_TOKEN", "")
@@ -69,6 +70,11 @@ RELAY_PORT = int(os.environ.get("PROBE_RELAY_PORT", "9000"))
 PROXY_PORT = int(os.environ.get("PROBE_PROXY_PORT", "3128"))
 # Lab only: let scope entries resolve to private/loopback addresses.
 ALLOW_PRIVATE = os.environ.get("PROBE_ALLOW_PRIVATE_TARGETS", "").lower() in ("1", "true", "yes")
+# f1: the never-list (never_list.py: metadata, link-local, loopback,
+# unspecified, multicast and their IPv6 embeddings) applies whatever the scope
+# and ALLOW_PRIVATE say. Unit tests that run the relay against servers on
+# 127.0.0.1 flip this module attribute; it has no environment variable.
+ALLOW_LOOPBACK_FOR_TESTS = False
 # Lab only: accept self-signed or mismatched upstream certificates.
 UPSTREAM_VERIFY = os.environ.get("PROBE_UPSTREAM_VERIFY_TLS", "true").lower() not in ("0", "false", "no")
 MAX_REQUESTS_PER_JOB = int(os.environ.get("PROBE_MAX_REQUESTS_PER_JOB", "300"))
@@ -188,8 +194,13 @@ def tcp_allowed(policy: dict | None, port: int) -> tuple[bool, str]:
 
 
 def _public(ip) -> bool:
-    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
-                or ip.is_reserved or ip.is_unspecified)
+    return never_list.is_public(ip)
+
+
+def address_refusal(ip) -> str:
+    """"" when the relay may connect to ``ip``, else the reason (f1 never-list first)."""
+    return never_list.refusal(ip, allow_private=ALLOW_PRIVATE,
+                              loopback=not ALLOW_LOOPBACK_FOR_TESTS) or ""
 
 
 def resolve_checked_all(host: str, port: int, allowed: list[str]) -> tuple[list[str], str]:
@@ -203,27 +214,33 @@ def resolve_checked_all(host: str, port: int, allowed: list[str]) -> tuple[list[
     addresses and never re-resolve the name.
     """
     host = _norm_host(host)
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
+    if never_list.is_metadata_name(host):
+        return [], "cloud metadata name is never reachable"
+    literal = never_list.parse_ip(host) if host else None
     if literal is not None:
         if host not in {_norm_host(item) for item in allowed}:
             return [], "IP destinations need an exact scope entry"
-        if not _public(literal) and not ALLOW_PRIVATE:
-            return [], "non-public address blocked"
-        return [host], ""
+        why = address_refusal(literal)
+        if why:
+            return [], why
+        return [str(literal)], ""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         return [], "DNS resolution failed"
     addresses: list[str] = []
+    reasons: list[str] = []
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (_public(ip) or ALLOW_PRIVATE) and str(ip) not in addresses:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        why = address_refusal(ip)
+        if why:
+            reasons.append(why)
+        elif str(ip) not in addresses:
             addresses.append(str(ip))
     if not addresses:
-        return [], "resolves only to non-public addresses"
+        never = next((r for r in reasons if "never reachable" in r), "")
+        return [], f"resolves only to blocked addresses ({never})" if never else \
+            "resolves only to non-public addresses"
     return addresses, ""
 
 
@@ -1189,6 +1206,17 @@ def _adb_broker(client: socket.socket, job: dict, policy, host: str, port: int) 
                     "reason": "connection budget exhausted", "at": round(time.time(), 3)})
         client.sendall(_socks_reply(2))
         return
+    # f1: the endpoint is operator-configured and may be private, but never
+    # a metadata, link-local, unspecified or multicast address. Loopback only
+    # for an endpoint an admin registered as a lab emulator next to the relay
+    # (N7 ``lab_loopback``, carried as the policy's allow_loopback).
+    never = never_list.never_reason(
+        policy.host, loopback=not (getattr(policy, "allow_loopback", False) or ALLOW_LOOPBACK_FOR_TESTS))
+    if never:
+        log.append({"decision": "deny_adb", "kind": "connection", "request": "connect",
+                    "reason": f"{never} is never reachable", "at": round(time.time(), 3)})
+        client.sendall(_socks_reply(2))
+        return
     try:
         family = socket.AF_INET6 if ":" in policy.host else socket.AF_INET
         upstream = socket.socket(family, socket.SOCK_STREAM)
@@ -1474,6 +1502,8 @@ def scoped_dns_answer(job: dict, query: bytes) -> tuple:
         return build(4), qname, False, "only standard queries"  # NOTIMP
     if not qname or not host_in_scope(qname, job["allowed"], job["oob"]):
         return build(5), qname, False, "host not in scope"  # REFUSED
+    if never_list.is_metadata_name(qname):
+        return build(5), qname, False, "cloud metadata name is never reachable"
     if qclass != 1 or qtype not in (1, 28):
         return build(0), qname, True, "no data for this type"
     family = socket.AF_INET if qtype == 1 else socket.AF_INET6
@@ -1487,8 +1517,8 @@ def scoped_dns_answer(job: dict, query: bytes) -> tuple:
             return build(3), qname, True, "no such name"  # NXDOMAIN
     records, seen = [], set()
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (_public(ip) or ALLOW_PRIVATE) and ip not in seen:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        if not address_refusal(ip) and ip not in seen:
             seen.add(ip)
             records.append(ip.packed)
     if infos and not records:

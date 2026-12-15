@@ -44,6 +44,17 @@ services:
       - PROBE_WORKER_REAP_SECONDS=${PROBE_WORKER_REAP_SECONDS:-30}
       - PROBE_WORKER_OWNER=${PROBE_WORKER_OWNER:-prowl}
       - PROBE_MAX_WORKERS=${PROBE_MAX_WORKERS:-16}
+      # f1: task-scoped MCP images the dispatcher may start (comma list of
+      # exact references, or repo@sha256: for any digest of a repository).
+      # Empty refuses every MCP container (AGENT_MCP_CONTAINERS on the backend).
+      - PROBE_MCP_ALLOWED_IMAGES=${PROBE_MCP_ALLOWED_IMAGES:-}
+      # f1: read-only host directories for every worker, HOST:/mnt/extra/NAME
+      # pairs (comma list), only under PROBE_WORKER_EXTRA_BIND_ROOTS. Mount
+      # each root into this container at the same path, read-only, so the
+      # dispatcher can resolve symlinks, e.g. add under volumes:
+      #   - /srv/prowl:/srv/prowl:ro
+      - PROBE_WORKER_EXTRA_BINDS=${PROBE_WORKER_EXTRA_BINDS:-}
+      - PROBE_WORKER_EXTRA_BIND_ROOTS=${PROBE_WORKER_EXTRA_BIND_ROOTS:-}
 
 networks:
   probe_net:

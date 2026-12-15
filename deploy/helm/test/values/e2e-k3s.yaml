@@ -23,5 +23,7 @@ sandbox:
     startSeconds: 60
   mcp:
     enabled: true
+    # f1: required when enabled; e2e-k3s.sh overrides it with $MCP_IMAGE.
+    allowedImages: [prowl-test-mcp-echo:latest]
 networkPolicy:
   probeEgressAllowPrivate: true

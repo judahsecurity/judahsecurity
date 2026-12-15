@@ -42,7 +42,7 @@ def test_nft_and_ipset_scripts():
     nft = guard.nft_script(allowlist, source_cidr="172.30.250.7/24")
     assert "table inet prowl_egress {" in nft and "172.30.250.0/24" in nft
     assert "elements = { 93.184.216.34 }" in nft and "2606:2800:220:1::1" in nft
-    assert nft.rstrip().endswith("}") and "log prefix \"PROWL-EGRESS-DENY \" drop" in nft
+    assert nft.rstrip().endswith("}") and "log prefix \"PROWL-EGRESS-DENY \" counter name denied drop" in nft
     assert "accept" in guard.nft_script(allowlist, mode="log").splitlines()[-3]
     ipset = guard.ipset_script(allowlist)
     assert "ipset add prowl_allow-new 93.184.216.34 -exist" in ipset

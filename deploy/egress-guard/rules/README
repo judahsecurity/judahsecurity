@@ -1,1 +1,4 @@
-# Put the exported prowl-egress.nft here (see ../docker-compose.egress-guard.yml).
+Put here (all read-only in the guard container):
+  prowl-egress.nft  optional reviewed initial ruleset (GET /admin/sandbox/egress-guard?format=nft)
+  feed-token        the backend's AGENT_EGRESS_GUARD_FEED_TOKEN (refresh feed; chmod 600)
+See ../README.md and ../docker-compose.egress-guard.yml.
