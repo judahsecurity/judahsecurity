@@ -295,6 +295,12 @@ def _planner_context(db: Session, run_id: str) -> str:
     from app.services.agent.david import coverage
 
     frontier_text = coverage.render_frontier(db, run_id) if coverage.mode(db, run_id) != "off" else ""
+    from app.services.agent.david import taxonomy
+
+    try:
+        wstg_text = taxonomy.render(db, run_id)
+    except Exception:
+        wstg_text = ""
     todo_text = memory.render_todo(db, run_id)
     from app.services.agent.david import knowledge, related
 
@@ -326,6 +332,8 @@ def _planner_context(db: Session, run_id: str) -> str:
     if frontier_text:
         out += ("\n\nCoverage frontier (surface x risk class not yet examined; plan intents that "
                 "examine them, and have workers record each outcome):\n" + frontier_text)
+    if wstg_text:
+        out += "\n\n" + wstg_text
     if hyp_text:
         out += "\n\nHypothesis ledger (do not retry refuted/closed ones without new evidence):\n" + hyp_text
     if findings_text:

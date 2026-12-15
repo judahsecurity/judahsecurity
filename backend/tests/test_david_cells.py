@@ -158,3 +158,51 @@ def test_classed_intent_gets_its_playbook_in_the_brief(db):
     plain = gs.add_node(db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, payload={"summary": "map"})
     assert "Playbook" not in aw.projection(db, run_id, plain)
     assert aw.class_playbook("no-such-class-xyz") == ""
+
+
+def test_prowl_leads_become_hypotheses_once(db):
+    from app.services.agent.david import leads, ledger
+
+    run_id, _ = _run(db)
+    tm = TM()
+    tm._engagement_brain["hypotheses"] = [
+        {"id": "h1", "title": "IDOR on orders", "assumption": "order ids are sequential",
+         "test": "fetch another user's order", "pass_criteria": "other user's data", "kill_criteria": "403",
+         "specialist": "idor", "target": "https://app.shop.test/api/orders/1", "priority": "high"},
+        {"id": "h2", "title": "Off scope", "assumption": "x", "test": "x", "pass_criteria": "x",
+         "kill_criteria": "x", "specialist": "ssrf", "target": "https://evil.test/"},
+        {"id": "h3", "title": "Done", "assumption": "x", "test": "x", "pass_criteria": "x",
+         "kill_criteria": "x", "specialist": "xss", "status": "killed"},
+    ]
+    tm._engagement_brain["coverage_cells"][0]["first_pass_outcome"] = "proof_signal"
+    assert leads.import_leads(db, run_id, tm, {"app.shop.test"}) == 2
+    hyps = ledger.hypotheses(db, run_id)
+    by_id = {(h.payload or {}).get("prowl_id"): h for h in hyps}
+    assert set(by_id) == {"hyp:h1", "cell:c-sqli"}
+    assert by_id["hyp:h1"].vuln_class == "idor" and "sequential" in by_id["hyp:h1"].payload["statement"]
+    assert "c-sqli" in by_id["cell:c-sqli"].payload["statement"]
+    assert leads.import_leads(db, run_id, tm, {"app.shop.test"}) == 0  # each lead once
+
+
+def test_wstg_checklist_and_finding_identifiers(db):
+    from app.services.agent.david import taxonomy as T
+
+    run_id, _ = _run(db)
+    assert len(T.tests()) > 100 and T.tests()["WSTG-INJT-07"]["name"] == "Server-side Template Injection"
+    assert all(w in T.tests() for ws in T.CLASS_WSTG.values() for w in ws)  # no stale ids
+    assert T.identifiers("SQL Injection") == {"cwe": "CWE-89", "wstg": ["WSTG-INJT-01"]}
+    assert T.identifiers("command_injection")["cwe"] == "CWE-78"
+    assert T.identifiers("nonsense") == {}
+    before = T.status(db, run_id)
+    assert set(before.values()) == {"open"}
+    gs.add_node(db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, vuln_class="idor", payload={"summary": "x"})
+    gs.add_node(db, run_id, kind=S.KIND_FINDING, state="confirmed", vuln_class="ssti",
+                payload={"title": "SSTI", "verified": True, "vuln_class": "ssti"})
+    after = T.status(db, run_id)
+    assert after["WSTG-ATHZ-04"] == "touched" and after["WSTG-APIT-02"] == "touched"
+    assert after["WSTG-INJT-07"] == "found"
+    text = T.render(db, run_id)
+    assert "1 with a verified finding" in text and "WSTG-ATHZ-04" not in text.split("Untouched")[1]
+    # Authorization and API tests are offered before the rest.
+    first = text.split("\n")[2]
+    assert first.startswith("- WSTG-ATHZ") or first.startswith("- WSTG-APIT")

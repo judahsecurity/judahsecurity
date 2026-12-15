@@ -840,6 +840,13 @@ async def _map_surface(
                 round_no=round_no,
             )
         gs.save_run_context(db, run_id, surface=mapper.surface())
+        try:
+            from app.services.agent.david import leads, scope
+
+            leads.import_leads(db, run_id, mapper.tools_manager, set(scope.scope_hosts(db, run_id)))
+        except Exception:
+            logger.warning("david: importing Prowl leads failed", exc_info=True)
+            db.rollback()
     except Exception:
         logger.warning("david: recording mapping failed", exc_info=True)
         db.rollback()

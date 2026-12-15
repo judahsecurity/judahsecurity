@@ -879,6 +879,11 @@ async def report_finding(r: _Run, spec: Dict[str, Any], cfg: GenericWorkerConfig
         origin="worker", vuln_class=payload.vuln_class, priority=8,
         parents=[r.intent.id], parent_edge=S.EDGE_YIELDS,
     )
+    from app.services.agent.david import taxonomy
+
+    ids = taxonomy.identifiers(payload.vuln_class)
+    if ids:
+        gs.patch_payload(r.db, r.run_id, node.id, ids)
     if ok and cfg.submit_candidate is None:
         from app.services.agent.david import notify
 

@@ -974,6 +974,25 @@ still look packs up for other classes.
 A probe's `proof_confirmed` is a strong lead. The worker replays the exchange so
 the finding cites its own recorded traffic (the bound-traffic proof bar).
 
+## Systematic coverage: WSTG checklist, CWE IDs, Prowl leads
+
+* **WSTG checklist** (`david/taxonomy.py`). Each David class maps to the OWASP
+  WSTG tests it exercises (`CLASS_WSTG`). Every round the planner sees how
+  many of those tests the run has touched (an intent, hypothesis, goal or
+  coverage record of a mapped class) or found something on, and the untouched
+  ones in priority order: authorization and API first, then injection,
+  session, client-side, authentication, business logic. The point is that a
+  run does not spend everything on the first bug class it finds. The data
+  (`david/data/wstg.json`) is derived from OWASP's `checklists/checklist.json`,
+  CC BY-SA 4.0; see `david/data/NOTICE.md`.
+* **Identifiers on findings.** A recorded finding gets `cwe` and `wstg` in its
+  payload (for example SSTI → `CWE-1336`, `WSTG-INJT-07`).
+* **Prowl's leads become hypotheses** (`david/leads.py`). After each mapping
+  pass, Prowl's open capability-map hypotheses and its coverage cells where a
+  first-pass probe saw an unproven signal are opened as David hypotheses
+  (on-scope only, each once, 5 per round, 30 per run). Lead text comes from
+  the target, so the planner sees it as untrusted.
+
 ## Notifications
 
 David's events go out through the platform's notification channels
@@ -1132,6 +1151,8 @@ backend/app/services/agent/david/
   browser.py      the run's persistent browser, human-check handoff, operator takeover
   notify.py       needs-input and unpublished verified-finding notifications
   cells.py        hybrid worker: lease Prowl coverage cells for the assigned probes
+  leads.py        Prowl's hypotheses and probe signals opened as David hypotheses
+  taxonomy.py     OWASP WSTG checklist for planning; CWE/WSTG IDs on findings
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop
