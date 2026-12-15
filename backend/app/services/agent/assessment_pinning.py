@@ -5,16 +5,23 @@ Target traffic goes to hosts the operator put in scope, which may be private
 must not achieve at connect time is enforced here, for every connection the
 assessment transport opens (each redirect hop included):
 
-* **Cloud metadata and link-local addresses** are refused, unless the URL
-  names that exact address (a lab that registered it as a literal target).
+* **The never-list minus loopback** (f1, ``app/services/never_list.py``):
+  cloud metadata (AWS/GCP/Azure/OCI/Alibaba, incl. 168.63.129.16 and
+  100.100.100.200), link-local, unspecified and multicast addresses and their
+  IPv4-mapped / NAT64 / 6to4 forms are refused always, also when the URL
+  names the address literally (``Pinner._judge``).
 * **Scope-request pins (P11 T34):** a host approved through
   ``request_network_access`` is connected to at the addresses pinned at
   approval, without a new DNS lookup. An address outside the pin is refused.
 * **Rules of Engagement ``scope_out``** rules that name addresses or ranges
   are applied to the address actually connected to (IPv4-mapped and NAT64
   addresses by the IPv4 address they reach, as in P16).
-* With ``AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES``, a host *name* (other than
-  ``localhost``) that resolves to loopback is refused.
+* With ``AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES`` (default on since f1), a
+  host *name* (other than ``localhost`` / ``*.localhost``) that resolves to
+  loopback is refused: a rebinding name must not reach the platform's own
+  loopback services. Local labs that map other names to 127.0.0.1 set it
+  false. A literal loopback target (``http://127.0.0.1:8080``) is not
+  affected: the scope gate decides about it.
 
 The organization and session come from the agent's context variables
 (``traffic_shaping.current_context``); the shaping policy (pins) and the RoE
@@ -29,7 +36,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.pinned_transport import (
-    EgressRefused, Pinner, effective_ips, is_metadata, parse_ip,
+    EgressRefused, Pinner, effective_ips, hard_refusal, parse_ip,
 )
 
 ROE_TTL = 60.0
@@ -103,16 +110,17 @@ def _refuse_loopback_names() -> bool:
     try:
         from app.core.config import settings
 
-        return bool(getattr(settings, "AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES", False))
+        return bool(getattr(settings, "AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES", True))
     except Exception:
-        return False
+        return True
 
 
 def validate(host: str, ip) -> Optional[str]:
     literal = parse_ip(host)
     candidates = effective_ips(ip)
-    if literal != ip and (is_metadata(ip) or any(c.is_link_local for c in candidates)):
-        return "cloud metadata / link-local address (only reachable as an exact literal target)"
+    hard = hard_refusal(ip)  # also enforced by Pinner._judge; kept for direct callers
+    if hard:
+        return f"{hard} is never reachable"
     if (literal is None and _refuse_loopback_names() and host != "localhost"
             and not host.endswith(".localhost") and any(c.is_loopback for c in candidates)):
         return "a host name that resolves to loopback (AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES)"

@@ -1,0 +1,24 @@
+# f1, layered on minimal.yaml: a dedicated sandbox namespace at Pod Security
+# "privileged" so workers can mount host paths (T58 KVM hostpath mode and
+# operator read-only extra binds); the admission policy still pins the rest.
+# MCP images by exact reference and by repository digest.
+sandbox:
+  namespace: prowl-sbx
+  createNamespace: true
+  podSecurityStandard: privileged
+  worker:
+    cpu: "2"
+    memoryMB: 2048
+    kvm:
+      enabled: true
+      mode: hostpath
+      gid: "108"
+    extraBinds:
+      - {hostPath: /srv/prowl/wordlists, mountPath: /mnt/extra/wordlists}
+      - {hostPath: /srv/prowl/corpus, mountPath: /mnt/extra/corpus}
+    extraBindRoots: [/srv/prowl]
+  mcp:
+    enabled: true
+    allowedImages: [prowl-test-mcp-echo:latest, "ghcr.io/example/mcp-semgrep@sha256:"]
+config:
+  AGENT_MCP_CONTAINERS: "true"

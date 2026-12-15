@@ -255,7 +255,8 @@ def test_sessionless_job_runs_in_a_worker_not_the_dispatcher(docker_stack):
     # worker, removed afterwards; sessionless jobs never share a container.
     assert hosts[0] != hosts[1]
     _wait(lambda: not [c for c in _labelled("worker")
-                       if c["Labels"].get("prowl.session_key", "").startswith("s-unscoped")],
+                       if _docker("inspect", "-f", '{{index .Config.Labels "prowl.session_key"}}', c,
+                                  check=False).startswith("s-unscoped")],
           20, "one-shot worker removal")
 
 

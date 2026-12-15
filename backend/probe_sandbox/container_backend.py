@@ -24,6 +24,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -66,10 +67,206 @@ class Settings:
         self.kvm_device = os.environ.get("PROBE_WORKER_KVM_DEVICE", "/dev/kvm") or "/dev/kvm"
         raw_gid = os.environ.get("PROBE_WORKER_KVM_GID", "").strip()
         self.kvm_gid: Optional[int] = int(raw_gid) if raw_gid.isdigit() else None
+        # f1: task-scoped MCP images the dispatcher may start. Empty refuses
+        # every MCP image (both backends). Entries: exact references
+        # ("repo:tag", "repo@sha256:<64 hex>") or "repo@sha256:" = any
+        # digest-pinned reference of that repository (never a tag).
+        self.mcp_allowed_images = parse_image_allowlist(os.environ.get("PROBE_MCP_ALLOWED_IMAGES", ""))
+        # f1: operator read-only binds for every worker (see extra_binds()).
+        self.extra_binds_raw = os.environ.get("PROBE_WORKER_EXTRA_BINDS", "")
+        self.extra_bind_roots_raw = os.environ.get("PROBE_WORKER_EXTRA_BIND_ROOTS", "")
 
 
 class DockerError(RuntimeError):
     pass
+
+
+# -- f1: MCP image allowlist ---------------------------------------------------
+
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def parse_image_allowlist(raw: str) -> List[str]:
+    """Comma / whitespace separated image references (order kept, no blanks)."""
+    out: List[str] = []
+    for item in re.split(r"[,\s]+", str(raw or "")):
+        item = item.strip()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def image_refusal(image: str, allowlist: List[str]) -> str:
+    """"" when ``image`` may run as an MCP container, else why not."""
+    image = str(image or "").strip()
+    if not image:
+        return "no image"
+    if not allowlist:
+        return ("no MCP image is allowed: set PROBE_MCP_ALLOWED_IMAGES on probe-runner "
+                "(exact references or repo@sha256: entries)")
+    for entry in allowlist:
+        if image == entry:
+            return ""
+        if entry.endswith("@sha256:"):
+            repo, _, digest = image.partition("@")
+            if repo + "@sha256:" == entry and _DIGEST.fullmatch(digest):
+                return ""
+    return f"MCP image {image[:200]} is not in PROBE_MCP_ALLOWED_IMAGES"
+
+
+# -- f1: operator read-only extra binds for workers ------------------------------
+#
+# PROBE_WORKER_EXTRA_BINDS="HOST:CONTAINER[:ro],..." adds the same read-only
+# bind to every worker (wordlists, a licence file, a shared corpus). The bind
+# is operator configuration on the runner, never something a job or the
+# model chooses. Default deny:
+#   * PROBE_WORKER_EXTRA_BIND_ROOTS lists the host roots a source may sit
+#     under (empty: every extra bind is refused);
+#   * docker: the source is resolved with realpath inside probe-runner, so
+#     each root must be mounted into the runner at the same path (ROOT:ROOT:ro);
+#     a source the runner cannot see is refused, a symlink that leaves the
+#     root is refused, and so is a source that is (or, for directories, holds
+#     within the first EXTRA_BIND_SCAN_LIMIT entries) a socket, device or FIFO;
+#   * kubernetes: node paths are not visible to the runner, so the check is
+#     lexical (normalised path under a root); the chart's admission policy
+#     pins the exact hostPath list;
+#   * never under, equal to or a parent of /proc, /sys, /dev, /run, /var/run,
+#     /var/lib/docker, /var/lib/containerd, /var/lib/kubelet, /etc, /root,
+#     /boot, and never a docker.sock / containerd.sock;
+#   * the target must sit under /mnt/extra/ (not /tmp, /app, /opt, ...),
+#     targets may not nest, ":rw" is refused (every bind is read-only).
+# Refused entries are dropped, logged and listed in the dispatcher's /backend
+# status; the rest of the list is kept.
+
+EXTRA_BIND_TARGET_ROOT = "/mnt/extra"
+EXTRA_BIND_SCAN_LIMIT = 20000
+REFUSED_HOST_ROOTS = ("/proc", "/sys", "/dev", "/run", "/var/run", "/var/lib/docker",
+                      "/var/lib/containerd", "/var/lib/kubelet", "/etc", "/root", "/boot")
+_SOCKET_NAMES = ("docker.sock", "containerd.sock", "crio.sock", "podman.sock", "dockershim.sock")
+
+
+def _overlaps(path: str, root: str) -> bool:
+    """path equals root, sits under it, or is one of its parents."""
+    if path == root:
+        return True
+    p, r = path.rstrip("/") + "/", root.rstrip("/") + "/"
+    return p.startswith(r) or r.startswith(p)
+
+
+def _under(path: str, root: str) -> bool:
+    root = root.rstrip("/")
+    return bool(root) and (path == root or path.startswith(root + "/"))
+
+
+def _clean_abs(value: str) -> Optional[str]:
+    if not value.startswith("/") or "\x00" in value:
+        return None
+    parts = [p for p in value.split("/") if p not in ("", ".")]
+    if ".." in parts:
+        return None
+    return "/" + "/".join(parts)
+
+
+def _special_inside(path: str, limit: int = EXTRA_BIND_SCAN_LIMIT) -> str:
+    import stat as _stat
+
+    def kind(mode: int) -> str:
+        if _stat.S_ISSOCK(mode):
+            return "socket"
+        if _stat.S_ISCHR(mode) or _stat.S_ISBLK(mode):
+            return "device"
+        if _stat.S_ISFIFO(mode):
+            return "FIFO"
+        return ""
+
+    try:
+        top = os.lstat(path)
+    except OSError as exc:
+        return f"cannot stat ({exc.strerror})"
+    found = kind(top.st_mode)
+    if found:
+        return found
+    if not _stat.S_ISDIR(top.st_mode):
+        return ""
+    seen = 0
+    for base, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
+            seen += 1
+            if seen > limit:
+                return ""
+            if name in _SOCKET_NAMES:
+                return f"socket {name}"
+            try:
+                found = kind(os.lstat(os.path.join(base, name)).st_mode)
+            except OSError:
+                continue
+            if found:
+                return f"{found} {os.path.join(base, name)[len(path):] or name}"
+    return ""
+
+
+def resolve_extra_binds(raw: str, roots_raw: str, *, resolve: bool = True) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """([(host, target)], problems) for PROBE_WORKER_EXTRA_BINDS (see above).
+
+    ``resolve``: docker mode (realpath and file-type checks in the runner);
+    False for kubernetes (lexical checks only)."""
+    entries = [e.strip() for e in str(raw or "").split(",") if e.strip()]
+    if not entries:
+        return [], []
+    roots: List[str] = []        # as written (the host path is checked against these)
+    real_roots: List[str] = []   # resolved (the resolved source is checked against these)
+    for item in str(roots_raw or "").split(","):
+        clean = _clean_abs(item.strip()) if item.strip() else None
+        if clean and clean != "/":
+            roots.append(clean)
+            real_roots.append(os.path.realpath(clean) if resolve else clean)
+    problems: List[str] = []
+    out: List[Tuple[str, str]] = []
+    if not roots:
+        return [], [f"{e}: refused, PROBE_WORKER_EXTRA_BIND_ROOTS is empty" for e in entries]
+    for entry in entries:
+        parts = entry.split(":")
+        mode = ""
+        if len(parts) == 3:
+            mode = parts.pop()
+        if len(parts) != 2 or mode not in ("", "ro"):
+            problems.append(f"{entry}: refused, expected HOST:CONTAINER[:ro] (every bind is read-only)")
+            continue
+        host, target = _clean_abs(parts[0]), _clean_abs(parts[1])
+        if host is None or target is None:
+            problems.append(f"{entry}: refused, paths must be absolute without '..'")
+            continue
+        if not target.startswith(EXTRA_BIND_TARGET_ROOT + "/"):
+            problems.append(f"{entry}: refused, the container path must be under {EXTRA_BIND_TARGET_ROOT}/")
+            continue
+        source = host
+        if resolve:
+            if not os.path.lexists(host):
+                problems.append(f"{entry}: refused, {host} is not visible to probe-runner "
+                                "(mount each root into the runner at the same path, read-only)")
+                continue
+            source = os.path.realpath(host)
+            if ":" in source or "," in source:
+                problems.append(f"{entry}: refused, the resolved source contains ':' or ','")
+                continue
+        if not any(_under(host, r) for r in roots) or not any(_under(source, r) for r in real_roots):
+            problems.append(f"{entry}: refused, {source} is outside PROBE_WORKER_EXTRA_BIND_ROOTS"
+                            + (" (symlink escape)" if source != host else ""))
+            continue
+        bad = next((r for r in REFUSED_HOST_ROOTS if _overlaps(source, r) or _overlaps(host, r)), "")
+        if bad or os.path.basename(source) in _SOCKET_NAMES:
+            problems.append(f"{entry}: refused, overlaps {bad or 'a container runtime socket'}")
+            continue
+        if resolve:
+            special = _special_inside(source)
+            if special:
+                problems.append(f"{entry}: refused, holds a {special}")
+                continue
+        if any(_overlaps(target, t) for _h, t in out):
+            problems.append(f"{entry}: refused, its container path overlaps an earlier bind")
+            continue
+        out.append((source, target))
+    return out, problems
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -208,6 +405,16 @@ def kvm_host_config(settings: Settings, check=kvm_device_check) -> Dict[str, Any
     return extra
 
 
+def _note_bind_problems(settings: Any, problems: List[str]) -> None:
+    previous = getattr(settings, "extra_bind_problems", None)
+    settings.extra_bind_problems = list(problems)
+    if problems and problems != previous:
+        import sys
+
+        for line in problems:
+            print(f"probe-runner: PROBE_WORKER_EXTRA_BINDS {line}", file=sys.stderr, flush=True)
+
+
 def worker_spec(settings: Settings, session_key: str, token: str,
                 kvm_check=kvm_device_check) -> Dict[str, Any]:
     """The container create body for one session worker (pure, tested)."""
@@ -240,6 +447,10 @@ def worker_spec(settings: Settings, session_key: str, token: str,
             "RestartPolicy": {"Name": "no"},
         },
     }
+    binds, problems = resolve_extra_binds(settings.extra_binds_raw, settings.extra_bind_roots_raw)
+    _note_bind_problems(settings, problems)
+    if binds:
+        spec["HostConfig"]["Binds"] = [f"{h}:{t}:ro" for h, t in binds]
     kvm = kvm_host_config(settings, kvm_check)
     if kvm:
         spec["HostConfig"].update(kvm)
@@ -443,8 +654,14 @@ class SessionContainers:
             if entry is not None:
                 entry[1] = self._clock()
 
+    def check_mcp_image(self, profile: Dict[str, Any]) -> None:
+        why = image_refusal(str(profile.get("image") or ""), self.settings.mcp_allowed_images)
+        if why:
+            raise DockerError(why)
+
     def start_mcp(self, session_key: str, profile: Dict[str, Any]) -> Tuple[str, Any]:
         """Create, attach and start a stdio MCP container; (container id, stream)."""
+        self.check_mcp_image(profile)
         name = f"prowl-mcp-{session_key}-{profile.get('name')}"[:63]
         self.engine.request("DELETE", f"/containers/{name}?force=1")
         status, data = self.engine.request("POST", f"/containers/create?name={name}",
@@ -517,6 +734,8 @@ class SessionContainers:
                  "idle_seconds": round(self._clock() - w.last_used, 1)}
                 for w in self._workers.values()], "max_workers": self.settings.max_workers,
                 "image": self.settings.image, "network": self.settings.network,
+                "mcp_allowed_images": list(self.settings.mcp_allowed_images),
+                "extra_bind_problems": list(getattr(self.settings, "extra_bind_problems", []) or []),
                 "mcp_containers": [{"session_key": k, "name": n, "container": v[0][:12],
                                     "idle_seconds": round(self._clock() - v[1], 1)}
                                    for (k, n), v in self._mcp.items()]}

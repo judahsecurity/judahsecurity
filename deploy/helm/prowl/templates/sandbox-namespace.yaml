@@ -9,6 +9,9 @@ metadata:
     {{- if and $kvm.enabled (eq $kvm.mode "hostpath") (eq .Values.sandbox.podSecurityStandard "restricted") }}
     {{- fail "sandbox.worker.kvm.mode=hostpath mounts a host path, which Pod Security restricted (and baseline) refuse: set sandbox.podSecurityStandard=privileged for a dedicated sandbox namespace, or use kvm.mode=resource with a KVM device plugin" }}
     {{- end }}
+    {{- if and .Values.sandbox.worker.extraBinds (ne .Values.sandbox.podSecurityStandard "privileged") }}
+    {{- fail "sandbox.worker.extraBinds mounts host directories (hostPath), which Pod Security restricted and baseline refuse: set sandbox.podSecurityStandard=privileged for a dedicated sandbox namespace (the admission policy still pins every other field)" }}
+    {{- end }}
     {{- with .Values.sandbox.podSecurityStandard }}
     pod-security.kubernetes.io/enforce: {{ . }}
     pod-security.kubernetes.io/warn: {{ . }}

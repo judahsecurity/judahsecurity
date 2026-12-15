@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 51 | 0 | 0 | 1 |
-| Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
+| Traffic, evidence, control | 66 | 15 | 51 | 0 | 0 | 0 |
 | Platform, integrations | 66 | 11 | 53 | 2 | 0 | 0 |
-| **Total** | **201** | **44** | **154** | **2** | **0** | **1** |
+| **Total** | **202** | **44** | **155** | **2** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -235,9 +235,9 @@ accepts target approvals).
 | T34 | Target gate approval flow | DONE | P11: `request_network_access` + approval queue; RoE exclusions never approvable |
 | T35 | Scope rows, block lists | HAVE | RoE service, tool guard |
 | T36 | Constraints CRUD | DONE | P5: see E6 |
-| T37 | Per-task sandbox containers | DONE | P12 + P14a: docker backend verified live (hardening, isolation, cancel, reaping); no Kubernetes backend |
+| T37 | Per-task sandbox containers | DONE | P12 + P14a: docker backend verified live (hardening, isolation, cancel, reaping); Kubernetes backend in T55. f1: one never-list (cloud metadata incl. Alibaba/Azure/OCI, link-local, multicast, unspecified, loopback, IPv4 embedded in mapped/NAT64/6to4/Teredo) on every probe-egress resolve/connect path whatever the scope or ALLOW_PRIVATE; runner-side MCP image allowlist (`PROBE_MCP_ALLOWED_IMAGES`, empty refuses all). See `docs/parity/f1-sandbox-network-hardening.md` |
 | T38 | Egress denials surfaced | DONE | P12: `egress_ledger.py`, egress card, denial note to the agent |
-| T39 | Host egress-guard overlay | DONE | P12: nftables/ipset allowlist export + compose overlay |
+| T39 | Host egress-guard overlay | DONE | P12: nftables/ipset allowlist export + compose overlay. f1: refresh sidecar (`guard.sh`) long-polls a token-gated feed and swaps nft sets atomically on scope or DNS change, enforce mode fails closed, never-list dropped in both modes, `selftest.sh`, `report.sh`; fixed export rules nft rejected (mixed ip/ip6) |
 | T40 | Kill switch | DONE | P12: `/stop` cancels jobs/workers; org emergency stop + banner |
 | T41 | Isolation self-test | DONE | P12: runner isolation self-test at startup and on demand |
 | T42 | Shared browser live view / take-over | DONE | P10: shared Playwright context, screencast, take-over/hand-back (`AGENT_SHARED_BROWSER`) |
@@ -252,8 +252,8 @@ accepts target approvals).
 | T51 | Target fingerprint | HAVE | Kickoff |
 | T52 | Stateful guard (mutation lease) | DONE | P4: see E29 |
 | T53 | Persistence-tool approvals always human | DONE | P1: never turbo/always-allow; autonomous auto-approve still applies, see note |
-| T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
-| T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
+| T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e. f1: admission policy also pins placement, seccomp, procMount, sysctls, hostAliases/hostUsers/imagePullSecrets, DNS, resource caps, worker command/args, MCP image list; `admission-live.sh` dry-runs 92 allow/deny cases on k3s |
+| T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach. f1: refuses a plain-http API server unless `PROBE_KUBE_ALLOW_PLAIN_HTTP=1` and a missing CA file; MCP image allowlist |
 | T56 | App scope kind + mobile app asset type | DONE | N2: `AssetType.APP` (bundle_id/app_name/platform); value never parses as a host, grants no egress |
 | T57 | Controlled ADB device access (broker, protocol filter) | DONE | N7 (`AGENT_ADB_ACCESS`, off): admin endpoint registry (audited; loopback only as a lab endpoint), ADB smart-socket + transport protocol broker in probe-egress on the SOCKS path, every device command gated and pinned per job, allow_adb/deny_adb in the egress ledger. Tested with fake adb server/device; not run against a real device or the real adb binary |
 | T58 | KVM passthrough for workers (emulators) | DONE | N7: `PROBE_WORKER_KVM`/`_GID` map /dev/kvm (+ group) into docker workers (refused without the device) and kube Pods (device-plugin resource or CharDevice hostPath); Helm `sandbox.worker.kvm` with guard rails |
@@ -264,6 +264,7 @@ accepts target approvals).
 | T63 | Global asset blocklist | HAVE | RoE exclusions |
 | T64 | CORS proof validation | HAVE | `response_probe.probe_cors`, `independent_verify` |
 | T65 | Cross-run finding dedup | HAVE | `finding_deduplication_service` |
+| T66 | Read-only host mounts for workers (tool data, wordlists) | DONE | f1: `PROBE_WORKER_EXTRA_BINDS` under `PROBE_WORKER_EXTRA_BIND_ROOTS`, always read-only at `/mnt/extra/...`; refuses /proc, /sys, /dev, runtime sockets and symlink escapes (docker); kube hostPath readOnly, needs privileged PSS; Helm `sandbox.worker.extraBinds` |
 
 ## Inventory: platform and integrations (P)
 

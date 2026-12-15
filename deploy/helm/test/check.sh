@@ -22,6 +22,8 @@ KUBECONFORM=${KUBECONFORM:-kubeconform}
 PYTHON=${PYTHON:-python3}
 VERSIONS=(${KUBE_VERSIONS:-1.30.0 1.31.0 1.32.0 1.33.0})
 PROFILES=(minimal full no-netpol public-ranges)
+# Layered on minimal.yaml (one -f each).
+LAYERED=(host-mounts)
 failed=0
 fail() { echo "FAIL: $*"; failed=$((failed + 1)); }
 render() { "$HELM" template rel "$CHART" -n prowl "$@"; }
@@ -52,6 +54,20 @@ for p in "${PROFILES[@]}"; do
 	echo "$p: lint, ${#VERSIONS[@]} renders$([ "$have_kc" = 1 ] && echo ', kubeconform'), properties"
 done
 
+for p in "${LAYERED[@]}"; do
+	r=$OUT/$p-${VERSIONS[-1]}.yaml
+	if render -f "$HERE/values/minimal.yaml" -f "$HERE/values/$p.yaml" --kube-version "${VERSIONS[-1]}" >"$r" 2>"$r.err"; then
+		if [ "$have_kc" = 1 ]; then
+			"$KUBECONFORM" -strict -summary -kubernetes-version "${VERSIONS[-1]}" -cache "${KC_CACHE:-$OUT}" "$r" >"$r.kc" 2>&1 ||
+				fail "kubeconform $p: $(grep -v '^Summary' "$r.kc" | head -5)"
+		fi
+		"$PYTHON" "$HERE/assert_rendered.py" "$p" "$r" || fail "properties $p"
+		echo "$p (on minimal): render$([ "$have_kc" = 1 ] && echo ', kubeconform'), properties"
+	else
+		fail "render $p: $(cat "$r.err")"
+	fi
+done
+
 # The live e2e profile layered on minimal renders too.
 r=$OUT/e2e.yaml
 if render -f "$HERE/values/minimal.yaml" -f "$HERE/values/e2e-k3s.yaml" --kube-version "${VERSIONS[-1]}" >"$r" 2>"$r.err"; then
@@ -80,6 +96,22 @@ refuse "KVM hostpath under Pod Security restricted" "Pod Security restricted" \
 	--set sandbox.worker.kvm.mode=hostpath --set sandbox.createNamespace=true --set sandbox.namespace=prowl-sbx
 refuse "unknown KVM mode" "kvm.mode must be resource or hostpath" \
 	-f "$HERE/values/minimal.yaml" --set sandbox.worker.kvm.enabled=true --set sandbox.worker.kvm.mode=host
+# f1
+refuse "MCP Pods without an image allowlist" "needs sandbox.mcp.allowedImages" \
+	-f "$HERE/values/minimal.yaml" --set sandbox.mcp.enabled=true
+refuse "extra binds under Pod Security restricted" "extraBinds mounts host directories" \
+	-f "$HERE/values/minimal.yaml" --set sandbox.createNamespace=true --set sandbox.namespace=prowl-sbx \
+	--set "sandbox.worker.extraBinds[0].hostPath=/srv/prowl/wl" --set "sandbox.worker.extraBinds[0].mountPath=/mnt/extra/wl" \
+	--set "sandbox.worker.extraBindRoots={/srv/prowl}"
+refuse "extra binds without roots" "needs sandbox.worker.extraBindRoots" \
+	-f "$HERE/values/minimal.yaml" \
+	--set "sandbox.worker.extraBinds[0].hostPath=/srv/prowl/wl" --set "sandbox.worker.extraBinds[0].mountPath=/mnt/extra/wl"
+refuse "extra bind outside /mnt/extra" "mountPath under /mnt/extra/" \
+	-f "$HERE/values/minimal.yaml" --set "sandbox.worker.extraBindRoots={/srv/prowl}" \
+	--set "sandbox.worker.extraBinds[0].hostPath=/srv/prowl/wl" --set "sandbox.worker.extraBinds[0].mountPath=/opt/wl"
+
+# f1: the admission policy's CEL is evaluated live by admission-live.sh
+# (k3s API server, server-side dry-run of admission_cases.py's Pods).
 
 if [ "$failed" -gt 0 ]; then
 	echo "$failed check(s) failed (renders in $OUT)"

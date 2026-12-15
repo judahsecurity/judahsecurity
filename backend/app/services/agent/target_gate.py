@@ -43,15 +43,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services import never_list
+
 logger = logging.getLogger(__name__)
 
-METADATA_ADDRESSES = frozenset({
-    "169.254.169.254", "fd00:ec2::254", "100.100.100.200", "168.63.129.16", "169.254.170.2",
-})
-METADATA_NAMES = frozenset({
-    "metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal",
-    "metadata.azure.com", "metadata.packet.net",
-})
+# One list with the relay and the pinned transport (f1, app/services/never_list.py).
+METADATA_ADDRESSES = frozenset(str(a) for a in never_list.METADATA_ADDRESSES)
+METADATA_NAMES = never_list.METADATA_NAMES
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _THIS_NET = ipaddress.ip_network("0.0.0.0/8")
 

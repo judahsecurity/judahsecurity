@@ -1,21 +1,28 @@
-# Example host egress guard (opt-in, Linux, nftables). Prowl never changes host
-# firewall rules by itself: you export the allowlist, review it, then bring
-# this service up. Stopping the service removes the table.
+# Host egress guard (opt-in, Linux, nftables). Prowl never changes host
+# firewall rules by itself: you bring this service up. It loads an nftables
+# table that lets probe-egress (the only sandbox component with a route out)
+# reach only the approved scope, and keeps the address sets current (f1).
 #
-#   # 1. probe-egress is the only sandbox component with a route out; find its IP
+#   # 1. probe-egress's address on the outside network
 #   docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
 #     $(docker compose ps -q probe-egress)
-#   # 2. export the approved scope (admin JWT) for that source address
+#   # 2. a feed token for the refresher: backend AGENT_EGRESS_GUARD_FEED_TOKEN
+#   #    (>= 24 characters), the same value in deploy/egress-guard/rules/feed-token
+#   # 3. optional but recommended the first time: export, read and keep a
+#   #    reviewed initial ruleset (admin JWT)
 #   curl -fsS -H "Authorization: Bearer $JWT" \
 #     "https://prowl.example.com/api/v1/admin/sandbox/egress-guard?format=nft&source_cidr=<ip>/32&mode=log" \
 #     -o deploy/egress-guard/rules/prowl-egress.nft
-#   # 3. read the file, then apply it
-#   docker compose -f docker-compose.yml -f deploy/egress-guard/docker-compose.egress-guard.yml \
-#     --profile egress-guard up -d egress-guard
+#   # 4. start it
+#   GUARD_SOURCE_CIDR=<ip>/32 docker compose -f docker-compose.yml \
+#     -f deploy/egress-guard/docker-compose.egress-guard.yml --profile egress-guard up -d egress-guard
 #
-# Start with mode=log (logs "PROWL-EGRESS-DENY" in the kernel log, blocks
-# nothing), check `journalctl -k | grep PROWL-EGRESS`, then export mode=enforce.
-# Re-export and restart when the scope or the targets' DNS changes.
+# Start with GUARD_MODE=log (logs "PROWL-EGRESS-DENY", blocks only the
+# never-list), check deploy/egress-guard/report.sh, then GUARD_MODE=enforce and
+# run deploy/egress-guard/selftest.sh. In enforce mode the guard fails closed
+# (drops everything new from the source) when the ruleset cannot be loaded,
+# and leaves its table in place when stopped; remove it with
+# `nft delete table inet prowl_egress`. See deploy/egress-guard/README.md.
 
 services:
   egress-guard:
@@ -25,14 +32,18 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
     security_opt: ["no-new-privileges:true"]
+    environment:
+      - GUARD_MODE=${GUARD_MODE:-log}
+      - GUARD_SOURCE_CIDR=${GUARD_SOURCE_CIDR:?set GUARD_SOURCE_CIDR to probe-egress's address}
+      - GUARD_FEED_URL=${GUARD_FEED_URL:-http://127.0.0.1:8000/api/v1/admin/sandbox/egress-guard/feed}
+      - GUARD_TOKEN_FILE=/rules/feed-token
+      - GUARD_RULES=/rules/prowl-egress.nft
+      - GUARD_INTERVAL=${GUARD_INTERVAL:-60}
+      - GUARD_EXTRA_HOSTS=${GUARD_EXTRA_HOSTS:-}
     volumes:
       - ./deploy/egress-guard/rules:/rules:ro
+      - ./deploy/egress-guard/guard.sh:/guard.sh:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - >-
-        apk add --no-cache nftables >/dev/null &&
-        nft -c -f /rules/prowl-egress.nft &&
-        nft -f /rules/prowl-egress.nft &&
-        trap 'nft delete table inet prowl_egress; exit 0' TERM INT &&
-        echo "prowl egress guard applied" && while :; do sleep 3600 & wait $$!; done
-    restart: "no"
+      - apk add --no-cache nftables curl >/dev/null && exec /bin/sh /guard.sh
+    restart: unless-stopped

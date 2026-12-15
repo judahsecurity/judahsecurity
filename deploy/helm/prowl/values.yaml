@@ -273,9 +273,25 @@ sandbox:
       mode: resource
       resource: devices.kubevirt.io/kvm
       gid: ""
+    # f1: operator read-only host directories for every worker
+    # (PROBE_WORKER_EXTRA_BINDS), e.g. a shared wordlist corpus:
+    #   extraBinds: [{hostPath: /srv/prowl/wordlists, mountPath: /mnt/extra/wordlists}]
+    #   extraBindRoots: [/srv/prowl]
+    # Mounted as hostPath type Directory, readOnly, under /mnt/extra/; never
+    # under /proc, /sys, /dev, /run, /etc, /root, /var/lib/{docker,containerd,
+    # kubelet}. The runner cannot see node paths, so it checks them lexically
+    # and cannot resolve symlinks: keep the directories free of symlinks on
+    # every node. SECURITY: hostPath volumes break Pod Security "restricted"
+    # and "baseline"; this needs sandbox.podSecurityStandard=privileged on a
+    # dedicated sandbox namespace (rendering fails otherwise). The admission
+    # policy still allows exactly these paths, read-only, for workers only.
+    extraBinds: []
+    extraBindRoots: []
   # Task-scoped stdio MCP Pods (backend AGENT_MCP_CONTAINERS=true). Grants
-  # the runner pods/attach. allowedImages: MCP images the admission policy
-  # accepts (empty: any image).
+  # the runner pods/attach. allowedImages: MCP images the runner
+  # (PROBE_MCP_ALLOWED_IMAGES) and the admission policy accept: exact
+  # references, or "repo@sha256:" for any digest-pinned reference of a
+  # repository. Required when enabled (f1: an empty list used to allow any).
   mcp:
     enabled: false
     allowedImages: []
@@ -284,8 +300,20 @@ sandbox:
   # (non-root, no privilege escalation, ALL capabilities dropped, read-only
   # root, emptyDir volumes only, no token, no host namespaces, the runner
   # image for workers). Limits what a compromised runner could start.
+  # f1 adds: the pinned worker command and env names, placement equal to
+  # sandbox.worker (nodeSelector, tolerations, runtimeClassName; no nodeName,
+  # affinity or other scheduler), RuntimeDefault seccomp, Default procMount,
+  # no sysctls / hostAliases / hostUsers=true, imagePullSecrets only from
+  # imagePullSecrets, the DNS settings the runner writes, read-only host
+  # mounts, and resource caps (below). If the sandbox namespace's default
+  # ServiceAccount carries imagePullSecrets, list them in imagePullSecrets.
   admissionPolicy:
     enabled: true
+    # f1 resource caps for sandbox Pods (limits). Empty: the worker values
+    # (sandbox.worker.cpu, memoryMB, ephemeralMB).
+    maxCPU: ""
+    maxMemory: ""
+    maxEphemeralStorage: ""
 
 serviceAccount:
   annotations: {}

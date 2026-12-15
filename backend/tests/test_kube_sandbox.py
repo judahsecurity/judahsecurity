@@ -217,6 +217,8 @@ def _settings(tmp_path, url, **over):
     s.idle_seconds = 100
     s.max_workers = 2
     s.start_seconds = 5
+    s.allow_plain_http = True  # the fake API server speaks http (f1 refuses that by default)
+    s.mcp_allowed_images = ["mcp/echo:1"]
     for k, v in over.items():
         setattr(s, k, v)
     return s
@@ -442,6 +444,8 @@ def test_runner_uses_the_kubernetes_backend(monkeypatch, tmp_path, fake):
     monkeypatch.setenv("PROBE_KUBE_API_URL", fake.url)
     monkeypatch.setenv("PROBE_KUBE_TOKEN_FILE", str(token))
     monkeypatch.setenv("PROBE_KUBE_NAMESPACE", "prowl")
+    monkeypatch.setenv("PROBE_KUBE_ALLOW_PLAIN_HTTP", "1")
+    monkeypatch.setenv("PROBE_MCP_ALLOWED_IMAGES", "mcp/echo:1")
     runner = _load("runner", "probe_runner_kube_t")
     manager = runner.containers()
     assert manager.backend_name == "kubernetes"

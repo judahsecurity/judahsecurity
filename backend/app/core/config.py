@@ -51,10 +51,12 @@ class Settings(BaseSettings):
     # (rebinding) is never used. Off = the pre-check only (emergency switch).
     EGRESS_PINNING: bool = True
     # Assessment traffic (pinned transport): refuse a host *name* other than
-    # localhost that resolves to a loopback address. Off by default because
-    # local labs map names to 127.0.0.1; metadata addresses, RoE exclusions and
-    # scope-request pins are always enforced at connect time.
-    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = False
+    # localhost / *.localhost that resolves to a loopback address (DNS
+    # rebinding onto the platform's own services). On by default since f1;
+    # local labs that map other names to 127.0.0.1 set it false. The
+    # never-list (metadata, link-local, unspecified, multicast), RoE
+    # exclusions and scope-request pins are always enforced at connect time.
+    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = True
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -827,6 +829,13 @@ class Settings(BaseSettings):
     # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
     # addresses of in-scope hosts in the allowlist (lab targets).
     AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False
+    # f1: shared secret for GET /admin/sandbox/egress-guard/feed, the
+    # endpoint the egress-guard sidecar (deploy/egress-guard/guard.sh) polls to
+    # refresh its nftables sets. Empty = the feed is off (404). At least 24
+    # characters. The feed covers every organization's live sessions (the
+    # guard protects the one shared probe-egress), so treat it as a platform
+    # operator credential.
+    AGENT_EGRESS_GUARD_FEED_TOKEN: str = ""
     # Task-scoped stdio MCP servers in per-session containers (needs the
     # runner's docker backend, PROBE_SANDBOX_BACKEND=docker). Off by default.
     AGENT_MCP_CONTAINERS: bool = False

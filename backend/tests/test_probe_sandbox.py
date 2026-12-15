@@ -335,6 +335,7 @@ def _socks_connect(port, token, host, dest_port, user="job"):
 @pytest.fixture
 def socks(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     server = egress._SocksServer(("127.0.0.1", 0), egress.SocksHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     target = socket.socket()
@@ -427,6 +428,7 @@ def _dual_stack_resolver(name):
 
 def test_egress_keeps_every_checked_address_in_resolver_order(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     monkeypatch.setattr(egress.socket, "getaddrinfo", _dual_stack_resolver("dual.test"))
     assert egress.resolve_checked_all("dual.test", 80, ["dual.test"]) == (["::1", "127.0.0.1"], "")
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", False)
@@ -471,6 +473,7 @@ def test_method_policy_parsing_and_decisions():
 @pytest.fixture
 def policy_proxy(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     seen = []
 
     class Target(_BaseHandler):
@@ -833,6 +836,7 @@ def test_sandbox_browser_job_runs_chromium_through_the_proxy(monkeypatch, tmp_pa
     per-job count) to a local page; nothing bypasses the proxy."""
     pytest.importorskip("playwright")
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH",
                        os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers"))
     local_chrome = "/opt/pw-browsers/chromium"

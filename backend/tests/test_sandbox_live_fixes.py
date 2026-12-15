@@ -75,6 +75,7 @@ def _settings(**over):
     s = backend.Settings()
     s.image = "asm-probe-runner:latest"
     s.idle_seconds = 100
+    s.mcp_allowed_images = ["img", "img:1"]
     for k, v in over.items():
         setattr(s, k, v)
     return s
@@ -220,6 +221,7 @@ def _job(allowed):
 
 def test_scoped_dns_answer(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     job = _job(["localhost", "lab.test"])
     reply, qname, ok, why = egress.scoped_dns_answer(job, _query("localhost"))
     assert ok and qname == "localhost" and reply[:2] == b"\x12\x34"
@@ -258,6 +260,7 @@ def test_servfail_keeps_only_the_question():
 
 def test_dns_stub_remembers_answers_per_job(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     job = {"socks_host": "127.0.0.1", "socks_port": 1080, "socks_token": "tok"}
     seen = {}
 
@@ -279,6 +282,7 @@ def test_dns_stub_remembers_answers_per_job(monkeypatch):
 @pytest.fixture
 def socks_resolver(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     monkeypatch.setattr(egress, "DNS_RESOLVER", True)
     monkeypatch.setattr(egress, "SOCKS_UDP", False)
     server = egress._SocksServer(("127.0.0.1", 0), egress.SocksHandler)

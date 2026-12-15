@@ -134,8 +134,9 @@ def test_unseeded_pinner_refuses_a_rebound_answer():
 
 
 @pytest.mark.parametrize("address, reason", [
-    ("10.1.2.3", "private"), ("169.254.169.254", "link-local"), ("::ffff:127.0.0.1", "loopback"),
-    ("64:ff9b::a9fe:a9fe", "link-local"), ("2002:7f00:1::1", "loopback"), ("0.0.0.0", "unspecified"),
+    ("10.1.2.3", "private"), ("169.254.169.254", "metadata"), ("::ffff:127.0.0.1", "loopback"),
+    ("64:ff9b::a9fe:a9fe", "metadata"), ("2002:7f00:1::1", "loopback"), ("0.0.0.0", "unspecified"),
+    ("169.254.1.1", "link-local"), ("168.63.129.16", "metadata"), ("192.0.0.192", "metadata"),
 ])
 def test_every_address_family_trick_is_judged_by_what_it_reaches(address, reason):
     pinner = pt.Pinner(pt.public_only(), resolver=lambda h, p: [PUBLIC, address])
@@ -396,13 +397,18 @@ def assessment_context(monkeypatch):
     assessment_pinning.clear_cache()
 
 
-def test_assessment_refuses_metadata_unless_it_is_the_literal_target(assessment_context):
+def test_assessment_refuses_metadata_even_as_the_literal_target(assessment_context):
     from app.services.agent.assessment_pinning import assessment_pinner
 
     pinner = assessment_pinner(resolver=lambda h, p: ["169.254.169.254"])
     with pytest.raises(pt.EgressRefused, match="metadata"):
         pinner.addresses("target.example.com", 80)
-    assert pinner.addresses("169.254.169.254", 80) == ["169.254.169.254"]
+    # f1: no literal-target exception any more.
+    for literal in ("169.254.169.254", "100.100.100.200", "168.63.129.16", "fe80::1", "::ffff:169.254.169.254"):
+        with pytest.raises(pt.EgressRefused, match="never reachable"):
+            pinner.addresses(literal, 80)
+    with pytest.raises(pt.EgressRefused, match="metadata name"):
+        pinner.addresses("metadata.google.internal", 80)
     # Private targets stay reachable (internal assessments).
     assert assessment_pinner(resolver=lambda h, p: ["10.0.0.9"]).addresses("intranet.corp.example", 443)
 
@@ -430,15 +436,20 @@ def test_assessment_applies_roe_exclusions_to_the_connected_address(assessment_c
         pinner.addresses("app.example.com", 443)
 
 
-def test_assessment_loopback_names_need_the_flag(assessment_context, monkeypatch):
+def test_assessment_loopback_names_are_refused_by_default(assessment_context, monkeypatch):
     from app.services.agent.assessment_pinning import assessment_pinner
 
     resolver = lambda h, p: ["127.0.0.1"]  # noqa: E731
-    assert assessment_pinner(resolver=resolver).addresses("lab.example.com", 80)
+    assert settings.model_fields["AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES"].default is True
     monkeypatch.setattr(settings, "AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES", True)
     with pytest.raises(pt.EgressRefused, match="loopback"):
         assessment_pinner(resolver=resolver).addresses("lab.example.com", 80)
     assert assessment_pinner(resolver=resolver).addresses("localhost", 80)
+    assert assessment_pinner(resolver=resolver).addresses("app.localhost", 80)
+    assert assessment_pinner(resolver=resolver).addresses("127.0.0.1", 80) == ["127.0.0.1"]
+    # Local labs opt out explicitly.
+    monkeypatch.setattr(settings, "AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES", False)
+    assert assessment_pinner(resolver=resolver).addresses("lab.example.com", 80)
 
 
 def test_assessment_options_get_a_pinned_transport_only_without_a_proxy(monkeypatch, assessment_context):
