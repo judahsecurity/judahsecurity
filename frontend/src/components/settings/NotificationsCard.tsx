@@ -65,6 +65,9 @@ export function NotificationsCard({ orgId }: { orgId: number | null }) {
   const [notifyRuns, setNotifyRuns] = useState(true);
   const [notifyInput, setNotifyInput] = useState(true);
   const [minSeverity, setMinSeverity] = useState('high');
+  const [bridgeEnabled, setBridgeEnabled] = useState(false);
+  const [bridgeChats, setBridgeChats] = useState('');
+  const [bridgeUsers, setBridgeUsers] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | null>(null);
 
   const apply = (data: Record<string, any>) => {
@@ -81,6 +84,10 @@ export function NotificationsCard({ orgId }: { orgId: number | null }) {
     setNotifyRuns(data.notify_run_finished ?? true);
     setNotifyInput(data.notify_needs_input ?? true);
     setMinSeverity(data.min_severity || 'high');
+    setBridgeEnabled(Boolean(data.bridge_enabled));
+    setBridgeChats((data.bridge_chats || []).join(', '));
+    setBridgeUsers((data.bridge_users || [])
+      .map((u: { chat_user: string; email: string }) => `${u.chat_user} ${u.email}`).join('\n'));
   };
 
   useEffect(() => {
@@ -110,6 +117,9 @@ export function NotificationsCard({ orgId }: { orgId: number | null }) {
         notify_run_finished: notifyRuns,
         notify_needs_input: notifyInput,
         min_severity: minSeverity,
+        bridge_enabled: bridgeEnabled,
+        bridge_chats: bridgeChats,
+        bridge_users: bridgeUsers,
       });
       apply(data);
       toast({ title: 'Saved', description: 'Notification settings updated' });
@@ -239,6 +249,38 @@ export function NotificationsCard({ orgId }: { orgId: number | null }) {
                   </p>
                 </div>
                 <Switch checked={notifyInput} onCheckedChange={setNotifyInput} />
+              </div>
+            </section>
+
+            <section className="space-y-3 pt-4 border-t">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-medium">Chat bridge (two-way)</p>
+                  <p className="text-sm text-muted-foreground">
+                    Linked people can check David runs, answer its questions, decide approvals, and pause or
+                    stop runs from these chats. Replies never include evidence or tool arguments. Needs
+                    TELEGRAM_WEBHOOK_SECRET and/or SLACK_SIGNING_SECRET on the server.
+                  </p>
+                </div>
+                <Switch checked={bridgeEnabled} onCheckedChange={setBridgeEnabled} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="bridge-chats">Chats</Label>
+                <Input id="bridge-chats" value={bridgeChats} onChange={(e) => setBridgeChats(e.target.value)}
+                       placeholder="telegram:-1001234567890, slack:C0123456789" />
+                <p className="text-xs text-muted-foreground">
+                  Message the bot from a chat that isn&apos;t listed and it replies with the ID to add here.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="bridge-users">Linked people</Label>
+                <textarea id="bridge-users" value={bridgeUsers} onChange={(e) => setBridgeUsers(e.target.value)}
+                          rows={3} placeholder={'telegram:123456789 analyst@example.com\nslack:U0123ABCD admin@example.com'}
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono" />
+                <p className="text-xs text-muted-foreground">
+                  One per line: chat account, then the Judah user it acts as. Viewers can only read;
+                  analysts act on their own runs; admins on every run.
+                </p>
               </div>
             </section>
 

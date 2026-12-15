@@ -266,6 +266,15 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # SMTP_USER=
 # SMTP_PASSWORD=
 # SMTP_FROM=notifications@example.com
+# Two-way chat bridge: linked people check runs, answer David's questions,
+# decide approvals and pause/stop runs from chat. Each transport is off until
+# its secret is set. Telegram: register the webhook with this secret_token:
+#   curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+#     -d url=https://judah.example.com/api/v1/chat-bridge/telegram -d secret_token=$TELEGRAM_WEBHOOK_SECRET
+# Slack: create an app with a slash command (/judah) pointing at
+#   https://judah.example.com/api/v1/chat-bridge/slack/command, and set its signing secret.
+# TELEGRAM_WEBHOOK_SECRET=
+# SLACK_SIGNING_SECRET=
 # Web app URL used for links in notifications (optional)
 # PUBLIC_APP_URL=https://prowl.example.com
 

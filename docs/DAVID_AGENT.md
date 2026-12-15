@@ -962,6 +962,33 @@ and the secret are stored encrypted (`*_encrypted` keys), are never returned
 by the settings API (it returns `slack_configured`, `webhook_configured`,
 `webhook_secret_configured`), and a client cannot write the encrypted keys.
 
+## Chat bridge (two-way)
+
+`services/chat_bridge.py` lets people drive David runs from Telegram or Slack:
+`/runs`, `/status <run>`, `/answer <run> [#] <text>`, `/approvals`,
+`/approve <#>`, `/deny <#>`, `/pause <run>`, `/stop <run>`. `<run>` is the
+first characters of the run ID's hex part.
+
+* **Transports** (`routes/chat_bridge.py`) only prove the request came from
+  the chat app: Telegram's webhook `secret_token` header
+  (TELEGRAM_WEBHOOK_SECRET), Slack's v0 request signature (SLACK_SIGNING_SECRET,
+  five-minute window). Both are 404 until their secret is set. Telegram
+  messages older than five minutes are ignored, and only `/commands` are read.
+* **Chats**: an org lists the chats it serves in `bridge_chats`
+  (`telegram:<chat ID>`, `slack:<channel ID>`). An unlisted chat gets one
+  refusal naming its ID; a chat claimed by two orgs is served by neither.
+* **People**: an admin links chat accounts to platform users in
+  `bridge_users`. A person acts as that user: viewers read only, analysts act on
+  their own runs (and their approvals), admins on every run in the org.
+  Approvals are decided with `decided_by` "<user> (chat)".
+* **What leaves**: fixed wording, statuses, counts, short IDs and tool names.
+  Never evidence, requests, responses or tool arguments.
+* Every action is in the platform audit log as `chat_bridge.<command>` with the
+  chat and chat user.
+
+An answer to a question resumes the worker at once when the run is running;
+when the run has stopped, the reply says to send "continue" in the app.
+
 ## Configuration
 
 | Setting | Default | Meaning |

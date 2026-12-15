@@ -422,6 +422,9 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     # Notification channels this deployment allows (each org still opts in).
     NOTIFICATION_CHANNELS: str = "telegram,slack,email,webhook"
+    # Two-way chat bridge (services/chat_bridge.py). Each is off until set.
+    TELEGRAM_WEBHOOK_SECRET: str = ""
+    SLACK_SIGNING_SECRET: str = ""
     # Base URL of the web app, used for links in notifications (optional).
     PUBLIC_APP_URL: str = ""
     AGENT_TOOL_GUARD_ENABLED: bool = True

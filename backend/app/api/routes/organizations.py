@@ -587,6 +587,7 @@ def update_project_settings_module(
     if module == MODULE_NOTIFICATIONS:
         _require_org_admin(current_user, target=module)
         _validate_notifications_config(body.config)
+        _validate_bridge_config(db, org_id, body.config)
     if module == "agent" and any(key.startswith(_APPROVAL_POLICY_PREFIXES) for key in body.config):
         # Approval policy decides what the agent may run without a person.
         _require_org_admin(current_user, target="agent.approval_policy")
@@ -681,6 +682,26 @@ def _validate_notifications_config(config: Dict[str, Any]) -> None:
         if secret and not 16 <= len(secret) <= 256:
             raise HTTPException(status_code=422, detail="webhook_secret must be 16 to 256 characters")
         config["webhook_secret_encrypted"] = encrypt_secret(secret) if secret else ""
+
+
+def _validate_bridge_config(db: Session, org_id: int, config: Dict[str, Any]) -> None:
+    from app.services.chat_bridge import normalize_bridge_users, valid_chat_refs
+
+    if "bridge_enabled" in config and not isinstance(config["bridge_enabled"], bool):
+        raise HTTPException(status_code=422, detail="bridge_enabled must be true or false")
+    if "bridge_chats" in config:
+        raw = config["bridge_chats"]
+        items = raw if isinstance(raw, list) else [p for p in re.split(r"[\s,]+", str(raw or "")) if p]
+        valid = valid_chat_refs(items)
+        if len(valid) != len([i for i in items if str(i).strip()]):
+            raise HTTPException(status_code=422, detail=(
+                "bridge_chats must be telegram:<chat ID> or slack:<channel ID>, at most 10, no duplicates"))
+        config["bridge_chats"] = valid
+    if "bridge_users" in config:
+        users, why = normalize_bridge_users(db, org_id, config["bridge_users"])
+        if why:
+            raise HTTPException(status_code=422, detail=f"bridge_users: {why}")
+        config["bridge_users"] = users
 
 
 @router.post("/{org_id}/notifications/test")

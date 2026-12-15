@@ -429,6 +429,11 @@ def default_notifications_config():
         "notify_findings": True,
         "notify_run_finished": True,
         "notify_needs_input": True,
+        # Two-way chat bridge: chats that may send commands ("telegram:<id>",
+        # "slack:<channel>") and chat accounts linked to platform users.
+        "bridge_enabled": False,
+        "bridge_chats": [],
+        "bridge_users": [],
         "min_severity": "high",
     }
 

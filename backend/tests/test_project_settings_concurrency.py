@@ -173,3 +173,12 @@ def test_notification_secrets_are_encrypted_and_never_returned(client, monkeypat
 
     cleared = client.put(NOTIFY, json={"config": {"slack_webhook_url": ""}}).json()
     assert cleared["slack_configured"] is False
+
+
+def test_bridge_chats_are_validated(client):
+    _as(client, "ADMIN")
+    assert client.put(NOTIFY, json={"config": {"bridge_chats": "telegram:-1001, irc:#x"}}).status_code == 422
+    assert client.put(NOTIFY, json={"config": {"bridge_enabled": "on"}}).status_code == 422
+    ok = client.put(NOTIFY, json={"config": {"bridge_enabled": True,
+                                             "bridge_chats": "telegram:-1001 slack:C0CHAN01"}})
+    assert ok.status_code == 200 and ok.json()["bridge_chats"] == ["telegram:-1001", "slack:C0CHAN01"]
