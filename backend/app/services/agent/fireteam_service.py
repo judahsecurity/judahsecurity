@@ -53,6 +53,16 @@ class SpecialistProfile:
     epithet: str = ""  # Aegis pantheon display name (Samson, Daniel, …)
     # model_router task: recon (cheap) vs offensive (flagship proof)
     llm_task: str = "offensive"
+    # Set from an org agent definition (agent_definitions.py, f5). Defaults
+    # keep the built-in behaviour.
+    run_seconds: int = 0
+    web_search: Optional[bool] = None
+    interactive_shell: Optional[bool] = None
+    llm_profile_id: Optional[int] = None
+    wrapup_prompt: str = ""
+    wrapup_turns: int = 0
+    description: str = ""
+    custom: bool = False
 
     def __post_init__(self) -> None:
         if not self.epithet:
@@ -1201,7 +1211,20 @@ def sandbox_first_guidance(allowed_tools: Iterable[str]) -> str:
 
 
 def get_specialist(name: str) -> Optional[SpecialistProfile]:
-    return _SPECIALISTS_BY_NAME.get(name)
+    """The specialist for ``name`` as the current org defines it.
+
+    Built-in roles get the org's definition applied (tools, limits, wrap-up);
+    custom agents resolve by key; a disabled role resolves to None. Reads the
+    definitions cache only (agent_definitions.warm refreshes it off the loop).
+    """
+    base = _SPECIALISTS_BY_NAME.get(name)
+    try:
+        from app.services.agent import agent_definitions
+
+        return agent_definitions.resolve(name, base, _tenant_org())
+    except Exception:
+        logger.debug("agent definition resolution failed for %s", name, exc_info=True)
+        return base
 
 
 # ---------------------------------------------------------------------------
@@ -1584,6 +1607,17 @@ def _tool_contract(tools_manager: Any, tool_name: str) -> str:
     return f"  - {tool_name}({', '.join(names)})"
 
 
+def _tool_overrides_contract(tools_manager: Any, tool_name: str) -> str:
+    """The tool contract plus the org's description override and defaults (f5, P24)."""
+    line = _tool_contract(tools_manager, tool_name)
+    try:
+        from app.services.agent import tool_overrides
+
+        return tool_overrides.decorate_contract(_tenant_org(), tool_name, line)
+    except Exception:
+        return line
+
+
 # Peer trace search: specialists in one session can read what other specialists'
 # tool calls returned (an error body, a hidden parameter, a token format) before
 # re-probing. It is answered from memory here, never sent to the target, and is
@@ -1694,14 +1728,35 @@ _WRAPUP_TURNS = 2
 _WRAPUP_MAX_TOOL_CALLS = 3
 _WRAPUP_RESERVE_SECONDS = 45.0
 
-_WRAPUP_PROMPT = """\
+# The editable head (an org agent definition may replace it, f5/E21) and the
+# code-owned contract. The default is today's text.
+_WRAPUP_HEAD = """\
 BUDGET STOP ({reason}). Do not probe the target again.
-Write back only what earlier tool results already evidence. Allowed now: {tools}.
+Write back only what earlier tool results already evidence. Allowed now: {tools}."""
+_WRAPUP_CONTRACT = """\
 Then respond with done=true and the usual summary contract, plus:
   "progress": "what you tested, where you stopped, and the exact next step to try"
   "facts": [one object per distinct conclusion, positive or negative, with
             "confidence": "inferred" for anything you could not finish testing]
 Never claim a result that a tool output above does not show."""
+_WRAPUP_PROMPT = _WRAPUP_HEAD + "\n" + _WRAPUP_CONTRACT
+
+
+def wrapup_message(profile: Any, reason: str, tools: str) -> str:
+    """The wrap-up turn's instruction: the org's head (if any) plus the code-owned contract."""
+    from app.services.agent.prompt_overrides import substitute
+
+    head = str(getattr(profile, "wrapup_prompt", "") or "").strip() or _WRAPUP_HEAD
+    text = substitute(head, {"reason": reason, "tools": tools,
+                             "specialist": getattr(profile, "name", "")})
+    if "{tools}" not in head:
+        text = f"{text.rstrip()}\nAllowed now: {tools}."
+    return f"{text}\n{_WRAPUP_CONTRACT}"
+
+
+def wrapup_turns(profile: Any) -> int:
+    turns = int(getattr(profile, "wrapup_turns", 0) or 0)
+    return max(1, min(5, turns)) if turns else _WRAPUP_TURNS
 
 
 async def _wrap_up_specialist(
@@ -1721,14 +1776,14 @@ async def _wrap_up_specialist(
     """Give a budget-stopped specialist a bounded turn to save its leads."""
     write_back = [name for name in _WRAPUP_TOOLS if name in allowed_tools]
     stop_summary = report.summary
-    calls_left = _WRAPUP_MAX_TOOL_CALLS
-    messages.append(HumanMessage(content=_WRAPUP_PROMPT.format(
-        reason=exhausted_by.replace("_", " "),
-        tools=", ".join(write_back) or "none (summary only)",
+    turns = wrapup_turns(profile)
+    calls_left = _WRAPUP_MAX_TOOL_CALLS + max(0, turns - _WRAPUP_TURNS)
+    messages.append(HumanMessage(content=wrapup_message(
+        profile, exhausted_by.replace("_", " "), ", ".join(write_back) or "none (summary only)",
     )))
     from app.services.agent.orchestrator import _ledger_llm_call
 
-    for _turn in range(_WRAPUP_TURNS):
+    for _turn in range(turns):
         try:
             response = await _ledger_llm_call(
                 llm, conversation_breakpoints(llm, messages), kind="agent_specialist_wrapup",
@@ -1808,6 +1863,7 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
     """
     from app.services import mcp_registry as _mcp_registry
 
+    profile = await _definition_profile(profile)
     refused = await _capability_refusal(profile, *args, **kwargs)
     if refused is None:
         refused = _constant_gate_refusal(profile, *args, **kwargs)
@@ -1834,6 +1890,26 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
                                     tools_manager=kwargs.get("tools_manager")
                                     or (args[3] if len(args) > 3 else None))
     return report
+
+
+async def _definition_profile(profile: SpecialistProfile) -> SpecialistProfile:
+    """Refresh the org's agent definitions and tool overrides off the event loop
+    (f5), then apply the definition to a built-in profile that was resolved
+    while the cache was cold. A disabled role that was already dispatched runs
+    as resolved."""
+    org = _tenant_org()
+    if not org:
+        return profile
+    try:
+        from app.services.agent import agent_definitions, tool_overrides
+
+        await asyncio.to_thread(agent_definitions.warm, org)
+        await asyncio.to_thread(tool_overrides.warm, org)
+        if profile is _SPECIALISTS_BY_NAME.get(profile.name):
+            return agent_definitions.resolve(profile.name, profile, org) or profile
+    except Exception:
+        logger.debug("agent definition refresh skipped", exc_info=True)
+    return profile
 
 
 def _memory_ids() -> tuple:
@@ -2295,6 +2371,16 @@ async def _run_specialist_body(
         # The manager also enforces this at execution time, but filtering here
         # keeps the fresh verifier from wasting turns on denied tools.
         allowed_tools = [name for name in allowed_tools if name in pilot.allowed_tools]
+    else:
+        # Org agent definition switches (web search, interactive shell) and the
+        # tool catalog (disabled tools, per-agent binding), f5. Both only
+        # narrow or pick from the catalog; execution gates are unchanged.
+        from app.services.agent import agent_definitions as _defs
+        from app.services.agent import tool_overrides as _tool_overrides
+
+        allowed_tools = _defs.apply_runtime_tools(profile, allowed_tools)
+        allowed_tools = _tool_overrides.filter_for_agent(_tenant_org(), profile.name, allowed_tools)
+    if pilot is not None:
         suffix += (
             "\n\nBounded pilot: only anonymous GET/HEAD on the exact HTTPS origin "
             "and port. Every network request needs analyst approval and uses "
@@ -2348,7 +2434,7 @@ async def _run_specialist_body(
         mission=mission_for_prompt,
         targets=", ".join(target_list) or "<see analyze_attack_surface output>",
         tool_list="\n".join(
-            [_tool_contract(tools_manager, t) for t in allowed_tools]
+            [_tool_overrides_contract(tools_manager, t) for t in allowed_tools]
             + ([_PEER_CONTRACT] if peer_board is not None else [])
             + ([_ASK_OPERATOR_CONTRACT] if ask_operator_on else [])
         ),
@@ -2452,6 +2538,9 @@ async def _run_specialist_body(
     seconds = (float(directive.max_seconds)
                if isinstance(directive, OperationDirective) and directive.max_seconds
                else float(time_budget_seconds or 0))
+    if getattr(profile, "run_seconds", 0):
+        # Org definition run-time limit (f5): a soft cap that triggers the wrap-up.
+        seconds = min(seconds, float(profile.run_seconds)) if seconds else float(profile.run_seconds)
     if seconds:
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""

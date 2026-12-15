@@ -325,6 +325,119 @@ export interface PromptDetail extends PromptRole {
   effective: string;
 }
 
+/** Agent definitions (f5: P33, E21). backend: services/agent/agent_definitions.py */
+export interface AgentDefinitionFields {
+  display_name: string;
+  description: string;
+  prompt_mode: 'default' | 'append' | 'replace' | 'full';
+  prompt_text: string;
+  allowed_tools: string[] | null;
+  max_turns: number | null;
+  run_seconds: number | null;
+  web_search: boolean | null;
+  interactive_shell: boolean | null;
+  llm_profile_id: number | null;
+  wrapup_prompt: string | null;
+  wrapup_turns: number | null;
+  enabled: boolean;
+}
+
+export interface AgentDefinitionSummary {
+  key: string;
+  kind: 'builtin' | 'custom';
+  protected: boolean;
+  display_name: string;
+  description: string;
+  enabled: boolean;
+  customized: boolean;
+  version: number;
+}
+
+export interface AgentDefinitionView {
+  key: string;
+  kind: 'builtin' | 'custom';
+  protected: boolean;
+  defaults: Partial<AgentDefinitionFields> | null;
+  definition: (AgentDefinitionFields & { id: number; key: string; kind: string; version: number; updated_by: string; updated_at: string | null }) | null;
+  effective: Partial<AgentDefinitionFields>;
+  skills: string[];
+  mcp_servers: string[];
+}
+
+export interface AgentDefinitionMeta {
+  tools: string[];
+  custom_default_tools: string[];
+  skills: string[];
+  mcp_servers: string[];
+  llm_profiles: { id: number; name: string; model: string }[];
+  protected: string[];
+  variables: string[];
+}
+
+export interface AgentDefinitionVersion {
+  version: number;
+  note: string;
+  created_by: string;
+  created_at: string | null;
+  prompt_chars: number;
+}
+
+export type AgentDefinitionPayload = Partial<AgentDefinitionFields> & {
+  skills?: string[] | null;
+  mcp_servers?: string[] | null;
+  note?: string;
+};
+
+/** Tool catalog override (f5: P24). */
+export interface ToolOverride {
+  tool: string;
+  description: string | null;
+  defaults: Record<string, unknown>;
+  disabled: boolean;
+  agents: string[] | null;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
+/** Reporter agent draft stored on a finding (f5). */
+export interface ReportDraft {
+  status: 'draft' | 'accepted' | 'discarded';
+  markdown: string;
+  model?: string;
+  created_by?: string;
+  created_at?: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+}
+
+/** User-created chat assistant (f5, AGENT_CUSTOM_ASSISTANTS). */
+export interface CustomAssistant {
+  id: number;
+  name: string;
+  description: string;
+  prompt: string;
+  tools: string[];
+  skills: string[];
+  start_run_granted: boolean;
+  owner_id: number;
+  updated_at: string | null;
+}
+
+export interface AssistantChatMessage {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  tool?: string;
+  ok?: boolean;
+}
+
+export interface AssistantChat {
+  id: number;
+  assistant_id: number;
+  title: string;
+  messages: AssistantChatMessage[];
+  updated_at: string | null;
+}
+
 /** Session workspace file (backend: services/agent/session_workspace.py). */
 export interface WorkspaceEntry {
   path: string;
@@ -3682,6 +3795,146 @@ class ApiClient {
 
   async previewPrompt(role: string, mode: 'replace' | 'append', text: string, variables: Record<string, string> = {}): Promise<{ effective: string; chars: number }> {
     const response = await this.client.post('/agent/prompts/preview', { role, mode, text, variables });
+    return response.data;
+  }
+
+  // Agent definitions and versions (f5: P33, E21)
+  async listAgentDefinitions(): Promise<{ enabled: boolean; agents: AgentDefinitionSummary[] }> {
+    const response = await this.client.get('/agent/definitions');
+    return response.data;
+  }
+
+  async getAgentDefinitionMeta(): Promise<AgentDefinitionMeta> {
+    const response = await this.client.get('/agent/definitions/meta');
+    return response.data;
+  }
+
+  async getAgentDefinition(key: string): Promise<AgentDefinitionView> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}`);
+    return response.data;
+  }
+
+  async createAgentDefinition(payload: AgentDefinitionPayload & { key: string }): Promise<AgentDefinitionView> {
+    const response = await this.client.post('/agent/definitions', payload);
+    return response.data;
+  }
+
+  async saveAgentDefinition(key: string, payload: AgentDefinitionPayload): Promise<AgentDefinitionView> {
+    const response = await this.client.put(`/agent/definitions/${encodeURIComponent(key)}`, payload);
+    return response.data;
+  }
+
+  async deleteAgentDefinition(key: string): Promise<void> {
+    await this.client.delete(`/agent/definitions/${encodeURIComponent(key)}`);
+  }
+
+  async listAgentDefinitionVersions(key: string): Promise<{ key: string; versions: AgentDefinitionVersion[] }> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}/versions`);
+    return response.data;
+  }
+
+  async diffAgentDefinition(key: string, fromVersion: number, toVersion?: number): Promise<{ diff: string; from_version: number; to_version: number }> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}/diff`, {
+      params: { from_version: fromVersion, ...(toVersion ? { to_version: toVersion } : {}) },
+    });
+    return response.data;
+  }
+
+  async restoreAgentDefinition(key: string, version: number): Promise<AgentDefinitionView> {
+    const response = await this.client.post(`/agent/definitions/${encodeURIComponent(key)}/versions/${version}/restore`);
+    return response.data;
+  }
+
+  // Tool catalog overrides (f5: P24)
+  async listToolOverrides(): Promise<{ enabled: boolean; overrides: ToolOverride[]; agents: string[]; max_description: number }> {
+    const response = await this.client.get('/agent/tool-overrides');
+    return response.data;
+  }
+
+  async getToolOverride(tool: string): Promise<{ tool: string; override: ToolOverride | null; schema: Record<string, { type: string; required: boolean }> | null; default_doc: string }> {
+    const response = await this.client.get(`/agent/tool-overrides/${encodeURIComponent(tool)}`);
+    return response.data;
+  }
+
+  async saveToolOverride(tool: string, payload: { description: string | null; defaults: Record<string, unknown>; disabled: boolean; agents: string[] | null }): Promise<ToolOverride> {
+    const response = await this.client.put(`/agent/tool-overrides/${encodeURIComponent(tool)}`, payload);
+    return response.data;
+  }
+
+  async resetToolOverride(tool: string): Promise<void> {
+    await this.client.delete(`/agent/tool-overrides/${encodeURIComponent(tool)}`);
+  }
+
+  // Reporter agent (f5)
+  async getReporterSettings(): Promise<{ enabled: boolean; tools: string[] }> {
+    const response = await this.client.get('/agent/reporter/settings');
+    return response.data;
+  }
+
+  async setReporterSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+    const response = await this.client.put('/agent/reporter/settings', { enabled });
+    return response.data;
+  }
+
+  async getReportDraft(findingId: number): Promise<{ finding_id: number; report_draft: ReportDraft | null }> {
+    const response = await this.client.get(`/vulnerabilities/${findingId}/report-draft`);
+    return response.data;
+  }
+
+  async writeReportDraft(findingId: number): Promise<{ finding_id: number; report_draft: ReportDraft }> {
+    const response = await this.client.post(`/vulnerabilities/${findingId}/report-draft`);
+    return response.data;
+  }
+
+  async updateReportDraft(findingId: number, payload: { markdown?: string; status?: ReportDraft['status'] }): Promise<{ finding_id: number; report_draft: ReportDraft }> {
+    const response = await this.client.put(`/vulnerabilities/${findingId}/report-draft`, payload);
+    return response.data;
+  }
+
+  // Custom assistants (f5, AGENT_CUSTOM_ASSISTANTS)
+  async getAssistantPolicy(): Promise<{ tools: string[]; skills: string[]; catalog: string[] }> {
+    const response = await this.client.get('/agent/assistants/policy');
+    return response.data;
+  }
+
+  async setAssistantPolicy(tools: string[], skills: string[]): Promise<{ tools: string[]; skills: string[] }> {
+    const response = await this.client.put('/agent/assistants/policy', { tools, skills });
+    return response.data;
+  }
+
+  async listAssistants(): Promise<CustomAssistant[]> {
+    const response = await this.client.get('/agent/assistants');
+    return response.data;
+  }
+
+  async saveAssistant(payload: { name: string; description: string; prompt: string; tools: string[]; skills: string[] }, id?: number): Promise<CustomAssistant> {
+    const response = id
+      ? await this.client.put(`/agent/assistants/${id}`, payload)
+      : await this.client.post('/agent/assistants', payload);
+    return response.data;
+  }
+
+  async deleteAssistant(id: number): Promise<void> {
+    await this.client.delete(`/agent/assistants/${id}`);
+  }
+
+  async grantAssistantStartRun(id: number, startRun: boolean): Promise<CustomAssistant> {
+    const response = await this.client.put(`/agent/assistants/${id}/grant`, { start_run: startRun });
+    return response.data;
+  }
+
+  async listAssistantChats(id: number): Promise<{ id: number; title: string; updated_at: string | null }[]> {
+    const response = await this.client.get(`/agent/assistants/${id}/chats`);
+    return response.data;
+  }
+
+  async getAssistantChat(id: number, chatId: number): Promise<AssistantChat> {
+    const response = await this.client.get(`/agent/assistants/${id}/chats/${chatId}`);
+    return response.data;
+  }
+
+  async sendAssistantMessage(id: number, message: string, chatId?: number): Promise<{ chat: AssistantChat; new: AssistantChatMessage[] }> {
+    const response = await this.client.post(`/agent/assistants/${id}/chat`, { message, chat_id: chatId ?? null });
     return response.data;
   }
 

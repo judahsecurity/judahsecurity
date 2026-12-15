@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 72 | 16 | 54 | 0 | 0 | 2 |
+| Agent engine | 73 | 15 | 56 | 0 | 0 | 2 |
 | Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
-| Platform, integrations | 66 | 11 | 54 | 1 | 0 | 0 |
-| **Total** | **203** | **42** | **158** | **1** | **0** | **2** |
+| Platform, integrations | 67 | 11 | 55 | 1 | 0 | 0 |
+| **Total** | **205** | **41** | **161** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -52,6 +52,10 @@ An injection-hardening pass (`docs/parity/f3-injection-hardening.md`) closed
 audit gaps in E34 (only an allowlist of tools was framed, JSON never), E13
 (unchecked `observed`/`operator_input` facts), E22, E18 (was SKIP), E28, E32
 (now shadow by default) and E46, and added two SKIP rows (E71, E72).
+
+Agent definitions (`docs/parity/f5-agent-definitions.md`) extended P33 and P24, closed
+E21 (was HAVE) and added two rows: the reporter agent (E73) and user-created chat
+assistants (P67).
 
 Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
 section of each `docs/parity/*.md`.
@@ -146,7 +150,7 @@ accepts target approvals).
 | E18 | Discovery gate | DONE | F3: `discovery_gate.py`: "route space exhausted" / "no more routes" / coverage-complete claims refused (record_fact), dropped (specialist reports) or inferred (hunt) until the run has a 50+ entry wordlist run or crawl + param discovery + method probe + JS/docs review (`AGENT_DISCOVERY_GATE`, on) |
 | E19 | Hierarchical budgets + admission | DONE | P4: `run_budget.py` clamp + admission (flag `AGENT_HIERARCHICAL_BUDGET`) |
 | E20 | Task clock and settle sequence | DONE | P4: final-round reserve; no wall-clock task clock |
-| E21 | Wrap-up prompts | HAVE | Fireteam wrap-up turns |
+| E21 | Wrap-up prompts | DONE | F5: editable wrap-up prompt and turns per role (specialists and the commander budget settlement) in agent definitions; defaults are the original text; write-back tools and reply contract stay code-owned |
 | E22 | Cold-graph digest compaction | DONE | P13a: digest compaction + `expand_digest` (`AGENT_DIGEST_COMPACTION`, off). F3: code-owned data rule in the digest prompt, each step framed, digest reply shielded (injected reply falls back to the deterministic brief) and framed for the planner |
 | E23 | Context-window refusal guard | DONE | P4: `context_guard.py` (on) |
 | E24 | Context-size telemetry | DONE | P6: see P12 |
@@ -198,6 +202,7 @@ accepts target approvals).
 | E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
 | E71 | Experimental `noa` context compression | SKIP | Experimental upstream; Prowl uses digest compaction (E22) |
 | E72 | `edr-bypass-re` skill | SKIP | EDR evasion is out of product scope |
+| E73 | Reporter agent: report draft per filed finding | DONE | F5: org setting (off); background Markdown draft on `create_finding` with three in-code read-only tools (no shell/HTTP/MCP), stored as `report_draft` for analyst review, read by the P56 review |
 
 ## Inventory: traffic, evidence, control (T)
 
@@ -296,7 +301,7 @@ accepts target approvals).
 | P21 | MCP client registry + UI | DONE | P7: `mcp_server_registrations` + registry tools |
 | P22 | Task-scoped stdio MCP containers | DONE | P12 + P14a: verified live through the MCP registry; containers have no network by design |
 | P23 | Custom tools | DONE | P8: `http` and `sandbox_script` custom tools, gated |
-| P24 | Tool catalog page | DONE | P8: tool catalog with per-tool policy editing |
+| P24 | Tool catalog page | DONE | P8: tool catalog with per-tool policy editing. F5: per-tool description override, default inputs validated against the tool signature, global disable (refused at execution), per-agent binding, reset |
 | P25 | Skills management (zip, editor) | DONE | P8: DB org skills, zip import/export, editor |
 | P26 | Skill usage + gaps | DONE | P8: see E47 |
 | P27 | Memory / knowledge | HAVE | Palace memory, knowledge API |
@@ -305,7 +310,7 @@ accepts target approvals).
 | P30 | Chat @mentions | DONE | P8: `@` autocomplete, tenant-checked context block |
 | P31 | Conversation pin/rename/batch delete | DONE | P9: pin, rename, batch delete/stop |
 | P32 | Side questions | DONE | P5: see E44 |
-| P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset |
+| P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset. F5: `agent_definitions` per org (built-in roles + custom specialists dispatched by key: prompt, description, tools, turns, run time, web search, shell, LLM profile, skills/MCP, enabled), version history with diff and restore, Settings > Agents |
 | P34 | Event triggers | DONE | P9: event triggers with cooldown, created disabled |
 | P35 | Task templates | DONE | P9: run templates in the launch dialog |
 | P36 | Task categories, batch control | DONE | P9: categories + batch control |
@@ -339,6 +344,7 @@ accepts target approvals).
 | P64 | Audit log | HAVE | `api/routes/audit.py` |
 | P65 | Advisory review | HAVE | `cve_impact`, vuln-intel feeds |
 | P66 | Secret rotation | DONE | G2: key ring + `/admin/key-rotation` |
+| P67 | User-created chat assistants | DONE | F5: `AGENT_CUSTOM_ASSISTANTS` (off): analyst-owned assistants with own prompt, read-only tools/skills from an admin allowlist, chats separate from runs; `start_run` only by admin grant and for analysts; audited |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in

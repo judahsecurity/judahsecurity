@@ -3576,6 +3576,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.mutation_leases import LeaseBusy, mutation_lease
         from app.services.agent.rsi_guard import refusal_for as rsi_refusal_for
 
+        # Org tool catalog (f5, P24): a disabled tool, or one not bound to the
+        # calling agent, is refused here; argument defaults fill missing keys.
+        # The gates below still decide every call.
+        from app.services.agent import tool_overrides as _tool_overrides
+
+        if _tool_overrides.enabled():
+            _org = current_organization_id.get()
+            if _org and not _tool_overrides.is_fresh(_org):
+                await asyncio.to_thread(_tool_overrides.warm, _org)
+            refused, tool_args = _tool_overrides.execution_check(
+                _org, _tool_overrides.current_agent(), tool_name, tool_args)
+            if refused is not None:
+                await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                          tool_name, target=current_seed_target.get() or "",
+                                          detail=refused["error"])
+                return refused
         # RSI Loop C guard (AGENT_RSI_GUARD): never let a run write its own
         # prompts, skills or code (docs/RSI_CONTRACT.md).
         guard = rsi_refusal_for(tool_name, tool_args)
@@ -6638,6 +6654,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                verified=verification_level == "exploit_verified")
             except Exception:
                 logger.debug("finding notification skipped", exc_info=True)
+            try:
+                # Reporter agent (f5): a read-only Markdown draft for analyst
+                # review, when the org turned it on. Runs in the background.
+                from app.services.agent.reporter_agent import schedule as _schedule_report_draft
+
+                _schedule_report_draft(org_id, vuln.id)
+            except Exception:
+                logger.debug("report draft scheduling skipped", exc_info=True)
             chain_n = (agent_detection or {}).get("step_count") or 0
             msg = (
                 f"Finding created: id={vuln.id}, title={vuln.title[:60]}..., "
@@ -14931,6 +14955,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.constant_gate import reopen_reason_var
 
         reopen_reason_var.set(str(reopen_reason or "").strip()[:500])
+        try:
+            # Org agent definitions (f5): custom agents by key, disabled roles.
+            from app.services.agent import agent_definitions as _agent_definitions
+
+            await asyncio.to_thread(_agent_definitions.warm, get_tenant_context()[1])
+        except Exception:
+            logger.debug("agent definitions warm skipped", exc_info=True)
         goal_error = await self._bind_dispatch_goal(goal_id)
         if goal_error:
             return goal_error
@@ -15218,9 +15249,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 _, org_id = get_tenant_context()
                 db = SessionLocal()
                 try:
-                    from app.services.agent.model_router import get_llm_for_task
+                    from app.services.agent.model_router import _load_agent_config, get_llm_for_task
+
+                    agent_config = None
+                    bound = getattr(profile, "llm_profile_id", None)
+                    if bound:
+                        # Agent definition binding (f5): this agent's task uses
+                        # the bound profile; a run's launch-time chain still wins.
+                        agent_config = dict(_load_agent_config(db, org_id) or {})
+                        agent_config["task_models"] = {
+                            **dict(agent_config.get("task_models") or {}), task: f"profile:{int(bound)}"}
                     return get_llm_for_task(
                         db, org_id, task,
+                        agent_config=agent_config,
                         temperature=0, timeout=120,
                         rotation_scope=current_session_id.get() or "",
                         agent=getattr(profile, "name", None),

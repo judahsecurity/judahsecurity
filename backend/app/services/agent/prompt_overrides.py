@@ -167,6 +167,14 @@ def load_overrides(organization_id: Optional[int]) -> Dict[str, Dict[str, str]]:
         overrides = overrides_from_config(config)
     except Exception:
         overrides = {}
+    try:
+        # Agent definitions (f5): a built-in role's definition prompt wins over
+        # the older settings-stored override for that role.
+        from app.services.agent.agent_definitions import prompt_overrides as _definition_prompts
+
+        overrides = {**overrides, **_definition_prompts(organization_id)}
+    except Exception:
+        pass
     with _lock:
         _cache[int(organization_id)] = (now, overrides)
     return overrides
@@ -230,6 +238,16 @@ def commander_extras(organization_id: Optional[int]) -> Tuple[str, Optional[Dict
         index = skill_index_block(organization_id, "commander")
         if index:
             parts.append(index)
+    except Exception:
+        pass
+    try:
+        # Org agent definitions (f5): custom agents the commander may dispatch
+        # by key, description notes and disabled roles.
+        from app.services.agent.agent_definitions import commander_block
+
+        block = commander_block(organization_id).strip()
+        if block:
+            parts.append(block)
     except Exception:
         pass
     text = ("\n\n" + "\n\n".join(parts)) if parts else ""

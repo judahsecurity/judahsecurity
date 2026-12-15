@@ -49,6 +49,9 @@ from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
 from app.api.routes import agent_run_work as agent_run_work_router
 from app.api.routes import agent_orchestrator_chat as agent_orchestrator_chat_router
+from app.api.routes import agent_definitions as agent_definitions_router
+from app.api.routes import agent_assistants as agent_assistants_router
+from app.api.routes import agent_reporter as agent_reporter_router
 from app.api.routes import agent_target_gate as agent_target_gate_router
 from app.api.routes import agent_adb as agent_adb_router
 from app.api.routes import agent_waf as agent_waf_router
@@ -97,6 +100,7 @@ from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-s
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts
 from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
+from app.models.agent_definition import AgentDefinition, AgentDefinitionVersion, AgentToolOverride, AgentAssistant, AgentAssistantChat  # noqa: F401 — agent definitions, tool overrides, assistants (f5)
 from app.models.agent_target_gate import AgentTargetExemption, AgentTargetExemptionEvent  # noqa: F401 — target-gate exemptions + history (n5)
 from app.models.agent_adb import AgentAdbEndpoint  # noqa: F401 — registered ADB device endpoints (n7)
 from app.models.agent_replay_history import AgentReplayHistory  # noqa: F401 — Repeater history (G3)
@@ -291,6 +295,9 @@ app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_work_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_orchestrator_chat_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_definitions_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_assistants_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_reporter_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_target_gate_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_adb_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_waf_router.router, prefix=settings.API_PREFIX)

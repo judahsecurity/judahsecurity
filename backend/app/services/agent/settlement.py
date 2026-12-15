@@ -41,13 +41,18 @@ SETTLEMENT_FOOTER = "[END SETTLEMENT LEAD]"
 BUDGET_REASON_MARKERS = ("time budget", "iteration budget", "planning stalled",
                          "request ceiling")
 
-SETTLEMENT_PROMPT = """The assessment below ran out of budget. Your only job now is to list
+# Editable instructions (an org's commander agent definition may replace
+# them, f5/E21) and the code-owned output contract and data. The default is
+# the original text.
+SETTLEMENT_INSTRUCTIONS = """The assessment below ran out of budget. Your only job now is to list
 security leads that the trace shows but that were NOT already submitted as candidates.
 
 A lead must be grounded in a specific step of the trace (a response, an error, a
 reflection, a status difference). Do not list anything inferred only from a product
 version, a CVE, or a generic best practice. Do not repeat a candidate already listed
-below. Zero leads is a valid and common answer.
+below. Zero leads is a valid and common answer."""
+
+SETTLEMENT_PROMPT = SETTLEMENT_INSTRUCTIONS.replace("{", "{{").replace("}", "}}") + """
 
 Return ONLY a JSON array (no prose) of at most {max_leads} objects:
 [{{"title": str, "target": "full in-scope URL", "vulnerability_class": one of {classes},
@@ -88,7 +93,22 @@ def _existing_rows(raw_brain: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [r for r in (raw_brain.get("candidates") or []) if isinstance(r, dict)]
 
 
-def build_settlement_prompt(state: Dict[str, Any]) -> str:
+RETRY_NOTE = ("Your reply had no JSON array. Answer again with ONLY the JSON array "
+              "described above ([] when there are no leads).")
+
+
+def has_lead_array(text: str) -> bool:
+    """True when the reply holds a JSON array (possibly empty)."""
+    match = re.search(r"\[.*\]", text or "", re.DOTALL)
+    if not match:
+        return False
+    try:
+        return isinstance(json.loads(match.group(0)), list)
+    except (ValueError, TypeError):
+        return False
+
+
+def build_settlement_prompt(state: Dict[str, Any], instructions: Optional[str] = None) -> str:
     from app.services.agent.proof_policy import PROOFS_BY_CLASS
     from app.services.agent.state import format_execution_trace
 
@@ -98,7 +118,13 @@ def build_settlement_prompt(state: Dict[str, Any]) -> str:
         f"| status={r.get('status')}"
         for r in rows[:40]
     ) or "(none)"
-    return SETTLEMENT_PROMPT.format(
+    template = SETTLEMENT_PROMPT
+    if instructions and instructions.strip():
+        # Org text is inserted literally (no format fields), before the contract.
+        head_len = len(SETTLEMENT_INSTRUCTIONS.replace("{", "{{").replace("}", "}}"))
+        template = (instructions.strip().replace("{", "{{").replace("}", "}}")
+                    + SETTLEMENT_PROMPT[head_len:])
+    return template.format(
         max_leads=MAX_SETTLEMENT_LEADS,
         classes=json.dumps(sorted(PROOFS_BY_CLASS)),
         objective=str(state.get("original_objective") or "")[:2000],

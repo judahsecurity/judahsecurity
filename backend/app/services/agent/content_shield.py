@@ -451,9 +451,14 @@ UNTRUSTED_DATA_RULE = (
 
 
 def with_untrusted_rule(prompt: str) -> str:
-    """``prompt`` with the code-owned rule appended once."""
+    """``prompt`` with the code-owned rule appended once, and always last.
+
+    A prompt that already ends with the rule is returned as is; one that
+    carries the rule text earlier (an org override quoting it, f5) still gets
+    it appended at the end, so nothing editable can follow it.
+    """
     text = str(prompt or "")
-    if UNTRUSTED_DATA_RULE in text:
+    if text.rstrip().endswith(UNTRUSTED_DATA_RULE.strip()):
         return text
     return f"{text}\n\n{UNTRUSTED_DATA_RULE}" if text else UNTRUSTED_DATA_RULE
 
