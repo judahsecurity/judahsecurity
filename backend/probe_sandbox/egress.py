@@ -44,6 +44,23 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+
+def _load_sibling(name: str, alias: str):
+    """Import a module next to this file (``python -I`` does not add the dir)."""
+    import importlib.util
+
+    if alias in sys.modules:
+        return sys.modules[alias]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+    spec = importlib.util.spec_from_file_location(alias, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[alias] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+adb_proto = _load_sibling("adb_proto", "prowl_adb_proto")
+
 RELAY_TOKEN = os.environ.get("PROBE_RELAY_TOKEN", "")
 RUNNER_TOKEN = os.environ.get("PROBE_RUNNER_TOKEN", "")
 RUNNER_URL = os.environ.get("PROBE_RUNNER_URL", "http://probe-runner:8000").rstrip("/")
@@ -1144,6 +1161,76 @@ def _socks_reply(code: int) -> bytes:
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
 
 
+# --------------------------------------------------------------------------
+# ADB broker (T57): the one exact endpoint a job's ADB policy names
+# --------------------------------------------------------------------------
+# A SOCKS CONNECT to the registered ip:port of a job that carries an ADB
+# policy is not relayed as raw TCP: the connection goes through
+# adb_proto.relay, which parses the ADB protocol and forwards only what the
+# policy allows. The endpoint is usually a private (LAN / lab) address; it is
+# reachable only this way, never for HTTP or other ports, and never for a
+# job without the policy. Every decision is logged as allow_adb / deny_adb.
+
+def _is_adb_endpoint(policy, host: str, port: int) -> bool:
+    try:
+        return (port == policy.port
+                and ipaddress.ip_address(host.strip("[]")) == ipaddress.ip_address(policy.host))
+    except ValueError:
+        return False
+
+
+def _adb_broker(client: socket.socket, job: dict, policy, host: str, port: int) -> None:
+    with _jobs_lock:
+        job["tcp_count"] += 1
+        over = job["tcp_count"] > MAX_TCP_PER_JOB
+    log = job.setdefault("adb_log", [])
+    if over or not _reserve_sent(job):
+        log.append({"decision": "deny_adb", "kind": "connection", "request": "connect",
+                    "reason": "connection budget exhausted", "at": round(time.time(), 3)})
+        client.sendall(_socks_reply(2))
+        return
+    try:
+        family = socket.AF_INET6 if ":" in policy.host else socket.AF_INET
+        upstream = socket.socket(family, socket.SOCK_STREAM)
+        upstream.settimeout(10)
+        upstream.connect((policy.host, policy.port))
+    except OSError:
+        log.append({"decision": "deny_adb", "kind": "connection", "request": "connect",
+                    "reason": "endpoint unreachable", "at": round(time.time(), 3)})
+        client.sendall(_socks_reply(4))
+        return
+    used = {"done": False}
+
+    def connect():
+        # The broker opens the upstream only for an allowed first request.
+        if used["done"]:
+            raise OSError("one upstream per connection")
+        used["done"] = True
+        return upstream
+
+    client.sendall(_socks_reply(0))
+    _tcp_note(job, host, port, True, "adb broker")
+    started = time.monotonic()
+    record = adb_proto.Recorder(log)
+    try:
+        stats = adb_proto.relay(client, connect, policy, record)
+    finally:
+        try:
+            upstream.close()
+        except OSError:
+            pass
+    _note_stream(job, host, port, policy.host,
+                 {"up": stats.get("up", 0), "down": stats.get("down", 0),
+                  "first_up": b"", "first_down": b""}, started)
+
+
+def adb_env(policy) -> dict:
+    """What the runner exports to a job that may use adb (no secrets)."""
+    if policy is None:
+        return {}
+    return {"endpoint": policy.endpoint, "mode": policy.mode, "serial": policy.serial}
+
+
 class SocksHandler(socketserver.BaseRequestHandler):
     """RFC 1928 CONNECT with RFC 1929 username/password = job/<token>."""
 
@@ -1189,6 +1276,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 return
             if cmd != 1:
                 client.sendall(_socks_reply(7))  # CONNECT (and UDP behind a flag); no BIND
+                return
+            adb_policy = job.get("adb")
+            if adb_policy is not None and _is_adb_endpoint(adb_policy, host, port):
+                _adb_broker(client, job, adb_policy, host, port)
                 return
             with _jobs_lock:
                 job["tcp_count"] += 1
@@ -1653,6 +1744,12 @@ class RelayHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid job id")
             if session_key and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", session_key):
                 raise ValueError("invalid session key")
+            try:
+                adb = adb_proto.parse_policy(
+                    req.get("adb"), refuse_ports=(RELAY_PORT, PROXY_PORT, SOCKS_PORT))
+            except adb_proto.PolicyError as exc:
+                self._json(400, {"error": f"invalid adb policy: {exc}"})
+                return
         except (ValueError, KeyError, TypeError):
             self._json(400, {"error": "invalid job"})
             return
@@ -1665,7 +1762,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                "policy": policy, "max_requests": max_requests, "sent": 0,
                "job_id": job_id, "session_key": session_key, "streams": [],
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
-               "pace": pace, "checkpoints": [], "paced_wait": 0.0}
+               "pace": pace, "checkpoints": [], "paced_wait": 0.0,
+               "adb": adb, "adb_log": []}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -1674,6 +1772,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 certificate_authority().cert_pem, command=command,
                 socks_url=f"socks5://job:{token}@{PROXY_HOST}:{SOCKS_PORT}",
                 workspace=workspace, browser=browser, job_id=job_id, session_key=session_key,
+                adb=adb_env(adb),
             )
         finally:
             with _jobs_lock:
@@ -1691,6 +1790,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             result["paced_wait_seconds"] = round(job["paced_wait"], 3)
         if job["udp_count"] or job["udp"]:
             result["udp"] = _udp_summary(job)
+        if adb is not None:
+            result["adb"] = {"endpoint": adb.endpoint, "endpoint_id": adb.endpoint_id,
+                             "serial": adb.serial, "decisions": job["adb_log"][:200]}
         if job.get("revoked"):
             result["cancelled"] = True
             result["ok"] = False
@@ -1860,11 +1962,15 @@ def _runner_call(method: str, path: str, body, timeout: float, raw: bool = False
 
 def _run_on_runner(script: str, timeout: float, proxy_url: str, ca_pem: str,
                    *, command: str = "", socks_url: str = "", workspace: str = "",
-                   browser: bool = False, job_id: str = "", session_key: str = "") -> dict:
-    payload = json.dumps({"script": script, "command": command, "timeout_sec": timeout,
-                          "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
-                          "workspace": workspace, "browser": browser,
-                          "job_id": job_id, "session_key": session_key}).encode()
+                   browser: bool = False, job_id: str = "", session_key: str = "",
+                   adb: dict | None = None) -> dict:
+    body = {"script": script, "command": command, "timeout_sec": timeout,
+            "proxy_url": proxy_url, "ca_pem": ca_pem, "socks_url": socks_url,
+            "workspace": workspace, "browser": browser,
+            "job_id": job_id, "session_key": session_key}
+    if adb:
+        body["adb"] = adb
+    payload = json.dumps(body).encode()
     request = urllib.request.Request(
         f"{RUNNER_URL}/run", data=payload, method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RUNNER_TOKEN}"},
