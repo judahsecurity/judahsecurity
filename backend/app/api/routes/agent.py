@@ -21,7 +21,6 @@ from pydantic import BaseModel, field_validator, model_validator, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_analyst
-from app.core.security import decode_token
 from app.db.database import get_db, SessionLocal
 from app.models.user import User
 from app.models.organization import Organization
@@ -1954,18 +1953,13 @@ def _ws_response_payload(result) -> dict:
 
 def _authenticate_ws_token(token: str):
     """Validate a JWT token from the WebSocket init message. Returns (user, org_id) or raises."""
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access":
-        return None, None
-
-    subject = payload.get("sub")
-    if not subject:
-        return None, None
+    from app.api.deps import optional_user_for_token
 
     db = SessionLocal()
     try:
-        user = db.query(User).filter((User.username == subject) | (User.email == subject)).first()
-        if not user or not getattr(user, "is_active", True):
+        # access token, active user, no pending password change, not revoked
+        user = optional_user_for_token(db, token)
+        if not user:
             return None, None
         org_id = _resolve_agent_organization_id(user, db)
         return user, org_id
