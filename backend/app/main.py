@@ -102,6 +102,7 @@ from app.models.agent_run_queue import AgentRunConcurrency, AgentRunQueueEntry  
 from app.models.agent_interception import AgentApprovalDecision, AgentJudgeUsage, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts, judge usage
 from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — asset block/allow rules, OOB pin + enrichment settings (f6)
 from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
+from app.models.agent_run_pause import AgentRunPause, AgentSideConversation  # noqa: F401 — pause/resume, side memory (f4b)
 from app.models.agent_target_gate import AgentTargetExemption, AgentTargetExemptionEvent  # noqa: F401 — target-gate exemptions + history (n5)
 from app.models.agent_adb import AgentAdbEndpoint  # noqa: F401 — registered ADB device endpoints (n7)
 from app.models.agent_replay_history import AgentReplayHistory  # noqa: F401 — Repeater history (G3)
@@ -996,6 +997,13 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS concurrency_policy VARCHAR(16) DEFAULT 'parallel'",
         "ALTER TABLE chat_bridge_configs ADD COLUMN IF NOT EXISTS config_version INTEGER DEFAULT 1",
         "ALTER TABLE chat_approval_messages ADD COLUMN IF NOT EXISTS config_version INTEGER",
+        # f4b: async side questions (request id, idempotency, stream seq, target).
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS request_id VARCHAR(40)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(64)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS target VARCHAR(120)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS seq INTEGER DEFAULT 0",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS generation INTEGER DEFAULT 0",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_interval_minutes INTEGER",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS next_sync_at TIMESTAMP",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",

@@ -309,10 +309,10 @@ def _observed_input_batch_step(
     from app.services.agent.observed_input_batch import (
         FIRST_PASS_START_MARGIN_SECONDS, pending_first_pass_cells,
     )
-    from app.services.agent.orchestrator import _turn_deadline_var
+    from app.services.agent.orchestrator import turn_deadline_value
     import time
 
-    turn_deadline = _turn_deadline_var.get(None)
+    turn_deadline = turn_deadline_value()
     # A browser approval can remain pending for five minutes. Start no new
     # first-pass batch unless verification still has room after that wait.
     if (turn_deadline is not None and

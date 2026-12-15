@@ -23,13 +23,26 @@ def _enum(value: Any) -> str:
 
 
 def run_dict(row: Any) -> Dict[str, Any]:
+    status = row.status
+    pause_state = None
+    if status == "running":
+        # f4b: an operator pause shows as the run's status.
+        try:
+            from app.services.agent.run_pause import pause_state as _pause_state
+
+            pause_state = _pause_state(getattr(row, "organization_id", None), row.session_id)
+        except Exception:
+            pause_state = None
+        if pause_state:
+            status = "paused"
     return {
         "run_id": row.id,
         "session_id": row.session_id,
         "short_id": (row.session_id or "")[:8],
         "objective": (row.objective or "")[:300],
         "mode": row.mode,
-        "status": row.status,
+        "status": status,
+        "operator_pause": pause_state,
         "reason": (row.reason or "")[:300],
         "started_at": _iso(row.started_at),
         "ended_at": _iso(row.ended_at),

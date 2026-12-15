@@ -2460,7 +2460,28 @@ async def _run_specialist_body(
 
     sweep_abort_at = sweep_abort_threshold()
     gate_refusals = 0
+    # Operator pause (f4b, run_pause.py): hold before each model call; paused
+    # time does not count against the soft deadline.
+    from app.services.agent import run_pause as _run_pause
+
+    pause_session = session_id or (control.session_id if control is not None else "")
+    pause_base = _run_pause.paused_total(pause_session)
     while iteration < max_iter:
+        if _run_pause.is_paused(pause_session):
+            held = await _run_pause.hold(pause_session)
+            if held:
+                report.verdict = "inconclusive"
+                report.stop_reason = "blocked"
+                report.rewrite_hint = ("operator_stopped: the run was stopped while paused"
+                                       if held == "stopped" else
+                                       f"{_run_pause.PAUSED_TIMEOUT}: the run was paused too long")
+                report.summary = report.summary or "Stopped while the run was paused."
+                break
+        if soft_deadline and pause_base is not None:
+            shift = _run_pause.shift_since(pause_session, pause_base)
+            if shift:
+                soft_deadline += shift
+                pause_base += shift
         if spend_cap and report.reported_spend_usd >= spend_cap:
             report.verdict = "inconclusive"
             report.rewrite_hint = "specialist reported spend budget exhausted"
@@ -3050,6 +3071,10 @@ async def run_fireteam(
     """
     start = datetime.utcnow()
     directives = directives or {}
+    from app.services.agent import run_pause as _run_pause
+    from app.services.agent.tools import current_session_id as _current_session_id
+
+    pause_session = _current_session_id.get() or ""
 
     resolved: list[SpecialistProfile] = []
     for s in specialists:
@@ -3163,9 +3188,9 @@ async def run_fireteam(
                     member_timeout_sec,
                     float(getattr(directive, "max_seconds", 0) or member_timeout_sec),
                 )
-                done, _ = await asyncio.wait(
-                    {member_task}, timeout=max(0.01, member_cap)
-                )
+                # Paused time does not count against the member cap (f4b).
+                done, _ = await _run_pause.wait(
+                    {member_task}, max(0.01, member_cap), pause_session)
                 if done:
                     rep = member_task.result()
                 else:
@@ -3225,10 +3250,16 @@ async def run_fireteam(
              for p, progress in zip(resolved, execution_progress)]
     loop = asyncio.get_running_loop()
     wave_deadline = loop.time() + max(0.01, wave_timeout_sec)
+    wave_pause_base = _run_pause.paused_total(pause_session)
     refills_left = max(0, int(max_refills)) if refill is not None else 0
     pending: set = set(tasks)
     try:
         while pending:
+            # The wave clock stops while the run is paused (f4b).
+            shift = _run_pause.shift_since(pause_session, wave_pause_base)
+            if shift:
+                wave_deadline += shift
+                wave_pause_base += shift
             remaining = wave_deadline - loop.time()
             if remaining <= 0:
                 break
@@ -3242,6 +3273,7 @@ async def run_fireteam(
             # Top up free slots from the queue while the wave has time left.
             while (refills_left > 0
                    and len(pending) < max(1, max_parallel)
+                   and not _run_pause.is_paused(pause_session)
                    and wave_deadline - loop.time() >= refill_min_seconds):
                 nxt = await refill()
                 if not nxt:

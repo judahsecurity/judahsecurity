@@ -18,10 +18,12 @@ Access
 
 Commands
 --------
-``/runs``, ``/run <id>`` (select), ``/pause|/stop [id]``, ``/findings [id]``,
-``/whoami``, ``/help``. Free text goes to the selected run as a steer.
-``/pause`` stops the run (Prowl has no resumable pause; the run's ledger and
-evidence are kept and a new run can load it).
+``/runs``, ``/run <id>`` (select), ``/stop [id]``, ``/pause [id]``,
+``/resume [id]``, ``/ask <question>``, ``/steer <text>``, ``/findings [id]``,
+``/whoami``, ``/help``. ``/pause`` holds the run at its next step and
+``/resume`` continues it (f4b, ``run_pause.py``). Free text that reads as a
+question is answered through side questions (read-only, filtered like every
+other reply); other free text goes to the selected run as a steer.
 
 Approvals
 ---------
@@ -70,18 +72,42 @@ HELP_TEXT = (
     "Prowl chat commands:\n"
     "/runs - the ten most recent runs\n"
     "/run <id> - select the run this chat works on (no id: show it)\n"
-    "/stop [id] - stop a run (/pause is the same: Prowl has no resumable pause yet)\n"
-    "/resume [id] - explains how to continue a stopped run\n"
+    "/stop [id] - stop a run\n"
+    "/pause [id] - hold a run at its next step (nothing is lost; the deadline clock stops)\n"
+    "/resume [id] - continue a paused run\n"
+    "/ask <question> - ask about the selected run without steering it\n"
+    "/steer <text> - send an instruction to the selected run\n"
     "/findings [id] - finding counts and the most severe findings\n"
     "/whoami - this chat's ID and your user ID\n"
     "/help - this list\n"
-    "Any other message is sent to the selected run as a steer; the bot confirms where it went."
+    "Any other message: a question is answered from the run's state; anything else is sent "
+    "to the selected run as a steer. The bot confirms which."
 )
 RESUME_TEXT = (
-    "Prowl has no resumable pause yet: /pause stops the run (its ledger, evidence and "
-    "findings are kept). To carry on, open the run in Prowl and send a follow-up message "
-    "there; that starts a new run that continues the same session."
+    "This run is not paused. A stopped run cannot be resumed: open it in Prowl and send a "
+    "follow-up message there, which starts a run that continues the same session."
 )
+_INTERROGATIVE = {"what", "why", "how", "when", "where", "which", "who", "whose", "whom", "is",
+                  "are", "was", "were", "did", "does", "has", "have", "status", "any"}
+_IMPERATIVE = {"please", "pls", "focus", "stop", "try", "test", "skip", "check", "scan", "look",
+               "go", "use", "avoid", "don't", "dont", "do", "run", "probe", "ignore", "prioritize",
+               "prioritise", "continue", "retry", "start", "fuzz", "enumerate", "attack", "exploit"}
+_POLITE_REQUEST = re.compile(r"^\s*(can|could|would|will)\s+you\b", re.I)
+
+
+def looks_like_question(text: str) -> bool:
+    """Free text the bridge answers instead of steering with.
+
+    A question mark or an interrogative opening word makes a question; an
+    imperative opening word or a polite request ("can you ...") stays a steer.
+    """
+    t = (text or "").strip().lower()
+    if not t or _POLITE_REQUEST.match(t):
+        return False
+    first = re.split(r"[^a-z']+", t, maxsplit=1)[0]
+    if first in _IMPERATIVE:
+        return False
+    return t.endswith("?") or first in _INTERROGATIVE
 
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="chat-bridge")
 
@@ -342,7 +368,10 @@ class Bridge:
                  stop_run: Optional[Callable[[str], bool]] = None,
                  steer: Optional[Callable[[str, str], bool]] = None,
                  running: Optional[Callable[[str], bool]] = None,
-                 refused: Optional[Set[str]] = None):
+                 refused: Optional[Set[str]] = None,
+                 pause_run: Optional[Callable[[int, str, str], Dict[str, Any]]] = None,
+                 resume_run: Optional[Callable[[int, str, str], Dict[str, Any]]] = None,
+                 ask: Optional[Callable[[int, str, str], Dict[str, Any]]] = None):
         self.configs = configs
         self.api = api
         self._factory = session_factory or _session
@@ -351,6 +380,9 @@ class Bridge:
         self._stop_run = stop_run
         self._steer = steer
         self._running = running
+        self._pause_run = pause_run
+        self._resume_run = resume_run
+        self._ask = ask
         self.refused = refused if refused is not None else set()
 
     # -- plumbing -----------------------------------------------------------
@@ -459,7 +491,7 @@ class Bridge:
                     return "No such run (or the id is ambiguous). Use /runs."
                 self._select(db, cfg, chat_id, run.session_id)
                 return "Selected.\n" + self._run_text(cfg, pq.get_run(db, cfg.organization_id, run.session_id))
-            if head in ("/stop", "/pause"):
+            if head == "/stop":
                 session_id = self._target(db, cfg, chat_id, arg)
                 if not session_id:
                     return f"No such run. Use /runs, then {head} <id>."
@@ -467,18 +499,59 @@ class Bridge:
                 self._audit("chatbridge.stop", cfg, user_id, session_id,
                             {"cancelled": bool(stopped), "command": head})
                 logger.info("[chatbridge] user %s stopped run %s from chat %s", user_id, session_id, chat_id)
-                note = ("\nNote: pause = stop. The run will not resume by itself; /resume explains "
-                        "how to continue." if head == "/pause" else "")
-                return (f"Stop requested for run {session_id[:8]}." + note if stopped
+                return (f"Stop requested for run {session_id[:8]}." if stopped
                         else f"Run {session_id[:8]} is not running here; nothing to stop.")
+            if head == "/pause":
+                session_id = self._target(db, cfg, chat_id, arg)
+                if not session_id:
+                    return "No such run. Use /runs, then /pause <id>."
+                try:
+                    (self._pause_run or _default_pause)(cfg.organization_id, session_id,
+                                                        f"telegram:{user_id}")
+                except (LookupError, ValueError) as exc:
+                    self._audit("chatbridge.pause_refused", cfg, user_id, session_id,
+                                {"reason": str(exc)[:200]})
+                    return f"Run {session_id[:8]} cannot be paused: {_fixed_reason(exc)}"
+                self._audit("chatbridge.pause", cfg, user_id, session_id, {})
+                logger.info("[chatbridge] user %s paused run %s from chat %s", user_id, session_id, chat_id)
+                return (f"Pause requested for run {session_id[:8]}. The commander and its specialists "
+                        "hold at their next step; tools already running finish. /resume continues it.")
             if head == "/resume":
                 session_id = self._target(db, cfg, chat_id, arg)
-                if arg and not session_id:
-                    return "No such run. Use /runs."
-                running = bool(session_id) and (self._running or _default_running)(session_id)
-                if running:
-                    return f"Run {session_id[:8]} is still running; there is nothing to resume."
-                return RESUME_TEXT
+                if not session_id:
+                    return "No such run. Use /runs, then /resume <id>."
+                try:
+                    out = (self._resume_run or _default_resume)(cfg.organization_id, session_id,
+                                                                f"telegram:{user_id}")
+                except (LookupError, ValueError) as exc:
+                    self._audit("chatbridge.resume_refused", cfg, user_id, session_id,
+                                {"reason": str(exc)[:200]})
+                    running = (self._running or _default_running)(session_id)
+                    if running:
+                        return f"Run {session_id[:8]} is running and not paused; nothing to resume."
+                    return RESUME_TEXT
+                self._audit("chatbridge.resume", cfg, user_id, session_id,
+                            {"mode": str((out or {}).get("resume_mode") or "")})
+                if (out or {}).get("resume_mode") == "rebuilt":
+                    return (f"Run {session_id[:8]} is resuming from its saved checkpoint "
+                            "(its process had ended while it was paused).")
+                return f"Run {session_id[:8]} resumed."
+            if head == "/ask":
+                question = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+                if not question:
+                    return "Usage: /ask <question>"
+                selected = self._selected(db, cfg, chat_id)
+                if not selected:
+                    return "Select a run first: /runs, then /run <id>."
+                return self._answer(cfg, user_id, selected, question)
+            if head == "/steer":
+                steer_text = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+                if not steer_text:
+                    return "Usage: /steer <instruction>"
+                selected = self._selected(db, cfg, chat_id)
+                if not selected:
+                    return "Select a run first: /runs, then /run <id>."
+                return self._steer_text(cfg, chat_id, user_id, selected, steer_text)
             if head == "/findings":
                 session_id = self._target(db, cfg, chat_id, arg) if arg else self._selected(db, cfg, chat_id)
                 if arg and not session_id:
@@ -496,6 +569,34 @@ class Bridge:
             selected = self._selected(db, cfg, chat_id)
         if not selected:
             return "Select a run first: /runs, then /run <id>."
+        if _answer_questions() and looks_like_question(text):
+            return self._answer(cfg, user_id, selected, text)
+        return self._steer_text(cfg, chat_id, user_id, selected, text)
+
+    def _answer(self, cfg: BridgeConfig, user_id: str, session_id: str, question: str) -> str:
+        """Answer through side questions (read-only); the reply is filtered."""
+        try:
+            out = (self._ask or _default_ask)(cfg.organization_id, session_id, question[:4000])
+        except Exception as exc:
+            logger.info("[chatbridge] side question failed: %s", type(exc).__name__)
+            self._audit("chatbridge.ask", cfg, user_id, session_id,
+                        {"chars": len(question), "status": "refused"})
+            return (f"Could not answer about run {session_id[:8]}: {_fixed_reason(exc)} "
+                    "Use /steer to send it to the run instead.")
+        status = str((out or {}).get("status") or "")
+        self._audit("chatbridge.ask", cfg, user_id, session_id,
+                    {"chars": len(question), "status": status})
+        if status != "answered":
+            return (f"No answer about run {session_id[:8]} ({status or 'unknown'}). "
+                    "Use /steer to send it to the run instead.")
+        if not cfg.share_text:
+            return (f"Answered (run {session_id[:8]}). Excerpts are off for this chat: read it in "
+                    "Prowl, Run control > Ask. Use /steer to send it to the run instead.")
+        return (f"Run {session_id[:8]}, side answer (the run was not steered):\n\n"
+                + filter_text(str(out.get("answer") or ""), limit=EXCERPT_LIMIT))
+
+    def _steer_text(self, cfg: BridgeConfig, chat_id: str, user_id: str, selected: str,
+                    text: str) -> str:
         is_running = (self._running or _default_running)(selected)
         if not is_running:
             return f"Run {selected[:8]} is not running; nothing was sent."
@@ -790,6 +891,75 @@ def _default_running(session_id: str) -> bool:
     from app.services.agent.run_control import has_running_task
 
     return has_running_task(session_id)
+
+
+def _answer_questions() -> bool:
+    from app.core.config import settings
+
+    return bool(getattr(settings, "CHAT_BRIDGE_ANSWER_QUESTIONS", True))
+
+
+def _fixed_reason(exc: Exception) -> str:
+    """Only fixed texts go to a chat (a model or DB error may carry internals)."""
+    text = str(exc).strip("'\" ")
+    known = ("the run is not running", "the run is already paused", "the run is stopping",
+             "the run is not paused", "session not found",
+             "that specialist is not running in this session",
+             "a side question is already being answered for this session")
+    for k in known:
+        if text.startswith(k):
+            return k + "."
+    if isinstance(exc, ValueError) and "question" in text:
+        return "the question is empty or too long."
+    return "it is not available now."
+
+
+def _on_main_loop(factory: Callable[[], Any], timeout: float) -> Any:
+    """Run a coroutine on the app's event loop from a bridge worker thread."""
+    loop = None
+    try:
+        from app.services import coordination
+
+        loop = coordination.get().loop
+    except Exception:
+        loop = None
+    if loop is not None and loop.is_running():
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not loop:
+            return asyncio.run_coroutine_threadsafe(factory(), loop).result(timeout=timeout)
+    return asyncio.run(factory())
+
+
+def _default_pause(organization_id: int, session_id: str, by: str) -> Dict[str, Any]:
+    from app.services.agent import run_pause
+
+    if not run_pause.enabled():
+        raise ValueError("pause is disabled")
+    return run_pause.request_pause(session_id, organization_id=organization_id, by=by,
+                                   reason="chat bridge")
+
+
+def _default_resume(organization_id: int, session_id: str, by: str) -> Dict[str, Any]:
+    from app.services.agent import run_pause
+
+    out = run_pause.request_resume(session_id, organization_id=organization_id, by=by)
+    if out:
+        return out
+    from app.api.routes.agent_run_work import rebuild_paused_run
+
+    return _on_main_loop(lambda: rebuild_paused_run(organization_id, session_id, by), 60)
+
+
+def _default_ask(organization_id: int, session_id: str, question: str) -> Dict[str, Any]:
+    from app.services.agent import side_questions
+
+    if not side_questions.enabled():
+        raise ValueError("side questions are disabled")
+    return _on_main_loop(lambda: side_questions.ask(organization_id, session_id, question),
+                         side_questions.timeout_seconds() + 20)
 
 
 # ---------------------------------------------------------------------------

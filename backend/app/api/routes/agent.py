@@ -57,6 +57,13 @@ def _agent_question_with_target(question: str, target: Optional[str]) -> str:
     return f"Assessment target: {allowed_origin}\n\n{question.strip()}"
 
 
+async def _pause_aware_wait(aw, *, timeout: float, session_id: Optional[str] = None):
+    """``asyncio.wait_for`` that does not count time the run spent paused (f4b)."""
+    from app.services.agent.run_pause import wait_run
+
+    return await wait_run(aw, timeout, session_id)
+
+
 def _run_timeout_s() -> int:
     """Wall-clock cap for one invoke. Never below 1h — nginx 60s must not win."""
     return max(int(settings.AGENT_REQUEST_TIMEOUT_SECONDS), 3600)
@@ -915,7 +922,10 @@ async def query_agent(
                 )
             )
             register_run(session_id, invoke_task, org_id)
-            result = await asyncio.wait_for(invoke_task, timeout=timeout_s)
+            from app.services.agent.run_pause import wait_run
+
+            # Paused time does not count against the request timeout (f4b).
+            result = await wait_run(invoke_task, timeout_s, session_id)
         except asyncio.TimeoutError:
             logger.warning(
                 "Background REST agent query timed out after %ss session=%s",
@@ -2314,7 +2324,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 ):
                     try:
                         orchestrator = await get_agent_orchestrator(initialize=False)
-                        result = await asyncio.wait_for(
+                        result = await _pause_aware_wait(
                             orchestrator.invoke(
                                 question=q,
                                 user_id=str(user_id),
@@ -2330,7 +2340,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 pilot_config=pilot,
                                 assessment_mode=depth,
                             ),
-                            timeout=_run_timeout_s(),
+                            timeout=_run_timeout_s(), session_id=session_id,
                         )
                         await finish_result(result, mode=run_mode)
                     except asyncio.CancelledError:
@@ -2376,7 +2386,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 async def _run_approval(decision=data.get("decision", "abort"), modification=data.get("modification")):
                     try:
                         orchestrator = await get_agent_orchestrator()
-                        result = await asyncio.wait_for(
+                        result = await _pause_aware_wait(
                             orchestrator.resume_after_approval(
                                 session_id=session_id,
                                 user_id=str(user_id),
@@ -2385,7 +2395,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 modification=modification,
                                 status_callback=status_callback,
                             ),
-                            timeout=_run_timeout_s(),
+                            timeout=_run_timeout_s(), session_id=session_id,
                         )
                         await finish_result(result)
                     except asyncio.CancelledError:
@@ -2421,7 +2431,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                 async def _run_answer(answer=answer_text):
                     try:
                         orchestrator = await get_agent_orchestrator()
-                        result = await asyncio.wait_for(
+                        result = await _pause_aware_wait(
                             orchestrator.resume_after_answer(
                                 session_id=session_id,
                                 user_id=str(user_id),
@@ -2429,7 +2439,7 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                                 answer=answer,
                                 status_callback=status_callback,
                             ),
-                            timeout=_run_timeout_s(),
+                            timeout=_run_timeout_s(), session_id=session_id,
                         )
                         await finish_result(result)
                     except asyncio.CancelledError:
