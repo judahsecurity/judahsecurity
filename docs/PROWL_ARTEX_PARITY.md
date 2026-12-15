@@ -186,7 +186,7 @@ accepts target approvals).
 | E51 | Knowledge pack (ATT&CK/WSTG/CWE lookup) | DONE | P13a + P14b: CWE, ATT&CK Enterprise and WSTG lookup (generated data, attribution in `knowledge_data/LICENSE.md`) |
 | E52 | VEDAS signature catalog | DONE | P13a: Nuclei template catalog SHA-256 manifest + pinned revision |
 | E53 | Offline identity diff | DONE | P13a: `diff_identity` over two recorded exchanges |
-| E54 | Noise profile prompt | HAVE | Egress governor |
+| E54 | Noise profile prompt | DONE | g1: was wrongly HAVE (the governor paces traffic but no prompt told the agent). `noise_profile.py` renders the org's active egress profile (Settings > Traffic, else `AGENT_EGRESS_PROFILE`) as a code-owned block in the commander and every specialist prompt: per-scanner rate flags (nmap/masscan, nuclei, httpx, katana, ffuf, feroxbuster, gobuster, sqlmap, dalfox, wpscan) and the note that raw sandbox scanners are not paced by Prowl's governor; empty for passthrough; `AGENT_NOISE_PROFILE_PROMPT` (on) |
 | E55 | Deterministic scanner ingest | DONE | P13a: `ingest_scan_output` for nmap XML, nuclei/httpx JSONL, ffuf JSON |
 | E56 | Output spill to file | HAVE | `compact_results.py` |
 | E57 | Durable state, lease recovery | HAVE | Postgres checkpointer, snapshots |

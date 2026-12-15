@@ -2494,6 +2494,17 @@ async def _run_specialist_body(
             skill_index = ""
         if skill_index:
             sys_prompt = f"{sys_prompt}\n\n{skill_index}"
+    # Noise profile (g1, E54): code-owned rate flags for the org's active
+    # egress profile; empty for passthrough (cached lookup, no DB on the loop).
+    try:
+        from app.services.agent.noise_profile import block_for as _noise_block
+
+        noise_text = _noise_block(org_id)
+    except Exception:
+        logger.debug("specialist noise profile skipped", exc_info=True)
+        noise_text = ""
+    if noise_text:
+        sys_prompt = f"{sys_prompt}\n\n{noise_text}"
     # Code-owned untrusted-data rule (E34, f3): last, after every editable
     # part, so a role override or skill text cannot drop it.
     from app.services.agent.content_shield import with_untrusted_rule

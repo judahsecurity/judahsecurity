@@ -376,6 +376,10 @@ class Settings(BaseSettings):
     # (egress_governor.py): passthrough | quiet | balanced | aggressive.
     # passthrough adds no limiter. See docs/PROWL_ARTEX_ALIGNMENT.md, Phase 4.
     AGENT_EGRESS_PROFILE: str = "passthrough"
+    # g1 (E54): render the active egress profile as a code-owned prompt block
+    # (per-scanner rate flags) for the commander and specialists. Renders
+    # nothing for passthrough, so prompts change only when a profile is set.
+    AGENT_NOISE_PROFILE_PROMPT: bool = True
     # d4: what one governor's per-host pacing covers. "org" (default): every
     # run of an organization shares the per-host token bucket, concurrency cap
     # and cooldown, so parallel runs cannot multiply the load on one host.

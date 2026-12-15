@@ -241,6 +241,16 @@ def commander_extras(organization_id: Optional[int]) -> Tuple[str, Optional[Dict
     except Exception:
         pass
     try:
+        # Noise profile (g1, E54): per-scanner rate flags for the org's active
+        # egress profile; empty for passthrough.
+        from app.services.agent.noise_profile import block_for
+
+        noise = block_for(organization_id)
+        if noise:
+            parts.append(noise)
+    except Exception:
+        pass
+    try:
         # Org agent definitions (f5): custom agents the commander may dispatch
         # by key, description notes and disabled roles.
         from app.services.agent.agent_definitions import commander_block
