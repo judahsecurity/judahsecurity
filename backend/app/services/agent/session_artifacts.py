@@ -1,4 +1,4 @@
-"""Operator-uploaded files for one agent session: HAR, APK, native binaries.
+"""Operator-uploaded files for one agent session: HAR, APK, native binaries, gRPC descriptors.
 
 An analyst uploads an artifact for a conversation (``POST /agent/sessions/
 {session_id}/artifacts``); the agent refers to it by ``artifact_id`` only, never
@@ -10,7 +10,9 @@ by path. Files are stored under one directory per (organization, session):
   (kind, original file name, size, sha256, time).
 
 Nothing here parses or executes the file. Parsers (har_traffic,
-android_surface, ghidra_headless) read it as untrusted data.
+android_surface, ghidra_headless, grpc_assessment for ``proto``: a .proto
+file, a ZIP of .proto files or a compiled FileDescriptorSet) read it as
+untrusted data.
 
 Modelled on ARTEX's workspace-relative artifact handling for its
 android/ghidra/bbot ingest tools (independent implementation).
@@ -28,8 +30,10 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
 
-KINDS = ("har", "apk", "binary")
-MAX_BYTES = {"har": 64 * 1024 * 1024, "apk": 300 * 1024 * 1024, "binary": 300 * 1024 * 1024}
+KINDS = ("har", "apk", "binary", "proto")
+MAX_BYTES = {"har": 64 * 1024 * 1024, "apk": 300 * 1024 * 1024, "binary": 300 * 1024 * 1024,
+             "proto": 16 * 1024 * 1024}
+PROTO_SUFFIXES = (".proto", ".pb", ".protoset", ".desc", ".binpb")
 MAX_ARTIFACTS_PER_SESSION = 50
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -67,6 +71,8 @@ def _session_dir(organization_id: Any, session_id: Any, *, create: bool = False)
 
 def guess_kind(filename: str, head: bytes) -> str:
     name = str(filename or "").lower()
+    if name.endswith(PROTO_SUFFIXES):
+        return "proto"
     if name.endswith(".har") or head.lstrip()[:1] == b"{":
         return "har"
     if name.endswith((".apk", ".aab")):

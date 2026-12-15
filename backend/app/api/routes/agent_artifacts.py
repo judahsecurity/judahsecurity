@@ -1,8 +1,9 @@
-"""Operator artifacts for an agent conversation: upload HAR/APK/binary, list,
+"""Operator artifacts for an agent conversation: upload HAR/APK/binary/proto, list,
 download, delete; and HAR export of the conversation's persisted traffic.
 
 The agent uses uploads by ``artifact_id`` (import_har, analyze_apk_surface,
-analyze_binary_ghidra). Ownership follows the other ``/agent/sessions`` routes:
+analyze_binary_ghidra; gRPC descriptors via grpc_list_services /
+grpc_invoke ``descriptor_artifact_id``). Ownership follows the other ``/agent/sessions`` routes:
 only the conversation's owner in their organization can reach its artifacts.
 """
 
@@ -44,7 +45,11 @@ async def upload_artifact(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Store a HAR, APK or native binary for the agent (``kind`` optional: har|apk|binary)."""
+    """Store a HAR, APK, native binary or gRPC descriptor (``kind`` optional: har|apk|binary|proto).
+
+    ``proto`` is a .proto file, a ZIP of .proto files, or a compiled FileDescriptorSet
+    (``protoc --include_imports --descriptor_set_out=x.pb``) for services without reflection.
+    """
     org_id = _owned(db, session_id, current_user)
     try:
         meta = session_artifacts.save(org_id, session_id, file.file, filename=file.filename or "",
@@ -53,7 +58,8 @@ async def upload_artifact(
         raise _http(exc)
     finally:
         await file.close()
-    tool = {"har": "import_har", "apk": "analyze_apk_surface", "binary": "analyze_binary_ghidra"}
+    tool = {"har": "import_har", "apk": "analyze_apk_surface", "binary": "analyze_binary_ghidra",
+            "proto": "grpc_list_services"}
     return {"session_id": session_id, **meta, "agent_tool": tool[meta["kind"]]}
 
 

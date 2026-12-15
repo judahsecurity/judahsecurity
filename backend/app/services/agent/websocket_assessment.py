@@ -91,21 +91,12 @@ def apply_mutations(messages: list, mutations: Optional[list]) -> list:
 class WebSocketAssessment:
     _ws_captures = SessionValue(dict)
 
-    async def _ws_run(self, url: str, *, identity: str = "anonymous", messages: Optional[list] = None,
-                      origin: Optional[str] = None, subprotocols: Optional[list] = None,
-                      headers: Optional[dict] = None, receive_timeout: float = 3.0,
-                      max_receive: int = 20, hypothesis_id: str = "", check: str = "session") -> dict:
-        import websockets
-        from websockets.asyncio.client import connect
-
-        from app.services.agent.assessment_proxy import assessment_proxy_url
-
+    def _ws_prepare(self, url: str, *, identity: str, origin: Optional[str], headers: Optional[dict],
+                    sends: bool) -> dict:
+        """Scope, operator write rules and identity material for one WebSocket connection."""
         if urlsplit(str(url or "")).scheme not in ("ws", "wss"):
             raise ValueError("A ws:// or wss:// URL is required")
-        messages = list(messages or [])
-        if len(messages) > MAX_MESSAGES:
-            raise ValueError(f"At most {MAX_MESSAGES} messages per session")
-        http_url = check_scope(self, url, "POST" if messages else "GET")
+        http_url = check_scope(self, url, "POST" if sends else "GET")
         id_headers, cookie, info = identity_material(self, identity, http_url)
         extra = {str(k): str(v) for k, v in (headers or {}).items()}
         if any(k.lower() in _RESERVED_HEADERS for k in extra):
@@ -116,18 +107,25 @@ class WebSocketAssessment:
         parts = urlsplit(http_url)
         if origin is None or origin == "":
             origin = f"{parts.scheme}://{parts.netloc}"
-        sent_origin = None if origin == "none" else origin
-        timeout = max(0.2, min(float(receive_timeout or 3.0), 15.0))
-        limit = max(1, min(int(max_receive or 20), MAX_RECEIVE))
+        return {"url": url, "http_url": http_url, "request_headers": request_headers, "info": info,
+                "identity_headers": id_headers, "origin": None if origin == "none" else origin}
+
+    async def _ws_connect(self, prep: dict, subprotocols: Optional[list] = None):
+        """Metered handshake through the assessment proxy: (websocket or None, handshake, error)."""
+        import websockets
+        from websockets.asyncio.client import connect
+
+        from app.services.agent.assessment_proxy import assessment_proxy_url
+
+        url, http_url, request_headers = prep["url"], prep["http_url"], prep["request_headers"]
         await proxy_ready(http_url)
         proxy = assessment_proxy_url()
         handshake = {"status": 0, "request_headers": {}, "response_headers": {}}
-        transcript, received, error = [], [], ""
-        websocket = None
+        websocket, error = None, ""
         async with metered(http_url) as outcome:
             try:
                 websocket = await connect(
-                    url, origin=sent_origin, additional_headers=request_headers,
+                    url, origin=prep["origin"], additional_headers=request_headers,
                     subprotocols=subprotocols or None, open_timeout=10, ping_interval=None,
                     max_size=MAX_FRAME_BYTES, proxy=proxy, ssl=_ssl_context(url),
                     user_agent_header="Aegis-Assessment")
@@ -144,6 +142,24 @@ class WebSocketAssessment:
             except (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as exc:
                 error = f"{type(exc).__name__}: {str(exc)[:200]}"
             outcome["status"] = handshake["status"] or None
+        return websocket, handshake, error
+
+    async def _ws_run(self, url: str, *, identity: str = "anonymous", messages: Optional[list] = None,
+                      origin: Optional[str] = None, subprotocols: Optional[list] = None,
+                      headers: Optional[dict] = None, receive_timeout: float = 3.0,
+                      max_receive: int = 20, hypothesis_id: str = "", check: str = "session") -> dict:
+        import websockets
+
+        messages = list(messages or [])
+        if len(messages) > MAX_MESSAGES:
+            raise ValueError(f"At most {MAX_MESSAGES} messages per session")
+        prep = self._ws_prepare(url, identity=identity, origin=origin, headers=headers, sends=bool(messages))
+        http_url, request_headers, info = prep["http_url"], prep["request_headers"], prep["info"]
+        sent_origin = prep["origin"]
+        timeout = max(0.2, min(float(receive_timeout or 3.0), 15.0))
+        limit = max(1, min(int(max_receive or 20), MAX_RECEIVE))
+        transcript, received = [], []
+        websocket, handshake, error = await self._ws_connect(prep, subprotocols)
 
         async def collect(window: float) -> None:
             while len(received) < limit:

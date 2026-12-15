@@ -3,7 +3,7 @@ import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'ax
 /** Resolve the URL Axios actually requested (baseURL + path), for error text. */
 export interface SessionArtifact {
   artifact_id: string;
-  kind: 'har' | 'apk' | 'binary';
+  kind: 'har' | 'apk' | 'binary' | 'proto';
   filename: string;
   size: number;
   sha256: string;
@@ -3027,7 +3027,7 @@ class ApiClient {
     return response.data as { session_id: string; artifacts: SessionArtifact[] };
   }
 
-  async uploadSessionArtifact(sessionId: string, file: File, kind?: 'har' | 'apk' | 'binary') {
+  async uploadSessionArtifact(sessionId: string, file: File, kind?: 'har' | 'apk' | 'binary' | 'proto') {
     const form = new FormData();
     form.append('file', file);
     if (kind) form.append('kind', kind);

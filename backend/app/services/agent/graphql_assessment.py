@@ -305,7 +305,8 @@ class GraphQLAssessment:
                             map_traffic: bool = True) -> dict:
         http_url = check_scope(self, url)
         if kind == "subscription":
-            raise ValueError("GraphQL subscriptions run over websocket_session (graphql-transport-ws)")
+            raise ValueError("GraphQL subscriptions run over WebSocket: use graphql_subscribe "
+                             "(graphql-transport-ws or legacy subscriptions-transport-ws)")
         post = method_allowed(self, http_url, "POST")
         if (kind == "mutation" or isinstance(payload, list)) and not post:
             check_scope(self, url, "POST")  # raises the operator rule's message
@@ -368,7 +369,7 @@ class GraphQLAssessment:
         self._graphql_schemas[self._graphql_key(check_scope(self, url))] = schema
         summary = schema_summary(schema)
         id_targets = []
-        for kind in ("query", "mutation"):
+        for kind in ("query", "mutation", "subscription"):
             root = schema.get(f"{kind}_type")
             for name, field in ((schema["types"].get(root) or {}).get("fields") or {}).items():
                 ids = [a for a, t in field["args"].items() if _id_like(a, t)]
@@ -456,17 +457,24 @@ class GraphQLAssessment:
         schema = self._graphql_schemas.get(self._graphql_key(check_scope(self, url)))
         if not schema:
             raise ValueError("No stored schema for this endpoint: call graphql_introspect first")
-        kinds = ("query", "mutation") if kind in ("all", "", None) else (str(kind),)
+        kinds = ("query", "mutation", "subscription") if kind in ("all", "", None) else (str(kind),)
+        if any(k not in ("query", "mutation", "subscription") for k in kinds):
+            raise ValueError("kind must be query, mutation, subscription or all")
         rows = []
         for item in kinds:
             root = schema.get(f"{item}_type")
             for name in ((schema["types"].get(root) or {}).get("fields") or {}) if root else {}:
                 if field and name != field:
                     continue
-                rows.append(build_operation(schema, item, name))
+                row = build_operation(schema, item, name)
+                if item == "subscription":
+                    # Subscriptions run over WebSocket, not graphql_request.
+                    row["tool"] = "graphql_subscribe"
+                    row["authz_tool"] = "graphql_subscription_authz_compare"
+                rows.append(row)
         limit = max(1, min(int(limit or 20), MAX_OPERATIONS))
         # ID-bearing operations first: they are the authorization targets.
-        rows.sort(key=lambda r: (not r["id_args"], r["kind"] != "mutation"))
+        rows.sort(key=lambda r: (not r["id_args"], {"mutation": 0, "subscription": 1}.get(r["kind"], 2)))
         return json.dumps({"url": url, "schema_source": schema.get("source"),
                            "total": len(rows), "operations": rows[:limit]})
 
@@ -487,8 +495,13 @@ class GraphQLAssessment:
                                     readback: Optional[dict] = None,
                                     hypothesis_id: str = "") -> str:
         """Same operation under several identities; prove cross-identity reads or writes."""
-        http_url = check_scope(self, url)
         kind = operation_type(query, operation_name)
+        if kind == "subscription":
+            return await self.graphql_subscription_authz_compare(
+                url, owner_identity, other_identities, document=query, variables=variables,
+                operation_name=operation_name, include_anonymous=include_anonymous,
+                hypothesis_id=hypothesis_id)
+        http_url = check_scope(self, url)
         others = compare_identities(owner_identity, other_identities, include_anonymous)
         owner_ok = identity_verified(self, owner_identity, http_url)
         evidence, rows = [], []

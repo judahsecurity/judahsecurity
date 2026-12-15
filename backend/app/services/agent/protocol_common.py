@@ -42,6 +42,8 @@ GRAPHQL_TOOLS = (
     "graphql_idor_probe",
     "graphql_injection_probe",
     "graphql_abuse_probe",
+    "graphql_subscribe",
+    "graphql_subscription_authz_compare",
 )
 WEBSOCKET_TOOLS = (
     "websocket_session",
@@ -56,7 +58,7 @@ GRPC_TOOLS = (
 )
 PROTOCOL_TOOLS = GRAPHQL_TOOLS + WEBSOCKET_TOOLS + GRPC_TOOLS
 
-_DISCOVERY = ("graphql_introspect", "graphql_operations", "graphql_request",
+_DISCOVERY = ("graphql_introspect", "graphql_operations", "graphql_request", "graphql_subscribe",
               "websocket_session", "grpc_list_services")
 PROTOCOL_TOOL_PHASES = {
     name: (["informational", "exploitation", "post_exploitation"] if name in _DISCOVERY
@@ -64,11 +66,11 @@ PROTOCOL_TOOL_PHASES = {
     for name in PROTOCOL_TOOLS
 }
 
-_AUTHZ = ("graphql_authz_compare", "graphql_idor_probe", "websocket_authz_compare",
-          "grpc_authz_compare")
-_READ = ("graphql_introspect", "graphql_operations", "graphql_request",
+_AUTHZ = ("graphql_authz_compare", "graphql_idor_probe", "graphql_subscription_authz_compare",
+          "websocket_authz_compare", "grpc_authz_compare")
+_READ = ("graphql_introspect", "graphql_operations", "graphql_request", "graphql_subscribe",
          "websocket_session", "websocket_replay", "grpc_list_services", "grpc_invoke")
-_INJECT = ("graphql_introspect", "graphql_operations", "graphql_request",
+_INJECT = ("graphql_introspect", "graphql_operations", "graphql_request", "graphql_subscribe",
            "graphql_injection_probe", "websocket_session", "websocket_replay",
            "grpc_list_services", "grpc_invoke")
 PROTOCOL_SPECIALIST_TOOLS = {
@@ -89,9 +91,11 @@ PROTOCOL_TOOL_DOCS = """
 ### GraphQL / WebSocket / gRPC protocol tools
 Every request is scope-checked, counted against the request ceiling, sent through the assessment proxy and recorded as an http_exchange (cite its evidence_id). Comparison tools also record a scoped_protocol_proof; proof_confirmed=true is still only a candidate for independent verification. State-changing sends (GraphQL mutations/POST, WebSocket messages, gRPC calls) follow the operator write rules; GraphQL queries fall back to GET when POST is not allowed. Identities are names from register_test_identity ("anonymous", "legacy" also accepted); verify them with check_test_identity before an authorization proof.
 - **graphql_introspect**: Fetch and store the schema of a GraphQL endpoint. Args: url, identity?. Falls back to field-suggestion probing ("Did you mean") when introspection is disabled; returns root fields, ID-like args and evidence_ids.
-- **graphql_operations**: Generate schema-aware query/mutation documents with variable templates from the stored schema (no traffic). Args: url, kind? (query|mutation|all), field?, limit?.
-- **graphql_request**: Send one GraphQL operation. Args: url, query, variables?, operation_name?, identity?, hypothesis_id?. Subscriptions belong to websocket_session.
-- **graphql_authz_compare**: Run the same query or mutation as owner_identity and each of other_identities (and anonymous unless include_anonymous=false) and compare data; a non-owner receiving the owner's distinctive values is proof_confirmed. For a mutation pass readback={query, variables?, marker} so a write by another identity is proven by the owner's readback. Args: url, query, variables?, owner_identity, other_identities, readback?, hypothesis_id?.
+- **graphql_operations**: Generate schema-aware query/mutation/subscription documents with variable templates from the stored schema (no traffic). Args: url, kind? (query|mutation|subscription|all), field?, limit?.
+- **graphql_request**: Send one GraphQL query or mutation over HTTP. Args: url, query, variables?, operation_name?, identity?, hypothesis_id?. Subscriptions use graphql_subscribe.
+- **graphql_authz_compare**: Run the same query or mutation as owner_identity and each of other_identities (and anonymous unless include_anonymous=false) and compare data; a non-owner receiving the owner's distinctive values is proof_confirmed. For a mutation pass readback={query, variables?, marker} so a write by another identity is proven by the owner's readback. A subscription document is handed to graphql_subscription_authz_compare. Args: url, query, variables?, owner_identity, other_identities, readback?, hypothesis_id?.
+- **graphql_subscribe**: Run one GraphQL subscription over WebSocket (graphql-transport-ws or legacy subscriptions-transport-ws, negotiated; connection_init/ack, ping/pong handled) as an identity and collect events. Args: url (ws(s):// or the http(s) endpoint), document (or field from the stored schema), variables?, identity?, protocol? (auto|graphql-transport-ws|graphql-ws), max_messages? (<=50), max_seconds? (<=30), connection_params? (no credentials), hypothesis_id?.
+- **graphql_subscription_authz_compare**: Subscribe as owner_identity, other_identities and anonymous at the same time; once all are acknowledged, optionally run trigger={query, variables?, identity? (default owner), url?} over HTTP so the server publishes an event; a non-owner receiving the owner's distinctive event values is proof_confirmed. Args: url, owner_identity, other_identities, document (or field), variables?, trigger?, max_messages?, max_seconds?, hypothesis_id?.
 - **graphql_idor_probe**: Swap an ID argument through candidate_ids (max 10) as identity; with owner_identity each ID is first read as the owner and compared. Args: url, query, variables, id_variable, candidate_ids, identity, owner_identity?, hypothesis_id?.
 - **graphql_injection_probe**: Bounded SQL/NoSQL/template payloads in one string variable against a baseline; SQL error families and boolean differentials are leads, a computed template product is proof. Args: url, query, variables, variable, identity?, hypothesis_id?.
 - **graphql_abuse_probe**: Bounded checks for array batching, alias amplification and missing depth limits (one request each). Args: url, identity?, checks? (batch, alias, depth), max_batch? (<=25), max_aliases? (<=100), max_depth? (<=10). Hardening observations, not impact proof.
@@ -99,9 +103,9 @@ Every request is scope-checked, counted against the request ceiling, sent throug
 - **websocket_replay**: Replay a captured session's sent messages, optionally as another identity, with mutations [{index, message} | {index, replace:[old,new]} | {index, set:{"/json/pointer": value}}]; reports how replies changed. Args: capture_id, mutations?, identity?, origin?, hypothesis_id?.
 - **websocket_authz_compare**: Send the same messages as owner_identity and other_identities over separate connections and compare replies (proof when a non-owner receives the owner's distinctive values). Args: url, messages, owner_identity, other_identities, origin?, hypothesis_id?.
 - **websocket_origin_check**: Cross-site WebSocket hijacking check: handshake as a cookie-authenticated identity with its own Origin, a foreign Origin and anonymously; proof when the foreign-origin connection is accepted and receives the identity's data. Args: url, identity, messages?, foreign_origin?, hypothesis_id?.
-- **grpc_list_services**: gRPC server reflection: list services and unary/streaming methods with JSON request templates. Args: target (http(s)://host:port, or a gRPC-Web base URL), transport? (auto|grpc|grpc-web), identity?.
-- **grpc_invoke**: Call one unary method with a JSON-mapped message (descriptors from reflection). Args: target, method ("pkg.Service/Method"), message?, identity?, transport?, metadata?, hypothesis_id?.
-- **grpc_authz_compare**: Call the same unary method as owner_identity and other_identities and compare responses. Args: target, method, message, owner_identity, other_identities, transport?, hypothesis_id?.
+- **grpc_list_services**: List gRPC services and methods (call_type unary/server_streaming/client_streaming/bidi_streaming) with JSON request templates, from server reflection or, without reflection, from an operator-uploaded kind=proto artifact (FileDescriptorSet or .proto files; no traffic). Args: target (http(s)://host:port, or a gRPC-Web base URL), transport? (auto|grpc|grpc-web), identity?, descriptor_artifact_id?.
+- **grpc_invoke**: Call one method with JSON-mapped message(s). Unary and server-streaming take message; client-streaming and bidi take messages=[...] (<=25, native gRPC only); streaming responses are collected up to max_responses (<=50) within max_seconds (<=30). gRPC-Web carries unary and server-streaming only. Args: target, method ("pkg.Service/Method"), message?, messages?, identity?, transport?, metadata?, max_responses?, max_seconds?, descriptor_artifact_id?, hypothesis_id?.
+- **grpc_authz_compare**: Call the same method (unary or streaming) as owner_identity and other_identities and compare responses (all collected stream messages). Args: target, method, message or messages, owner_identity, other_identities, transport?, max_responses?, max_seconds?, descriptor_artifact_id?, hypothesis_id?.
 """
 
 MAX_COMPARE_IDENTITIES = 4
@@ -162,6 +166,13 @@ async def metered(http_url: str):
     finally:
         if governor is not None:
             governor.release(http_url, outcome.get("status"))
+
+
+async def meter_extra(http_url: str) -> None:
+    """One more request-budget unit for a further message on an already metered stream."""
+    from app.services.agent import request_budget
+
+    await request_budget.acquire_async()
 
 
 async def proxy_ready(http_url: str) -> None:
