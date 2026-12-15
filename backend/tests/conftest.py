@@ -26,3 +26,25 @@ os.environ.setdefault("AGENT_RUN_QUEUE_WORKER", "false")
 # Control-plane state stays process-local unless a test builds its own
 # coordinators (test_coordination.py), even when REDIS_URL is set in the env.
 os.environ.setdefault("COORDINATION_BACKEND", "memory")
+
+
+import sys as _sys
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _reset_agent_tenant_context():
+    """Start each test without a tenant left behind by an earlier test.
+
+    Sync tests share one context, so a ``set_tenant_context`` call in one test
+    would otherwise make later tests in the same worker run real per-user
+    permission checks against the app database.
+    """
+    tools = _sys.modules.get("app.services.agent.tools")
+    if tools is not None:
+        for name in ("current_user_id", "current_organization_id", "current_session_id", "current_seed_target"):
+            var = getattr(tools, name, None)
+            if var is not None:
+                var.set(None)
+    yield
