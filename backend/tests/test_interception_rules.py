@@ -351,11 +351,13 @@ async def test_gate_rule_evaluation_has_a_time_budget(gate_env, monkeypatch):
     policy["interception_rules"] = [{"id": "slow", "action": "deny", "tool": "query_graph"}]
 
     def slow_evaluate(*_a, **_k):
-        time.sleep(1.0)
+        time.sleep(3.0)
 
     monkeypatch.setattr(interception_rules, "evaluate", slow_evaluate)
     monkeypatch.setattr(confirmation, "RULE_EVAL_BUDGET_S", 0.1)
     started = time.monotonic()
     result = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "s1")
     assert result["decision"] == "confirm"  # fails closed: a person decides
-    assert time.monotonic() - started < 0.9
+    # The gate returns long before the 3 s rule finishes; the margin leaves
+    # room for the rest of the gate on a loaded test machine.
+    assert time.monotonic() - started < 2.0

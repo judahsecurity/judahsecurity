@@ -208,9 +208,16 @@ def _list_proc(proc_root: str) -> list:
         raise ProcScanError(exc.errno or 0, f"cannot list {proc_root}: {exc.strerror or exc}") from exc
 
 
-def _status_uids(fields: dict, name: str) -> list:
+def _status_uids(fields: dict, name: str, proc_root: str = "/proc"):
+    """The status Uid fields, or None when the process exited mid-read.
+
+    A process that exits while its status is read can leave an empty or
+    partial file; that is "gone", not a failed scan. An incomplete status of
+    a process that is still there stays an error (fail closed)."""
     uids = (fields.get("Uid") or "").split()
     if not fields.get("State") or len(uids) < 3 or not all(u.isdigit() for u in uids):
+        if not os.path.exists(os.path.join(proc_root, name)):
+            return None
         raise ProcScanError(0, f"incomplete process status for pid {name}")
     return uids
 
@@ -235,7 +242,7 @@ def _uids_in_use(proc_root: str = "/proc") -> set:
         fields = _status_fields(status)
         if fields.get("State", "").startswith(("Z", "X")):
             continue
-        for value in _status_uids(fields, name):
+        for value in _status_uids(fields, name, proc_root) or ():
             if value.isdigit() and JOB_UID_BASE <= int(value) < JOB_UID_BASE + JOB_UID_RANGE:
                 used.add(int(value))
     return used
@@ -265,7 +272,10 @@ def job_processes(uid=None, env_tag: str = "", *, proc_root: str = "/proc",
         fields = _status_fields(status)
         if fields.get("State", "").startswith(("Z", "X")):
             continue
-        uids = _status_uids(fields, name)[:3]
+        uids = _status_uids(fields, name, proc_root)
+        if uids is None:
+            continue
+        uids = uids[:3]
         if uid is not None and str(int(uid)) not in uids:
             continue
         if needle:
@@ -1182,6 +1192,10 @@ def shell_op(op: str, req: dict) -> tuple:
         return exc.status, {"ok": False, "error": exc.message}
     except (TypeError, ValueError):
         return 400, {"ok": False, "error": "invalid shell request"}
+    except Exception as exc:  # noqa: BLE001 - answer, never drop the connection
+        print(f"probe-runner: shell {op} failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        return 500, {"ok": False, "error": f"shell {op} failed ({type(exc).__name__})"}
     return 404, {"error": "not found"}
 
 
