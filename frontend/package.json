@@ -6,11 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint && node scripts/check-i18n.mjs",
+    "lint": "next lint && npm run lint:i18n",
     "test:config": "node --test next-config.test.mjs",
     "test:timeline": "node --test src/lib/threat-intel-timeline.test.mjs",
-    "lint:i18n": "node scripts/check-i18n.mjs",
-    "test:i18n": "node --test src/i18n/core.test.mjs scripts/check-i18n.test.mjs"
+    "lint:i18n": "node scripts/check-i18n.mjs && node scripts/check-i18n-literals.mjs",
+    "test:i18n": "node --test src/i18n/core.test.mjs scripts/check-i18n.test.mjs scripts/check-i18n-literals.test.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",

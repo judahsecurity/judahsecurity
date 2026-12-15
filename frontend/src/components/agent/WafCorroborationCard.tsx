@@ -11,18 +11,19 @@ import {
   api, getApiErrorMessage, type WafCorroborationRequest, type WafCorroborationRow,
   type WafCorroborationSources, type WafCorroborationSummary, type WafLabel,
 } from "@/lib/api";
+import { useI18n, tr } from '@/i18n';
 
 const LABELS: { key: WafLabel; title: string; className: string; hint: string }[] = [
-  { key: "corroborated", title: "Corroborated", className: "text-emerald-600",
-    hint: "A WAF event with the same host, path and method, from the run's egress IP, within the window" },
-  { key: "candidate", title: "Candidate", className: "text-sky-600",
-    hint: "An event for the same host and path within the window; method or client IP not confirmed" },
-  { key: "outside_window", title: "Outside window", className: "text-amber-600",
-    hint: "Matching events exist only outside the time window" },
-  { key: "unmatched", title: "Unmatched", className: "text-red-600",
-    hint: "The WAF data covers the host and time but logged nothing for the request" },
-  { key: "unresolved", title: "Unresolved", className: "text-muted-foreground",
-    hint: "No time or host, or the WAF data does not cover the request's host or time" },
+  { key: "corroborated", get title() { return tr('common.corroborated'); }, className: "text-emerald-600",
+    get hint() { return tr('wafCorroborationCard.aWafEventWithThe'); } },
+  { key: "candidate", get title() { return tr('common.candidate'); }, className: "text-sky-600",
+    get hint() { return tr('wafCorroborationCard.anEventForTheSame'); } },
+  { key: "outside_window", get title() { return tr('common.outsideWindow'); }, className: "text-amber-600",
+    get hint() { return tr('wafCorroborationCard.matchingEventsExistOnlyOutside'); } },
+  { key: "unmatched", get title() { return tr('common.unmatched'); }, className: "text-red-600",
+    get hint() { return tr('wafCorroborationCard.theWafDataCoversThe'); } },
+  { key: "unresolved", get title() { return tr('common.unresolved'); }, className: "text-muted-foreground",
+    get hint() { return tr('wafCorroborationCard.noTimeOrHostOr'); } },
 ];
 const ACTIONS = ["blocked", "challenged", "logged", "allowed", "other"] as const;
 const SELECT = "h-8 rounded-md border bg-background px-2 text-xs";
@@ -36,6 +37,7 @@ function percent(value: number | null): string {
  * request against WAF events from a connector or an uploaded export.
  */
 export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [sources, setSources] = useState<WafCorroborationSources | null>(null);
   const [source, setSource] = useState("upload");
@@ -59,7 +61,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
     const base = { window_seconds: Number(windowSeconds) || 5, egress_ips: ips };
     if (source === "upload") {
       if (!events) {
-        toast({ title: "Choose a WAF events file first", variant: "destructive" });
+        toast({ title: t('wafCorroborationCard.chooseAWafEventsFile'), variant: "destructive" });
         return null;
       }
       return { ...base, source: "upload", events };
@@ -75,7 +77,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
     try {
       setResult(await api.corroborateSessionWaf(sessionId, body));
     } catch (err) {
-      toast({ title: "Corroboration failed", description: getApiErrorMessage(err), variant: "destructive" });
+      toast({ title: t('common.corroborationFailed'), description: getApiErrorMessage(err), variant: "destructive" });
     } finally {
       setBusy(false);
     }
@@ -93,7 +95,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      toast({ title: "Export failed", description: getApiErrorMessage(err), variant: "destructive" });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(err), variant: "destructive" });
     }
   };
 
@@ -103,7 +105,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
       setEvents(JSON.parse(await file.text()));
       setFileName(file.name);
     } catch {
-      toast({ title: "Not a JSON file", description: `Expected ${sources?.schema ?? "prowl.waf_events.v1"}`, variant: "destructive" });
+      toast({ title: t('wafCorroborationCard.notAJsonFile'), description: t('wafCorroborationCard.expected', { value: sources?.schema ?? "prowl.waf_events.v1" }), variant: "destructive" });
     }
   };
 
@@ -116,44 +118,43 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
     <Card>
       <CardHeader className="py-3">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <ShieldCheck className="h-4 w-4" /> WAF detection coverage
+          <ShieldCheck className="h-4 w-4" /> {t('wafCorroborationCard.wafDetectionCoverage')}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 pb-4 text-xs">
         <p className="text-muted-foreground">
-          Match this run&apos;s recorded requests with the WAF&apos;s events (time window, host, path, method,
-          egress IP) to see which tests the WAF detected and how it reacted.
+          {t('wafCorroborationCard.matchThisRunSRecorded')}
         </p>
         <div className="flex flex-wrap items-end gap-2">
           <label className="space-y-1">
-            <span className="block text-muted-foreground">Events from</span>
+            <span className="block text-muted-foreground">{t('common.eventsFrom')}</span>
             <select className={SELECT} value={source} onChange={(e) => setSource(e.target.value)}>
-              <option value="upload">Uploaded JSON</option>
+              <option value="upload">{t('common.uploadedJson')}</option>
               {(sources?.sources ?? []).map((s) => (
                 <option key={`${s.source}:${s.integration_id}`} value={`${s.source}:${s.integration_id}`}>
-                  {s.source === "cloudflare" ? "Cloudflare" : "Akamai"}: {s.name}
+                  {s.source === "cloudflare" ? t('common.cloudflare') : t('common.akamai')}: {s.name}
                 </option>
               ))}
             </select>
           </label>
           {source === "upload" && (
             <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-2">
-              <Upload className="h-3.5 w-3.5" /> {fileName || "Choose file"}
+              <Upload className="h-3.5 w-3.5" /> {fileName || t('common.chooseFile')}
               <input type="file" accept="application/json,.json" className="hidden"
                 onChange={(e) => void onFile(e.target.files?.[0])} />
             </label>
           )}
           <label className="space-y-1">
-            <span className="block text-muted-foreground">Window (s)</span>
+            <span className="block text-muted-foreground">{t('common.windowS')}</span>
             <Input className="h-8 w-20 text-xs" value={windowSeconds} onChange={(e) => setWindowSeconds(e.target.value)} />
           </label>
           <label className="flex-1 space-y-1 min-w-[12rem]">
-            <span className="block text-muted-foreground">Egress IPs</span>
+            <span className="block text-muted-foreground">{t('common.egressIps')}</span>
             <Input className="h-8 text-xs" value={egress} onChange={(e) => setEgress(e.target.value)}
-              placeholder="IPs the run's traffic leaves from" />
+              placeholder={t('wafCorroborationCard.ipsTheRunSTraffic')} />
           </label>
           <Button size="sm" onClick={() => void run()} disabled={busy}>
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Corroborate"}
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t('common.corroborate')}
           </Button>
           <Button size="sm" variant="outline" onClick={() => void exportCsv()} disabled={busy}>
             <Download className="h-3.5 w-3.5 mr-1" /> CSV
@@ -172,11 +173,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
               ))}
             </div>
             <p className="text-muted-foreground">
-              Detection coverage {percent(result.summary.detection_coverage)} corroborated
-              ({percent(result.summary.detection_coverage_incl_candidates)} with candidates) of{" "}
-              {result.summary.judged_requests} judged requests · {result.summary.events.total} WAF events,{" "}
-              {result.summary.events.unmatched_from_egress_ips} from the egress IPs not tied to a recorded request ·
-              source {result.summary.source}
+              {t('wafCorroborationCard.detectionCoverageCorroboratedWithCandidates', { detection_coverage: percent(result.summary.detection_coverage), detection_coverage_incl_candidates: percent(result.summary.detection_coverage_incl_candidates), judged_requests: result.summary.judged_requests, total: result.summary.events.total, unmatched_from_egress_ips: result.summary.events.unmatched_from_egress_ips, source: result.summary.source })}
             </p>
             <div className="flex flex-wrap gap-1">
               {ACTIONS.map((a) => {
@@ -188,11 +185,11 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
             {result.summary.by_rule.length > 0 && (
               <div className="rounded-md border">
                 <div className="grid grid-cols-[1fr_5rem_4rem_4rem] gap-2 border-b p-1.5 font-medium">
-                  <span>Rule</span><span>Action</span><span>Corr.</span><span>Cand.</span>
+                  <span>{t('common.rule')}</span><span>{t('common.action')}</span><span>Corr.</span><span>Cand.</span>
                 </div>
                 {result.summary.by_rule.slice(0, 15).map((r) => (
                   <div key={`${r.rule_id}-${r.action}`} className="grid grid-cols-[1fr_5rem_4rem_4rem] gap-2 p-1.5">
-                    <span className="truncate" title={r.rule}>{r.rule_id || "(no rule id)"} {r.rule}</span>
+                    <span className="truncate" title={r.rule}>{r.rule_id || t('wafCorroborationCard.noRuleId')} {r.rule}</span>
                     <span>{r.action}</span><span>{r.corroborated}</span><span>{r.candidate}</span>
                   </div>
                 ))}
@@ -210,7 +207,7 @@ export function WafCorroborationCard({ sessionId }: { sessionId: string }) {
                   </span>
                 </div>
               ))}
-              {rows.length === 0 && <p className="p-2 text-muted-foreground">No requests with this label.</p>}
+              {rows.length === 0 && <p className="p-2 text-muted-foreground">{t('wafCorroborationCard.noRequestsWithThisLabel')}</p>}
             </div>
           </>
         )}

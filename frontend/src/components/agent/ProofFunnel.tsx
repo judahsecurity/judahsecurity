@@ -2,6 +2,7 @@
 
 import { cn } from '@/lib/utils';
 import type { AgentRunLedger } from './RunLedgerPanel';
+import { tr } from '@/i18n';
 
 const TESTED = ['proven_with_evidence', 'proven_unverified', 'negative_with_evidence', 'tested_no_evidence'];
 const AGENT_CONFIRMED = ['proven_with_evidence', 'proven_unverified'];
@@ -27,18 +28,18 @@ export function funnelStages(run: AgentRunLedger | null | undefined, verified: n
   const hypotheses =
     run?.hypotheses?.length ?? Object.values(byState || {}).reduce((a, b) => a + b, 0);
   return [
-    { key: 'surface', label: 'Surface', value: run?.scenario_surface?.items?.length || 0,
-      hint: 'External observations the agent recorded' },
-    { key: 'hypotheses', label: 'Hypotheses', value: hypotheses || 0,
-      hint: 'Attack scenarios generated from the surface' },
-    { key: 'tested', label: 'Tested', value: sum(byState, TESTED),
-      hint: 'Hypotheses actually exercised, with or without a hit' },
-    { key: 'confirmed', label: 'Agent-confirmed', value: sum(byState, AGENT_CONFIRMED),
-      hint: "The agent's own verdict that the scenario worked" },
-    { key: 'published', label: 'Published', value: run?.coverage?.published_findings || 0,
-      hint: 'Findings that passed the publish gate' },
-    { key: 'verified', label: 'Verified', value: verified,
-      hint: 'Reproduced by the independent verifier or confirmed by an analyst' },
+    { key: 'surface', label: tr('common.surface'), value: run?.scenario_surface?.items?.length || 0,
+      hint: tr('proofFunnel.externalObservationsTheAgentRecorded') },
+    { key: 'hypotheses', label: tr('common.hypotheses'), value: hypotheses || 0,
+      hint: tr('proofFunnel.attackScenariosGeneratedFromThe') },
+    { key: 'tested', label: tr('common.tested'), value: sum(byState, TESTED),
+      hint: tr('proofFunnel.hypothesesActuallyExercisedWithOr') },
+    { key: 'confirmed', label: tr('common.agentConfirmed'), value: sum(byState, AGENT_CONFIRMED),
+      hint: tr('proofFunnel.theAgentSOwnVerdict') },
+    { key: 'published', label: tr('common.published'), value: run?.coverage?.published_findings || 0,
+      hint: tr('proofFunnel.findingsThatPassedThePublish') },
+    { key: 'verified', label: tr('common.verified'), value: verified,
+      hint: tr('proofFunnel.reproducedByTheIndependentVerifier') },
   ];
 }
 

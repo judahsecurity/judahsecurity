@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/table';
 import { api, getApiErrorMessage, type AgentLessonUsageSummary } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 /**
  * Lesson usage (P13a E42): how often lessons were shown to the commander and
@@ -18,6 +19,7 @@ import { useToast } from '@/hooks/use-toast';
  * often a negative lesson's finding class was reported again in the same run.
  */
 export function LessonUsageCard() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [data, setData] = useState<AgentLessonUsageSummary | null>(null);
   const [sessionId, setSessionId] = useState('');
@@ -28,11 +30,11 @@ export function LessonUsageCard() {
     try {
       setData(await api.getAgentLessonUsage(sid.trim() || undefined));
     } catch (error) {
-      toast({ title: 'Could not load lesson usage', description: getApiErrorMessage(error, 'Failed'), variant: 'destructive' });
+      toast({ title: t('lessonUsageCard.couldNotLoadLessonUsage'), description: getApiErrorMessage(error, 'Failed'), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, t]);
 
   useEffect(() => { load(''); }, [load]);
 
@@ -41,13 +43,13 @@ export function LessonUsageCard() {
   return (
     <Card>
       <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
-        <CardTitle className="text-sm flex items-center gap-2"><GraduationCap className="h-4 w-4" /> Lesson usage</CardTitle>
+        <CardTitle className="text-sm flex items-center gap-2"><GraduationCap className="h-4 w-4" /> {t('common.lessonUsage')}</CardTitle>
         <div className="flex items-center gap-2">
           {data && <Badge variant="outline">mode: {data.current_mode}</Badge>}
-          {data && <Badge variant={data.specialists_enabled ? 'secondary' : 'outline'}>specialists {data.specialists_enabled ? 'on' : 'off'}</Badge>}
-          <Input className="h-8 w-48" placeholder="Session id (optional)" value={sessionId}
+          {data && <Badge variant={data.specialists_enabled ? 'secondary' : 'outline'}>{t('lessonUsageCard.specialists', { value: data.specialists_enabled ? 'on' : 'off' })}</Badge>}
+          <Input className="h-8 w-48" placeholder={t('lessonUsageCard.sessionIdOptional')} value={sessionId}
             onChange={(e) => setSessionId(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load(sessionId)} />
-          <Button variant="outline" size="sm" onClick={() => load(sessionId)} disabled={loading} aria-label="Refresh lesson usage">
+          <Button variant="outline" size="sm" onClick={() => load(sessionId)} disabled={loading} aria-label={t('lessonUsageCard.refreshLessonUsage')}>
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
           </Button>
         </div>
@@ -56,12 +58,12 @@ export function LessonUsageCard() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Mode</TableHead><TableHead className="text-right">Shown</TableHead>
-              <TableHead className="text-right">Runs</TableHead><TableHead className="text-right">Negative</TableHead>
-              <TableHead className="text-right">Caution</TableHead><TableHead className="text-right">Positive</TableHead>
-              <TableHead className="text-right">To specialists</TableHead>
-              <TableHead className="text-right" title="Findings of a negative lesson's class and host reported again in the same run">Negative re-reports</TableHead>
-              <TableHead className="text-right">Re-reports / run</TableHead>
+              <TableHead>{t('common.mode')}</TableHead><TableHead className="text-right">{t('common.shown')}</TableHead>
+              <TableHead className="text-right">{t('common.runs')}</TableHead><TableHead className="text-right">{t('common.negative')}</TableHead>
+              <TableHead className="text-right">{t('common.caution')}</TableHead><TableHead className="text-right">{t('common.positive')}</TableHead>
+              <TableHead className="text-right">{t('common.toSpecialists')}</TableHead>
+              <TableHead className="text-right" title={t('lessonUsageCard.findingsOfANegativeLesson')}>{t('common.negativeReReports')}</TableHead>
+              <TableHead className="text-right">{t('lessonUsageCard.reReportsRun')}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -79,7 +81,7 @@ export function LessonUsageCard() {
               </TableRow>
             ))}
             {data && modes.length === 0 && (
-              <TableRow><TableCell colSpan={9} className="text-muted-foreground">No lessons have been shown yet.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={9} className="text-muted-foreground">{t('lessonUsageCard.noLessonsHaveBeenShown')}</TableCell></TableRow>
             )}
           </TableBody>
         </Table>

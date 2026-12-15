@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
+import { useI18n } from '@/i18n';
 
 /**
  * Hand Prowl a logged-in session the agent cannot create itself (captcha,
@@ -13,6 +14,7 @@ import { api } from "@/lib/api";
  * a DevTools HAR. Credentials go to the identity registry, not the model.
  */
 export function CaptureSessionPanel({ sessionId }: { sessionId: string }) {
+  const { t } = useI18n();
   const [identity, setIdentity] = useState("user_a");
   const [role, setRole] = useState("");
   const [token, setToken] = useState<{ token: string; expires_at: number } | null>(null);
@@ -57,10 +59,10 @@ export function CaptureSessionPanel({ sessionId }: { sessionId: string }) {
     try {
       const har = JSON.parse(await file.text());
       const result = await api.uploadCaptureHar(sessionId, { identity, role, har });
-      setMessage(`Queued ${result.accepted} exchanges as "${result.identity}". The running assessment picks them up on its next step.`);
+      setMessage(t('captureSessionPanel.queuedExchangesAsTheRunning', { accepted: result.accepted, identity: result.identity }));
       setPending((n) => n + result.batches);
     } catch (err) {
-      setMessage(err instanceof SyntaxError ? "That file is not a valid HAR (JSON)." : errorText(err));
+      setMessage(err instanceof SyntaxError ? t('captureSessionPanel.thatFileIsNotA') : errorText(err));
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -70,55 +72,52 @@ export function CaptureSessionPanel({ sessionId }: { sessionId: string }) {
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-sm">Capture a logged-in session</CardTitle>
+        <CardTitle className="text-sm">{t('captureSessionPanel.captureALoggedInSession')}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-xs">
         <p className="text-muted-foreground">
-          Log in to the target yourself, then hand that session to Prowl as a named test identity.
-          Use two identities (for example user_a and user_b) so Prowl can test cross-user access.
-          Only in-scope traffic is kept; cookies and tokens are never shown to the model.
+          {t('captureSessionPanel.logInToTheTarget')}
         </p>
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <Label htmlFor="capture-identity">Identity name</Label>
+            <Label htmlFor="capture-identity">{t('common.identityName')}</Label>
             <Input id="capture-identity" value={identity} maxLength={40}
                    onChange={(e) => { setIdentity(e.target.value); setToken(null); }} />
           </div>
           <div>
-            <Label htmlFor="capture-role">Role (optional)</Label>
-            <Input id="capture-role" value={role} maxLength={40} placeholder="customer, admin…"
+            <Label htmlFor="capture-role">{t('common.roleOptional')}</Label>
+            <Input id="capture-role" value={role} maxLength={40} placeholder={t('common.customerAdmin')}
                    onChange={(e) => { setRole(e.target.value); setToken(null); }} />
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={busy || !identity} onClick={issueToken}>
-            Get extension token
+            {t('captureSessionPanel.getExtensionToken')}
           </Button>
           <Button size="sm" variant="outline" disabled={busy || !identity}
                   onClick={() => fileRef.current?.click()}>
-            Upload HAR
+            {t('common.uploadHar')}
           </Button>
           <input ref={fileRef} type="file" accept=".har,application/json" className="hidden"
                  onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadHar(f); }} />
         </div>
         {token && (
           <div className="space-y-1 rounded border border-border p-2">
-            <p>In the Judah Capture extension, set the API base URL and paste this token
-              (valid until {new Date(token.expires_at * 1000).toLocaleTimeString()}):</p>
+            <p>{t('captureSessionPanel.inTheJudahCaptureExtension', { value: new Date(token.expires_at * 1000).toLocaleTimeString() })}</p>
             <p className="break-all font-mono">{apiBase}</p>
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 truncate rounded bg-muted px-1 py-0.5">{token.token}</code>
               <Button size="sm" variant="ghost"
                       onClick={() => navigator.clipboard?.writeText(token.token)
-                        .then(() => setMessage("Token copied."))
-                        .catch(() => setMessage("Copy failed; select the token instead."))}>
-                Copy
+                        .then(() => setMessage(t('common.tokenCopied')))
+                        .catch(() => setMessage(t('captureSessionPanel.copyFailedSelectTheToken')))}>
+                {t('common.copy')}
               </Button>
             </div>
           </div>
         )}
         {pending > 0 && (
-          <p className="text-muted-foreground">{pending} captured batch{pending === 1 ? "" : "es"} waiting for the assessment to pick up.</p>
+          <p className="text-muted-foreground">{t('captureSessionPanel.capturedBatchWaitingForThe', { pending })}</p>
         )}
         {message && <p role="status">{message}</p>}
       </CardContent>

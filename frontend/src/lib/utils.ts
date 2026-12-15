@@ -1,12 +1,18 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { getActiveLocale, intlLocale } from '@/i18n/core.mjs';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Intl tag for the active UI locale (works outside React). */
+function activeIntlLocale(): string {
+  return intlLocale(getActiveLocale());
+}
+
 export function formatDate(date: string | Date): string {
-  return new Date(date).toLocaleDateString('en-US', {
+  return new Date(date).toLocaleDateString(activeIntlLocale(), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -16,7 +22,7 @@ export function formatDate(date: string | Date): string {
 }
 
 export function formatNumber(num: number): string {
-  return new Intl.NumberFormat('en-US').format(num);
+  return new Intl.NumberFormat(activeIntlLocale()).format(num);
 }
 
 export function getSeverityColor(severity: string): string {

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, NoiseStatus, ScopeRequest } from "@/lib/api";
+import { useI18n } from '@/i18n';
 
 /**
  * Hosts the agent asked to reach outside its scope (request_network_access).
@@ -24,6 +25,7 @@ export function ScopeRequestsTab({
   active: boolean;
   onError: (err: unknown) => void;
 }) {
+  const { t } = useI18n();
   const [rows, setRows] = useState<ScopeRequest[]>([]);
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<number | null>(null);
@@ -73,11 +75,11 @@ export function ScopeRequestsTab({
     <div className="flex justify-end gap-1">
       <Button size="sm" variant={orgWide ? "ghost" : "secondary"} className="h-6 px-2 text-[10px]"
         onClick={() => setOrgWide(false)}>
-        This session
+        {t('common.thisSession')}
       </Button>
       <Button size="sm" variant={orgWide ? "secondary" : "ghost"} className="h-6 px-2 text-[10px]"
         onClick={() => setOrgWide(true)}>
-        All sessions (approved)
+        {t('networkControlTabs.allSessionsApproved')}
       </Button>
     </div>
   );
@@ -88,8 +90,8 @@ export function ScopeRequestsTab({
         {scopeToggle}
         <p className="text-muted-foreground">
           {orgWide
-            ? "No approved hosts in any session of this organization."
-            : "No network access requests. When the agent needs a host outside its scope it asks here."}
+            ? t('networkControlTabs.noApprovedHostsInAny')
+            : t('networkControlTabs.noNetworkAccessRequestsWhen')}
         </p>
       </div>
     );
@@ -112,20 +114,20 @@ export function ScopeRequestsTab({
                 </Badge>
               </p>
               {orgWide && (
-                <p className="mt-1 font-mono text-[10px] text-muted-foreground">session {row.session_id}</p>
+                <p className="mt-1 font-mono text-[10px] text-muted-foreground">{t('networkControlTabs.session', { session_id: row.session_id })}</p>
               )}
               {row.reason && <p className="mt-1 text-muted-foreground">{row.reason}</p>}
               {row.status !== "pending" && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  {row.status === "revoked" ? "approved" : row.status} by {row.decided_by || "?"}
-                  {row.pinned_addresses.length > 0 && <> · pinned to {row.pinned_addresses.join(", ")}</>}
+                  {t('networkControlTabs.by', { value: row.status === "revoked" ? "approved" : row.status, value2: row.decided_by || "?" })}
+                  {row.pinned_addresses.length > 0 && <> {t('networkControlTabs.pinnedTo', { value: row.pinned_addresses.join(", ") })}</>}
                   {row.decision_note && <> · {row.decision_note}</>}
                 </p>
               )}
               {row.status === "revoked" && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  revoked by {row.revoked_by || "?"}
-                  {row.revoked_at && <> at {new Date(row.revoked_at).toLocaleString()}</>}
+                  {t('networkControlTabs.revokedBy', { value: row.revoked_by || "?" })}
+                  {row.revoked_at && <> {t('networkControlTabs.at', { value: new Date(row.revoked_at).toLocaleString() })}</>}
                   {row.revoke_note && <> · {row.revoke_note}</>}
                 </p>
               )}
@@ -133,7 +135,7 @@ export function ScopeRequestsTab({
             {row.status === "approved" && confirmRevoke !== row.id && (
               <Button size="sm" variant="outline" className="h-7 shrink-0 px-2 text-[10px]"
                 disabled={busy === row.id} onClick={() => setConfirmRevoke(row.id)}>
-                <Ban className="mr-1 h-3 w-3" />Revoke
+                <Ban className="mr-1 h-3 w-3" />{t('common.revoke')}
               </Button>
             )}
           </div>
@@ -142,16 +144,16 @@ export function ScopeRequestsTab({
               <Input
                 value={notes[row.id] || ""}
                 onChange={(e) => setNotes((n) => ({ ...n, [row.id]: e.target.value }))}
-                placeholder="why (optional, audited)"
+                placeholder={t('networkControlTabs.whyOptionalAudited')}
                 className="h-7 text-xs"
                 maxLength={1000}
               />
               <Button size="sm" variant="destructive" className="h-7 px-2 text-[10px]" disabled={busy === row.id}
                 onClick={() => revoke(row)}>
-                <Ban className="mr-1 h-3 w-3" />Revoke now
+                <Ban className="mr-1 h-3 w-3" />{t('common.revokeNow')}
               </Button>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-[10px]" onClick={() => setConfirmRevoke(null)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
             </div>
           )}
@@ -160,16 +162,16 @@ export function ScopeRequestsTab({
               <Input
                 value={notes[row.id] || ""}
                 onChange={(e) => setNotes((n) => ({ ...n, [row.id]: e.target.value }))}
-                placeholder="note for the agent (optional)"
+                placeholder={t('networkControlTabs.noteForTheAgentOptional')}
                 className="h-7 text-xs"
                 maxLength={1000}
               />
               <Button size="sm" className="h-7 px-2 text-[10px]" disabled={busy === row.id} onClick={() => decide(row, true)}>
-                <Check className="mr-1 h-3 w-3" />Approve
+                <Check className="mr-1 h-3 w-3" />{t('common.approve')}
               </Button>
               <Button size="sm" variant="outline" className="h-7 px-2 text-[10px]" disabled={busy === row.id}
                 onClick={() => decide(row, false)}>
-                <X className="mr-1 h-3 w-3" />Deny
+                <X className="mr-1 h-3 w-3" />{t('common.deny')}
               </Button>
             </div>
           )}
@@ -181,6 +183,7 @@ export function ScopeRequestsTab({
 
 /** Active egress profile and the per-host governor counters of this session. */
 export function NoiseTab({ sessionId, active }: { sessionId: string; active: boolean }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<NoiseStatus | null>(null);
 
   const load = useCallback(async () => {
@@ -197,7 +200,7 @@ export function NoiseTab({ sessionId, active }: { sessionId: string; active: boo
     return () => clearInterval(timer);
   }, [load, active]);
 
-  if (!status) return <p className="text-muted-foreground">Loading…</p>;
+  if (!status) return <p className="text-muted-foreground">{t('common.loading')}</p>;
   const profile = status.profile;
   const hosts = status.runs.flatMap((run) => run.hosts.map((h) => ({ ...h, run: run.run_id })));
   const totals = status.runs.reduce(
@@ -213,37 +216,36 @@ export function NoiseTab({ sessionId, active }: { sessionId: string; active: boo
     <div className="space-y-3">
       <div className="rounded border p-2">
         <p className="flex items-center gap-2 font-medium">
-          <Gauge className="h-3.5 w-3.5" /> Egress profile
+          <Gauge className="h-3.5 w-3.5" /> {t('common.egressProfile')}
           <Badge variant={profile.enabled ? "default" : "secondary"} className="h-5 text-[10px]">{profile.name}</Badge>
         </p>
         {profile.enabled ? (
           <p className="mt-1 text-muted-foreground">
-            {profile.rate_per_second}/s per host (burst {profile.burst}), {profile.max_concurrent} in flight,
-            jitter {profile.jitter_ms} ms, backoff {profile.backoff_base_seconds}s up to {profile.backoff_cap_seconds}s
-            {profile.cache_ttl_seconds > 0 && <>, GET cache {profile.cache_ttl_seconds}s</>}
+            {t('networkControlTabs.sPerHostBurstIn', { rate_per_second: profile.rate_per_second, burst: profile.burst, max_concurrent: profile.max_concurrent, jitter_ms: profile.jitter_ms, backoff_base_seconds: profile.backoff_base_seconds, backoff_cap_seconds: profile.backoff_cap_seconds })}
+            {profile.cache_ttl_seconds > 0 && <>{t('networkControlTabs.getCacheS', { cache_ttl_seconds: profile.cache_ttl_seconds })}</>}
           </p>
         ) : (
-          <p className="mt-1 text-muted-foreground">No pacing: requests leave as tools send them (AGENT_EGRESS_PROFILE).</p>
+          <p className="mt-1 text-muted-foreground">{t('networkControlTabs.noPacingRequestsLeaveAs')}</p>
         )}
         <p className="mt-1 text-[10px] text-muted-foreground">
-          Shaping {status.shaping.enabled ? "on" : "off"}
-          {status.shaping.rewrite_rules !== null && <> · {status.shaping.rewrite_rules} rewrite rules</>}
-          {status.shaping.signing_hooks !== null && <> · {status.shaping.signing_hooks} signing hooks</>}
-          {status.shaping.identification_user_agent && <> · UA “{status.shaping.identification_user_agent}”</>}
-          {status.shaping.upstream_proxy && <> · via {status.shaping.upstream_proxy}</>}
+          {t('networkControlTabs.shaping', { value: status.shaping.enabled ? "on" : "off" })}
+          {status.shaping.rewrite_rules !== null && <> {t('networkControlTabs.rewriteRules', { rewrite_rules: status.shaping.rewrite_rules })}</>}
+          {status.shaping.signing_hooks !== null && <> {t('networkControlTabs.signingHooks', { signing_hooks: status.shaping.signing_hooks })}</>}
+          {status.shaping.identification_user_agent && <> {t('networkControlTabs.ua', { identification_user_agent: status.shaping.identification_user_agent })}</>}
+          {status.shaping.upstream_proxy && <> {t('networkControlTabs.via', { upstream_proxy: status.shaping.upstream_proxy })}</>}
         </p>
       </div>
       {status.runs.length > 0 && (
         <p className="text-muted-foreground">
-          {totals.requests} requests · {totals.backoffs} backoffs · {totals.waited.toFixed(1)}s queued · {totals.cache} cache hits
+          {t('networkControlTabs.requestsBackoffsSQueuedCache', { requests: totals.requests, backoffs: totals.backoffs, value: totals.waited.toFixed(1), cache: totals.cache })}
         </p>
       )}
       {hosts.length === 0 ? (
-        <p className="text-muted-foreground">No governed traffic in this session yet.</p>
+        <p className="text-muted-foreground">{t('networkControlTabs.noGovernedTrafficInThis')}</p>
       ) : (
         <table className="w-full text-[11px]">
           <thead className="text-muted-foreground">
-            <tr><th className="text-left">Host</th><th>In flight</th><th>Tokens</th><th>Cooldown</th><th>Backoffs</th></tr>
+            <tr><th className="text-left">{t('common.host')}</th><th>{t('common.inFlight')}</th><th>{t('common.tokens')}</th><th>{t('common.cooldown')}</th><th>{t('common.backoffs')}</th></tr>
           </thead>
           <tbody>
             {hosts.map((h) => (

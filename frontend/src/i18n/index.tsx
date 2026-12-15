@@ -10,17 +10,27 @@
  *
  * The locale comes from the user's saved choice (localStorage), then the
  * browser languages, then English. It is applied after mount so the server
- * render and the first client render match (both English); switching locale
- * re-renders through context, no reload.
+ * render and the first client render match (both English). Changing locale
+ * remounts the provider's subtree (no page reload) so memoised values and
+ * module-level label tables read through `tr()` pick up the new language too.
+ *
+ * Messages may use ICU-style plurals:
+ * `{count, plural, one {# host} other {# hosts}}` (see core.mjs).
+ *
+ * `tr()` is the same lookup for code outside components (module-level label
+ * tables via getters, helpers, lib/utils formatters); it reads the active
+ * locale kept in core.mjs.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   LOCALE_STORAGE_KEY,
   SOURCE_LOCALE,
+  getActiveLocale,
   intlLocale,
   isLocale,
   resolveLocale,
+  setActiveLocale,
   translate,
   type Catalogue,
   type Locale,
@@ -59,6 +69,12 @@ function reportMissing(locale: Locale, key: string) {
 }
 
 export type TranslateFn = (key: MessageKey, vars?: MessageVars) => string;
+
+/**
+ * Translate outside React: module-level label tables (use a getter so the
+ * lookup happens when the label is read), helpers and non-component code.
+ */
+export const tr: TranslateFn = (key, vars) => translate(CATALOGUES, getActiveLocale(), key, vars, reportMissing);
 
 export interface I18nContextValue {
   locale: Locale;
@@ -103,7 +119,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const browser = window.navigator.languages?.length ? window.navigator.languages : [window.navigator.language];
-    setLocaleState(resolveLocale(readSavedLocale(), browser));
+    const resolved = resolveLocale(readSavedLocale(), browser);
+    setActiveLocale(resolved);
+    setLocaleState(resolved);
   }, []);
 
   useEffect(() => {
@@ -117,11 +135,16 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     } catch {
       /* storage blocked: the choice still applies for this page view */
     }
+    setActiveLocale(next);
     setLocaleState(next);
   }, []);
 
   const value = useMemo(() => buildValue(locale, setLocale), [locale, setLocale]);
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      <Fragment key={locale}>{children}</Fragment>
+    </I18nContext.Provider>
+  );
 }
 
 export function useI18n(): I18nContextValue {

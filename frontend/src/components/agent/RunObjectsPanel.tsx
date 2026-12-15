@@ -12,6 +12,7 @@ import {
   api, RetargetIdentityMapping, RetargetIdentityOption, RunArchive, RunGoal, RunOutcome, RunRelation,
 } from "@/lib/api";
 import { WafCorroborationCard } from "@/components/agent/WafCorroborationCard";
+import { useI18n, tr } from '@/i18n';
 
 const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
 const SEV_CLASS: Record<string, string> = {
@@ -22,11 +23,11 @@ const SEV_CLASS: Record<string, string> = {
   info: "text-muted-foreground",
 };
 const RELATION_LABEL: Record<RunRelation["kind"], string> = {
-  retest_of: "Retest of",
-  follow_up_of: "Follow-up of",
-  spawned_from_finding: "Spawned from finding in",
-  retargeted_from: "Retargeted from",
-  triggered_by: "Triggered by",
+  get retest_of() { return tr('common.retestOf'); },
+  get follow_up_of() { return tr('common.followUpOf'); },
+  get spawned_from_finding() { return tr('runObjectsPanel.spawnedFromFindingIn'); },
+  get retargeted_from() { return tr('common.retargetedFrom'); },
+  get triggered_by() { return tr('common.triggeredBy'); },
 };
 
 function errorText(err: unknown): string {
@@ -57,6 +58,7 @@ export function RunObjectsPanel({
   runActive: boolean;
   onOpenSession?: (sessionId: string) => void;
 }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [outcome, setOutcome] = useState<RunOutcome | null>(null);
   const [goals, setGoals] = useState<{ enabled: boolean; goals: RunGoal[] } | null>(null);
@@ -102,7 +104,7 @@ export function RunObjectsPanel({
       await api.waiveRunGoal(sessionId, goalId, waiveReason.trim());
       setWaiveFor(null);
       setWaiveReason("");
-      toast({ title: `Goal ${goalId} waived` });
+      toast({ title: t('runObjectsPanel.goalWaived', { goalId }) });
       refresh();
     } catch (err) {
       fail("Waive goal", err);
@@ -115,7 +117,7 @@ export function RunObjectsPanel({
     setBusy("archive");
     try {
       const row = await api.archiveRun(sessionId, trim);
-      toast({ title: "Run archived", description: `${row.files} files verified (sha256 ${row.sha256.slice(0, 12)}…)` });
+      toast({ title: t('common.runArchived'), description: t('runObjectsPanel.filesVerifiedSha256', { files: row.files, value: row.sha256.slice(0, 12) }) });
       refresh();
     } catch (err) {
       fail("Archive", err);
@@ -129,8 +131,8 @@ export function RunObjectsPanel({
     try {
       const res = await api.verifyRunArchive(id);
       toast(res.ok
-        ? { title: "Archive verified", description: "Every file matches its recorded SHA-256." }
-        : { title: "Archive does not verify", description: res.error, variant: "destructive" });
+        ? { title: t('common.archiveVerified'), description: t('runObjectsPanel.everyFileMatchesItsRecorded') }
+        : { title: t('runObjectsPanel.archiveDoesNotVerify'), description: res.error, variant: "destructive" });
     } catch (err) {
       fail("Verify", err);
     } finally {
@@ -142,7 +144,7 @@ export function RunObjectsPanel({
     setBusy(`restore-${id}`);
     try {
       await api.restoreRunArchive(id);
-      toast({ title: "Archive restored", description: "Reload the conversation to see the full transcript." });
+      toast({ title: t('common.archiveRestored'), description: t('runObjectsPanel.reloadTheConversationToSee') });
       refresh();
     } catch (err) {
       fail("Restore", err);
@@ -174,7 +176,7 @@ export function RunObjectsPanel({
         host_map: { [oldHost.trim()]: newHost.trim() }, start: startRetarget, identity_map: identityMap,
       });
       toast({
-        title: "Retargeted run created",
+        title: t('runObjectsPanel.retargetedRunCreated'),
         description: `${res.cloned.hypotheses} hypotheses, ${res.cloned.constraints} constraints, ${res.cloned.goals} goals cloned, ${res.cloned.identities ?? 0} identities mapped${res.started ? "; run started" : ""}.`,
       });
       setOldHost("");
@@ -200,36 +202,36 @@ export function RunObjectsPanel({
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 py-3">
           <CardTitle className="flex items-center gap-2 text-sm">
-            <CheckCircle2 className="h-4 w-4" /> Outcome
+            <CheckCircle2 className="h-4 w-4" /> {t('common.outcome')}
           </CardTitle>
-          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label="Refresh outcome">
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label={t('common.refreshOutcome')}>
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
           </Button>
         </CardHeader>
         <CardContent className="space-y-3 pb-4 text-xs">
           {!outcome ? (
-            <p className="text-muted-foreground">No outcome yet.</p>
+            <p className="text-muted-foreground">{t('runObjectsPanel.noOutcomeYet')}</p>
           ) : (
             <>
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-md border p-2">
-                  <p className="text-muted-foreground">Findings</p>
+                  <p className="text-muted-foreground">{t('nav.findings')}</p>
                   <p className="text-base font-semibold">{outcome.findings.total}</p>
-                  <p className="text-muted-foreground">{outcome.findings.confirmed} confirmed</p>
+                  <p className="text-muted-foreground">{t('runObjectsPanel.confirmed', { confirmed: outcome.findings.confirmed })}</p>
                 </div>
                 <div className="rounded-md border p-2">
-                  <p className="text-muted-foreground">Cost</p>
+                  <p className="text-muted-foreground">{t('common.cost')}</p>
                   <p className="text-base font-semibold">${outcome.usage.cost_usd.toFixed(2)}</p>
                   <p className="text-muted-foreground">
                     {outcome.cost_per_confirmed_finding_usd != null
-                      ? `$${outcome.cost_per_confirmed_finding_usd.toFixed(2)} / confirmed`
-                      : "no confirmed finding"}
+                      ? t('runObjectsPanel.confirmed2', { value: outcome.cost_per_confirmed_finding_usd.toFixed(2) })
+                      : t('runObjectsPanel.noConfirmedFinding')}
                   </p>
                 </div>
                 <div className="rounded-md border p-2">
-                  <p className="text-muted-foreground">Wall time</p>
+                  <p className="text-muted-foreground">{t('common.wallTime')}</p>
                   <p className="text-base font-semibold">{duration(outcome.wall_seconds)}</p>
-                  <p className="text-muted-foreground">{outcome.runs} run{outcome.runs === 1 ? "" : "s"}</p>
+                  <p className="text-muted-foreground">{t('runObjectsPanel.run', { runs: outcome.runs })}</p>
                 </div>
               </div>
               <div className="flex flex-wrap gap-3">
@@ -246,7 +248,7 @@ export function RunObjectsPanel({
               )}
               {Object.keys(outcome.findings.by_poe).length > 0 && (
                 <p className="text-muted-foreground">
-                  Proof of exploitation: {Object.entries(outcome.findings.by_poe).map(([k, v]) => `L${k} ${v}`).join(" · ")}
+                  {t('runObjectsPanel.proofOfExploitation', { value: Object.entries(outcome.findings.by_poe).map(([k, v]) => `L${k} ${v}`).join(" · ") })}
                 </p>
               )}
               {outcome.retests.total > 0 && (
@@ -255,15 +257,11 @@ export function RunObjectsPanel({
                 </p>
               )}
               <p className="text-muted-foreground">
-                {outcome.usage.llm_calls} model calls · {outcome.usage.input_tokens.toLocaleString()} in /{" "}
-                {outcome.usage.output_tokens.toLocaleString()} out tokens · {outcome.tool_calls.total} tool calls
-                {outcome.tool_calls.failed ? ` (${outcome.tool_calls.failed} failed)` : ""}
+                {t('runObjectsPanel.modelCallsInOutTokens', { llm_calls: outcome.usage.llm_calls, input_tokens: outcome.usage.input_tokens.toLocaleString(), output_tokens: outcome.usage.output_tokens.toLocaleString(), total: outcome.tool_calls.total, value2: outcome.tool_calls.failed ? ` (${outcome.tool_calls.failed} failed)` : "" })}
               </p>
               {outcome.skill_misses && outcome.skill_misses.total > 0 && (
-                <p className="text-muted-foreground" title="Skills or procedures the agents asked for that do not exist">
-                  Skill misses ({outcome.skill_misses.total}):{" "}
-                  {outcome.skill_misses.items.slice(0, 8).map((m) => `${m.name}${m.count > 1 ? ` ×${m.count}` : ""}`).join(", ")}
-                  {outcome.skill_misses.distinct > 8 ? ` +${outcome.skill_misses.distinct - 8} more` : ""}
+                <p className="text-muted-foreground" title={t('runObjectsPanel.skillsOrProceduresTheAgents')}>
+                  {t('runObjectsPanel.skillMisses', { total: outcome.skill_misses.total, value2: outcome.skill_misses.items.slice(0, 8).map((m) => `${m.name}${m.count > 1 ? ` ×${m.count}` : ""}`).join(", "), value3: outcome.skill_misses.distinct > 8 ? ` +${outcome.skill_misses.distinct - 8} more` : "" })}
                 </p>
               )}
               {outcome.specialists.length > 0 && (
@@ -280,8 +278,8 @@ export function RunObjectsPanel({
         <Card>
           <CardHeader className="py-3">
             <CardTitle className="flex items-center gap-2 text-sm">
-              <Target className="h-4 w-4" /> Goals
-              {!goals.enabled && <Badge variant="outline" className="text-[10px]">gate off</Badge>}
+              <Target className="h-4 w-4" /> {t('common.goals')}
+              {!goals.enabled && <Badge variant="outline" className="text-[10px]">{t('common.gateOff')}</Badge>}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 pb-4 text-xs">
@@ -294,7 +292,7 @@ export function RunObjectsPanel({
                   <span className="flex-1">{g.title}</span>
                   {g.status === "open" && waiveFor !== g.id && (
                     <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setWaiveFor(g.id)}>
-                      Waive
+                      {t('common.waive')}
                     </Button>
                   )}
                 </div>
@@ -315,15 +313,15 @@ export function RunObjectsPanel({
                   <div className="mt-2 flex gap-2">
                     <Input
                       className="h-7 text-xs"
-                      placeholder="Why this goal no longer needs proof"
+                      placeholder={t('runObjectsPanel.whyThisGoalNoLonger')}
                       value={waiveReason}
                       onChange={(e) => setWaiveReason(e.target.value)}
                     />
                     <Button size="sm" className="h-7" disabled={waiveReason.trim().length < 5 || busy !== null}
                       onClick={() => waive(g.id)}>
-                      Waive
+                      {t('common.waive')}
                     </Button>
-                    <Button size="sm" variant="ghost" className="h-7" onClick={() => setWaiveFor(null)}>Cancel</Button>
+                    <Button size="sm" variant="ghost" className="h-7" onClick={() => setWaiveFor(null)}>{t('common.cancel')}</Button>
                   </div>
                 )}
               </div>
@@ -336,7 +334,7 @@ export function RunObjectsPanel({
         <Card>
           <CardHeader className="py-3">
             <CardTitle className="flex items-center gap-2 text-sm">
-              <GitBranch className="h-4 w-4" /> Related runs
+              <GitBranch className="h-4 w-4" /> {t('common.relatedRuns')}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 pb-4 text-xs">
@@ -356,7 +354,7 @@ export function RunObjectsPanel({
                 ) : (
                   <span className="text-muted-foreground">—</span>
                 )}
-                {r.finding_id != null && <span className="text-muted-foreground">finding #{r.finding_id}</span>}
+                {r.finding_id != null && <span className="text-muted-foreground">{t('runObjectsPanel.finding', { finding_id: r.finding_id })}</span>}
               </div>
             ))}
           </CardContent>
@@ -366,34 +364,34 @@ export function RunObjectsPanel({
       <Card>
         <CardHeader className="py-3">
           <CardTitle className="flex items-center gap-2 text-sm">
-            <Archive className="h-4 w-4" /> Archive
+            <Archive className="h-4 w-4" /> {t('common.archive')}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 pb-4 text-xs">
           <div className="flex items-center gap-2">
             <Switch id="archive-trim" checked={trim} onCheckedChange={setTrim} />
-            <label htmlFor="archive-trim" className="flex-1">Trim the transcript after a verified archive</label>
+            <label htmlFor="archive-trim" className="flex-1">{t('runObjectsPanel.trimTheTranscriptAfterA')}</label>
             <Button size="sm" className="h-7" disabled={runActive || busy !== null} onClick={archive}>
               {busy === "archive" ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Archive className="mr-1 h-3 w-3" />}
-              Archive
+              {t('common.archive')}
             </Button>
           </div>
-          {runActive && <p className="text-muted-foreground">Stop the run before archiving it.</p>}
+          {runActive && <p className="text-muted-foreground">{t('runObjectsPanel.stopTheRunBeforeArchiving')}</p>}
           {archives.map((a) => (
             <div key={a.id} className="flex items-center gap-2 rounded-md border p-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate">
-                  #{a.id} · {a.storage} · {a.files} files · {(a.size_bytes / 1024).toFixed(0)} KB
-                  {a.trimmed ? " · trimmed" : ""}
+                  {t('runObjectsPanel.filesKb', { id: a.id, storage: a.storage, files: a.files, value: (a.size_bytes / 1024).toFixed(0) })}
+                  {a.trimmed ? ' ' + t('common.trimmed') : ""}
                 </p>
                 <p className="truncate font-mono text-[10px] text-muted-foreground">{a.sha256}</p>
               </div>
               <Badge variant={a.status === "verified" ? "secondary" : "destructive"} className="text-[10px]">{a.status}</Badge>
-              <Button variant="ghost" size="icon" className="h-6 w-6" title="Verify" disabled={busy !== null}
+              <Button variant="ghost" size="icon" className="h-6 w-6" title={t('common.verify')} disabled={busy !== null}
                 onClick={() => verify(a.id)}>
                 <ShieldCheck className="h-3 w-3" />
               </Button>
-              <Button variant="ghost" size="icon" className="h-6 w-6" title="Restore" disabled={busy !== null || a.status !== "verified"}
+              <Button variant="ghost" size="icon" className="h-6 w-6" title={t('common.restore')} disabled={busy !== null || a.status !== "verified"}
                 onClick={() => restore(a.id)}>
                 <RotateCcw className="h-3 w-3" />
               </Button>
@@ -405,28 +403,26 @@ export function RunObjectsPanel({
       <Card>
         <CardHeader className="py-3">
           <CardTitle className="flex items-center gap-2 text-sm">
-            <GitBranch className="h-4 w-4" /> Retarget
+            <GitBranch className="h-4 w-4" /> {t('common.retarget')}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 pb-4 text-xs">
           <p className="text-muted-foreground">
-            Clone this run&apos;s brain, hypotheses, constraints and goals into a new session for another host. The new
-            host must be an in-scope asset and pass the Rules of Engagement. Evidence is not copied. Saved test
-            identities are dropped unless you map each one below.
+            {t('runObjectsPanel.cloneThisRunSBrain')}
           </p>
           <div className="flex gap-2">
-            <Input className="h-7 text-xs" placeholder="old host (app.example.com)" value={oldHost}
+            <Input className="h-7 text-xs" placeholder={t('runObjectsPanel.oldHostAppExampleCom')} value={oldHost}
               onChange={(e) => { setOldHost(e.target.value); setIdentityOptions(null); }} />
-            <Input className="h-7 text-xs" placeholder="new host (staging.example.com)" value={newHost}
+            <Input className="h-7 text-xs" placeholder={t('runObjectsPanel.newHostStagingExampleCom')} value={newHost}
               onChange={(e) => { setNewHost(e.target.value); setIdentityOptions(null); }} />
             <Button size="sm" variant="outline" className="h-7" disabled={!oldHost.trim() || !newHost.trim() || busy !== null}
               onClick={loadIdentityOptions}>
               {busy === "identities" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-              Identities
+              {t('common.identities')}
             </Button>
           </div>
           {identityOptions && identityOptions.length === 0 && (
-            <p className="text-muted-foreground">This run has no saved test identities.</p>
+            <p className="text-muted-foreground">{t('runObjectsPanel.thisRunHasNoSaved')}</p>
           )}
           {identityOptions?.map((opt) => {
             const name = opt.identity.name;
@@ -438,10 +434,10 @@ export function RunObjectsPanel({
                   <span className="text-muted-foreground truncate">{opt.identity.target} → {opt.new_target}</span>
                   <select className="ml-auto h-6 rounded border bg-background px-1 text-xs" value={m.action}
                     onChange={(e) => setIdentityMap((prev) => ({ ...prev, [name]: { action: e.target.value as RetargetIdentityMapping["action"] } }))}>
-                    <option value="drop">Drop</option>
-                    <option value="reenter">Re-enter for new host</option>
-                    <option value="existing" disabled={opt.existing.length === 0}>Use a saved identity for the new host</option>
-                    <option value="copy">Copy the same secret (explicit)</option>
+                    <option value="drop">{t('common.drop')}</option>
+                    <option value="reenter">{t('runObjectsPanel.reEnterForNewHost')}</option>
+                    <option value="existing" disabled={opt.existing.length === 0}>{t('runObjectsPanel.useASavedIdentityFor')}</option>
+                    <option value="copy">{t('runObjectsPanel.copyTheSameSecretExplicit')}</option>
                   </select>
                 </div>
                 {m.action === "reenter" && (
@@ -450,16 +446,16 @@ export function RunObjectsPanel({
                       onChange={(e) => setMapping(name, { secret: { ...m.secret, username: e.target.value } })} />
                     <Input className="h-7 text-xs" type="password" placeholder="password" value={m.secret?.password ?? ""}
                       onChange={(e) => setMapping(name, { secret: { ...m.secret, password: e.target.value } })} />
-                    <Input className="h-7 text-xs" placeholder="cookies (a=b; c=d)" value={m.secret?.cookies ?? ""}
+                    <Input className="h-7 text-xs" placeholder={t('runObjectsPanel.cookiesABCD')} value={m.secret?.cookies ?? ""}
                       onChange={(e) => setMapping(name, { secret: { ...m.secret, cookies: e.target.value } })} />
                   </div>
                 )}
                 {m.action === "existing" && (
                   <select className="h-7 w-full rounded border bg-background px-1 text-xs" value={m.credential_id ?? ""}
                     onChange={(e) => setMapping(name, { credential_id: e.target.value })}>
-                    <option value="">Choose an identity saved for {opt.new_target}</option>
+                    <option value="">{t('runObjectsPanel.chooseAnIdentitySavedFor', { new_target: opt.new_target })}</option>
                     {opt.existing.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name} ({c.role || "no role"}, {c.masked.fingerprint})</option>
+                      <option key={c.id} value={c.id}>{c.name} ({c.role || t('common.noRole')}, {c.masked.fingerprint})</option>
                     ))}
                   </select>
                 )}
@@ -467,7 +463,7 @@ export function RunObjectsPanel({
                   <label className="flex items-center gap-2 text-amber-600">
                     <input type="checkbox" checked={m.acknowledge_secret_copy === true}
                       onChange={(e) => setMapping(name, { acknowledge_secret_copy: e.target.checked })} />
-                    Send this secret to {opt.new_target}. Only if the same account is valid there.
+                    {t('runObjectsPanel.sendThisSecretToOnly', { new_target: opt.new_target })}
                   </label>
                 )}
               </div>
@@ -475,10 +471,10 @@ export function RunObjectsPanel({
           })}
           <div className="flex items-center gap-2">
             <Switch id="retarget-start" checked={startRetarget} onCheckedChange={setStartRetarget} />
-            <label htmlFor="retarget-start" className="flex-1">Start the new run now</label>
+            <label htmlFor="retarget-start" className="flex-1">{t('runObjectsPanel.startTheNewRunNow')}</label>
             <Button size="sm" className="h-7" disabled={!oldHost.trim() || !newHost.trim() || busy !== null} onClick={retarget}>
               {busy === "retarget" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-              Retarget
+              {t('common.retarget')}
             </Button>
           </div>
         </CardContent>

@@ -24,6 +24,7 @@ import {
   type AgentTrafficHeaderChange,
   type AgentTrafficReplayEntry,
 } from "@/lib/api";
+import { useI18n } from '@/i18n';
 
 const PAGE = 50;
 const LIVE_MAX = 500;
@@ -66,6 +67,7 @@ function textToHeaders(text: string): Record<string, string> {
 function MessageView({ title, headers, body, truncated }: {
   title: string; headers: Record<string, string>; body: string; truncated: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-2">
       <pre className="max-h-48 overflow-auto rounded bg-muted/40 p-2 text-[11px] leading-snug">
@@ -76,19 +78,20 @@ function MessageView({ title, headers, body, truncated }: {
       <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-2 text-[11px] leading-snug">
         {body || <span className="text-muted-foreground">(empty body)</span>}
       </pre>
-      {truncated && <p className="text-[11px] text-amber-500">Body truncated.</p>}
+      {truncated && <p className="text-[11px] text-amber-500">{t('common.bodyTruncated')}</p>}
     </div>
   );
 }
 
 function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
+  const { t } = useI18n();
   const ws = detail.websocket;
   if (!ws) return null;
   return (
     <div className="space-y-1 text-[11px]">
       <p className="text-muted-foreground">
-        {ws.frames.length} frames{ws.frames_dropped > 0 && ` (+${ws.frames_dropped} not kept)`}
-        {ws.closed && " · closed"}{ws.error && ` · error: ${ws.error}`} · payloads capped at 4 KB, redacted
+        {t('trafficPanel.frames', { framesCount: ws.frames.length })}{ws.frames_dropped > 0 && ' ' + t('trafficPanel.notKept', { frames_dropped: ws.frames_dropped })}
+        {ws.closed && ' ' + t('common.closed')}{t('trafficPanel.payloadsCappedAt4Kb', { value: ws.error && ` · error: ${ws.error}` })}
       </p>
       <div className="max-h-96 divide-y overflow-auto rounded border">
         {ws.frames.map((frame, index) => (
@@ -96,8 +99,8 @@ function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
             <span className={frame.direction === "sent" ? "w-4 shrink-0 text-primary" : "w-4 shrink-0 text-green-600"}>
               {frame.direction === "sent" ? "→" : "←"}
             </span>
-            <span className="w-14 shrink-0 text-muted-foreground">+{frame.t_ms} ms</span>
-            <span className="w-12 shrink-0 text-muted-foreground">{frame.opcode === 2 ? "binary" : "text"}</span>
+            <span className="w-14 shrink-0 text-muted-foreground">{t('trafficPanel.ms', { t_ms: frame.t_ms })}</span>
+            <span className="w-12 shrink-0 text-muted-foreground">{frame.opcode === 2 ? t('common.binary') : t('common.text')}</span>
             <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
               {frame.payload ?? (frame.payload_b64 ? `base64:${frame.payload_b64}` : "")}
               {frame.truncated && <span className="text-amber-500"> … ({frame.size} bytes)</span>}
@@ -110,14 +113,15 @@ function WebSocketFrames({ detail }: { detail: AgentTrafficDetail }) {
 }
 
 function SseEvents({ detail }: { detail: AgentTrafficDetail }) {
+  const { t } = useI18n();
   const events = detail.sse_events;
   if (!events) return null;
   return (
     <div className="max-h-96 divide-y overflow-auto rounded border text-[11px]">
-      {events.length === 0 && <p className="p-2 text-muted-foreground">No events in the recorded body.</p>}
+      {events.length === 0 && <p className="p-2 text-muted-foreground">{t('trafficPanel.noEventsInTheRecorded')}</p>}
       {events.map((event, index) => (
         <div key={index} className="px-2 py-1 font-mono">
-          <span className="text-muted-foreground">{event.event || "message"}{event.id ? ` #${event.id}` : ""}</span>
+          <span className="text-muted-foreground">{event.event || t('common.message')}{event.id ? ` #${event.id}` : ""}</span>
           <pre className="whitespace-pre-wrap break-all">{event.data}</pre>
         </div>
       ))}
@@ -140,15 +144,16 @@ function shortHash(value: string | null): string {
 }
 
 function RewriteTrace({ detail }: { detail: AgentTrafficDetail }) {
+  const { t: tl } = useI18n();
   const trace = detail.rewrite_trace || [];
   if (!trace.length) return null;
   return (
     <div className="space-y-1">
-      <p className="font-medium">Rewrite trace</p>
+      <p className="font-medium">{tl('common.rewriteTrace')}</p>
       <table className="w-full font-mono text-[11px]">
         <thead className="text-muted-foreground">
-          <tr><th className="text-left">Rule</th><th className="text-left">Phase</th><th className="text-left">Part</th>
-            <th className="text-left">Before</th><th className="text-left">After</th></tr>
+          <tr><th className="text-left">{tl('common.rule')}</th><th className="text-left">{tl('common.phase')}</th><th className="text-left">{tl('common.part')}</th>
+            <th className="text-left">{tl('common.before')}</th><th className="text-left">{tl('common.after')}</th></tr>
         </thead>
         <tbody>
           {trace.map((t, i) => (
@@ -160,23 +165,24 @@ function RewriteTrace({ detail }: { detail: AgentTrafficDetail }) {
           ))}
         </tbody>
       </table>
-      <p className="text-muted-foreground">SHA-256 of the touched part before and after each rule (keyed fingerprint for sensitive values).</p>
+      <p className="text-muted-foreground">{tl('trafficPanel.sha256OfTheTouched')}</p>
     </div>
   );
 }
 
 function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
+  const { t } = useI18n();
   const ws = Boolean(detail.websocket);
   const sse = Boolean(detail.sse_events);
   return (
     <Tabs defaultValue={ws ? "frames" : sse ? "events" : "response"}>
       <TabsList className="h-8">
-        <TabsTrigger value="request" className="text-xs">Request</TabsTrigger>
+        <TabsTrigger value="request" className="text-xs">{t('common.request')}</TabsTrigger>
         <TabsTrigger value="response" className="text-xs">
-          Response {detail.response.status ?? ""}
+          {t('trafficPanel.response', { value: detail.response.status ?? "" })}
         </TabsTrigger>
-        {ws && <TabsTrigger value="frames" className="text-xs">Frames ({detail.websocket?.frames.length})</TabsTrigger>}
-        {sse && <TabsTrigger value="events" className="text-xs">Events ({detail.sse_events?.length})</TabsTrigger>}
+        {ws && <TabsTrigger value="frames" className="text-xs">{t('trafficPanel.frames2', { framesCount: detail.websocket?.frames.length })}</TabsTrigger>}
+        {sse && <TabsTrigger value="events" className="text-xs">{t('trafficPanel.events', { sse_eventsCount: detail.sse_events?.length })}</TabsTrigger>}
       </TabsList>
       {ws && <TabsContent value="frames"><WebSocketFrames detail={detail} /></TabsContent>}
       {sse && <TabsContent value="events"><SseEvents detail={detail} /></TabsContent>}
@@ -185,7 +191,7 @@ function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
           headers={detail.request.headers} body={detail.request.body} truncated={detail.request.truncated} />
       </TabsContent>
       <TabsContent value="response">
-        <MessageView title={`HTTP ${detail.response.status ?? "?"} (${detail.response.length} bytes)`}
+        <MessageView title={t('trafficPanel.httpBytes', { value: detail.response.status ?? "?", responseCount: detail.response.length })}
           headers={detail.response.headers} body={detail.response.body} truncated={detail.response.truncated} />
       </TabsContent>
     </Tabs>
@@ -198,6 +204,7 @@ function ExchangeView({ detail }: { detail: AgentTrafficDetail }) {
  * are the redacted record; replay credentials come from a registered identity.
  */
 export function TrafficPanel({ sessionId }: { sessionId: string }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [draft, setDraft] = useState<AgentTrafficFilters>({});
   const [filters, setFilters] = useState<AgentTrafficFilters>({});
@@ -237,19 +244,19 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
   const deleteTraffic = async () => {
     const host = filters.host || "";
     const what = host ? `all recorded traffic with ${host}` : "all recorded traffic of this session";
-    if (!window.confirm(`Delete ${what}? Evidence bound to findings is kept.`)) return;
+    if (!window.confirm(t('trafficPanel.deleteEvidenceBoundToFindings', { what }))) return;
     setDeleting(true);
     try {
       const result = await api.deleteAgentTraffic(sessionId, host ? { host } : {});
       toast({
-        title: `Deleted ${result.deleted} exchange${result.deleted === 1 ? "" : "s"}`,
-        description: result.kept_count ? `${result.kept_count} bound to findings kept` : undefined,
+        title: t('trafficPanel.deletedExchange', { deleted: result.deleted }),
+        description: result.kept_count ? t('trafficPanel.boundToFindingsKept', { kept_count: result.kept_count }) : undefined,
       });
       setSelected(null);
       load(0);
       loadHosts();
     } catch (err) {
-      toast({ title: "Delete failed", description: errorText(err), variant: "destructive" });
+      toast({ title: t('common.deleteFailed'), description: errorText(err), variant: "destructive" });
     } finally {
       setDeleting(false);
     }
@@ -301,7 +308,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
     try {
       setSelected(await api.getAgentTrafficDetail(sessionId, item.evidence_id));
     } catch (err) {
-      toast({ title: "Could not open the exchange", description: errorText(err), variant: "destructive" });
+      toast({ title: t('trafficPanel.couldNotOpenTheExchange'), description: errorText(err), variant: "destructive" });
     } finally {
       setDetailLoading(false);
     }
@@ -321,7 +328,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       setPrefill(entry);
       setSelected(base);
     } catch (err) {
-      toast({ title: "Could not re-open the replay", description: errorText(err), variant: "destructive" });
+      toast({ title: t('trafficPanel.couldNotReOpenThe'), description: errorText(err), variant: "destructive" });
     } finally {
       setDetailLoading(false);
     }
@@ -332,7 +339,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       await api.deleteAgentTrafficReplay(sessionId, entry.id);
       setHistory((h) => h.filter((e) => e.id !== entry.id));
     } catch (err) {
-      toast({ title: "Could not delete the entry", description: errorText(err), variant: "destructive" });
+      toast({ title: t('trafficPanel.couldNotDeleteTheEntry'), description: errorText(err), variant: "destructive" });
     }
   };
 
@@ -346,7 +353,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
     try {
       setDiff(await api.diffAgentTraffic(sessionId, a, b));
     } catch (err) {
-      toast({ title: "Diff failed", description: errorText(err), variant: "destructive" });
+      toast({ title: t('common.diffFailed'), description: errorText(err), variant: "destructive" });
     } finally {
       setDiffLoading(false);
     }
@@ -358,7 +365,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       const blob = await api.downloadAgentTrafficHar(sessionId, filters);
       downloadBlob(blob, `prowl-${sessionId.slice(0, 12)}.har`);
     } catch (err) {
-      toast({ title: "HAR export failed", description: errorText(err), variant: "destructive" });
+      toast({ title: t('trafficPanel.harExportFailed'), description: errorText(err), variant: "destructive" });
     } finally {
       setExporting(false);
     }
@@ -371,75 +378,75 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
     <div className="space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-sm font-medium">Traffic</p>
-          <p className="text-muted-foreground">{total} exchange{total === 1 ? "" : "s"} recorded (redacted)</p>
+          <p className="text-sm font-medium">{t('common.traffic')}</p>
+          <p className="text-muted-foreground">{t('trafficPanel.exchangeRecordedRedacted', { total })}</p>
         </div>
         <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1.5" title="Follow new exchanges as they are recorded">
+          <label className="flex items-center gap-1.5" title={t('trafficPanel.followNewExchangesAsThey')}>
             <Radio className={`h-3.5 w-3.5 ${live ? "text-green-500" : "text-muted-foreground"}`} />
-            <span>Live</span>
-            <Switch checked={live} onCheckedChange={setLive} aria-label="Live tail" />
+            <span>{t('common.live')}</span>
+            <Switch checked={live} onCheckedChange={setLive} aria-label={t('common.liveTail')} />
           </label>
           <Button size="sm" variant="outline" className="h-8 px-2" onClick={() => { load(0); loadHosts(); }}
-            disabled={loading} aria-label="Refresh">
+            disabled={loading} aria-label={t('common.refresh')}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
           <Button size="sm" variant="outline" className="h-8" disabled={compare.length !== 2 || diffLoading}
             onClick={() => runDiff(compare[0], compare[1])}
-            title="Tick two exchanges in the list, then compare them side by side">
+            title={t('trafficPanel.tickTwoExchangesInThe')}>
             {diffLoading ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <GitCompare className="mr-1 h-3.5 w-3.5" />}
-            Compare{compare.length ? ` (${compare.length}/2)` : ""}
+            {t('trafficPanel.compare', { value: compare.length ? ` (${compare.length}/2)` : "" })}
           </Button>
           <Button size="sm" variant="outline" className="h-8" onClick={exportHar} disabled={exporting}>
             {exporting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1 h-3.5 w-3.5" />}
             HAR
           </Button>
           <Button size="sm" variant="outline" className="h-8" onClick={deleteTraffic} disabled={deleting}
-            title={filters.host ? `Delete the recorded traffic with ${filters.host}` : "Delete all recorded traffic of this session"}>
+            title={filters.host ? t('trafficPanel.deleteTheRecordedTrafficWith', { host: filters.host }) : t('trafficPanel.deleteAllRecordedTrafficOf')}>
             {deleting ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Trash2 className="mr-1 h-3.5 w-3.5" />}
-            {filters.host ? "Delete host" : "Delete all"}
+            {filters.host ? t('common.deleteHost') : t('common.deleteAll')}
           </Button>
         </div>
       </div>
 
       <form className="grid grid-cols-2 gap-2" onSubmit={(e) => { e.preventDefault(); apply(); }}>
         <div className="col-span-2 flex gap-2">
-          <Input className="h-8 text-xs" placeholder="Search URL, bodies, headers (3+ chars)"
+          <Input className="h-8 text-xs" placeholder={t('trafficPanel.searchUrlBodiesHeaders3')}
             value={draft.q || ""} onChange={(e) => setField("q")(e.target.value)} />
-          <Button type="submit" size="sm" className="h-8"><Search className="mr-1 h-3.5 w-3.5" />Filter</Button>
+          <Button type="submit" size="sm" className="h-8"><Search className="mr-1 h-3.5 w-3.5" />{t('common.filter')}</Button>
         </div>
         <select className={selectClass} value={draft.host || ""} onChange={(e) => setField("host")(e.target.value)}
-          aria-label="Host">
-          <option value="">All hosts</option>
+          aria-label={t('common.host')}>
+          <option value="">{t('common.allHosts')}</option>
           {hosts.map((h) => <option key={h.host} value={h.host}>{h.host} ({h.count})</option>)}
         </select>
         <select className={selectClass} value={draft.method || ""} onChange={(e) => setField("method")(e.target.value)}
-          aria-label="Method">
-          {METHODS.map((m) => <option key={m} value={m}>{m || "Any method"}</option>)}
+          aria-label={t('common.method')}>
+          {METHODS.map((m) => <option key={m} value={m}>{m || t('common.anyMethod')}</option>)}
         </select>
-        <Input className="h-8 text-xs" placeholder="Status (404 or 4xx)" value={draft.status || ""}
+        <Input className="h-8 text-xs" placeholder={t('trafficPanel.status404Or4xx')} value={draft.status || ""}
           onChange={(e) => setField("status")(e.target.value)} />
-        <Input className="h-8 text-xs" placeholder="Path contains" value={draft.path || ""}
+        <Input className="h-8 text-xs" placeholder={t('common.pathContains')} value={draft.path || ""}
           onChange={(e) => setField("path")(e.target.value)} />
         <select className={selectClass} value={draft.identity || ""}
-          onChange={(e) => setField("identity")(e.target.value)} aria-label="Identity">
-          <option value="">Any identity</option>
+          onChange={(e) => setField("identity")(e.target.value)} aria-label={t('common.identity')}>
+          <option value="">{t('common.anyIdentity')}</option>
           {identities.map((i) => <option key={i} value={i}>{i}</option>)}
         </select>
         <select className={selectClass} value={draft.source || ""} onChange={(e) => setField("source")(e.target.value)}
-          aria-label="Source">
-          <option value="">Any source</option>
-          <option value="http_exchange">Agent requests</option>
-          <option value="operator_capture">Operator capture</option>
-          <option value="analyst_replay">Analyst replays</option>
-          <option value="websocket">WebSocket</option>
+          aria-label={t('common.source')}>
+          <option value="">{t('common.anySource')}</option>
+          <option value="http_exchange">{t('common.agentRequests')}</option>
+          <option value="operator_capture">{t('common.operatorCapture')}</option>
+          <option value="analyst_replay">{t('common.analystReplays')}</option>
+          <option value="websocket">{t('common.websocket')}</option>
         </select>
         <select className={selectClass} value={draft.rewritten === undefined ? "" : String(draft.rewritten)}
           onChange={(e) => setDraft((d) => ({ ...d, rewritten: e.target.value === "" ? undefined : e.target.value === "true" }))}
-          aria-label="Rewritten">
-          <option value="">Rewritten or not</option>
-          <option value="true">Changed by a rule or hook</option>
-          <option value="false">Not rewritten</option>
+          aria-label={t('common.rewritten')}>
+          <option value="">{t('trafficPanel.rewrittenOrNot')}</option>
+          <option value="true">{t('trafficPanel.changedByARuleOr')}</option>
+          <option value="false">{t('common.notRewritten')}</option>
         </select>
       </form>
 
@@ -448,7 +455,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       <div className="divide-y rounded-md border">
         {items.length === 0 && !loading && (
           <p className="p-4 text-center text-muted-foreground">
-            No recorded exchanges match. Traffic appears as the run sends requests.
+            {t('trafficPanel.noRecordedExchangesMatchTraffic')}
           </p>
         )}
         {items.map((item) => (
@@ -456,7 +463,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <span className="pl-2">
             <Checkbox checked={compare.includes(item.evidence_id)}
               onCheckedChange={() => toggleCompare(item.evidence_id)}
-              aria-label={`Select ${item.method} ${item.path} for compare`} />
+              aria-label={t('trafficPanel.selectForCompare', { method: item.method, path: item.path })} />
           </span>
           <button type="button" onClick={() => open(item)}
             className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
@@ -472,7 +479,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
             )}
             {item.source === "analyst_replay" && <Repeat className="h-3 w-3 shrink-0 text-primary" />}
             {item.rewritten && (
-              <span title="Changed by a rewrite rule or signing hook"><PenLine className="h-3 w-3 shrink-0 text-amber-500" /></span>
+              <span title={t('trafficPanel.changedByARewriteRule')}><PenLine className="h-3 w-3 shrink-0 text-amber-500" /></span>
             )}
             <span className="shrink-0 text-muted-foreground">{timeOf(item.created_at)}</span>
           </button>
@@ -482,27 +489,27 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
       {items.length < total && !live && (
         <Button size="sm" variant="ghost" className="w-full" onClick={() => load(items.length)} disabled={loading}>
           {loading ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
-          Load more ({total - items.length} left)
+          {t('trafficPanel.loadMoreLeft', { value: total - items.length })}
         </Button>
       )}
-      {detailLoading && <p className="text-muted-foreground">Opening…</p>}
+      {detailLoading && <p className="text-muted-foreground">{t('common.opening')}</p>}
 
       <div className="rounded-md border">
         <button type="button" className="flex w-full items-center justify-between px-2 py-1.5 text-left"
           onClick={() => setShowHistory((v) => !v)} aria-expanded={showHistory}>
           <span className="flex items-center gap-1.5 font-medium">
-            <History className="h-3.5 w-3.5" />Repeater history
+            <History className="h-3.5 w-3.5" />{t('common.repeaterHistory')}
             <span className="font-normal text-muted-foreground">
-              {history.length} saved{historyKeep ? ` (last ${historyKeep} kept)` : ""}
+              {t('trafficPanel.saved', { historyCount: history.length, value: historyKeep ? ` (last ${historyKeep} kept)` : "" })}
             </span>
           </span>
-          <span className="text-muted-foreground">{showHistory ? "Hide" : "Show"}</span>
+          <span className="text-muted-foreground">{showHistory ? t('common.hide') : t('common.show')}</span>
         </button>
         {showHistory && (
           <div className="divide-y border-t">
             {history.length === 0 && (
               <p className="p-3 text-center text-muted-foreground">
-                Replays you send from an exchange are kept here so you can re-open, resend and compare them.
+                {t('trafficPanel.replaysYouSendFromAn')}
               </p>
             )}
             {history.map((entry) => (
@@ -519,17 +526,17 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
                   <span className="shrink-0 text-muted-foreground">{entry.identity}</span>
                 )}
                 <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => reopen(entry)}
-                  title="Re-open in the editor to change and resend">
-                  <Repeat className="mr-1 h-3 w-3" />Open
+                  title={t('trafficPanel.reOpenInTheEditor')}>
+                  <Repeat className="mr-1 h-3 w-3" />{t('common.open')}
                 </Button>
                 <Button size="sm" variant="ghost" className="h-7 px-2"
                   disabled={!entry.evidence_id || diffLoading}
                   onClick={() => runDiff(entry.original_evidence_id, entry.evidence_id)}
-                  title="Compare this replay with the exchange it was made from">
-                  <GitCompare className="mr-1 h-3 w-3" />Diff
+                  title={t('trafficPanel.compareThisReplayWithThe')}>
+                  <GitCompare className="mr-1 h-3 w-3" />{t('common.diff')}
                 </Button>
                 <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => removeEntry(entry)}
-                  aria-label="Delete history entry">
+                  aria-label={t('trafficPanel.deleteHistoryEntry')}>
                   <Trash2 className="h-3 w-3" />
                 </Button>
               </div>
@@ -554,6 +561,7 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
   onClose: () => void;
   onReplayed: (result: AgentTrafficDetail) => void;
 }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
   const [method, setMethod] = useState("GET");
@@ -610,11 +618,11 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
       setResult(replayed);
       onReplayed(replayed);
       if (replayed.dropped_headers?.length) {
-        toast({ title: "Some headers were not sent",
-          description: `${replayed.dropped_headers.join(", ")}: credentials come from the identity, not the record.` });
+        toast({ title: t('trafficPanel.someHeadersWereNotSent'),
+          description: t('trafficPanel.credentialsComeFromTheIdentity', { value: replayed.dropped_headers.join(", ") }) });
       }
     } catch (err) {
-      toast({ title: "Replay refused", description: errorText(err), variant: "destructive" });
+      toast({ title: t('common.replayRefused'), description: errorText(err), variant: "destructive" });
     } finally {
       setSending(false);
     }
@@ -632,32 +640,31 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                 {detail.request.method} {detail.request.url}
               </DialogTitle>
               <DialogDescription className="text-xs">
-                Evidence {detail.evidence_id} · {new Date(detail.created_at * 1000).toLocaleString()}
+                {t('trafficPanel.evidence', { evidence_id: detail.evidence_id, value: new Date(detail.created_at * 1000).toLocaleString() })}
                 {detail.timing.elapsed_s != null && ` · ${Math.round(detail.timing.elapsed_s * 1000)} ms`}
-                {detail.identity && ` · identity ${detail.identity}`}
+                {detail.identity && ' ' + t('trafficPanel.identity', { identity: detail.identity })}
                 {(detail.source || detail.test_type) && ` · ${detail.source || detail.test_type}`}
-                {detail.replay_of && ` · replay of ${detail.replay_of.slice(0, 8)}`}
+                {detail.replay_of && ' ' + t('trafficPanel.replayOf', { value: detail.replay_of.slice(0, 8) })}
               </DialogDescription>
             </DialogHeader>
             {((detail.rewritten_by?.length ?? 0) > 0 || (detail.signed_by?.length ?? 0) > 0
               || (detail.signing_errors?.length ?? 0) > 0) && (
               <p className="text-xs text-amber-600">
                 <PenLine className="mr-1 inline h-3 w-3" />
-                {(detail.rewritten_by?.length ?? 0) > 0 && <>Rewritten by rule {detail.rewritten_by?.join(", ")}. </>}
+                {(detail.rewritten_by?.length ?? 0) > 0 && <>{t('trafficPanel.rewrittenByRule', { value: detail.rewritten_by?.join(", ") })} </>}
                 {(detail.signed_by?.length ?? 0) > 0 && (
-                  <>Signed by hook {detail.signed_by?.map((s) => `${s.hook} v${s.version}`).join(", ")}. </>
+                  <>{t('trafficPanel.signedByHook', { value: detail.signed_by?.map((s) => `${s.hook} v${s.version}`).join(", ") })} </>
                 )}
                 {(detail.signing_errors?.length ?? 0) > 0 && (
-                  <>Signing failed open: {detail.signing_errors?.map((s) => `hook ${s.hook}: ${s.error}`).join("; ")}.</>
+                  <>{t('trafficPanel.signingFailedOpen', { value: detail.signing_errors?.map((s) => `hook ${s.hook}: ${s.error}`).join("; ") })}</>
                 )}
-                {" "}The request shown is what was sent; the response is what the agent saw.
+                {' '}{t('trafficPanel.theRequestShownIsWhat')}
               </p>
             )}
             {detail.bot_checkpoint && (
               <p className="text-xs text-amber-600">
                 <ShieldAlert className="mr-1 inline h-3 w-3" />
-                Bot checkpoint ({detail.bot_checkpoint.vendor}, {detail.bot_checkpoint.marker}): the host was slowed down.
-                {detail.bot_checkpoint.note ? ` ${detail.bot_checkpoint.note}` : ""}
+                {t('trafficPanel.botCheckpointTheHostWas', { vendor: detail.bot_checkpoint.vendor, marker: detail.bot_checkpoint.marker, value: detail.bot_checkpoint.note ? ` ${detail.bot_checkpoint.note}` : "" })}
               </p>
             )}
             {detail.response.full_body_stored && (
@@ -665,17 +672,16 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                 try {
                   downloadBlob(await api.downloadAgentTrafficBody(sessionId, detail.evidence_id), `${detail.evidence_id}.body`);
                 } catch (err) {
-                  toast({ title: "Download failed", description: errorText(err), variant: "destructive" });
+                  toast({ title: t('common.downloadFailed'), description: errorText(err), variant: "destructive" });
                 }
               }}>
-                <Download className="mr-1 h-3.5 w-3.5" />Full response body ({detail.response.length} bytes)
+                <Download className="mr-1 h-3.5 w-3.5" />{t('trafficPanel.fullResponseBodyBytes', { responseCount: detail.response.length })}
               </Button>
             )}
             <RewriteTrace detail={detail} />
             {detail.bound_findings && detail.bound_findings.length > 0 && (
               <p className="text-xs">
-                Bound to finding{detail.bound_findings.length > 1 ? "s" : ""}:{" "}
-                {detail.bound_findings.map((f) => `#${f.id} ${f.title}`).join("; ")}
+                {t('trafficPanel.boundToFinding', { count: detail.bound_findings.length, value3: detail.bound_findings.map((f) => `#${f.id} ${f.title}`).join("; ") })}
               </p>
             )}
             {!editing ? (
@@ -683,38 +689,36 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                 <ExchangeView detail={detail} />
                 <div className="flex justify-end">
                   <Button size="sm" onClick={() => setEditing(true)}>
-                    <Repeat className="mr-1 h-3.5 w-3.5" />Edit and replay
+                    <Repeat className="mr-1 h-3.5 w-3.5" />{t('trafficPanel.editAndReplay')}
                   </Button>
                 </div>
               </>
             ) : (
               <div className="space-y-3 text-xs">
                 <p className="text-muted-foreground">
-                  Sent through this session&apos;s scope, the Rules of Engagement and the assessment proxy.
-                  Cookie and Authorization headers and redacted values are not sent: pick a registered
-                  test identity for credentials. The result is recorded as new evidence.
+                  {t('trafficPanel.sentThroughThisSessionS')}
                 </p>
                 <div className="flex gap-2">
                   <select className={selectClass} value={method} onChange={(e) => setMethod(e.target.value)}
-                    aria-label="Replay method">
+                    aria-label={t('common.replayMethod')}>
                     {REPLAY_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
                   </select>
                   <Input className="h-8 font-mono text-xs" value={url} onChange={(e) => setUrl(e.target.value)}
-                    aria-label="Replay URL" />
+                    aria-label={t('common.replayUrl')} />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Headers (one per line, Name: value)</Label>
+                  <Label className="text-xs">{t('trafficPanel.headersOnePerLineName')}</Label>
                   <Textarea className="min-h-[110px] font-mono text-[11px]" value={headerText}
                     onChange={(e) => setHeaderText(e.target.value)} />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Body</Label>
+                  <Label className="text-xs">{t('common.body')}</Label>
                   <Textarea className="min-h-[90px] font-mono text-[11px]" value={body}
                     onChange={(e) => setBody(e.target.value)} />
                 </div>
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="flex items-center gap-2">
-                    <Label className="text-xs" htmlFor="replay-identity">Identity</Label>
+                    <Label className="text-xs" htmlFor="replay-identity">{t('common.identity')}</Label>
                     <Input id="replay-identity" className="h-8 w-40 text-xs" placeholder="anonymous"
                       list="replay-identities" value={identity} onChange={(e) => setIdentity(e.target.value)} />
                     <datalist id="replay-identities">
@@ -722,7 +726,7 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                     </datalist>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Label className="text-xs" htmlFor="replay-label">Label</Label>
+                    <Label className="text-xs" htmlFor="replay-label">{t('common.label')}</Label>
                     <Input id="replay-label" className="h-8 w-40 text-xs" placeholder="optional" maxLength={120}
                       value={label} onChange={(e) => setLabel(e.target.value)} />
                   </div>
@@ -730,23 +734,23 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
                     <label className="flex items-center gap-2 text-amber-600">
                       <Checkbox checked={allowStateChange}
                         onCheckedChange={(v) => setAllowStateChange(v === true)} />
-                      I understand {method} can change data on the target
+                      {t('trafficPanel.iUnderstandCanChangeData', { method })}
                     </label>
                   )}
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setResult(null); }}>
-                    Back
+                    {t('common.back')}
                   </Button>
                   <Button size="sm" onClick={send} disabled={sending || (stateChanging && !allowStateChange)}>
                     {sending ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Repeat className="mr-1 h-3.5 w-3.5" />}
-                    Send
+                    {t('common.send')}
                   </Button>
                 </div>
                 {result && (
                   <div className="space-y-1 border-t pt-3">
                     <p className="font-medium">
-                      Result: HTTP {result.response.status ?? "?"} · evidence {result.evidence_id}
+                      {t('trafficPanel.resultHttpEvidence', { value: result.response.status ?? "?", evidence_id: result.evidence_id })}
                       {result.timing.elapsed_s != null && ` · ${Math.round(result.timing.elapsed_s * 1000)} ms`}
                     </p>
                     <ExchangeView detail={result} />
@@ -762,16 +766,17 @@ function TrafficDetailDialog({ sessionId, detail, identities, prefill, onClose, 
 }
 
 function HeaderChanges({ title, changes }: { title: string; changes: AgentTrafficHeaderChange[] }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-1">
       <p className="font-medium">{title}</p>
       {changes.length === 0 ? (
-        <p className="text-muted-foreground">Same on both sides.</p>
+        <p className="text-muted-foreground">{t('trafficPanel.sameOnBothSides')}</p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
           <table className="w-full table-fixed font-mono text-[11px]">
             <thead className="bg-muted/50 text-left">
-              <tr><th className="w-1/4 px-2 py-1">Header</th><th className="px-2 py-1">A</th><th className="px-2 py-1">B</th></tr>
+              <tr><th className="w-1/4 px-2 py-1">{t('common.header')}</th><th className="px-2 py-1">A</th><th className="px-2 py-1">B</th></tr>
             </thead>
             <tbody className="divide-y">
               {changes.map((c) => (
@@ -794,13 +799,14 @@ function HeaderChanges({ title, changes }: { title: string; changes: AgentTraffi
 }
 
 function BodyDiff({ title, diff }: { title: string; diff: AgentTrafficBodyDiff }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-1">
       <p className="font-medium">{title}</p>
       {diff.equal ? (
         <p className="text-muted-foreground">Identical.</p>
       ) : diff.equal_normalized ? (
-        <p className="text-muted-foreground">Same JSON content (only key order or whitespace differ).</p>
+        <p className="text-muted-foreground">{t('trafficPanel.sameJsonContentOnlyKey')}</p>
       ) : (
         <pre className="max-h-72 overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-[11px]">
           {diff.lines.map((line, i) => (
@@ -813,7 +819,7 @@ function BodyDiff({ title, diff }: { title: string; diff: AgentTrafficBodyDiff }
         </pre>
       )}
       {(diff.lines_truncated || diff.input_truncated) && (
-        <p className="text-muted-foreground">Diff truncated: bodies are capped before comparing.</p>
+        <p className="text-muted-foreground">{t('trafficPanel.diffTruncatedBodiesAreCapped')}</p>
       )}
     </div>
   );
@@ -821,15 +827,16 @@ function BodyDiff({ title, diff }: { title: string; diff: AgentTrafficBodyDiff }
 
 /** Side-by-side comparison of two recorded exchanges (redacted records). */
 function TrafficDiffDialog({ diff, onClose }: { diff: AgentTrafficDiff | null; onClose: () => void }) {
+  const { t } = useI18n();
   return (
     <Dialog open={diff !== null} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
         {diff && (
           <>
             <DialogHeader>
-              <DialogTitle className="text-sm">Compare exchanges</DialogTitle>
+              <DialogTitle className="text-sm">{t('common.compareExchanges')}</DialogTitle>
               <DialogDescription className="text-xs">
-                Redacted records. JSON bodies are compared pretty-printed with sorted keys.
+                {t('trafficPanel.redactedRecordsJsonBodiesAre')}
               </DialogDescription>
             </DialogHeader>
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -840,25 +847,25 @@ function TrafficDiffDialog({ diff, onClose }: { diff: AgentTrafficDiff | null; o
                     <p className="font-semibold uppercase text-muted-foreground">{side}</p>
                     <p className="break-all font-mono">{s.method} {s.url}</p>
                     <p>
-                      HTTP {s.status ?? "?"} · {s.length} bytes
+                      {t('trafficPanel.httpBytes2', { value: s.status ?? "?", sCount: s.length })}
                       {s.elapsed_s != null && ` · ${Math.round(s.elapsed_s * 1000)} ms`}
                       {s.identity && ` · ${s.identity}`}
                     </p>
-                    <p className="text-muted-foreground">evidence {s.evidence_id}{s.source && ` · ${s.source}`}</p>
+                    <p className="text-muted-foreground">{t('trafficPanel.evidence2', { evidence_id: s.evidence_id, value: s.source && ` · ${s.source}` })}</p>
                   </div>
                 );
               })}
             </div>
             <p className="text-xs">
-              {diff.request_line_equal ? "Same request line" : "Request line differs"}
+              {diff.request_line_equal ? t('trafficPanel.sameRequestLine') : t('trafficPanel.requestLineDiffers')}
               {" · "}
-              {diff.status_equal ? "same status" : "status differs"}
+              {diff.status_equal ? t('common.sameStatus') : t('common.statusDiffers')}
             </p>
             <div className="space-y-3 text-xs">
-              <HeaderChanges title="Request headers" changes={diff.request_headers} />
-              <BodyDiff title="Request body" diff={diff.request_body} />
-              <HeaderChanges title="Response headers" changes={diff.response_headers} />
-              <BodyDiff title="Response body" diff={diff.response_body} />
+              <HeaderChanges title={t('common.requestHeaders')} changes={diff.request_headers} />
+              <BodyDiff title={t('common.requestBody')} diff={diff.request_body} />
+              <HeaderChanges title={t('common.responseHeaders')} changes={diff.response_headers} />
+              <BodyDiff title={t('common.responseBody')} diff={diff.response_body} />
             </div>
           </>
         )}

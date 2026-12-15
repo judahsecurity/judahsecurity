@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { api, AgentBrowserInputEvent, AgentSharedBrowserState } from "@/lib/api";
+import { useI18n, tr } from '@/i18n';
 
 const MOVE_THROTTLE_MS = 80;
 const SPECIAL_KEYS = new Set([
@@ -34,8 +35,8 @@ function modifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shi
 
 const CHALLENGE_LABEL: Record<string, string> = {
   captcha: "CAPTCHA",
-  otp: "one-time code / 2FA",
-  bot_challenge: "anti-bot challenge",
+  get otp() { return tr('browserPanel.oneTimeCode2fa'); },
+  get bot_challenge() { return tr('common.antiBotChallenge'); },
 };
 
 /**
@@ -45,6 +46,7 @@ const CHALLENGE_LABEL: Record<string, string> = {
  * only) are relayed to the page.
  */
 export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: string; takeOverNonce?: number }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [state, setState] = useState<AgentSharedBrowserState | null>(null);
   const [myUserId, setMyUserId] = useState<number | null>(null);
@@ -60,8 +62,8 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
   const handledNonce = useRef(0);
 
   const fail = useCallback((err: unknown) => {
-    toast({ title: "Shared browser", description: errorText(err), variant: "destructive" });
-  }, [toast]);
+    toast({ title: t('common.sharedBrowser'), description: errorText(err), variant: "destructive" });
+  }, [toast, t]);
 
   const refresh = useCallback(async () => {
     try {
@@ -110,7 +112,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
           setStreaming("live");
           if (data.state) setState(data.state as AgentSharedBrowserState);
         } else if (data.type === "error" && typeof data.message === "string") {
-          toast({ title: "Shared browser", description: data.message, variant: "destructive" });
+          toast({ title: t('common.sharedBrowser'), description: data.message, variant: "destructive" });
         } else if (data.type === "closed") {
           setStreaming("off");
         }
@@ -159,7 +161,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
         const parts = [];
         if (next.answered_questions) parts.push(`answered ${next.answered_questions} specialist question(s)`);
         if (next.answered_commander) parts.push("your note answered the commander's question; the run resumes");
-        toast({ title: "Handed back", description: parts.join("; ") + "." });
+        toast({ title: t('common.handedBack'), description: parts.join("; ") + "." });
       }
     } catch (err) {
       fail(err);
@@ -248,8 +250,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
   if (state && !state.enabled) {
     return (
       <p className="p-4 text-sm text-muted-foreground">
-        The shared browser is off for this deployment (AGENT_SHARED_BROWSER). Each browser call runs in its
-        own private browser; use the capture extension to hand over a login.
+        {t('browserPanel.theSharedBrowserIsOff')}
       </p>
     );
   }
@@ -259,20 +260,20 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Globe className="h-4 w-4" /> Shared browser
-          {streaming === "live" && <Badge variant="secondary" className="h-5 text-[10px]">live</Badge>}
+          <Globe className="h-4 w-4" /> {t('common.sharedBrowser')}
+          {streaming === "live" && <Badge variant="secondary" className="h-5 text-[10px]">{t('common.live2')}</Badge>}
           {streaming === "connecting" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {state?.lock ? (
             <Badge className="h-5 bg-amber-500 text-[10px] text-black">
-              <Lock className="mr-1 h-3 w-3" /> {holding ? "you hold it" : `held by ${state.lock.holder}`}
+              <Lock className="mr-1 h-3 w-3" /> {holding ? t('browserPanel.youHoldIt') : t('browserPanel.heldBy', { holder: state.lock.holder })}
             </Badge>
           ) : state?.agent_busy ? (
-            <Badge variant="outline" className="h-5 text-[10px]">agent acting</Badge>
+            <Badge variant="outline" className="h-5 text-[10px]">{t('common.agentActing')}</Badge>
           ) : null}
         </CardTitle>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1" title="Viewers"><Eye className="h-3.5 w-3.5" />{state?.viewers ?? 0}</span>
-          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={refresh} aria-label="Refresh browser state">
+          <span className="flex items-center gap-1" title={t('common.viewers')}><Eye className="h-3.5 w-3.5" />{state?.viewers ?? 0}</span>
+          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={refresh} aria-label={t('browserPanel.refreshBrowserState')}>
             <RefreshCw className="h-3.5 w-3.5" />
           </Button>
         </div>
@@ -280,7 +281,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
       <CardContent className="space-y-2 text-xs">
         {!active && (
           <p className="text-muted-foreground">
-            The agent has not opened its browser in this session yet. The live view appears after its first browser action.
+            {t('browserPanel.theAgentHasNotOpened')}
           </p>
         )}
         {challenge && (
@@ -288,14 +289,12 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
             <p className="flex items-start gap-1">
               <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
               <span>
-                Human verification needed: {CHALLENGE_LABEL[challenge.kind] || challenge.kind}
-                {challenge.provider ? ` (${challenge.provider})` : ""} at <span className="break-all">{challenge.url}</span>.
-                The agent waits until you take over, complete it, and hand back.
+                {t('browserPanel.humanVerificationNeededAt', { value: CHALLENGE_LABEL[challenge.kind] || challenge.kind, value2: challenge.provider ? ` (${challenge.provider})` : "" })} <span className="break-all">{challenge.url}</span>{t('browserPanel.theAgentWaitsUntilYou')}
               </span>
             </p>
             {!state?.lock && (
               <Button size="sm" className="h-7 shrink-0 px-2 text-xs" disabled={busy} onClick={takeOver}>
-                <Hand className="mr-1 h-3.5 w-3.5" /> Take over
+                <Hand className="mr-1 h-3.5 w-3.5" /> {t('common.takeOver')}
               </Button>
             )}
           </div>
@@ -308,12 +307,12 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
               </span>
               {!state?.lock && (
                 <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" disabled={busy} onClick={takeOver}>
-                  <Hand className="mr-1 h-3.5 w-3.5" /> Take over
+                  <Hand className="mr-1 h-3.5 w-3.5" /> {t('common.takeOver')}
                 </Button>
               )}
               {holding && (
                 <Button size="sm" className="h-7 px-2 text-xs" disabled={busy} onClick={handBack}>
-                  <Undo2 className="mr-1 h-3.5 w-3.5" /> Hand back
+                  <Undo2 className="mr-1 h-3.5 w-3.5" /> {t('common.handBack')}
                 </Button>
               )}
             </div>
@@ -322,12 +321,12 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
               onKeyDown={onKey}
               onPaste={onPaste}
               className={`relative overflow-hidden rounded-md border bg-black outline-none ${holding ? "ring-2 ring-amber-500 focus:ring-amber-400" : ""}`}
-              aria-label={holding ? "Shared browser: your input goes to the page" : "Shared browser live view"}
+              aria-label={holding ? t('browserPanel.sharedBrowserYourInputGoes') : t('browserPanel.sharedBrowserLiveView')}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 ref={imgRef}
-                alt="Live view of the agent's browser"
+                alt={t('browserPanel.liveViewOfTheAgent')}
                 className={`block w-full select-none ${hasFrame ? "" : "invisible"} ${holding ? "cursor-crosshair" : ""}`}
                 style={{ aspectRatio: `${state?.viewport.width ?? 1280} / ${state?.viewport.height ?? 720}` }}
                 draggable={false}
@@ -339,19 +338,19 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
               />
               {!hasFrame && (
                 <p className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-                  {streaming === "live" ? "Waiting for the first frame…" : "Connecting to the live view…"}
+                  {streaming === "live" ? t('browserPanel.waitingForTheFirstFrame') : t('browserPanel.connectingToTheLiveView')}
                 </p>
               )}
             </div>
             {state?.lock && (
               <p className="text-muted-foreground">
                 {holding
-                  ? "Click the view to focus it, then type. The agent's browser actions are refused until you hand back. "
-                  : `${state.lock.holder} is driving; the agent waits. `}
-                Lock expires after {Math.round(state.lock.expires_in_seconds / 60)} min without input.
+                  ? t('browserPanel.clickTheViewToFocus') + ' '
+                  : t('browserPanel.isDrivingTheAgentWaits', { holder: state.lock.holder }) + ' '}
+                {t('browserPanel.lockExpiresAfterMinWithout', { value: Math.round(state.lock.expires_in_seconds / 60) })}
               </p>
             )}
-            {heldByOther && <p className="text-muted-foreground">Only the holder can send input or hand back.</p>}
+            {heldByOther && <p className="text-muted-foreground">{t('browserPanel.onlyTheHolderCanSend')}</p>}
             {holding && (
               <div className="space-y-2">
                 <div className="flex gap-2">
@@ -359,18 +358,18 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
                     placeholder={state?.allowed_origins[0] ? `${state.allowed_origins[0]}/…` : "https://…"}
                     className="h-8 text-xs" onKeyDown={(e) => { if (e.key === "Enter") navigate(); }} />
                   <Button size="sm" variant="secondary" className="h-8 px-2 text-xs" disabled={busy || !navUrl.trim()}
-                    onClick={navigate}>Go</Button>
+                    onClick={navigate}>{t('common.go')}</Button>
                 </div>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} className="h-8 text-xs"
-                  placeholder="Note for the agent on hand-back (optional; answers a waiting commander question), e.g. logged in as the test user" />
+                  placeholder={t('browserPanel.noteForTheAgentOn')} />
                 <p className="text-muted-foreground">
-                  In scope: {state?.allowed_origins.join(", ") || "none"}. Requests to other origins, and DELETE, are blocked.
+                  {t('browserPanel.inScopeRequestsToOther', { value: state?.allowed_origins.join(", ") || "none" })}
                 </p>
               </div>
             )}
             {(state?.history.length ?? 0) > 0 && (
               <details>
-                <summary className="cursor-pointer text-muted-foreground">Browser control history</summary>
+                <summary className="cursor-pointer text-muted-foreground">{t('browserPanel.browserControlHistory')}</summary>
                 <ul className="mt-1 space-y-0.5">
                   {state!.history.slice().reverse().map((h, i) => (
                     <li key={`${h.at}-${i}`} className="text-muted-foreground">

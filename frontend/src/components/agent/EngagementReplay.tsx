@@ -3,6 +3,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Brain, CheckCircle, DollarSign, Wrench, XCircle } from "lucide-react";
+import { useI18n } from '@/i18n';
 
 export type ReplayStep = {
   iteration?: number | null;
@@ -51,6 +52,7 @@ export function EngagementReplay({
   costUsd?: number | null;
   title?: string;
 }) {
+  const { t } = useI18n();
   const list = steps || [];
   const cost = costUsd ?? tokenUsage?.cost_usd;
   if (list.length === 0 && cost == null) return null;
@@ -72,16 +74,14 @@ export function EngagementReplay({
       <CardContent className="space-y-2">
         {tokenUsage && (tokenUsage.input_tokens || tokenUsage.output_tokens) ? (
           <p className="text-xs text-muted-foreground">
-            {(tokenUsage.input_tokens || 0).toLocaleString()} in /{" "}
-            {(tokenUsage.output_tokens || 0).toLocaleString()} out tokens
+            {t('engagementReplay.inOutTokens', { value: (tokenUsage.input_tokens || 0).toLocaleString(), value3: (tokenUsage.output_tokens || 0).toLocaleString() })}
             {tokenUsage.cache_read_tokens ? (
               <>
-                {" "}· {tokenUsage.cache_read_tokens.toLocaleString()} cached (
-                {Math.round((100 * tokenUsage.cache_read_tokens) / Math.max(1, tokenUsage.input_tokens || 0))}% hit)
+                {' '}{t('engagementReplay.cachedHit', { cache_read_tokens: tokenUsage.cache_read_tokens.toLocaleString(), value2: Math.round((100 * tokenUsage.cache_read_tokens) / Math.max(1, tokenUsage.input_tokens || 0)) })}
               </>
             ) : null}
             {tokenUsage.cache_write_tokens ? (
-              <> · {tokenUsage.cache_write_tokens.toLocaleString()} cache writes</>
+              <> {t('engagementReplay.cacheWrites', { cache_write_tokens: tokenUsage.cache_write_tokens.toLocaleString() })}</>
             ) : null}
           </p>
         ) : null}

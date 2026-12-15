@@ -3,6 +3,7 @@
 import { useMemo } from 'react';
 import { cn } from '@/lib/utils';
 import type { AgentRunLedger } from './RunLedgerPanel';
+import { useI18n, tr } from '@/i18n';
 
 /** The graph and the ledger are separate evidence sources. Neither implies the other. */
 export interface MapScenarioNode {
@@ -45,20 +46,21 @@ type SurfaceGroup = {
 };
 
 function statusStyle(state: string) {
-  if (state === 'proven_with_evidence') return { label: 'proven · evidence', color: TRUST_COLORS.green };
-  if (state === 'negative_with_evidence') return { label: 'tested · negative', color: TRUST_COLORS.blue };
-  if (state === 'proven_unverified') return { label: 'claimed · unverified', color: TRUST_COLORS.yellow };
-  if (state === 'tested_no_evidence') return { label: 'tested · no evidence', color: TRUST_COLORS.yellow };
+  if (state === 'proven_with_evidence') return { label: tr('trustBoundaryMap.provenEvidence'), color: TRUST_COLORS.green };
+  if (state === 'negative_with_evidence') return { label: tr('trustBoundaryMap.testedNegative'), color: TRUST_COLORS.blue };
+  if (state === 'proven_unverified') return { label: tr('trustBoundaryMap.claimedUnverified'), color: TRUST_COLORS.yellow };
+  if (state === 'tested_no_evidence') return { label: tr('trustBoundaryMap.testedNoEvidence'), color: TRUST_COLORS.yellow };
   if (state === 'in_progress') return { label: 'testing', color: TRUST_COLORS.orange };
   if (state === 'blocked' || state === 'interrupted') return { label: state, color: TRUST_COLORS.salmon };
-  if (state === 'skipped_by_budget') return { label: 'not attempted · budget', color: TRUST_COLORS.gray };
-  return { label: 'not attempted', color: TRUST_COLORS.gray };
+  if (state === 'skipped_by_budget') return { label: tr('trustBoundaryMap.notAttemptedBudget'), color: TRUST_COLORS.gray };
+  return { label: tr('common.notAttempted'), color: TRUST_COLORS.gray };
 }
 
 function ScenarioCard({ hypothesis, context }: {
   hypothesis: Hypothesis;
   context?: ScenarioSurface['contexts'][number];
 }) {
+  const { t } = useI18n();
   const status = statusStyle(hypothesis.state);
   return (
     <div className="rounded-lg border border-white/10 bg-slate-950/65 px-2.5 py-2">
@@ -67,7 +69,7 @@ function ScenarioCard({ hypothesis, context }: {
         <div className="min-w-0 flex-1">
           <p className="text-[11px] font-medium text-slate-100 break-words">{hypothesis.title || hypothesis.id}</p>
           <p className="mt-0.5 text-[10px] font-mono" style={{ color: status.color }}>
-            {status.label}{hypothesis.attempts ? ` · ${hypothesis.attempts} attempt${hypothesis.attempts === 1 ? '' : 's'}` : ''}
+            {status.label}{hypothesis.attempts ? ' ' + t('trustBoundaryMap.attempt', { attempts: hypothesis.attempts }) : ''}
           </p>
           {context?.parameter && (
             <p className="mt-0.5 text-[10px] text-slate-400">Parameter: <code>{context.parameter}</code></p>
@@ -95,6 +97,7 @@ interface TrustBoundaryMapProps {
 }
 
 export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false, className }: TrustBoundaryMapProps) {
+  const { t } = useI18n();
   const surface = runLedger?.scenario_surface;
   const hypotheses = useMemo(() => runLedger?.hypotheses || [], [runLedger?.hypotheses]);
   const groups = useMemo(() => {
@@ -149,10 +152,10 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
   return (
     <div className={cn('flex flex-col h-full min-h-0 text-slate-200', className)} style={{ backgroundColor: TRUST_COLORS.bg }}>
       <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-white/10 px-3 py-2 text-[10px] font-mono text-slate-400">
-        <span>{groups.length} observed paths</span>
-        <span>{hypotheses.length} potential scenarios</span>
-        <span>{runLedger?.coverage?.actions || 0} actions</span>
-        <span>{Math.max(findings.length, runLedger?.coverage?.published_findings || 0)} findings</span>
+        <span>{t('trustBoundaryMap.observedPaths', { groupsCount: groups.length })}</span>
+        <span>{t('trustBoundaryMap.potentialScenarios', { hypothesesCount: hypotheses.length })}</span>
+        <span>{t('trustBoundaryMap.actions', { value: runLedger?.coverage?.actions || 0 })}</span>
+        <span>{t('attackScenarioPanel.findings', { findingsCount: Math.max(findings.length, runLedger?.coverage?.published_findings || 0) })}</span>
       </div>
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4" style={{
         backgroundImage: 'linear-gradient(rgba(148,163,184,0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.045) 1px, transparent 1px)',
@@ -160,14 +163,14 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
       }}>
         {!hasObservations && (
           <div className="rounded-xl border border-dashed border-slate-600/50 bg-slate-950/60 px-4 py-8 text-center">
-            <p className="text-xs text-slate-300">{isRunning ? 'Mapping the external surface…' : 'No observed surface or scenarios recorded'}</p>
-            <p className="mt-1 text-[10px] text-slate-500">Paths, parameters and hypotheses appear as the agent records them.</p>
+            <p className="text-xs text-slate-300">{isRunning ? t('trustBoundaryMap.mappingTheExternalSurface') : t('trustBoundaryMap.noObservedSurfaceOrScenarios')}</p>
+            <p className="mt-1 text-[10px] text-slate-500">{t('trustBoundaryMap.pathsParametersAndHypothesesAppear')}</p>
           </div>
         )}
 
         {groups.length > 0 && (
-          <section aria-label="Observed external surface" className="space-y-2">
-            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.green }}>Observed external surface</h3>
+          <section aria-label={t('trustBoundaryMap.observedExternalSurface')} className="space-y-2">
+            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.green }}>{t('trustBoundaryMap.observedExternalSurface')}</h3>
             {groups.map((group) => {
               const scenarios = linked.byGroup.get(group.key) || [];
               return (
@@ -178,7 +181,7 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
                       <p className="font-mono text-xs text-slate-100 break-all">{group.path}</p>
                     </div>
                     <span className="shrink-0 rounded border border-emerald-400/30 px-1.5 py-0.5 text-[9px] uppercase text-emerald-300">
-                      {group.kinds.includes('directory') ? 'directory' : group.kinds.includes('endpoint') ? 'endpoint' : group.kinds.includes('form') ? 'form' : group.kinds.includes('target') ? 'target' : 'page'}
+                      {group.kinds.includes('directory') ? t('common.directory') : group.kinds.includes('endpoint') ? t('common.endpoint') : group.kinds.includes('form') ? t('common.form') : group.kinds.includes('target') ? t('common.target2') : t('common.page')}
                     </span>
                   </div>
                   {group.operations.length > 0 && (
@@ -190,18 +193,18 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
                   )}
                   {group.parameters.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                      <span className="text-[9px] uppercase text-slate-500">Parameters</span>
+                      <span className="text-[9px] uppercase text-slate-500">{t('common.parameters')}</span>
                       {[...new Map(group.parameters.map((p) => [`${p.label}:${p.location}`, p])).values()].slice(0, 16).map((p) => (
                         <span key={`${p.label}:${p.location}`} className="rounded border border-sky-400/25 px-1.5 py-0.5 text-[9px] font-mono text-sky-300" title={p.location}>{p.label}</span>
                       ))}
                     </div>
                   )}
                   {group.kinds.includes('target') && (
-                    <p className="mt-1 text-[10px] text-slate-500">Target recorded; no path or parameter observations saved yet.</p>
+                    <p className="mt-1 text-[10px] text-slate-500">{t('trustBoundaryMap.targetRecordedNoPathOr')}</p>
                   )}
                   {scenarios.length > 0 && (
                     <div className="mt-2 space-y-1.5 border-t border-white/10 pt-2">
-                      <p className="text-[9px] font-mono uppercase text-amber-300">Potential scenarios on this surface</p>
+                      <p className="text-[9px] font-mono uppercase text-amber-300">{t('trustBoundaryMap.potentialScenariosOnThisSurface')}</p>
                       {scenarios.map((hypothesis) => <ScenarioCard key={hypothesis.id} hypothesis={hypothesis} context={contextById.get(hypothesis.id)} />)}
                     </div>
                   )}
@@ -212,16 +215,16 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
         )}
 
         {linked.unmatched.length > 0 && (
-          <section aria-label="Other potential scenarios" className="space-y-2">
-            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.orange }}>Target-wide or unlinked scenarios</h3>
-            <p className="text-[10px] text-slate-500">The agent has not tied these hypotheses to a specific observed path.</p>
+          <section aria-label={t('trustBoundaryMap.otherPotentialScenarios')} className="space-y-2">
+            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.orange }}>{t('trustBoundaryMap.targetWideOrUnlinkedScenarios')}</h3>
+            <p className="text-[10px] text-slate-500">{t('trustBoundaryMap.theAgentHasNotTied')}</p>
             {linked.unmatched.map((hypothesis) => <ScenarioCard key={hypothesis.id} hypothesis={hypothesis} context={contextById.get(hypothesis.id)} />)}
           </section>
         )}
 
         {findings.length > 0 && (
-          <section aria-label="Recorded findings" className="space-y-1.5">
-            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.pink }}>Recorded findings</h3>
+          <section aria-label={t('common.recordedFindings')} className="space-y-1.5">
+            <h3 className="text-[10px] font-mono uppercase tracking-widest" style={{ color: TRUST_COLORS.pink }}>{t('common.recordedFindings')}</h3>
             {findings.map((finding) => (
               <p key={finding.id} className="rounded-lg border border-pink-400/20 bg-slate-950/75 px-2.5 py-2 text-[11px] break-words">{finding.label}</p>
             ))}
@@ -229,13 +232,13 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
         )}
         {findings.length === 0 && Boolean(runLedger?.coverage?.published_findings) && (
           <p className="rounded-lg border border-pink-400/20 bg-slate-950/75 px-2.5 py-2 text-[10px] text-slate-400">
-            {runLedger?.coverage?.published_findings} published finding{runLedger?.coverage?.published_findings === 1 ? '' : 's'} recorded in the run ledger. Open Findings for details.
+            {t('trustBoundaryMap.publishedFindingRecordedInThe', { published_findings: runLedger?.coverage?.published_findings })}
           </p>
         )}
       </div>
       {recentActions.length > 0 && (
         <div className="border-t border-white/10 px-3 py-2">
-          <p className="mb-1 text-[9px] font-mono uppercase tracking-widest text-slate-500">Recent recorded actions</p>
+          <p className="mb-1 text-[9px] font-mono uppercase tracking-widest text-slate-500">{t('trustBoundaryMap.recentRecordedActions')}</p>
           <div className="flex flex-wrap gap-1">
             {recentActions.map((action) => (
               <span key={action.id} className="max-w-full truncate rounded bg-slate-800/65 px-1.5 py-0.5 text-[9px] font-mono text-slate-300" title={`${action.tool_name} · ${action.status}`}>
@@ -246,7 +249,7 @@ export function TrustBoundaryMap({ steps, findings, runLedger, isRunning = false
         </div>
       )}
       {steps.length > 0 && !runLedger?.run_id && (
-        <p className="border-t border-white/10 px-3 py-2 text-[10px] text-slate-500">{steps.length} chain steps recorded; surface details are unavailable for this run.</p>
+        <p className="border-t border-white/10 px-3 py-2 text-[10px] text-slate-500">{t('trustBoundaryMap.chainStepsRecordedSurfaceDetails', { stepsCount: steps.length })}</p>
       )}
     </div>
   );
