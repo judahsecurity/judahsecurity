@@ -18,7 +18,7 @@ sources.
 | `AGENT_BUDGET_HARD_BREAKER` | **on** | E19 | Safety only. It acts only with `AGENT_HIERARCHICAL_BUDGET` on and a ceiling set, and only after the whole ceiling, reserve included, is spent. |
 | `AGENT_INTENT_LEASES` | off | E29 | Holds leases longer, so teammates wait more. Needs `AGENT_MUTATION_LEASES`. |
 | `AGENT_MUTATION_LEASE_TTL_SECONDS` | 900 | E29 | Time without a heartbeat after which a waiter expires an intent lease (minimum 5 s). |
-| `AGENT_MUTATION_BASELINE_GATE` | off | E29 | Refuses calls. Needs `AGENT_MUTATION_LEASES`. |
+| `AGENT_MUTATION_BASELINE_GATE` | off (on since f2) | E29 | Refuses calls. Needs `AGENT_MUTATION_LEASES`. |
 | `AGENT_CONSTANT_GATE_SWEEP_ABORT` | 0 (off) | E32 | Ends a specialist early. Only acts with `AGENT_CONSTANT_RESPONSE_GATE` on. |
 | `AGENT_CONSTANT_GATE_STRICT` | off | E32 | Refuses dispatches. Only acts with the gate on. |
 | `AGENT_DIGEST_BACKGROUND` | off | E22 | Changes when compaction lands. Needs `AGENT_DIGEST_COMPACTION`. |

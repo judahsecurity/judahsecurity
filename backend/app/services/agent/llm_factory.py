@@ -284,8 +284,15 @@ def build_profile_model(
     proxy: Optional[str] = None,
     pinner: Any = None,
     extra_body: Optional[dict] = None,
+    thinking_budget_tokens: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> BaseChatModel:
     """Chat model for an org LLM profile (``llm_profiles`` row).
+
+    f6: ``thinking_budget_tokens`` turns on Anthropic extended thinking (the
+    temperature is then left to the provider, and ``max_tokens`` is raised
+    above the budget when needed); ``reasoning_effort`` is passed to OpenAI-wire
+    models (temperature left unset, as reasoning models reject other values).
 
     ``base_url`` has already passed the SSRF guard (``llm_profiles``). Same
     key-handling invariant as :func:`build_chat_model`. With ``pinner`` (and
@@ -301,7 +308,7 @@ def build_profile_model(
         hashlib.sha256(repr(sorted(headers.items())).encode()).hexdigest()[:8],
         hashlib.sha256(json.dumps(extra_body, sort_keys=True).encode()).hexdigest()[:8],
         temperature, max_tokens, timeout, max_retries, _proxy_fingerprint(proxy),
-        "pinned" if pinner is not None else "",
+        "pinned" if pinner is not None else "", thinking_budget_tokens or 0, reasoning_effort or "",
     )
     if use_cache and cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]
@@ -317,6 +324,11 @@ def build_profile_model(
     if provider_format == "anthropic":
         from langchain_anthropic import ChatAnthropic
         kwargs = dict(common)
+        if thinking_budget_tokens:
+            budget = int(thinking_budget_tokens)
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            kwargs.pop("temperature", None)
+            kwargs["max_tokens"] = max(int(kwargs.get("max_tokens") or 0), budget + 1024)
         if api_key:
             kwargs["api_key"] = api_key
         if base_url:
@@ -336,6 +348,9 @@ def build_profile_model(
             kwargs["default_headers"] = headers
         if extra_body:
             kwargs["extra_body"] = extra_body
+        if reasoning_effort and provider_format in ("openai", "openai_compatible"):
+            kwargs["reasoning_effort"] = reasoning_effort
+            kwargs.pop("temperature", None)
         _apply_proxy(kwargs, "openai", proxy)
         _apply_pin(kwargs, "openai", proxy, pinner)
         llm = ChatOpenAI(model=model, **kwargs)

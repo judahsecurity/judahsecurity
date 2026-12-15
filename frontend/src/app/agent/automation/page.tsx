@@ -27,6 +27,8 @@ import {
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useI18n, tr } from '@/i18n';
+import { ArchiveManager } from '@/components/agent/ArchiveManager';
+import { RunQueueCard } from '@/components/agent/RunQueueCard';
 
 const EVENT_LABEL: Record<string, string> = {
   get 'finding.created'() { return tr('common.newFinding'); },
@@ -452,19 +454,11 @@ export default function AgentAutomationPage() {
                 </div>
                 <Button size="sm" disabled={busy || !(Number(batchDays) >= 1)} onClick={batchArchive}>{tl('agentAutomation.archiveNowAdmin')}</Button>
               </div>
-              <div className="max-h-64 space-y-1 overflow-y-auto">
-                {archives.length === 0 && <p className="text-sm text-muted-foreground">{tl('common.noArchives')}</p>}
-                {archives.map((a) => (
-                  <div key={a.id} className="flex items-center gap-2 text-xs">
-                    <Badge variant={a.status === 'verified' ? 'secondary' : 'destructive'}>{a.status}</Badge>
-                    {a.signed && <Badge variant="outline">{tl('common.signed')}</Badge>}
-                    <span className="truncate flex-1">{tl('agentAutomation.filesKb', { value: a.session_id.slice(0, 8), files: a.files, value2: (a.size_bytes / 1024).toFixed(0) })}{a.trimmed ? ' ' + tl('common.trimmed') : ''}</span>
-                    <span className="font-mono text-muted-foreground">{a.sha256.slice(0, 12)}</span>
-                  </div>
-                ))}
-              </div>
+              <ArchiveManager archives={archives} schedule={schedule} onChanged={load} onScheduleChange={saveSchedule} />
             </CardContent>
           </Card>
+
+          <RunQueueCard />
         </div>
       </div>
 

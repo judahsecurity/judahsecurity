@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { WafCorroborationCard } from "@/components/agent/WafCorroborationCard";
 import { useI18n, tr } from '@/i18n';
+import { RunGoalEditor } from "@/components/agent/RunGoalEditor";
 
 const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
 const SEV_CLASS: Record<string, string> = {
@@ -274,7 +275,7 @@ export function RunObjectsPanel({
 
       <WafCorroborationCard sessionId={sessionId} />
 
-      {goals && goals.goals.length > 0 && (
+      {goals && (
         <Card>
           <CardHeader className="py-3">
             <CardTitle className="flex items-center gap-2 text-sm">
@@ -309,6 +310,7 @@ export function RunObjectsPanel({
                   </p>
                 )}
                 {g.status === "waived" && <p className="mt-1 text-muted-foreground">Waived: {g.waiver_reason}</p>}
+                {g.status === "withdrawn" && g.note && <p className="mt-1 text-muted-foreground">{g.note}</p>}
                 {waiveFor === g.id && (
                   <div className="mt-2 flex gap-2">
                     <Input
@@ -326,6 +328,7 @@ export function RunObjectsPanel({
                 )}
               </div>
             ))}
+            <RunGoalEditor sessionId={sessionId} goals={goals.goals} onChanged={refresh} />
           </CardContent>
         </Card>
       )}

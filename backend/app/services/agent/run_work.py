@@ -499,14 +499,20 @@ class Deadline:
     base_seconds: int
     extended_seconds: int = 0
     extensions: List[Dict[str, Any]] = field(default_factory=list)
+    # f4b: the clock stops while the run is paused.
+    paused_seconds: float = 0.0
+    paused_at: Optional[float] = None
 
     @property
     def deadline_at(self) -> float:
-        return self.started_at + self.base_seconds + self.extended_seconds
+        held = self.paused_seconds + (max(0.0, now() - self.paused_at) if self.paused_at else 0.0)
+        return self.started_at + self.base_seconds + self.extended_seconds + held
 
     def view(self) -> Dict[str, Any]:
         remaining = max(0.0, self.deadline_at - now())
         return {
+            "paused": self.paused_at is not None,
+            "paused_seconds": int(self.paused_seconds),
             "started_at": _iso(self.started_at),
             "deadline_at": _iso(self.deadline_at),
             "deadline_unix": int(self.deadline_at),
@@ -559,11 +565,38 @@ def deadline_view(session_id: Optional[str]) -> Optional[Dict[str, Any]]:
         return dl.view() if dl else None
 
 
+def pause_deadline(session_id: Optional[str]) -> Optional[int]:
+    """Stop the run deadline's clock (f4b). Returns the seconds left, or None."""
+    with _lock:
+        dl = _deadlines.get(str(session_id or ""))
+        if dl is None:
+            return None
+        if dl.paused_at is None:
+            dl.paused_at = now()
+        remaining = int(max(0.0, dl.deadline_at - now()))
+    _mark_dirty(str(session_id))
+    return remaining
+
+
+def resume_deadline(session_id: Optional[str]) -> Optional[int]:
+    """Restart the deadline's clock; the paused time is added to the deadline."""
+    with _lock:
+        dl = _deadlines.get(str(session_id or ""))
+        if dl is None:
+            return None
+        if dl.paused_at is not None:
+            dl.paused_seconds += max(0.0, now() - dl.paused_at)
+            dl.paused_at = None
+        remaining = int(max(0.0, dl.deadline_at - now()))
+    _mark_dirty(str(session_id))
+    return remaining
+
+
 def deadline_reason(session_id: Optional[str]) -> Optional[str]:
     """Completion reason once the run's wall-clock deadline has passed."""
     with _lock:
         dl = _deadlines.get(str(session_id or ""))
-        if dl is None or now() < dl.deadline_at:
+        if dl is None or dl.paused_at is not None or now() < dl.deadline_at:
             return None
         total = dl.base_seconds + dl.extended_seconds
     return (f"Run deadline reached ({total}s wall clock); summarizing the findings gathered "

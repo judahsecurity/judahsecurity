@@ -325,6 +325,119 @@ export interface PromptDetail extends PromptRole {
   effective: string;
 }
 
+/** Agent definitions (f5: P33, E21). backend: services/agent/agent_definitions.py */
+export interface AgentDefinitionFields {
+  display_name: string;
+  description: string;
+  prompt_mode: 'default' | 'append' | 'replace' | 'full';
+  prompt_text: string;
+  allowed_tools: string[] | null;
+  max_turns: number | null;
+  run_seconds: number | null;
+  web_search: boolean | null;
+  interactive_shell: boolean | null;
+  llm_profile_id: number | null;
+  wrapup_prompt: string | null;
+  wrapup_turns: number | null;
+  enabled: boolean;
+}
+
+export interface AgentDefinitionSummary {
+  key: string;
+  kind: 'builtin' | 'custom';
+  protected: boolean;
+  display_name: string;
+  description: string;
+  enabled: boolean;
+  customized: boolean;
+  version: number;
+}
+
+export interface AgentDefinitionView {
+  key: string;
+  kind: 'builtin' | 'custom';
+  protected: boolean;
+  defaults: Partial<AgentDefinitionFields> | null;
+  definition: (AgentDefinitionFields & { id: number; key: string; kind: string; version: number; updated_by: string; updated_at: string | null }) | null;
+  effective: Partial<AgentDefinitionFields>;
+  skills: string[];
+  mcp_servers: string[];
+}
+
+export interface AgentDefinitionMeta {
+  tools: string[];
+  custom_default_tools: string[];
+  skills: string[];
+  mcp_servers: string[];
+  llm_profiles: { id: number; name: string; model: string }[];
+  protected: string[];
+  variables: string[];
+}
+
+export interface AgentDefinitionVersion {
+  version: number;
+  note: string;
+  created_by: string;
+  created_at: string | null;
+  prompt_chars: number;
+}
+
+export type AgentDefinitionPayload = Partial<AgentDefinitionFields> & {
+  skills?: string[] | null;
+  mcp_servers?: string[] | null;
+  note?: string;
+};
+
+/** Tool catalog override (f5: P24). */
+export interface ToolOverride {
+  tool: string;
+  description: string | null;
+  defaults: Record<string, unknown>;
+  disabled: boolean;
+  agents: string[] | null;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
+/** Reporter agent draft stored on a finding (f5). */
+export interface ReportDraft {
+  status: 'draft' | 'accepted' | 'discarded';
+  markdown: string;
+  model?: string;
+  created_by?: string;
+  created_at?: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+}
+
+/** User-created chat assistant (f5, AGENT_CUSTOM_ASSISTANTS). */
+export interface CustomAssistant {
+  id: number;
+  name: string;
+  description: string;
+  prompt: string;
+  tools: string[];
+  skills: string[];
+  start_run_granted: boolean;
+  owner_id: number;
+  updated_at: string | null;
+}
+
+export interface AssistantChatMessage {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  tool?: string;
+  ok?: boolean;
+}
+
+export interface AssistantChat {
+  id: number;
+  assistant_id: number;
+  title: string;
+  messages: AssistantChatMessage[];
+  updated_at: string | null;
+}
+
 /** Session workspace file (backend: services/agent/session_workspace.py). */
 export interface WorkspaceEntry {
   path: string;
@@ -440,6 +553,57 @@ export interface AdbEndpointInput {
   lab_loopback?: boolean;
   reason?: string;
   enabled?: boolean;
+}
+
+/** f6: asset block/allow rule (org-wide, or one agent run when session_id is set). */
+export interface AssetScopeRule {
+  id: number;
+  organization_id: number;
+  session_id: string | null;
+  action: 'block' | 'allow';
+  kind: 'domain_suffix' | 'exact_host' | 'cidr' | 'regex';
+  pattern: string;
+  note: string;
+  enabled: boolean;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export type AssetScopeRuleInput = Pick<AssetScopeRule, 'action' | 'kind' | 'pattern'> & {
+  note?: string;
+  enabled?: boolean;
+  session_id?: string | null;
+};
+
+export interface AssetScopeRuleTest {
+  host: string;
+  allowed: boolean;
+  reason: string;
+  rule_id: number | null;
+  org_scope?: { in_scope: boolean; reason: string } | null;
+}
+
+/** f6: pinned OOB server, SSRF verification URL and asset enrichment switch. */
+export interface AgentIntegrationSettings {
+  oob_server: string;
+  oob_token: string;
+  has_oob_token: boolean;
+  oob_pinned: boolean;
+  ssrf_verification_url: string;
+  asset_enrichment: 'on' | 'off';
+  asset_enrichment_available: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface OobTestResult {
+  ok: boolean;
+  server: string;
+  pinned: boolean;
+  payload_domain?: string;
+  interactions?: number;
+  error?: string;
 }
 
 export interface TargetGateExemption {
@@ -599,6 +763,52 @@ export interface AgentInterceptionRule {
   timeout_action?: 'deny';
 }
 
+/** Built-in destructive deny rule (backend: services/agent/builtin_rules.py, f2). */
+export interface BuiltinInterceptionRule {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  action: 'deny';
+  builtin: true;
+  enabled: boolean;
+  override: { enabled: boolean; reason: string; by: string; at: string } | null;
+}
+
+/** Interception model judge config (backend: services/agent/intercept_judge.py, f2). */
+export interface InterceptJudgeConfig {
+  mode: 'off' | 'freeform' | 'closed';
+  policy_text: string;
+  timeout_s: number;
+  flag_enabled: boolean;
+  active: boolean;
+  policy_max_chars: number;
+  arg_cap_bytes: number;
+  questions: Array<{ id: string; text: string; on_yes: 'deny' | 'ask' }>;
+}
+
+export interface InterceptJudgeUsageDay {
+  day?: string;
+  calls: number;
+  allowed: number;
+  asked: number;
+  denied: number;
+  failures: number;
+  over_cap: number;
+  input_chars: number;
+  output_chars: number;
+}
+
+/** Rules of Engagement scope-out preset (backend: services/roe_service.py, f2). */
+export interface RoeScopePreset {
+  id: string;
+  name: string;
+  description: string;
+  rules: string[];
+  applied: boolean;
+  missing_rules: string[];
+}
+
 /** Engine memory (backend: api/routes/agent_engine_memory.py). */
 export interface AgentGraphNode {
   id: number;
@@ -735,9 +945,25 @@ export interface AgentCoverageFrontier {
   total: number;
   tested: number;
   waived: Array<{ asset_id: number; value: string; host?: string; waiver_id: number; reason: string }>;
-  untested: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
-  tested_assets: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
+  untested: Array<{ asset_id: number | null; value: string; host?: string; type?: string; run_source?: string }>;
+  tested_assets: Array<{ asset_id: number | null; value: string; host?: string; type?: string; run_source?: string }>;
   scope_hosts: string[];
+}
+
+export interface AgentRunAsset {
+  id: number;
+  host: string;
+  value: string;
+  asset_id: number | null;
+  source: 'scope' | 'agent_added' | 'touched' | 'operator' | string;
+  summary: string;
+  touch_count: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  attached_by: string;
+  detached: boolean;
+  detached_at: string | null;
+  detached_by: string;
 }
 
 export interface AgentDreamerState {
@@ -873,11 +1099,43 @@ export interface AgentDeepenableFinding {
 
 export interface AgentSideQuestion {
   id: number;
+  request_id?: string;
   question: string;
   answer: string;
-  status: 'answered' | 'failed';
+  status: 'queued' | 'running' | 'answered' | 'failed' | 'cancelled' | 'interrupted';
   model: string;
+  target?: string;
+  seq?: number;
+  snapshot?: Record<string, unknown>;
   created_at: string | null;
+  updated_at?: string | null;
+}
+
+/** f4b: a page of side questions (newest first) and the side-conversation memory. */
+export interface AgentSideQuestionPage {
+  items: AgentSideQuestion[];
+  next_cursor: number;
+  current: AgentSideQuestion | null;
+  memory: { summary: string; cursor: number; generation: number };
+}
+
+/** f4b: operator pause of a run. */
+export interface AgentRunPauseView {
+  session_id: string;
+  state: 'none' | 'pausing' | 'paused' | 'resumed' | 'stopped' | 'timed_out';
+  paused: boolean;
+  paused_by?: string;
+  reason?: string;
+  paused_at?: string | null;
+  max_until?: string | null;
+  held?: string[];
+  checkpoint_at?: string | null;
+  deadline_remaining_seconds?: number | null;
+  resume_mode?: string;
+  ended_reason?: string;
+  running?: boolean;
+  enabled?: boolean;
+  source?: string;
 }
 
 export interface AgentSessionCredential {
@@ -987,7 +1245,8 @@ export interface AgentRunControlView {
   pending_questions: (AgentSpecialistQuestion & { specialist_id: string; specialist: string })[];
   constraints: AgentOperatorConstraint[];
   deepen_requests: AgentDeepenRequest[];
-  flags: { constraints: boolean; specialist_ask_operator: boolean; side_questions: boolean; hypothesis_reopen_gate: boolean };
+  flags: { constraints: boolean; specialist_ask_operator: boolean; side_questions: boolean; hypothesis_reopen_gate: boolean; run_pause?: boolean };
+  pause?: AgentRunPauseView;
 }
 
 export interface AssetImportResult {
@@ -2115,6 +2374,21 @@ export interface AgentTrafficPage {
   offset: number;
 }
 
+/** f7: one row of the organization-wide traffic list. */
+export interface OrgTrafficItem extends Omit<AgentTrafficItem, 'cursor'> {
+  session_id: string;
+  session_title: string;
+}
+
+export interface OrgTrafficPage {
+  total: number;
+  items: OrgTrafficItem[];
+  limit: number;
+  offset: number;
+  sessions_searched: number;
+  sessions_truncated: boolean;
+}
+
 export interface AgentTrafficMessage {
   headers: Record<string, string>;
   body: string;
@@ -2142,6 +2416,7 @@ export interface AgentTrafficDetail {
   signed_by?: { hook: number; version: number }[];
   signing_errors?: { hook: number; version: number; error: string }[];
   websocket?: AgentWebSocketView | null;
+  tcp?: AgentTcpStreamView | null;
   sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
 }
 
@@ -2161,6 +2436,41 @@ export interface AgentWebSocketView {
   frames_dropped: number;
   closed: boolean;
   error: string;
+  // f7: sandbox tunnels (probe-egress) also report these.
+  end_reason?: string;
+  close_code?: number | null;
+  bytes_up?: number;
+  bytes_down?: number;
+  duration_s?: number | null;
+  origin?: string;
+}
+
+/** f7 (T11): a raw TCP (SOCKS) stream recorded as traffic. */
+export interface AgentTcpStreamView {
+  host: string;
+  port: number;
+  ip?: string;
+  bytes_up: number;
+  bytes_down: number;
+  duration_s?: number | null;
+  opened_at?: number | null;
+  tool?: string;
+  capture?: {
+    up_bytes: number;
+    down_bytes: number;
+    up_truncated: boolean;
+    down_truncated: boolean;
+    available: boolean;
+  };
+}
+
+export interface AgentTcpCapturePreview {
+  evidence_id: string;
+  direction: 'up' | 'down';
+  bytes: number;
+  truncated: boolean;
+  text?: string;
+  hex?: string;
 }
 
 // --- P11 traffic shaping and network controls ---------------------------
@@ -2306,6 +2616,9 @@ export interface AgentTrafficSettings {
   egress_profiles?: EgressProfileInfo[];
   full_body_max_bytes?: number | null;
   effective_full_body_max_bytes?: number;
+  tcp_capture_bytes?: number | null;
+  effective_tcp_capture_bytes?: number;
+  tcp_capture_max?: number;
   full_body_max_limit?: number;
 }
 
@@ -2445,7 +2758,7 @@ export interface RunGoal {
   id: string;
   title: string;
   verify: string;
-  status: 'open' | 'proven' | 'waived';
+  status: 'open' | 'proven' | 'waived' | 'withdrawn';
   source: string;
   evidence_ids: string[];
   finding_ids: number[];
@@ -2574,6 +2887,8 @@ export interface RunArchive {
   created_at: string | null;
   verified_at: string | null;
   restored_at: string | null;
+  /** f4a: legal hold; a held archive cannot be deleted or purged. */
+  hold?: boolean;
 }
 
 export interface RunArchiveSchedule {
@@ -2583,11 +2898,64 @@ export interface RunArchiveSchedule {
   trim: boolean;
   interval_hours: number;
   max_per_pass: number;
+  /** f4a: delete archives older than N days (0 = keep forever). */
+  retention_days?: number;
   next_run_at: string | null;
   last_run_at: string | null;
-  last_result: { archived?: number; skipped?: number; failed?: number; error?: string } | null;
+  last_result: { archived?: number; skipped?: number; failed?: number; error?: string; purged?: number } | null;
   running: boolean;
   worker_enabled: boolean;
+}
+
+/** f4a: run concurrency cap and launch queue. */
+export interface RunQueueEntry {
+  id: number;
+  session_id: string;
+  user_id: number | null;
+  kind: string;
+  status: 'queued' | 'admitted' | 'started' | 'cancelled' | 'expired' | 'failed';
+  reason: string | null;
+  position: number | null;
+  mode: string | null;
+  objective_preview: string;
+  enqueued_at: string | null;
+  admitted_at: string | null;
+  finished_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface RunQueueState {
+  organization_id: number;
+  max_running_runs: number;
+  global_cap: number;
+  running: number;
+  running_sessions: string[];
+  halted: boolean;
+  queued: RunQueueEntry[];
+  recent: RunQueueEntry[];
+}
+
+export interface RunQueueSettings {
+  organization_id: number;
+  max_running_runs: number;
+  global_cap: number;
+  worker_enabled: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface RunGoalChange extends RunGoal {
+  steer_queued: boolean;
+  live: boolean;
+  revived: boolean | 'queued';
+}
+
+export interface RunGoalInput {
+  title?: string;
+  verify?: string;
+  scope?: { hosts?: string[]; urls?: string[]; asset_ids?: number[] };
+  clear_scope?: boolean;
+  revive?: boolean;
 }
 
 export interface RunArchiveSigningKey {
@@ -2643,6 +3011,12 @@ export interface LlmProfile {
   posture_status: 'unknown' | 'pass' | 'fail';
   posture_checked_at: string | null;
   posture_result: LlmPostureResult | null;
+  /** f6: shared request rate limit (null = unlimited). */
+  rate_per_second: number | null;
+  rate_per_minute: number | null;
+  /** f6: Anthropic extended thinking budget; OpenAI reasoning_effort ('' = off). */
+  thinking_budget_tokens: number | null;
+  reasoning_effort: '' | 'minimal' | 'low' | 'medium' | 'high';
   created_at: string | null;
   updated_at: string | null;
 }
@@ -3453,6 +3827,45 @@ class ApiClient {
     return response.data;
   }
 
+  async getAssetScopeRules(sessionId?: string): Promise<{ rules: AssetScopeRule[]; kinds: string[]; actions: string[] }> {
+    const response = await this.client.get('/asset-rules', { params: sessionId ? { session_id: sessionId } : {} });
+    return response.data;
+  }
+
+  async createAssetScopeRule(body: AssetScopeRuleInput): Promise<AssetScopeRule> {
+    const response = await this.client.post('/asset-rules', body);
+    return response.data;
+  }
+
+  async updateAssetScopeRule(id: number, body: Partial<AssetScopeRuleInput>): Promise<AssetScopeRule> {
+    const response = await this.client.put(`/asset-rules/${id}`, body);
+    return response.data;
+  }
+
+  async deleteAssetScopeRule(id: number): Promise<void> {
+    await this.client.delete(`/asset-rules/${id}`);
+  }
+
+  async testAssetScopeRules(host: string, sessionId?: string): Promise<AssetScopeRuleTest> {
+    const response = await this.client.post('/asset-rules/test', { host, session_id: sessionId || null });
+    return response.data;
+  }
+
+  async getAgentIntegrationSettings(): Promise<AgentIntegrationSettings> {
+    const response = await this.client.get('/agent/integrations');
+    return response.data;
+  }
+
+  async updateAgentIntegrationSettings(body: Partial<Pick<AgentIntegrationSettings, 'oob_server' | 'oob_token' | 'ssrf_verification_url' | 'asset_enrichment'>>): Promise<AgentIntegrationSettings> {
+    const response = await this.client.put('/agent/integrations', body);
+    return response.data;
+  }
+
+  async testOobServer(): Promise<OobTestResult> {
+    const response = await this.client.post('/agent/integrations/oob/test');
+    return response.data;
+  }
+
   async getAdbEndpoints(): Promise<{ enabled: boolean; endpoints: AdbEndpoint[] }> {
     const response = await this.client.get('/agent/adb/endpoints');
     return response.data;
@@ -3685,6 +4098,146 @@ class ApiClient {
     return response.data;
   }
 
+  // Agent definitions and versions (f5: P33, E21)
+  async listAgentDefinitions(): Promise<{ enabled: boolean; agents: AgentDefinitionSummary[] }> {
+    const response = await this.client.get('/agent/definitions');
+    return response.data;
+  }
+
+  async getAgentDefinitionMeta(): Promise<AgentDefinitionMeta> {
+    const response = await this.client.get('/agent/definitions/meta');
+    return response.data;
+  }
+
+  async getAgentDefinition(key: string): Promise<AgentDefinitionView> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}`);
+    return response.data;
+  }
+
+  async createAgentDefinition(payload: AgentDefinitionPayload & { key: string }): Promise<AgentDefinitionView> {
+    const response = await this.client.post('/agent/definitions', payload);
+    return response.data;
+  }
+
+  async saveAgentDefinition(key: string, payload: AgentDefinitionPayload): Promise<AgentDefinitionView> {
+    const response = await this.client.put(`/agent/definitions/${encodeURIComponent(key)}`, payload);
+    return response.data;
+  }
+
+  async deleteAgentDefinition(key: string): Promise<void> {
+    await this.client.delete(`/agent/definitions/${encodeURIComponent(key)}`);
+  }
+
+  async listAgentDefinitionVersions(key: string): Promise<{ key: string; versions: AgentDefinitionVersion[] }> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}/versions`);
+    return response.data;
+  }
+
+  async diffAgentDefinition(key: string, fromVersion: number, toVersion?: number): Promise<{ diff: string; from_version: number; to_version: number }> {
+    const response = await this.client.get(`/agent/definitions/${encodeURIComponent(key)}/diff`, {
+      params: { from_version: fromVersion, ...(toVersion ? { to_version: toVersion } : {}) },
+    });
+    return response.data;
+  }
+
+  async restoreAgentDefinition(key: string, version: number): Promise<AgentDefinitionView> {
+    const response = await this.client.post(`/agent/definitions/${encodeURIComponent(key)}/versions/${version}/restore`);
+    return response.data;
+  }
+
+  // Tool catalog overrides (f5: P24)
+  async listToolOverrides(): Promise<{ enabled: boolean; overrides: ToolOverride[]; agents: string[]; max_description: number }> {
+    const response = await this.client.get('/agent/tool-overrides');
+    return response.data;
+  }
+
+  async getToolOverride(tool: string): Promise<{ tool: string; override: ToolOverride | null; schema: Record<string, { type: string; required: boolean }> | null; default_doc: string }> {
+    const response = await this.client.get(`/agent/tool-overrides/${encodeURIComponent(tool)}`);
+    return response.data;
+  }
+
+  async saveToolOverride(tool: string, payload: { description: string | null; defaults: Record<string, unknown>; disabled: boolean; agents: string[] | null }): Promise<ToolOverride> {
+    const response = await this.client.put(`/agent/tool-overrides/${encodeURIComponent(tool)}`, payload);
+    return response.data;
+  }
+
+  async resetToolOverride(tool: string): Promise<void> {
+    await this.client.delete(`/agent/tool-overrides/${encodeURIComponent(tool)}`);
+  }
+
+  // Reporter agent (f5)
+  async getReporterSettings(): Promise<{ enabled: boolean; tools: string[] }> {
+    const response = await this.client.get('/agent/reporter/settings');
+    return response.data;
+  }
+
+  async setReporterSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+    const response = await this.client.put('/agent/reporter/settings', { enabled });
+    return response.data;
+  }
+
+  async getReportDraft(findingId: number): Promise<{ finding_id: number; report_draft: ReportDraft | null }> {
+    const response = await this.client.get(`/vulnerabilities/${findingId}/report-draft`);
+    return response.data;
+  }
+
+  async writeReportDraft(findingId: number): Promise<{ finding_id: number; report_draft: ReportDraft }> {
+    const response = await this.client.post(`/vulnerabilities/${findingId}/report-draft`);
+    return response.data;
+  }
+
+  async updateReportDraft(findingId: number, payload: { markdown?: string; status?: ReportDraft['status'] }): Promise<{ finding_id: number; report_draft: ReportDraft }> {
+    const response = await this.client.put(`/vulnerabilities/${findingId}/report-draft`, payload);
+    return response.data;
+  }
+
+  // Custom assistants (f5, AGENT_CUSTOM_ASSISTANTS)
+  async getAssistantPolicy(): Promise<{ tools: string[]; skills: string[]; catalog: string[] }> {
+    const response = await this.client.get('/agent/assistants/policy');
+    return response.data;
+  }
+
+  async setAssistantPolicy(tools: string[], skills: string[]): Promise<{ tools: string[]; skills: string[] }> {
+    const response = await this.client.put('/agent/assistants/policy', { tools, skills });
+    return response.data;
+  }
+
+  async listAssistants(): Promise<CustomAssistant[]> {
+    const response = await this.client.get('/agent/assistants');
+    return response.data;
+  }
+
+  async saveAssistant(payload: { name: string; description: string; prompt: string; tools: string[]; skills: string[] }, id?: number): Promise<CustomAssistant> {
+    const response = id
+      ? await this.client.put(`/agent/assistants/${id}`, payload)
+      : await this.client.post('/agent/assistants', payload);
+    return response.data;
+  }
+
+  async deleteAssistant(id: number): Promise<void> {
+    await this.client.delete(`/agent/assistants/${id}`);
+  }
+
+  async grantAssistantStartRun(id: number, startRun: boolean): Promise<CustomAssistant> {
+    const response = await this.client.put(`/agent/assistants/${id}/grant`, { start_run: startRun });
+    return response.data;
+  }
+
+  async listAssistantChats(id: number): Promise<{ id: number; title: string; updated_at: string | null }[]> {
+    const response = await this.client.get(`/agent/assistants/${id}/chats`);
+    return response.data;
+  }
+
+  async getAssistantChat(id: number, chatId: number): Promise<AssistantChat> {
+    const response = await this.client.get(`/agent/assistants/${id}/chats/${chatId}`);
+    return response.data;
+  }
+
+  async sendAssistantMessage(id: number, message: string, chatId?: number): Promise<{ chat: AssistantChat; new: AssistantChatMessage[] }> {
+    const response = await this.client.post(`/agent/assistants/${id}/chat`, { message, chat_id: chatId ?? null });
+    return response.data;
+  }
+
   // Session workspace, uploads, mentions (parity P28/P29/P30)
   async getWorkspace(sessionId: string): Promise<WorkspaceListing> {
     const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace`);
@@ -3701,6 +4254,15 @@ class ApiClient {
       params: { path }, responseType: 'blob',
     });
     return response.data as Blob;
+  }
+
+  /** f7: create or replace a text file (uploads or artifacts/); analyst; audited. */
+  async writeWorkspaceFile(sessionId: string, path: string, content: string,
+    opts: { overwrite?: boolean; expected_sha256?: string } = {}) {
+    const response = await this.client.put(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, {
+      path, content, ...opts,
+    });
+    return response.data as { path: string; size: number; sha256: string; created: boolean; preview: WorkspaceEntry['preview'] };
   }
 
   async deleteWorkspaceFile(sessionId: string, path: string): Promise<void> {
@@ -3995,6 +4557,9 @@ class ApiClient {
     status?: string;
     assigned_to?: string;
     remediation_deadline?: string;
+    /** f4a: disclosure/bounty state for every selected finding. */
+    report_state?: string;
+    report_note?: string;
   }) {
     const response = await this.client.post('/vulnerabilities/bulk-update', data);
     return response.data;
@@ -5698,6 +6263,12 @@ class ApiClient {
     return response.data as { deleted: number; kept: string[]; kept_count: number; matched: number; host: string | null };
   }
 
+  /** f7: traffic across every session of the caller's organization (analyst). */
+  async listOrgTraffic(filters: AgentTrafficFilters & { session_id?: string } = {}, limit = 50, offset = 0) {
+    const response = await this.client.get('/agent/traffic', { params: { ...filters, limit, offset } });
+    return response.data as OrgTrafficPage;
+  }
+
   /** Admin: purge one host's traffic across every session of the organization. */
   async purgeOrgTrafficHost(host: string, force = false) {
     const response = await this.client.delete('/agent/traffic', { params: { host, ...(force ? { force: true } : {}) } });
@@ -5713,6 +6284,22 @@ class ApiClient {
   /** Full stored response body of one exchange (may be larger than the inline preview). */
   async downloadAgentTrafficBody(sessionId: string, evidenceId: string) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/body`, {
+      responseType: 'blob',
+    });
+    return response.data as Blob;
+  }
+
+  /** f7 (T11): preview of one direction of a captured raw TCP stream. */
+  async getAgentTcpCapture(sessionId: string, evidenceId: string, direction: 'up' | 'down') {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/tcp-capture`, {
+      params: { direction },
+    });
+    return response.data as AgentTcpCapturePreview;
+  }
+
+  async downloadAgentTcpCapture(sessionId: string, evidenceId: string, direction: 'up' | 'down') {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic/${evidenceId}/tcp-capture`, {
+      params: { direction, download: true },
       responseType: 'blob',
     });
     return response.data as Blob;
@@ -6060,7 +6647,7 @@ class ApiClient {
     return (await this.client.post(`/agent/archives/${id}/restore`, {}, { timeout: 300000 })).data;
   }
 
-  async batchArchiveRuns(body: { older_than_days: number; trim?: boolean; limit?: number }) {
+  async batchArchiveRuns(body: { older_than_days?: number; session_ids?: string[]; trim?: boolean; limit?: number }) {
     return (await this.client.post('/agent/archives/batch', body, { timeout: 600000 })).data as {
       archived: RunArchive[]; skipped: { session_id: string; reason: string }[]; failed: { session_id: string; error: string }[];
     };
@@ -6071,8 +6658,64 @@ class ApiClient {
   }
 
   async updateRunArchiveSchedule(body: Partial<Pick<RunArchiveSchedule,
-    'enabled' | 'older_than_days' | 'trim' | 'interval_hours' | 'max_per_pass'>>): Promise<RunArchiveSchedule> {
+    'enabled' | 'older_than_days' | 'trim' | 'interval_hours' | 'max_per_pass' | 'retention_days'>>): Promise<RunArchiveSchedule> {
     return (await this.client.put('/agent/archives/schedule', body)).data;
+  }
+
+  // f4a: archive get / hold / delete
+  async getRunArchive(id: number): Promise<RunArchive & { manifest_files: { path: string; size: number }[] }> {
+    return (await this.client.get(`/agent/archives/${id}`)).data;
+  }
+
+  async setRunArchiveHold(id: number, hold: boolean): Promise<RunArchive> {
+    return (await this.client.patch(`/agent/archives/${id}`, { hold })).data;
+  }
+
+  async deleteRunArchive(id: number): Promise<{ id: number; session_id: string; sha256: string }> {
+    return (await this.client.delete(`/agent/archives/${id}`)).data;
+  }
+
+  async batchDeleteRunArchives(archiveIds: number[]): Promise<{
+    deleted: { id: number; session_id: string; sha256: string }[]; refused: { id: number; reason: string }[];
+  }> {
+    return (await this.client.post('/agent/archives/batch-delete', { archive_ids: archiveIds })).data;
+  }
+
+  // f4a: operator goal CRUD
+  async addRunGoal(sessionId: string, body: RunGoalInput & { title: string }): Promise<RunGoalChange> {
+    return (await this.client.post(`/agent/sessions/${sessionId}/goals`, body)).data;
+  }
+
+  async updateRunGoal(sessionId: string, goalId: string, body: RunGoalInput): Promise<RunGoalChange> {
+    return (await this.client.patch(`/agent/sessions/${sessionId}/goals/${goalId}`, body)).data;
+  }
+
+  async withdrawRunGoal(sessionId: string, goalId: string, reason = '', revive = false): Promise<RunGoalChange> {
+    return (await this.client.delete(`/agent/sessions/${sessionId}/goals/${goalId}`, { params: { reason, revive } })).data;
+  }
+
+  // f4a: run concurrency queue
+  async getRunQueue(): Promise<RunQueueState> {
+    return (await this.client.get('/agent/run-queue')).data;
+  }
+
+  async cancelQueuedRun(entryId: number): Promise<RunQueueEntry> {
+    return (await this.client.delete(`/agent/run-queue/${entryId}`)).data;
+  }
+
+  async getRunQueueSettings(): Promise<RunQueueSettings> {
+    return (await this.client.get('/agent/run-queue/settings')).data;
+  }
+
+  async updateRunQueueSettings(maxRunningRuns: number): Promise<RunQueueSettings> {
+    return (await this.client.put('/agent/run-queue/settings', { max_running_runs: maxRunningRuns })).data;
+  }
+
+  // f4a: set or clear the category of several runs
+  async batchSetRunCategory(sessionIds: string[], categoryId: number | null): Promise<{
+    updated: string[]; refused: { session_id: string; reason: string }[]; category_id: number | null;
+  }> {
+    return (await this.client.post('/agent/conversations/batch-category', { session_ids: sessionIds, category_id: categoryId })).data;
   }
 
   async getRunArchiveSigningKey(): Promise<RunArchiveSigningKey> {
@@ -6173,6 +6816,53 @@ class ApiClient {
     };
   }
 
+  async getBuiltinInterceptionRules() {
+    const response = await this.client.get('/agent/interception/builtin-rules');
+    return response.data as { rules: BuiltinInterceptionRule[]; note: string };
+  }
+
+  async setBuiltinInterceptionRule(ruleId: string, enabled: boolean, reason = '') {
+    const response = await this.client.put(
+      `/agent/interception/builtin-rules/${encodeURIComponent(ruleId)}`, { enabled, reason });
+    return response.data as { rule: BuiltinInterceptionRule };
+  }
+
+  async getInterceptJudge() {
+    const response = await this.client.get('/agent/interception/judge');
+    return response.data as InterceptJudgeConfig;
+  }
+
+  async setInterceptJudge(config: Pick<InterceptJudgeConfig, 'mode' | 'policy_text' | 'timeout_s'>) {
+    const response = await this.client.put('/agent/interception/judge', config);
+    return response.data as InterceptJudgeConfig;
+  }
+
+  async getInterceptJudgeUsage(days = 30) {
+    const response = await this.client.get('/agent/interception/judge/usage', { params: { days } });
+    return response.data as { days: InterceptJudgeUsageDay[]; totals: InterceptJudgeUsageDay };
+  }
+
+  async getBaselineExemptions() {
+    const response = await this.client.get('/agent/interception/baseline-exemptions');
+    return response.data as { exemptions: string[]; invalid_stored_list: boolean; gate_enabled: boolean };
+  }
+
+  async setBaselineExemptions(exemptions: string[]) {
+    const response = await this.client.put('/agent/interception/baseline-exemptions', { exemptions });
+    return response.data as { exemptions: string[] };
+  }
+
+  async getRoePresets(organizationId: number) {
+    const response = await this.client.get(`/roe/${organizationId}/presets`);
+    return response.data as { presets: RoeScopePreset[]; roe_enabled: boolean };
+  }
+
+  async applyRoePreset(organizationId: number, presetId: string, applied: boolean) {
+    const response = await this.client.post(
+      `/roe/${organizationId}/presets/${encodeURIComponent(presetId)}`, { applied });
+    return response.data as { presets: RoeScopePreset[]; changed: string[]; scope_out: string[]; roe_enabled: boolean };
+  }
+
   async getAgentTrustedSources() {
     const response = await this.client.get('/agent/interception/trusted-sources');
     return response.data as TrustedSources;
@@ -6230,6 +6920,21 @@ class ApiClient {
   async getAgentCoverageFrontier(sessionId: string, scope?: string[]) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/frontier`, { params: scope?.length ? { scope: scope.join(',') } : undefined });
     return response.data as AgentCoverageFrontier;
+  }
+
+  async getAgentRunAssets(sessionId: string, includeDetached = true) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/run-assets`, { params: { include_detached: includeDetached } });
+    return response.data as { enabled: boolean; active: number; assets: AgentRunAsset[] };
+  }
+
+  async attachAgentRunAsset(sessionId: string, body: { value?: string; asset_id?: number; summary?: string }) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/run-assets`, body);
+    return response.data as AgentRunAsset;
+  }
+
+  async detachAgentRunAsset(sessionId: string, runAssetId: number) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/run-assets/${runAssetId}`);
+    return response.data as AgentRunAsset;
   }
 
   async getAgentCoverageWaivers(sessionId: string) {
@@ -6400,14 +7105,87 @@ class ApiClient {
     return response.data as AgentDeepenRequest & { run_in_progress: boolean };
   }
 
-  async getAgentSideQuestions(sessionId: string) {
-    const response = await this.client.get(`/agent/sessions/${sessionId}/side-questions`);
-    return response.data as { items: AgentSideQuestion[] };
+  async getAgentSideQuestions(sessionId: string, before?: number) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/side-questions`, {
+      params: before ? { before } : undefined,
+    });
+    return response.data as AgentSideQuestionPage;
   }
 
-  async askAgentSideQuestion(sessionId: string, question: string) {
-    const response = await this.client.post(`/agent/sessions/${sessionId}/side-questions`, { question });
+  /** f4b: submit (202) and follow the answer with streamAgentSideQuestion. */
+  async askAgentSideQuestion(sessionId: string, question: string,
+    opts: { specialist?: string; client_request_id?: string } = {}) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/side-questions`, {
+      question, ...opts,
+    });
     return response.data as AgentSideQuestion;
+  }
+
+  async cancelAgentSideQuestion(sessionId: string, requestId: string) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/side-questions/${requestId}/cancel`);
+    return response.data as AgentSideQuestion;
+  }
+
+  async clearAgentSideQuestions(sessionId: string) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/side-questions`);
+    return response.data as { cleared: number };
+  }
+
+  /**
+   * f4b: the cumulative answer over server-sent events (fetch, so the bearer
+   * token is sent). Resolves at a terminal state, a clear, or on abort.
+   */
+  async streamAgentSideQuestion(sessionId: string, requestId: string,
+    onSnapshot: (row: AgentSideQuestion | null) => void, signal: AbortSignal) {
+    const token = await this.ensureFreshToken();
+    const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
+    const response = await fetch(
+      `${base}/agent/sessions/${sessionId}/side-questions/${requestId}/events`, {
+        headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        signal,
+      });
+    if (!response.ok || !response.body) throw new Error(`Answer stream failed (${response.status})`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf('\n\n');
+      while (split >= 0) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        if (block.includes('event: cleared')) onSnapshot(null);
+        if (block.includes('event: snapshot')) {
+          const data = block.split('\n').find((line) => line.startsWith('data: '));
+          if (data) {
+            try {
+              onSnapshot(JSON.parse(data.slice(6)) as AgentSideQuestion);
+            } catch {
+              // ignore a malformed event
+            }
+          }
+        }
+        split = buffer.indexOf('\n\n');
+      }
+    }
+  }
+
+  async getAgentRunPause(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/pause`);
+    return response.data as AgentRunPauseView;
+  }
+
+  async pauseAgentRun(sessionId: string, reason = '') {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/pause`, { reason });
+    return response.data as AgentRunPauseView & { ok: boolean };
+  }
+
+  async resumeAgentRun(sessionId: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/resume`);
+    return response.data as { ok: boolean; state: string; resume_mode: 'live' | 'rebuilt'; revived?: boolean };
   }
 
   async getAgentSessionCredentials(sessionId: string) {

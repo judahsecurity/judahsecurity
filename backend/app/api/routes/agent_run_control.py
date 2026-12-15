@@ -11,7 +11,9 @@ needs an analyst.
   running specialist, without stopping the run.
 * ``GET/POST /findings/deepen``, ``GET /findings/deepenable``: queue a
   critical follow-up for a finding into the session's task graph.
-* ``GET/POST /side-questions``: ask about the run from a read-only snapshot.
+* ``GET/POST/DELETE /side-questions``, ``GET /side-questions/{rid}[/events]``,
+  ``POST /side-questions/{rid}/cancel``: async side questions about the run
+  (or one running specialist), streamed over SSE (f4b).
 * ``GET/POST /credentials``, ``POST /credentials/{id}/rotate|approve``,
   ``DELETE /credentials/{id}``: encrypted test identities, masked in output.
 """
@@ -19,9 +21,12 @@ needs an analyst.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -31,6 +36,7 @@ from app.services.agent import operator_constraints, operator_deepen, session_cr
 from app.services.agent import side_questions, specialist_control
 
 router = APIRouter(prefix="/agent/sessions", tags=["agent-run-control"])
+_SSE_POLL_SECONDS = 0.3
 
 
 def _session_org(db: Session, current_user: User, session_id: str) -> int:
@@ -64,9 +70,16 @@ def run_control_view(session_id: str, current_user: User = Depends(require_viewe
     from app.services.agent.run_control import has_running_task
 
     org_id = _session_org(db, current_user, session_id)
+    from app.services.agent import run_pause
+
+    try:
+        pause = run_pause.view_for(session_id, org_id)
+    except LookupError:
+        pause = {"state": "none", "paused": False}
     return {
         "session_id": session_id,
         "run_in_progress": has_running_task(session_id),
+        "pause": pause,
         "specialists": specialist_control.list_specialists(session_id),
         "pending_questions": specialist_control.pending_questions(session_id),
         "constraints": operator_constraints.list_constraints(org_id, session_id, db=db),
@@ -75,6 +88,7 @@ def run_control_view(session_id: str, current_user: User = Depends(require_viewe
             "constraints": bool(getattr(settings, "AGENT_OPERATOR_CONSTRAINTS", True)),
             "specialist_ask_operator": bool(getattr(settings, "AGENT_SPECIALIST_ASK_OPERATOR", False)),
             "side_questions": bool(getattr(settings, "AGENT_SIDE_QUESTIONS", True)),
+            "run_pause": bool(getattr(settings, "AGENT_RUN_PAUSE_ENABLED", True)),
             "hypothesis_reopen_gate": bool(getattr(settings, "AGENT_HYPOTHESIS_REOPEN_GATE", False)),
         },
     }
@@ -287,27 +301,119 @@ def deepen_finding(session_id: str, payload: DeepenIn,
 
 class SideQuestionIn(BaseModel):
     question: str = Field(min_length=1, max_length=side_questions.MAX_QUESTION)
+    client_request_id: Optional[str] = Field(default=None, max_length=64)
+    # A running specialist (handle id or name); empty asks about the whole run.
+    specialist: Optional[str] = Field(default=None, max_length=120)
+    # Wait for the answer (the old synchronous behaviour).
+    wait: bool = False
 
 
 @router.get("/{session_id}/side-questions")
-async def list_side_questions(session_id: str, current_user: User = Depends(require_viewer),
+async def list_side_questions(session_id: str, before: Optional[int] = Query(default=None, ge=1),
+                              limit: int = Query(default=20, ge=1, le=50),
+                              current_user: User = Depends(require_viewer),
                               db: Session = Depends(get_db)):
     org_id = _session_org(db, current_user, session_id)
-    return {"items": await asyncio.to_thread(side_questions.list_questions, org_id, session_id)}
+    return await asyncio.to_thread(side_questions.list_page, org_id, session_id,
+                                   before=before, limit=limit)
 
 
 @router.post("/{session_id}/side-questions")
 async def ask_side_question(session_id: str, payload: SideQuestionIn,
                             current_user: User = Depends(require_analyst),
                             db: Session = Depends(get_db)):
+    """Submit a side question: 202 with the request (stream it from ``/events``),
+    200 for an idempotent repeat or with ``wait``."""
     if not side_questions.enabled():
         raise HTTPException(status_code=404, detail="side questions are disabled")
     org_id = _session_org(db, current_user, session_id)
     try:
-        return await side_questions.ask(org_id, session_id, payload.question,
-                                        user_id=current_user.id)
+        request, created = await side_questions.submit(
+            org_id, session_id, payload.question, user_id=current_user.id,
+            target=payload.specialist or None, client_request_id=payload.client_request_id or "")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\"")) from exc
+    except side_questions.SideQuestionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except side_questions.SideQuestionBusy as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    if payload.wait:
+        await side_questions.wait_for(request["request_id"])
+        request = await asyncio.to_thread(side_questions.get_request, org_id,
+                                          request["request_id"]) or request
+        return request
+    return JSONResponse(status_code=202 if created else 200, content=request)
+
+
+def _owned_request(org_id: int, session_id: str, request_id: str) -> Dict[str, Any]:
+    row = side_questions.get_request(org_id, request_id)
+    if row is None or row["session_id"] != session_id:
+        raise HTTPException(status_code=404, detail="side question not found")
+    return row
+
+
+@router.get("/{session_id}/side-questions/{request_id}")
+async def get_side_question(session_id: str, request_id: str,
+                            current_user: User = Depends(require_viewer),
+                            db: Session = Depends(get_db)):
+    org_id = _session_org(db, current_user, session_id)
+    return await asyncio.to_thread(_owned_request, org_id, session_id, request_id)
+
+
+@router.get("/{session_id}/side-questions/{request_id}/events")
+async def stream_side_question(session_id: str, request_id: str, request: Request,
+                               current_user: User = Depends(require_viewer),
+                               db: Session = Depends(get_db)):
+    """SSE: ``snapshot`` events carry the whole request (cumulative answer) each
+    time it changes; ``cleared`` when it was deleted. Ends at a terminal state."""
+    org_id = _session_org(db, current_user, session_id)
+    first = await asyncio.to_thread(_owned_request, org_id, session_id, request_id)
+
+    async def events():
+        last = None
+        started = time.monotonic()
+        row: Optional[Dict[str, Any]] = first
+        while time.monotonic() - started < side_questions.timeout_seconds() + 60:
+            if row is None:
+                yield "event: cleared\ndata: {}\n\n"
+                return
+            key = (row["seq"], row["status"])
+            if key != last:
+                last = key
+                yield f"id: {row['seq']}\nevent: snapshot\ndata: {json.dumps(row)}\n\n"
+            if row["status"] in side_questions.TERMINAL:
+                return
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(_SSE_POLL_SECONDS)
+            row = await asyncio.to_thread(side_questions.get_request, org_id, request_id)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/{session_id}/side-questions/{request_id}/cancel")
+async def cancel_side_question(session_id: str, request_id: str,
+                               current_user: User = Depends(require_analyst),
+                               db: Session = Depends(get_db)):
+    org_id = _session_org(db, current_user, session_id)
+    await asyncio.to_thread(_owned_request, org_id, session_id, request_id)
+    out = await asyncio.to_thread(side_questions.cancel, org_id, request_id)
+    _audit(current_user, "agent.side_question_cancelled", org_id, session_id,
+           {"request_id": request_id})
+    return out
+
+
+@router.delete("/{session_id}/side-questions")
+async def clear_side_questions(session_id: str, current_user: User = Depends(require_analyst),
+                               db: Session = Depends(get_db)):
+    """Cancel the running side question and delete the side conversation."""
+    org_id = _session_org(db, current_user, session_id)
+    count = await asyncio.to_thread(side_questions.clear, org_id, session_id)
+    _audit(current_user, "agent.side_questions_cleared", org_id, session_id, {"count": count})
+    return {"cleared": count}
 
 
 # --------------------------------------------------------------------------

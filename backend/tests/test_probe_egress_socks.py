@@ -26,6 +26,7 @@ def _job(allowed):
 @pytest.fixture
 def socks(monkeypatch):
     monkeypatch.setattr(egress, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(egress, "ALLOW_LOOPBACK_FOR_TESTS", True)  # f1: lab servers on 127.0.0.1
     server = egress._SocksServer(("127.0.0.1", 0), egress.SocksHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     token = "tok-" + "s" * 20

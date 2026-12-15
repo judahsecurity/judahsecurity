@@ -143,6 +143,26 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- /* f1: MCP images the runner itself refuses unless listed (the
+                   admission policy pins the same list). */}}
+            {{- if and .Values.sandbox.mcp.enabled (not .Values.sandbox.mcp.allowedImages) }}
+            {{- fail "sandbox.mcp.enabled needs sandbox.mcp.allowedImages (exact image references, or repo@sha256: for any digest of a repository): MCP containers run third-party code" }}
+            {{- end }}
+            - {name: PROBE_MCP_ALLOWED_IMAGES, value: {{ join "," .Values.sandbox.mcp.allowedImages | quote }}}
+            {{- with $w.extraBinds }}
+            {{- $pairs := list }}
+            {{- range . }}
+            {{- if or (not .hostPath) (not .mountPath) (not (hasPrefix "/mnt/extra/" .mountPath)) }}
+            {{- fail "sandbox.worker.extraBinds entries need hostPath and a mountPath under /mnt/extra/" }}
+            {{- end }}
+            {{- $pairs = append $pairs (printf "%s:%s:ro" .hostPath .mountPath) }}
+            {{- end }}
+            {{- if not $w.extraBindRoots }}
+            {{- fail "sandbox.worker.extraBinds needs sandbox.worker.extraBindRoots (host roots the binds must sit under)" }}
+            {{- end }}
+            - {name: PROBE_WORKER_EXTRA_BINDS, value: {{ join "," $pairs | quote }}}
+            - {name: PROBE_WORKER_EXTRA_BIND_ROOTS, value: {{ join "," $w.extraBindRoots | quote }}}
+            {{- end }}
             - name: PROBE_KUBE_POD_LABELS
               value: {{ dict "app.kubernetes.io/part-of" (include "prowl.fullname" .) | toJson | quote }}
             {{- end }}

@@ -631,6 +631,12 @@ def _in_worker_thread(func):
 
     return wrapper
 
+def _discovery_refusal(manager: Any, text: str) -> str:
+    from app.services.agent.discovery_gate import refusal_for_claim
+
+    return refusal_for_claim(manager, text)
+
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
                       AndroidSurfaceTools, SandboxPtyTools, DeviceReTools):
     """Manager for ASM platform tools accessible by the AI agent."""
@@ -3570,6 +3576,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.mutation_leases import LeaseBusy, mutation_lease
         from app.services.agent.rsi_guard import refusal_for as rsi_refusal_for
 
+        # Org tool catalog (f5, P24): a disabled tool, or one not bound to the
+        # calling agent, is refused here; argument defaults fill missing keys.
+        # The gates below still decide every call.
+        from app.services.agent import tool_overrides as _tool_overrides
+
+        if _tool_overrides.enabled():
+            _org = current_organization_id.get()
+            if _org and not _tool_overrides.is_fresh(_org):
+                await asyncio.to_thread(_tool_overrides.warm, _org)
+            refused, tool_args = _tool_overrides.execution_check(
+                _org, _tool_overrides.current_agent(), tool_name, tool_args)
+            if refused is not None:
+                await append_action_async(active_run_id.get(), os.urandom(16).hex(), "skipped",
+                                          tool_name, target=current_seed_target.get() or "",
+                                          detail=refused["error"])
+                return refused
         # RSI Loop C guard (AGENT_RSI_GUARD): never let a run write its own
         # prompts, skills or code (docs/RSI_CONTRACT.md).
         guard = rsi_refusal_for(tool_name, tool_args)
@@ -3589,9 +3611,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                       detail="constant_response_gate")
             return refusal
         try:
-            from app.services.agent.mutation_leases import baseline_refusal
+            from app.services.agent.mutation_leases import baseline_refusal_async
 
-            baseline = baseline_refusal(self, tool_name, tool_args)
+            baseline = await baseline_refusal_async(self, tool_name, tool_args,
+                                                    get_tenant_context()[1])
         except Exception:
             logger.debug("mutation baseline check failed", exc_info=True)
             baseline = None
@@ -4112,6 +4135,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             elif tool_name == "adb":
                 from app.services.agent.adb_access import gate_view as _adb_gate_view
                 _gate_name, _gate_args = _adb_gate_view(tool_name, tool_args)
+            # f6: add_asset outside the run's declared scope is confirmed by default.
+            elif tool_name == "add_asset":
+                _gate_name, _gate_args = await self._add_asset_gate_view(tool_args or {})
             gate_result = (await _gate_tool(_gate_name, _gate_args, org_id, _sess)
                            if _gate_name else {"decision": "auto"})
             if gate_result.get("decision") == "deny":
@@ -5890,6 +5916,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if len(parts) > 2:
             root = ".".join(parts[-2:])
 
+        # f6: an asset created for a finding is monitored only when it is in
+        # the run's declared scope.
+        from app.services.agent.agent_assets import in_run_scope
+
         new_asset = Asset(
             organization_id=org_id,
             name=target_clean,
@@ -5898,11 +5928,41 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             root_domain=root,
             discovery_source="agent",
             status=AssetStatus.DISCOVERED,
-            is_monitored=True,
+            is_monitored=in_run_scope(target_clean, self._run_scope_hosts()),
         )
         db.add(new_asset)
         db.flush()
         return new_asset
+
+    def _run_scope_hosts(self) -> List[str]:
+        """The run's declared scope: session scope, seed target, identities, exemptions."""
+        try:
+            from app.services.agent.assessment_scope import allowed_hosts
+
+            return sorted(allowed_hosts(self))
+        except Exception:
+            logger.debug("run scope unavailable for add_asset", exc_info=True)
+            return []
+
+    async def _add_asset_gate_view(self, tool_args: Dict[str, Any]) -> tuple:
+        """f6: an add_asset outside the run's declared scope is gated under its own
+        policy name (``add_asset_out_of_run_scope``, confirm by default)."""
+        from app.core.config import settings as _settings
+        from app.services.agent.agent_assets import OUT_OF_RUN_SCOPE_POLICY, classify_standalone
+
+        args = tool_args or {}
+        if not getattr(_settings, "AGENT_ADD_ASSET_SCOPE_CHECK", True):
+            return "add_asset", args
+        _, org_id = get_tenant_context()
+        value = str(args.get("value") or "")
+        if not org_id or not value.strip():
+            return "add_asset", args
+        verdict = await asyncio.to_thread(
+            classify_standalone, int(org_id), value, session_id=current_session_id.get(),
+            run_hosts=self._run_scope_hosts())
+        if verdict.get("decision") == "org_scope":
+            return OUT_OF_RUN_SCOPE_POLICY, {**args, "scope_reason": verdict.get("reason", "")}
+        return "add_asset", args
 
     @_in_worker_thread
     def add_asset(
@@ -5912,17 +5972,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         description: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
-        """Add a target to the asset inventory so it can be scanned and receive findings.
+        """Add an in-scope target to the asset inventory so it can be scanned and receive findings.
 
-        Use this when a target URL/domain/IP is not yet in the database. The asset
-        will be created with status=discovered and can then be used with create_finding,
-        query_assets, and scan tools.
+        Use this when a target URL/domain/IP is not yet in the database. Only
+        hosts in the organization's scope are added (asset block/allow rules
+        and the Rules of Engagement apply). A host outside this run's declared
+        scope needs an operator's approval and is added unmonitored. A host
+        outside the organization's scope is recorded as a fact, not an asset.
 
         Args:
             value: The hostname, domain, IP, or URL to add (e.g. "test-git.glensserver.com")
             asset_type: Optional override — DOMAIN, SUBDOMAIN, IP_ADDRESS, URL, etc. Auto-detected if omitted.
             description: Optional description of the asset.
         """
+        from app.core.config import settings as _settings
+        from app.services.agent.agent_assets import classify, record_refused
+
         _, org_id = get_tenant_context()
         if not org_id:
             return "Error: No organization context."
@@ -5930,15 +5995,42 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             return "Error: 'value' is required (hostname, domain, IP, or URL)."
 
         target_clean = self._extract_hostname(value.strip())
+        session_id = current_session_id.get()
+        scope_check = bool(getattr(_settings, "AGENT_ADD_ASSET_SCOPE_CHECK", True))
 
         db = SessionLocal()
         try:
+            verdict = {"decision": "run_scope", "host": target_clean, "reason": "scope check off"}
+            if scope_check:
+                verdict = classify(db, int(org_id), value.strip(), session_id=session_id,
+                                   run_hosts=self._run_scope_hosts())
+                decision = verdict["decision"]
+                if decision == "rules_unavailable":
+                    from app.services.asset_scope_rules import UNAVAILABLE_MESSAGE
+
+                    return f"Error: {UNAVAILABLE_MESSAGE}"
+                if decision in ("blocked", "out_of_scope"):
+                    host = verdict.get("host") or target_clean
+                    kind = record_refused(int(org_id), session_id, host, verdict["reason"],
+                                          description=description or "")
+                    stored = {"fact": "recorded as a fact", "note": "recorded as a note"}.get(
+                        kind, "already recorded")
+                    return (f"Not added: {host} is {decision.replace('_', ' ')} "
+                            f"({verdict['reason']}). {stored.capitalize()}; it is not an asset "
+                            "and must not be tested. If it should be in scope, ask the operator.")
+                target_clean = verdict.get("host") or target_clean
+
             existing = (
                 db.query(Asset)
                 .filter(Asset.organization_id == org_id, Asset.value.ilike(target_clean))
                 .first()
             )
             if existing:
+                if session_id:
+                    from app.services.agent.run_assets import note_agent_added
+
+                    note_agent_added(int(org_id), session_id, existing.value,
+                                     summary="add_asset: already in the inventory")
                 return (
                     f"Asset already exists: id={existing.id}, value={existing.value}, "
                     f"type={existing.asset_type.value if existing.asset_type else 'N/A'}. "
@@ -5957,6 +6049,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if len(parts) > 2:
                 root = ".".join(parts[-2:])
 
+            in_run = verdict["decision"] == "run_scope"
             new_asset = Asset(
                 organization_id=org_id,
                 name=target_clean,
@@ -5965,15 +6058,35 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 root_domain=root,
                 discovery_source="agent",
                 status=AssetStatus.DISCOVERED,
-                is_monitored=True,
+                in_scope=True,
+                # Monitored only inside the run's declared scope; an approved
+                # host outside it waits for an operator to opt it in.
+                is_monitored=in_run,
+                association_reason=(f"Added by agent run {session_id}: {verdict['reason']}"[:500]
+                                    if session_id else None),
                 description=(description or "")[:2000] if description else None,
             )
             db.add(new_asset)
             db.commit()
             db.refresh(new_asset)
+            if session_id:
+                from app.services.agent.run_assets import note_agent_added
+
+                note_agent_added(int(org_id), session_id, new_asset.value,
+                                 summary=f"add_asset: {verdict.get('reason') or ''}")
+            enrichment = ""
+            try:
+                from app.services.agent.asset_enrichment import enqueue
+
+                queued = enqueue(int(org_id), new_asset.id, target_clean, session_id=session_id)
+                if queued.get("queued"):
+                    enrichment = f" DNS/HTTP enrichment queued (scans {queued['scan_ids']})."
+            except Exception:
+                logger.debug("add_asset enrichment failed", exc_info=True)
             return (
                 f"Asset added: id={new_asset.id}, value={new_asset.value}, "
-                f"type={new_asset.asset_type.value}. "
+                f"type={new_asset.asset_type.value}, monitored={'yes' if in_run else 'no'}."
+                f"{enrichment} "
                 f"You can now scan it and use create_finding with target='{new_asset.value}'."
             )
         except Exception as e:
@@ -6632,6 +6745,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                                verified=verification_level == "exploit_verified")
             except Exception:
                 logger.debug("finding notification skipped", exc_info=True)
+            try:
+                # Reporter agent (f5): a read-only Markdown draft for analyst
+                # review, when the org turned it on. Runs in the background.
+                from app.services.agent.reporter_agent import schedule as _schedule_report_draft
+
+                _schedule_report_draft(org_id, vuln.id)
+            except Exception:
+                logger.debug("report draft scheduling skipped", exc_info=True)
             chain_n = (agent_detection or {}).get("step_count") or 0
             msg = (
                 f"Finding created: id={vuln.id}, title={vuln.title[:60]}..., "
@@ -8570,6 +8691,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
         return compact_sandbox_result(result, max_chars=limit, spill=_spill)
 
+    def _record_sandbox_streams(self, result: Dict[str, Any]) -> None:
+        """f7: WebSockets (T14) and captured raw TCP (T11) of a sandbox job become evidence."""
+        from app.services.agent.sandbox_streams import record_sandbox_streams
+
+        record_sandbox_streams(self, result, tool=str(result.get("execution") or "sandbox"))
+
     def _record_probe_exchanges(self, exchanges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Store probe-egress recordings as redacted http_exchange evidence.
 
@@ -8740,13 +8867,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         rel = str(path or "").strip().lstrip("/")
         if not rel.startswith("artifacts/"):
             rel = f"artifacts/{rel}"
-        data = str(content or "").encode("utf-8")
-        if len(data) > 1024 * 1024:
-            return json.dumps({"success": False, "error": "content exceeds 1 MB"})
         try:
-            saved = await asyncio.to_thread(session_workspace.write_file, org_id, session_id, rel, data)
+            saved = await asyncio.to_thread(session_workspace.write_text, org_id, session_id, rel,
+                                            str(content or ""), writer="agent")
         except session_workspace.WorkspaceError as exc:
             return json.dumps({"success": False, "error": str(exc)})
+        # f7: agent writes are audited like operator writes.
+        from app.services.platform_audit import record as _audit
+
+        await asyncio.to_thread(_audit, "agent.workspace.write", organization_id=org_id,
+                                target=session_id, actor="agent",
+                                detail={"path": saved.get("path"), "size": saved.get("size"),
+                                        "sha256": saved.get("sha256"),
+                                        "created": saved.get("created"), "actor": "agent"})
         origin = str(origin or "").strip()
         if origin:
             # n3 (T59): the session ledger the confirmation gate reads.
@@ -8814,6 +8947,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             result["provenance"] = record_sandbox_exec(
                 kind="probe", command=source, scope_hosts=hosts,
                 runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
         oob_allowed = mode != "isolated" or bool(self._oob_callbacks_allowed)
@@ -8873,6 +9007,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             kind="shell", command=command,
             scope_hosts=self._probe_scope_hosts(allowed_hosts),
             runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = (
@@ -8925,6 +9060,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         result["provenance"] = record_sandbox_exec(
             kind="browser", command=script, scope_hosts=hosts,
             runner_identity=result.pop("runner_identity", None))
+        self._record_sandbox_streams(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = (
@@ -13813,6 +13949,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
+            # E18 (f3): a "no more routes" negative needs real discovery.
+            discovery_refusal=lambda text: _discovery_refusal(self, text),
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -13834,6 +13972,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             live_hunt.hunt_spend_meter.reset(meter_token)
         summary["spend_usd"] = round(float(meter.get("usd") or 0) - spend_before, 4)
         summary["run_spend_usd"] = round(float(meter.get("usd") or 0), 4)
+        if summary.get("stop_reason") == "planner_failed":
+            # f3: a failed planner is a failure, not a quiet "idle"; the run
+            # ledger receipt surfaces it in the outcome card.
+            from app.services.agent.action_ledger import active_run_id, append_action_async
+
+            last = (summary.get("planner_failures") or [{}])[-1]
+            await append_action_async(
+                active_run_id.get(), os.urandom(16).hex(), "failed", "run_hunt_engine",
+                target=active_target,
+                detail=(f"planner_failed: {last.get('error')} input={last.get('fingerprint')} "
+                        f"failures={len(summary.get('planner_failures') or [])}")[:300])
         brain_after = getattr(self, "_engagement_brain", None)
         if isinstance(brain_after, dict):
             from datetime import datetime
@@ -13850,8 +13999,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             brain_after["hunt_memory"] = engine.memory()
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
-        return {"success": True, "output": format_summary(summary), "hunt": summary,
-                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+        out = {"success": True, "output": format_summary(summary), "hunt": summary,
+               "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+        if summary.get("stop_reason") == "planner_failed":
+            out["warning"] = "hunt_planner_failed"
+        return out
 
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main
@@ -14909,6 +15061,13 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         from app.services.agent.constant_gate import reopen_reason_var
 
         reopen_reason_var.set(str(reopen_reason or "").strip()[:500])
+        try:
+            # Org agent definitions (f5): custom agents by key, disabled roles.
+            from app.services.agent import agent_definitions as _agent_definitions
+
+            await asyncio.to_thread(_agent_definitions.warm, get_tenant_context()[1])
+        except Exception:
+            logger.debug("agent definitions warm skipped", exc_info=True)
         goal_error = await self._bind_dispatch_goal(goal_id)
         if goal_error:
             return goal_error
@@ -15196,9 +15355,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 _, org_id = get_tenant_context()
                 db = SessionLocal()
                 try:
-                    from app.services.agent.model_router import get_llm_for_task
+                    from app.services.agent.model_router import _load_agent_config, get_llm_for_task
+
+                    agent_config = None
+                    bound = getattr(profile, "llm_profile_id", None)
+                    if bound:
+                        # Agent definition binding (f5): this agent's task uses
+                        # the bound profile; a run's launch-time chain still wins.
+                        agent_config = dict(_load_agent_config(db, org_id) or {})
+                        agent_config["task_models"] = {
+                            **dict(agent_config.get("task_models") or {}), task: f"profile:{int(bound)}"}
                     return get_llm_for_task(
                         db, org_id, task,
+                        agent_config=agent_config,
                         temperature=0, timeout=120,
                         rotation_scope=current_session_id.get() or "",
                         agent=getattr(profile, "name", None),

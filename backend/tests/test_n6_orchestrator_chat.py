@@ -59,6 +59,18 @@ def env(monkeypatch):
 
     monkeypatch.setattr(chat, "launcher", fake_launch)
     monkeypatch.setattr(chat, "stopper", fake_stop)
+    paused = []
+
+    async def fake_pause(ctx, session_id, reason=""):
+        paused.append(session_id)
+        return {"state": "pausing"}
+
+    async def fake_resume(ctx, session_id):
+        paused.append("resume:" + session_id)
+        return {"state": "running", "resume_mode": "live"}
+
+    monkeypatch.setattr(chat, "pauser", fake_pause)
+    monkeypatch.setattr(chat, "resumer", fake_resume)
     import app.services.mcp_platform_server as mps
 
     monkeypatch.setattr(mps, "in_scope_host", lambda db, org, target: "app.test" if (
@@ -91,7 +103,7 @@ def env(monkeypatch):
     app.dependency_overrides[get_db] = db_dep
     app.dependency_overrides[require_viewer] = lambda: current["user"]
     yield SimpleNamespace(client=TestClient(app), factory=factory, audits=audits, users=users,
-                          current=current, launched=launched, stopped=stopped)
+                          current=current, launched=launched, stopped=stopped, paused=paused)
 
 
 def call(env, tool, **args):
@@ -127,7 +139,12 @@ def test_runs_are_org_scoped(env):
     assert out["ok"] is False and "not found" in out["error"]
     assert not env.stopped
     out = call(env, "pause_run", run_id="sess-mine").json()  # unique prefix
-    assert out["ok"] and env.stopped == ["sess-mine-1234"] and "no pause" in out["result"]["note"]
+    # f4b: pause holds the run, it no longer stops it.
+    assert out["ok"] and env.stopped == [] and out["result"]["state"] == "pausing"
+    assert env.paused == ["sess-mine-1234"]
+    out = call(env, "resume_run", run_id="sess-mine").json()
+    assert out["ok"] and out["result"]["resume_mode"] == "live"
+    assert call(env, "pause_run", run_id="sess-other-9876").json()["ok"] is False
 
 
 def test_start_run_needs_an_in_scope_target(env):

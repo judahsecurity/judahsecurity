@@ -70,6 +70,7 @@ from app.models.tenable_integration import TenableVmIntegration
 from app.models.crowdstrike_integration import CrowdStrikeIntegration, CrowdStrikeAssetLink
 from app.models.exposure_evidence import FindingSourceEvidence, ExposurePath, ExposurePathStep
 from app.models.netbrain_integration import NetBrainIntegration
+from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — f6
 
 __all__ = [
     "User",

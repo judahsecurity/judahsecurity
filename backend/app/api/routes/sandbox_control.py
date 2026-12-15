@@ -181,7 +181,7 @@ async def rerun_selftest(request: Request,
 @router.get("/admin/sandbox/egress-guard")
 async def egress_guard_export(
     session_id: Optional[str] = Query(None),
-    format: str = Query("json", pattern="^(json|nft|ipset)$"),
+    format: str = Query("json", pattern="^(json|nft|nft-sets|ipset)$"),
     source_cidr: str = Query("172.30.250.0/24"),
     mode: str = Query("enforce", pattern="^(enforce|log)$"),
     extra_hosts: str = Query("", max_length=4000),
@@ -201,11 +201,79 @@ async def egress_guard_export(
     allowlist = await asyncio.to_thread(guard.resolve, hosts, allow_private=allow_private)
     _audit("sandbox.egress_guard.export", current_user, org, session_id or f"organization:{org}",
            {"format": format, "hosts": len(allowlist["hosts"])})
+    return _guard_response(guard, allowlist, hosts, format, source_cidr, mode,
+                           {"session_id": session_id, "organization_id": org})
+
+
+def _guard_response(guard: Any, allowlist: Dict[str, Any], hosts: List[str], format: str,
+                    source_cidr: str, mode: str, extra: Dict[str, Any]):
+    key = guard.scope_key(hosts)
+    headers = {"X-Prowl-Scope-Key": key, "X-Prowl-Scope-Hash": allowlist.get("scope_hash", "")}
     if format == "nft":
-        return PlainTextResponse(guard.nft_script(allowlist, source_cidr=source_cidr, mode=mode))
+        return PlainTextResponse(guard.nft_script(allowlist, source_cidr=source_cidr, mode=mode), headers=headers)
+    if format == "nft-sets":
+        return PlainTextResponse(guard.nft_sets_script(allowlist, key=key), headers=headers)
     if format == "ipset":
-        return PlainTextResponse(guard.ipset_script(allowlist, source_cidr=source_cidr, mode=mode))
-    return {**allowlist, "scope": hosts, "session_id": session_id, "organization_id": org}
+        return PlainTextResponse(guard.ipset_script(allowlist, source_cidr=source_cidr, mode=mode), headers=headers)
+    return {**allowlist, "scope": hosts, "scope_key": key, **extra}
+
+
+_feed_last_hash: Dict[str, str] = {}
+
+
+@router.get("/admin/sandbox/egress-guard/feed")
+async def egress_guard_feed(
+    request: Request,
+    format: str = Query("nft-sets", pattern="^(json|nft|nft-sets)$"),
+    source_cidr: str = Query("172.30.250.0/24"),
+    mode: str = Query("enforce", pattern="^(enforce|log)$"),
+    extra_hosts: str = Query("", max_length=4000),
+    wait_scope: str = Query("", max_length=64),
+    timeout: float = Query(0, ge=0, le=55),
+):
+    """f1: the egress-guard sidecar's refresh feed (no user session).
+
+    ``Authorization: Bearer <AGENT_EGRESS_GUARD_FEED_TOKEN>``. Scope = every
+    live session of every organization plus ``extra_hosts``. With
+    ``wait_scope=<scope key>`` and ``timeout``, the answer waits (long poll)
+    until the host list differs from that key or the timeout passes; the
+    sidecar then swaps its sets, so a scope change reaches the host firewall
+    within about a second and DNS changes within one timeout.
+    """
+    import hmac
+
+    from app.core.config import settings
+    from app.services.agent import egress_guard_export as guard
+
+    secret = str(getattr(settings, "AGENT_EGRESS_GUARD_FEED_TOKEN", "") or "")
+    if len(secret) < 24:
+        raise HTTPException(status_code=404, detail="egress-guard feed is not enabled")
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied.encode(), f"Bearer {secret}".encode()):
+        raise HTTPException(status_code=401, detail="bad feed token")
+    try:
+        guard._cidr(source_cidr)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="source_cidr is not a network") from None
+    extras = [h for h in extra_hosts.split(",") if h.strip()]
+    hosts = guard.collect_scope_all(extras)
+    if wait_scope and timeout:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while guard.scope_key(hosts) == wait_scope and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(1.0)
+            hosts = guard.collect_scope_all(extras)
+    allow_private = bool(getattr(settings, "AGENT_EGRESS_GUARD_ALLOW_PRIVATE", False))
+    allowlist = await asyncio.to_thread(guard.resolve, hosts, allow_private=allow_private)
+    # Audit when what the guard enforces changes, not on every poll.
+    if _feed_last_hash.get(source_cidr) != allowlist["scope_hash"]:
+        _feed_last_hash[source_cidr] = allowlist["scope_hash"]
+        from app.services.platform_audit import record
+
+        await asyncio.to_thread(
+            record, "sandbox.egress_guard.feed", user=None, organization_id=None, target=source_cidr,
+            detail={"hosts": len(allowlist["hosts"]), "scope_hash": allowlist["scope_hash"]},
+            actor="egress-guard-feed", request=request)
+    return _guard_response(guard, allowlist, hosts, format, source_cidr, mode, {"organization_id": None})
 
 
 # --- MCP container profiles --------------------------------------------------

@@ -9,3 +9,5 @@ services:
       - PROBE_WORKER_IDLE_SECONDS=${PROBE_WORKER_IDLE_SECONDS:-8}
       - PROBE_WORKER_REAP_SECONDS=2
       - PROBE_WORKER_OWNER=prowl-livetest
+      # f1: MCP images must be listed.
+      - PROBE_MCP_ALLOWED_IMAGES=${PROWL_LIVE_MCP_IMAGE:-prowl-test-mcp-echo:latest}

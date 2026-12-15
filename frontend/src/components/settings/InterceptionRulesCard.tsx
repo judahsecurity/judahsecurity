@@ -10,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api, getApiErrorMessage, type AgentInterceptionRule, type ApprovalRisk, type UntrustedCodeSummary } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useI18n, tr } from '@/i18n';
+import { BuiltinRulesSection } from '@/components/settings/ApprovalDepthCards';
 
 type Draft = AgentInterceptionRule & { patternText: string };
 
@@ -214,6 +215,7 @@ export function InterceptionRulesCard({ orgId }: { orgId: number | null }) {
                 </p>
               )}
             </div>
+            <BuiltinRulesSection orgId={orgId} />
             <div className="rounded-md border border-border p-3 space-y-2">
               <p className="text-sm font-semibold">{t('interceptionRulesCard.targetSuppliedCodeTrustedSources')}</p>
               <p className="text-xs text-muted-foreground">

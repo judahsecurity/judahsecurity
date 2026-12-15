@@ -125,7 +125,7 @@ export function BrowserPanel({ sessionId, takeOverNonce = 0 }: { sessionId: stri
       if (ws && ws.readyState <= WebSocket.OPEN) ws.close();
       wsRef.current = null;
     };
-  }, [active, sessionId, toast]);
+  }, [active, sessionId, toast, t]);
 
   const holding = !!state?.lock && myUserId !== null && state.lock.holder_user_id === myUserId;
   const heldByOther = !!state?.lock && !holding;

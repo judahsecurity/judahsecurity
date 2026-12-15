@@ -350,7 +350,10 @@ def test_baseline_gate_needs_a_successful_read(leases, monkeypatch):
     manager = SimpleNamespace(_evidence_store=store)
     refusal = mutation_leases.baseline_refusal(manager, "replay_http_request", POST)
     assert refusal["error"] == "mutation_baseline_missing"
-    assert "successful GET or HEAD to https://h.test:443" in refusal["output"]
+    # f2: the message names the host and says what to do (expectation updated).
+    assert refusal["host"] == "https://h.test:443"
+    assert "no successful GET or HEAD to it has been recorded" in refusal["output"]
+    assert "safety check, not an error from the target" in refusal["output"]
     # A failed read and a POST do not count; a 200 GET does.
     mutation_leases.observe_exchange(store, {"request": {"method": "GET", "url": "https://h.test/"},
                                              "response": {"status": 500}})
@@ -360,7 +363,7 @@ def test_baseline_gate_needs_a_successful_read(leases, monkeypatch):
     mutation_leases.observe_exchange(store, {"request": {"method": "GET", "url": "https://h.test/x"},
                                              "response": {"status": 302}})
     assert mutation_leases.baseline_refusal(manager, "replay_http_request", POST) is None
-    # Reads are never gated; the gate is off by default.
+    # Reads are never gated; with the gate off, mutations are not either.
     assert mutation_leases.baseline_refusal(manager, "replay_http_request",
                                             {"url": "https://new.test/", "method": "GET"}) is None
     monkeypatch.setattr(settings, "AGENT_MUTATION_BASELINE_GATE", False, raising=False)

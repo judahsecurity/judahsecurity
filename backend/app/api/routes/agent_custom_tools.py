@@ -30,7 +30,7 @@ from app.services.secret_box import encrypt_json, mask_config, merge_secrets
 
 router = APIRouter(prefix="/agent", tags=["agent-custom-tools"])
 
-DECISIONS = ("auto", "confirm", "deny")
+DECISIONS = ("auto", "confirm", "deny", "risk")
 
 
 class ToolPayload(BaseModel):
@@ -333,7 +333,7 @@ def set_tool_policy(body: PolicyPayload, organization_id: Optional[int] = None,
     if not re.match(r"^(custom:)?[a-z0-9_*]{1,100}$", tool):
         raise HTTPException(status_code=422, detail="tool must be a tool name, custom:<name> or a * pattern")
     if body.decision is not None and body.decision not in DECISIONS:
-        raise HTTPException(status_code=422, detail="decision must be auto, confirm or deny")
+        raise HTTPException(status_code=422, detail="decision must be auto, confirm, deny or risk")
     if "*" not in tool:
         known = {e["name"] for e in _catalog_entries()}
         if tool.startswith("custom:"):

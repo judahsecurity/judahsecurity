@@ -5,7 +5,10 @@ Session routes (``/agent/sessions/{session_id}/...``) are tenant-checked with
 organization. Reads need a viewer, changes an analyst; triggers and batch
 archiving need an admin. Every change is audited (``platform_audit``).
 
-* goals: ``GET /sessions/{id}/goals``, ``POST /sessions/{id}/goals/{gid}/waive``
+* goals: ``GET /sessions/{id}/goals``, ``POST /sessions/{id}/goals/{gid}/waive``;
+  operator CRUD (f4a): ``POST /sessions/{id}/goals``,
+  ``PATCH/DELETE /sessions/{id}/goals/{gid}`` (each steers the planner and can
+  revive an ended run)
 * outcome card: ``GET /sessions/{id}/outcome``
 * relations: ``GET /sessions/{id}/relations``
 * retarget: ``POST /sessions/{id}/retarget``
@@ -17,7 +20,8 @@ archiving need an admin. Every change is audited (``platform_audit``).
   ``GET /run-triggers/{id}/fires``
 * archives: ``POST /sessions/{id}/archive``, ``GET /archives``,
   ``POST /archives/{id}/verify|restore``, ``POST /archives/batch``,
-  ``GET /archives/signing-key`` (admin), ``GET/PUT /archives/schedule``
+  ``GET /archives/signing-key`` (admin), ``GET/PUT /archives/schedule``,
+  ``GET/PATCH/DELETE /archives/{id}`` and ``POST /archives/batch-delete`` (f4a)
 """
 
 from __future__ import annotations
@@ -108,6 +112,189 @@ async def waive_goal(session_id: str, goal_id: str, body: WaiveRequest, request:
     return goal
 
 
+class GoalScope(BaseModel):
+    hosts: List[str] = Field(default_factory=list, max_length=20)
+    urls: List[str] = Field(default_factory=list, max_length=20)
+    asset_ids: List[int] = Field(default_factory=list, max_length=20)
+
+
+class GoalCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=300)
+    verify: str = Field(default="", max_length=600)
+    scope: Optional[GoalScope] = None
+    revive: bool = False  # start a continuation run when the run has ended
+
+
+class GoalPatch(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=3, max_length=300)
+    verify: Optional[str] = Field(default=None, max_length=600)
+    scope: Optional[GoalScope] = None
+    clear_scope: bool = False
+    revive: bool = False
+
+
+def _goal_scope(db: Session, org_id: int, scope: Optional[GoalScope]) -> Optional[Dict[str, Any]]:
+    """Validated scope; every host and URL host must be an in-scope asset of the org."""
+    from urllib.parse import urlsplit
+
+    from app.models.asset import Asset
+    from app.services.agent import run_goals
+    from app.services.mcp_platform_server import in_scope_host
+
+    if scope is None:
+        return None
+    try:
+        clean = run_goals.clean_scope(scope.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not clean:
+        return None
+    hosts = list(clean["hosts"]) + [urlsplit(u).hostname or "" for u in clean["urls"]]
+    bad = [h for h in hosts if not h or not in_scope_host(db, org_id, h)]
+    if bad:
+        raise HTTPException(status_code=422, detail="not in scope for this organization: "
+                            + ", ".join(sorted(set(b or "?" for b in bad))[:5]))
+    if clean["asset_ids"]:
+        found = {a for (a,) in db.query(Asset.id).filter(Asset.organization_id == org_id,
+                                                         Asset.id.in_(clean["asset_ids"])).all()}
+        missing = [a for a in clean["asset_ids"] if a not in found]
+        if missing:
+            raise HTTPException(status_code=422, detail=f"unknown asset ids: {missing[:5]}")
+    return clean
+
+
+def _revive_refusal(db: Session, org_id: int, session_id: str) -> str:
+    from app.api.routes.agent_run_work import _conversation, _halted
+
+    conv = _conversation(db, org_id, session_id)
+    if conv is not None and getattr(conv, "archived_at", None) is not None:
+        return "the run is archived"
+    if _halted(org_id):
+        return "emergency stop is engaged for this organization"
+    if conv is not None and (conv.mode or "assist") == "pilot":
+        return "pilot runs cannot be revived"
+    return ""
+
+
+async def _goal_followup(db: Session, org_id: int, session_id: str, note: str,
+                         revive: bool) -> Dict[str, Any]:
+    """Queue the change for the planner; optionally revive an ended run."""
+    from app.api.routes.agent_run_work import _conversation, revive_run
+    from app.services.agent.run_control import has_running_task, queue_steer
+
+    live = has_running_task(session_id)
+    out: Dict[str, Any] = {"steer_queued": False, "live": live, "revived": False}
+    if live or not revive:
+        # A live run reads it at its next think turn; an ended one at its next
+        # continuation (the revive below carries the note itself instead).
+        queue_steer(session_id, note)
+        out["steer_queued"] = True
+    else:
+        out["revived"] = await revive_run(session_id, org_id, _conversation(db, org_id, session_id),
+                                          note + " Continue the assessment toward the open goals, "
+                                                 "then report.")
+    return out
+
+
+def _goal_note(action: str, goal: Dict[str, Any]) -> str:
+    from app.services.agent.run_goals import _quote
+
+    text = f"[operator goal] {action} {goal['id']}: {_quote(goal['title'])}"
+    if goal.get("verify") and action != "Withdrew":
+        text += f" | proof: {_quote(goal['verify'])}"
+    if action == "Withdrew":
+        text += ". Stop working toward it; it no longer blocks completion."
+    else:
+        text += (". Treat it as a run goal: cite it in fireteam_dispatch(goal_id=...) and close it "
+                 "with prove_goal. Operator constraints and scope still apply.")
+    return text
+
+
+def _goal_precheck(db: Session, user: User, org_id: int, session_id: str, revive: bool,
+                   request: Request, action: str) -> None:
+    if not revive:
+        return
+    reason = _revive_refusal(db, org_id, session_id)
+    if reason:
+        _audit(f"{action}_refused", user, org_id, session_id, request, {"reason": reason},
+               outcome="denied")
+        raise HTTPException(status_code=409, detail=f"Cannot revive: {reason}")
+
+
+@router.post("/sessions/{session_id}/goals", status_code=201)
+async def add_goal(session_id: str, body: GoalCreate, request: Request,
+                   current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    from app.services.agent import run_goals
+
+    org_id = _session_org(db, current_user, session_id)
+    scope = _goal_scope(db, org_id, body.scope)
+    _goal_precheck(db, current_user, org_id, session_id, body.revive, request, "agent.goal.add")
+    try:
+        goal = await asyncio.to_thread(run_goals.add_goal, org_id, session_id, title=body.title,
+                                       verify=body.verify, scope=scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    follow = await _goal_followup(db, org_id, session_id, _goal_note("Added", goal), body.revive)
+    _audit("agent.goal.add", current_user, org_id, session_id, request,
+           {"goal_id": goal["id"], "title": goal["title"][:200], "scope": scope, **follow})
+    return {**goal, **follow}
+
+
+@router.patch("/sessions/{session_id}/goals/{goal_id}")
+async def edit_goal(session_id: str, goal_id: str, body: GoalPatch, request: Request,
+                    current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    from app.services.agent import run_goals
+
+    org_id = _session_org(db, current_user, session_id)
+    changes: Dict[str, Any] = {}
+    if body.title is not None:
+        changes["title"] = body.title
+    if body.verify is not None:
+        changes["verify"] = body.verify
+    if body.clear_scope:
+        changes["scope"] = None
+    elif body.scope is not None:
+        changes["scope"] = _goal_scope(db, org_id, body.scope)
+    if not changes:
+        raise HTTPException(status_code=422, detail="Nothing to change")
+    _goal_precheck(db, current_user, org_id, session_id, body.revive, request, "agent.goal.edit")
+    try:
+        goal = await asyncio.to_thread(run_goals.update_goal, org_id, session_id, goal_id,
+                                       changes=changes)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    follow = await _goal_followup(db, org_id, session_id, _goal_note("Changed", goal), body.revive)
+    _audit("agent.goal.edit", current_user, org_id, session_id, request,
+           {"goal_id": goal["id"], "changes": {k: (v if k != "title" else str(v)[:200])
+                                               for k, v in changes.items()}, **follow})
+    return {**goal, **follow}
+
+
+@router.delete("/sessions/{session_id}/goals/{goal_id}")
+async def withdraw_goal(session_id: str, goal_id: str, request: Request,
+                        reason: str = Query("", max_length=2000), revive: bool = Query(False),
+                        current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    """Withdraw a goal (it is kept, with status ``withdrawn``, for the record)."""
+    from app.services.agent import run_goals
+
+    org_id = _session_org(db, current_user, session_id)
+    _goal_precheck(db, current_user, org_id, session_id, revive, request, "agent.goal.withdraw")
+    by = str(getattr(current_user, "email", "") or f"user:{current_user.id}")
+    try:
+        goal = await asyncio.to_thread(run_goals.withdraw_goal, org_id, session_id, goal_id,
+                                       by=by, reason=reason)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    follow = await _goal_followup(db, org_id, session_id, _goal_note("Withdrew", goal), revive)
+    _audit("agent.goal.withdraw", current_user, org_id, session_id, request,
+           {"goal_id": goal["id"], "title": goal["title"][:200], "reason": reason[:500], **follow})
+    return {**goal, **follow}
+
+
 # ---------------------------------------------------------------------------
 # Outcome card (E48) and relations (P37)
 # ---------------------------------------------------------------------------
@@ -188,11 +375,14 @@ async def retarget_session(session_id: str, body: RetargetRequest, request: Requ
                            for i in result.get("identities") or []]})
     if body.start:
         from app.api.routes.agent import AgentQueryRequest, query_agent
+        from app.services.agent.run_queue import launch_kind
 
+        launch_kind.set("retarget")  # f4a: labels a queue entry (request-scoped context)
         started = await query_agent(AgentQueryRequest(
             question=result["objective"], target=result["target"], mode="agent",
             session_id=result["session_id"]), current_user=current_user, db=db)
         result["started"] = bool(getattr(started, "running", False))
+        result["queued"] = getattr(started, "queue", None)
     return result
 
 
@@ -300,6 +490,38 @@ async def batch_stop_sessions(body: SessionBatch, request: Request,
     _audit("agent.session.batch_stop", current_user, org_id, f"{len(stopped)} sessions", request,
            {"stopped": stopped, "not_running": not_running, "refused": refused})
     return {"stopped": stopped, "not_running": not_running, "refused": refused}
+
+
+class BatchCategoryRequest(SessionBatch):
+    category_id: Optional[int] = None  # None clears the category
+
+
+@router.post("/conversations/batch-category")
+async def batch_set_category(body: BatchCategoryRequest, request: Request,
+                             current_user: User = Depends(require_analyst),
+                             db: Session = Depends(get_db)):
+    """Set (or clear) the category of several runs; same rules as PATCH per run."""
+    from app.models.agent_run_objects import AgentRunCategory
+
+    org_id = _org(db, current_user)
+    if body.category_id is not None and not db.query(AgentRunCategory.id).filter(
+            AgentRunCategory.id == body.category_id,
+            AgentRunCategory.organization_id == org_id).first():
+        raise HTTPException(status_code=404, detail="Category not found")
+    updated, refused = [], []
+    for sid in dict.fromkeys(body.session_ids):
+        try:
+            _session_org(db, current_user, sid)
+            conv = _own_conversation(db, current_user, org_id, sid)
+        except HTTPException as exc:
+            refused.append({"session_id": sid, "status": exc.status_code, "reason": str(exc.detail)})
+            continue
+        conv.category_id = body.category_id
+        updated.append(sid)
+    db.commit()
+    _audit("agent.conversation.batch_category", current_user, org_id, f"{len(updated)} sessions",
+           request, {"category_id": body.category_id, "updated": updated, "refused": refused})
+    return {"updated": updated, "refused": refused, "category_id": body.category_id}
 
 
 class CategoryBody(BaseModel):
@@ -618,9 +840,19 @@ class ArchiveRequest(BaseModel):
 
 
 class BatchArchiveRequest(BaseModel):
-    older_than_days: int = Field(ge=1, le=3650)
+    # Either an age (finished runs idle this many days) or explicit run ids (f4a).
+    older_than_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    session_ids: Optional[List[str]] = Field(default=None, min_length=1, max_length=200)
     trim: bool = False
     limit: int = Field(default=50, ge=1, le=200)
+
+
+class ArchiveIds(BaseModel):
+    archive_ids: List[int] = Field(min_length=1, max_length=200)
+
+
+class ArchivePatch(BaseModel):
+    hold: bool
 
 
 class ArchiveScheduleRequest(BaseModel):
@@ -629,6 +861,7 @@ class ArchiveScheduleRequest(BaseModel):
     trim: Optional[bool] = None
     interval_hours: Optional[int] = Field(default=None, ge=1, le=720)
     max_per_pass: Optional[int] = Field(default=None, ge=1, le=200)
+    retention_days: Optional[int] = Field(default=None, ge=0, le=36500)
 
 
 def _archive_http(exc: Exception) -> HTTPException:
@@ -740,10 +973,80 @@ async def batch_archive(body: BatchArchiveRequest, request: Request,
     from app.services.agent import run_archive
 
     org_id = _org(db, current_user)
+    if not body.session_ids and not body.older_than_days:
+        raise HTTPException(status_code=422, detail="Give older_than_days or session_ids")
+    if body.session_ids and any(not s or len(s) > 64 for s in body.session_ids):
+        raise HTTPException(status_code=422, detail="invalid session_id")
     result = await asyncio.to_thread(run_archive.batch_archive, org_id,
                                      older_than_days=body.older_than_days, trim=body.trim,
-                                     created_by=f"user:{current_user.id}", limit=body.limit)
-    _audit("agent.run.archive_batch", current_user, org_id, f"older than {body.older_than_days}d",
+                                     created_by=f"user:{current_user.id}", limit=body.limit,
+                                     session_ids=body.session_ids)
+    target = (f"{len(body.session_ids)} runs" if body.session_ids
+              else f"older than {body.older_than_days}d")
+    _audit("agent.run.archive_batch", current_user, org_id, target,
            request, {"archived": [a["session_id"] for a in result["archived"]],
-                     "skipped": len(result["skipped"]), "failed": result["failed"][:20]})
+                     "skipped": len(result["skipped"]), "failed": result["failed"][:20],
+                     "by_ids": bool(body.session_ids)})
     return result
+
+
+@router.post("/archives/batch-delete")
+async def batch_delete_archives(body: ArchiveIds, request: Request,
+                                current_user: User = Depends(require_admin),
+                                db: Session = Depends(get_db)):
+    """Delete archives (package and row). Held archives are refused."""
+    from app.services.agent import run_archive
+
+    org_id = _org(db, current_user)
+    result = await asyncio.to_thread(run_archive.delete_archives, org_id, body.archive_ids)
+    _audit("agent.run.archive_delete", current_user, org_id, f"{len(result['deleted'])} archives",
+           request, {"deleted": [{"id": d["id"], "session_id": d["session_id"], "sha256": d["sha256"]}
+                                 for d in result["deleted"]], "refused": result["refused"][:50]},
+           outcome="success" if not result["refused"] else ("partial" if result["deleted"] else "failure"))
+    return result
+
+
+@router.get("/archives/{archive_id}")
+async def get_archive(archive_id: int, current_user: User = Depends(require_viewer),
+                      db: Session = Depends(get_db)):
+    from app.services.agent import run_archive
+
+    try:
+        return run_archive.get_archive(db, _org(db, current_user), archive_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.patch("/archives/{archive_id}")
+async def patch_archive(archive_id: int, body: ArchivePatch, request: Request,
+                        current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Set or clear the legal hold (a held archive cannot be deleted or purged)."""
+    from app.services.agent import run_archive
+
+    org_id = _org(db, current_user)
+    try:
+        result = await asyncio.to_thread(run_archive.set_hold, org_id, archive_id, body.hold)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _audit("agent.run.archive_hold", current_user, org_id, str(archive_id), request,
+           {"hold": body.hold, "session_id": result["session_id"]})
+    return result
+
+
+@router.delete("/archives/{archive_id}")
+async def delete_archive(archive_id: int, request: Request,
+                         current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.agent import run_archive
+
+    org_id = _org(db, current_user)
+    result = await asyncio.to_thread(run_archive.delete_archives, org_id, [archive_id])
+    if not result["deleted"]:
+        reason = (result["refused"] or [{"reason": "not found"}])[0]["reason"]
+        _audit("agent.run.archive_delete", current_user, org_id, str(archive_id), request,
+               {"reason": reason}, outcome="denied" if reason != "not found" else "failure")
+        raise HTTPException(status_code=404 if reason == "not found" else 409, detail=f"Archive not deleted: {reason}")
+    item = result["deleted"][0]
+    _audit("agent.run.archive_delete", current_user, org_id, str(archive_id), request,
+           {"session_id": item["session_id"], "sha256": item["sha256"],
+            "trimmed_run": item.get("trimmed_run", False)})
+    return item

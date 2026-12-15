@@ -47,8 +47,14 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import agent_run_queue as agent_run_queue_router
+from app.api.routes import asset_scope_rules as asset_scope_rules_router
+from app.api.routes import agent_integrations as agent_integrations_router
 from app.api.routes import agent_run_work as agent_run_work_router
 from app.api.routes import agent_orchestrator_chat as agent_orchestrator_chat_router
+from app.api.routes import agent_definitions as agent_definitions_router
+from app.api.routes import agent_assistants as agent_assistants_router
+from app.api.routes import agent_reporter as agent_reporter_router
 from app.api.routes import agent_target_gate as agent_target_gate_router
 from app.api.routes import agent_adb as agent_adb_router
 from app.api.routes import agent_waf as agent_waf_router
@@ -95,8 +101,13 @@ from app.models.agent_palace import AgentPalaceDrawer  # noqa: F401 — palace m
 from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 — interceptor workers
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
-from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts
+from app.models.agent_run_queue import AgentRunConcurrency, AgentRunQueueEntry  # noqa: F401 — f4a run queue
+from app.models.agent_interception import AgentApprovalDecision, AgentJudgeUsage, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts, judge usage
+from app.models.agent_run_asset import AgentRunAsset  # noqa: F401 — per-run asset set (E17, f7)
+from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — asset block/allow rules, OOB pin + enrichment settings (f6)
 from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
+from app.models.agent_run_pause import AgentRunPause, AgentSideConversation  # noqa: F401 — pause/resume, side memory (f4b)
+from app.models.agent_definition import AgentDefinition, AgentDefinitionVersion, AgentToolOverride, AgentAssistant, AgentAssistantChat  # noqa: F401 — agent definitions, tool overrides, assistants (f5)
 from app.models.agent_target_gate import AgentTargetExemption, AgentTargetExemptionEvent  # noqa: F401 — target-gate exemptions + history (n5)
 from app.models.agent_adb import AgentAdbEndpoint  # noqa: F401 — registered ADB device endpoints (n7)
 from app.models.agent_replay_history import AgentReplayHistory  # noqa: F401 — Repeater history (G3)
@@ -289,8 +300,14 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_run_queue_router.router, prefix=settings.API_PREFIX)
+app.include_router(asset_scope_rules_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_integrations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_work_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_orchestrator_chat_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_definitions_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_assistants_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_reporter_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_target_gate_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_adb_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_waf_router.router, prefix=settings.API_PREFIX)
@@ -423,6 +440,7 @@ _notification_task = None
 _chat_bridge_task = None
 _run_trigger_task = None
 _archive_schedule_task = None
+_run_queue_task = None
 _dreamer_task = None
 _scopesentry_sync_task = None
 
@@ -493,7 +511,7 @@ async def startup_event():
     from app.services.agent.checkpointer import init_checkpointer
     await init_checkpointer()
     global _evidence_cleanup_task, _stalled_run_task, _notification_task, _chat_bridge_task, _run_trigger_task
-    global _archive_schedule_task
+    global _archive_schedule_task, _run_queue_task
     global _dreamer_task, _scopesentry_sync_task
     _evidence_cleanup_task = asyncio.create_task(_evidence_cleanup_loop())
     if getattr(settings, "AGENT_DREAMER", False):
@@ -531,6 +549,10 @@ async def startup_event():
 
         _scopesentry_sync_task = asyncio.create_task(
             sync_loop(settings.SCOPESENTRY_SCHEDULED_SYNC_TICK_SECONDS))
+    if settings.AGENT_RUN_QUEUE_WORKER:
+        from app.services.agent.run_queue import queue_loop
+
+        _run_queue_task = asyncio.create_task(queue_loop())
     if settings.AGENT_RUN_ARCHIVE_SCHEDULER:
         from app.services.agent.run_archive_schedule import schedule_loop
 
@@ -548,7 +570,7 @@ async def shutdown_event():
     if _stalled_run_task is not None:
         _stalled_run_task.cancel()
     for task in (_notification_task, _chat_bridge_task, _sandbox_selftest_task, _run_trigger_task, _dreamer_task,
-                 _archive_schedule_task, _scopesentry_sync_task):
+                 _archive_schedule_task, _scopesentry_sync_task, _run_queue_task):
         if task is not None:
             task.cancel()
     try:
@@ -955,9 +977,16 @@ def apply_oracle_migrations():
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_status VARCHAR(16) NOT NULL DEFAULT 'unknown'",
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_checked_at TIMESTAMP",
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_result JSON",
+        # f6: per-profile shared rate limit and reasoning controls.
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS rate_per_second DOUBLE PRECISION",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS rate_per_minute INTEGER",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS thinking_budget_tokens INTEGER",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS reasoning_effort VARCHAR(16)",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",
+        "ALTER TABLE agent_run_archives ADD COLUMN IF NOT EXISTS hold BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE agent_run_archive_schedules ADD COLUMN IF NOT EXISTS retention_days INTEGER NOT NULL DEFAULT 0",
         # d2: run goals carry their asset scope and a decomposition warning.
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS scope JSONB",
         "ALTER TABLE agent_run_goals ADD COLUMN IF NOT EXISTS warning TEXT",
@@ -976,6 +1005,13 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_run_triggers ADD COLUMN IF NOT EXISTS concurrency_policy VARCHAR(16) DEFAULT 'parallel'",
         "ALTER TABLE chat_bridge_configs ADD COLUMN IF NOT EXISTS config_version INTEGER DEFAULT 1",
         "ALTER TABLE chat_approval_messages ADD COLUMN IF NOT EXISTS config_version INTEGER",
+        # f4b: async side questions (request id, idempotency, stream seq, target).
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS request_id VARCHAR(40)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(64)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS target VARCHAR(120)",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS seq INTEGER DEFAULT 0",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS generation INTEGER DEFAULT 0",
+        "ALTER TABLE agent_side_questions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_interval_minutes INTEGER",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS next_sync_at TIMESTAMP",
         "ALTER TABLE scopesentry_integrations ADD COLUMN IF NOT EXISTS sync_lease_owner VARCHAR(64)",
@@ -986,6 +1022,7 @@ def apply_oracle_migrations():
         "ALTER TABLE agent_scope_requests ADD COLUMN IF NOT EXISTS revoke_note TEXT",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS egress_profile VARCHAR(32)",
         "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS full_body_max_bytes INTEGER",
+        "ALTER TABLE agent_traffic_settings ADD COLUMN IF NOT EXISTS tcp_capture_bytes INTEGER",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS secrets_encrypted TEXT",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS hit_count INTEGER DEFAULT 0",
         "ALTER TABLE agent_rewrite_rules ADD COLUMN IF NOT EXISTS last_hit_at TIMESTAMP",

@@ -48,14 +48,17 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 import httpcore
 import httpx
 
+from app.services import never_list
+
 Validator = Callable[[str, "ipaddress._BaseAddress"], Optional[str]]
 Resolver = Callable[[str, int], Iterable[str]]
 
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
-# Cloud instance metadata services (AWS/GCP/Azure/OCI 169.254.169.254, AWS
-# IPv6 fd00:ec2::254, ECS task metadata 169.254.170.2, Alibaba 100.100.100.200).
-METADATA_ADDRESSES = frozenset(ipaddress.ip_address(a) for a in (
-    "169.254.169.254", "169.254.170.2", "fd00:ec2::254", "100.100.100.200"))
+# Cloud instance metadata services and the rest of the never-list live in
+# ``never_list`` (shared byte-for-byte with the sandbox relay, f1): AWS / GCP /
+# Azure / OCI 169.254.169.254, ECS 169.254.170.2, AWS IPv6 fd00:ec2::254,
+# Alibaba 100.100.100.200, Azure wireserver 168.63.129.16, OCI 192.0.0.192 ...
+METADATA_ADDRESSES = never_list.METADATA_ADDRESSES
 
 
 class EgressRefused(httpx.ConnectError, OSError):
@@ -90,25 +93,23 @@ def parse_ip(value: Any) -> Optional["ipaddress._BaseAddress"]:
 
 
 def effective_ips(ip: "ipaddress._BaseAddress") -> List["ipaddress._BaseAddress"]:
-    """The address plus the IPv4 address an IPv4-mapped, NAT64 or 6to4 one reaches."""
-    out = [ip]
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            out.append(ip.ipv4_mapped)
-        elif ip in NAT64:
-            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        elif ip.sixtofour is not None:
-            out.append(ip.sixtofour)
-    return out
+    """The address plus the IPv4 address an IPv4-mapped, NAT64, 6to4, Teredo or
+    IPv4-compatible one reaches (``never_list.effective_ips``)."""
+    return never_list.effective_ips(ip)
 
 
 def is_public(ip: "ipaddress._BaseAddress") -> bool:
-    return all(bool(i.is_global) and not i.is_multicast and not i.is_unspecified
-               for i in effective_ips(ip))
+    return never_list.is_public(ip)
 
 
 def is_metadata(ip: "ipaddress._BaseAddress") -> bool:
     return any(i in METADATA_ADDRESSES for i in effective_ips(ip))
+
+
+def hard_refusal(ip: "ipaddress._BaseAddress") -> Optional[str]:
+    """The never-list minus loopback: refused by every pinner, whatever its
+    validator, allowlists or ``allow_private`` say (f1)."""
+    return never_list.never_reason(ip, loopback=False)
 
 
 def public_only(*, allow_private: bool = False, allow_hosts: Iterable[str] = (),
@@ -125,13 +126,14 @@ def public_only(*, allow_private: bool = False, allow_hosts: Iterable[str] = (),
     def validate(host: str, ip: "ipaddress._BaseAddress") -> Optional[str]:
         # The embedded IPv4 address first: it is where the packet goes.
         candidates = list(reversed(effective_ips(ip)))
+        # f1: the never-list beats every allowlist.
+        why = hard_refusal(ip)
+        if why == "cloud metadata address" or why == "link-local address":
+            return "link-local address (cloud metadata) is not allowed"
+        if why:
+            return "unspecified or multicast address is not allowed"
         if host in hosts or any(any(c in net for net in nets) for c in candidates):
             return None
-        for c in candidates:
-            if c.is_link_local or c in METADATA_ADDRESSES:
-                return "link-local address (cloud metadata) is not allowed"
-            if c.is_unspecified or c.is_multicast:
-                return "unspecified or multicast address is not allowed"
         if allow_private:
             return None
         for c in candidates:
@@ -196,6 +198,12 @@ class Pinner:
             ip = parse_ip(address)
             if ip is None:
                 raise EgressRefused(f"{self.label}: {host} resolved to an invalid address")
+            # f1: metadata, link-local, unspecified and multicast addresses
+            # are refused before any validator runs (loopback is the
+            # validator's call: local LLMs and labs).
+            hard = hard_refusal(ip)
+            if hard:
+                raise EgressRefused(f"{self.label}: {host} ({ip}) refused: {hard} is never reachable")
             why = self.validator(host, ip)
             if why:
                 raise EgressRefused(f"{self.label}: {host} ({ip}) refused: {why}")
@@ -223,8 +231,13 @@ class Pinner:
                 self._cache.clear()
             self._cache[host] = (time.monotonic(), list(addresses))
 
+    def _refuse_metadata_name(self, host: str) -> None:
+        if never_list.is_metadata_name(host):
+            raise EgressRefused(f"{self.label}: {host} is a cloud metadata name and is never reachable")
+
     def addresses(self, host: Any, port: int) -> List[str]:
         host = _norm(host)
+        self._refuse_metadata_name(host)
         known = self._known(host)
         if known is None:
             try:
@@ -239,6 +252,7 @@ class Pinner:
 
     async def addresses_async(self, host: Any, port: int) -> List[str]:
         host = _norm(host)
+        self._refuse_metadata_name(host)
         if self._known(host) is not None or self.resolver is not None:
             return self.addresses(host, port)
         try:

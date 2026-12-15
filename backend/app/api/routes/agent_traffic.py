@@ -13,7 +13,7 @@ import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast
 from sqlalchemy.orm import Session
@@ -276,6 +276,36 @@ async def traffic_full_body(
     })
 
 
+@router.get("/sessions/{session_id}/traffic/{evidence_id}/tcp-capture")
+async def traffic_tcp_capture(
+    session_id: str,
+    evidence_id: str,
+    direction: str = Query(..., pattern="^(up|down)$"),
+    download: bool = Query(False, description="The raw bytes as an attachment instead of a preview"),
+    current_user: User = Depends(require_viewer),
+    db: Session = Depends(get_db),
+):
+    """f7 (T11): captured raw TCP bytes of one direction of a SOCKS stream.
+
+    A JSON preview (text or hex, 64 KB) by default; ``download=true`` gives
+    the raw bytes as an attachment, never rendered inline."""
+    org_id = _session_org(db, current_user, session_id)
+    if not _EVIDENCE_ID.fullmatch(evidence_id):
+        raise HTTPException(status_code=404, detail="Exchange not found or expired")
+    try:
+        data = await asyncio.to_thread(
+            lambda: tw.tcp_capture(tw.session_store(org_id, session_id), evidence_id, direction))
+    except tw.TrafficError as exc:
+        raise _http(exc)
+    if not download:
+        return {"evidence_id": evidence_id, "direction": direction, **tw.capture_preview(data)}
+    return Response(content=data, media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{evidence_id}.{direction}.bin"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
+
+
 @router.delete("/sessions/{session_id}/traffic")
 async def delete_session_traffic(
     session_id: str,
@@ -299,6 +329,40 @@ async def delete_session_traffic(
                           detail={"host": host or None, "force": force, "deleted": result["deleted"],
                                   "kept": result.get("kept_count", 0)})
     return {"session_id": session_id, "host": host or None, **result}
+
+
+@router.get("/traffic")
+async def list_org_traffic(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=tw.ORG_LIST_MAX_WINDOW),
+    session_id: Optional[str] = Query(None, max_length=128, description="Only this session"),
+    filters: Dict[str, Any] = Depends(_filter_params),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+):
+    """f7: recorded traffic across every session of the caller's organization.
+
+    Filters as for one session (host, method, status or class, path, source
+    or tool, identity, time range, full text) plus ``session_id``. Strictly
+    org-scoped: the sessions come from the caller's organization only."""
+    from app.api.routes.agent import _resolve_agent_organization_id
+
+    org_id = _resolve_agent_organization_id(current_user, db)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+    query = (db.query(AgentConversation.session_id, AgentConversation.title)
+             .filter(AgentConversation.organization_id == org_id))
+    if session_id:
+        query = query.filter(AgentConversation.session_id == session_id)
+    rows = (query.order_by(AgentConversation.updated_at.desc(), AgentConversation.id.desc())
+            .limit(tw.ORG_LIST_MAX_SESSIONS + 1).all())
+    sessions = [{"session_id": r[0], "title": r[1]} for r in rows]
+    try:
+        page = await asyncio.to_thread(
+            lambda: tw.org_list(org_id, sessions, limit=limit, offset=offset, **filters))
+    except tw.TrafficError as exc:
+        raise _http(exc)
+    return {"organization_id": org_id, "limit": limit, "offset": offset, **page}
 
 
 @router.delete("/traffic")

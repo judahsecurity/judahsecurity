@@ -27,6 +27,9 @@ DEFAULT_WORDLIST_PATHS = [
     "/usr/share/seclists/Discovery/Web-Content/common.txt",
     "/usr/share/wordlists/dirbuster/directory-list-2.3-small.txt",
     "/app/wordlists/common-endpoints.txt",
+    # f6 (P63): Prowl's own curated list, shipped in the backend and probe images.
+    "/opt/wordlists/app-dirs-common.txt",
+    "/app/wordlists/app-dirs-common.txt",  # scanner image copies the backend to /app
 ]
 
 # Built-in minimal wordlist for quick scans

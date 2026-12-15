@@ -55,6 +55,7 @@ import {
 import { api, getApiErrorMessage, type ApprovalRisk, type MentionResult, type UntrustedCodeSummary, type WorkspaceUpload } from '@/lib/api';
 import { WorkflowPlanCard, type WorkflowPlanState } from '@/components/workflows/WorkflowPlanCard';
 import { useToast } from '@/hooks/use-toast';
+import { BatchRunActions } from '@/components/agent/BatchRunActions';
 import { useAuth } from '@/store/auth';
 import { cn } from '@/lib/utils';
 import { useI18n, tr } from '@/i18n';
@@ -984,7 +985,7 @@ function AgentPageContent() {
     refresh();
     const timer = setInterval(refresh, 2500);
     return () => { active = false; clearInterval(timer); };
-  }, [sessionId, loading]);
+  }, [sessionId, loading, tl]);
 
   const hasInFlightTool = () => {
     if (toolInFlightRef.current) return true;
@@ -1229,6 +1230,10 @@ function AgentPageContent() {
           id: `agent-${Date.now()}`, role: 'agent' as const, content: msg,
         }];
       });
+    } else if (msgType === 'queued') {
+      // f4a: past the org's running-run limit; the run starts when a slot frees.
+      setLoading(false);
+      toast({ title: 'Run queued', description: (data.message as string) || undefined });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'error') {
@@ -2292,6 +2297,7 @@ function AgentPageContent() {
                 <span className="flex-1 text-muted-foreground">{tl('agent.selected', { size: selectedRuns.size })}</span>
                 <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchStopSelected}>{tl('common.stop')}</Button>
                 <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchDeleteSelected}>{tl('common.delete')}</Button>
+                <BatchRunActions sessionIds={Array.from(selectedRuns)} categories={runCategories} onDone={loadConversations} />
                 <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setSelectedRuns(new Set())}>{tl('common.clear')}</Button>
               </div>
             )}

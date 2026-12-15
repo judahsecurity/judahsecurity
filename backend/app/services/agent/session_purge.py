@@ -72,6 +72,9 @@ _REGISTRANTS = (
     "app.services.agent.session_runtime",
     "app.services.agent.run_snapshot",
     "app.services.agent.sandbox_pty",
+    "app.services.agent.run_pause",
+    "app.services.agent.run_trace_window",
+    "app.services.agent.side_questions",
 )
 
 
@@ -258,6 +261,8 @@ _SESSION_ROW_MODELS = (
     ("app.models.agent_operator_control", "AgentSessionCredential"),
     ("app.models.agent_traffic_shaping", "AgentScopeRequest"),
     ("app.models.agent_run_objects", "AgentRunGoal"),
+    ("app.models.agent_run_pause", "AgentRunPause"),
+    ("app.models.agent_run_pause", "AgentSideConversation"),
 )
 # Engine memory and traces: deleted unless a verified archive exists.
 _ENGINE_MEMORY_MODELS = (

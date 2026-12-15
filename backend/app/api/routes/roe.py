@@ -131,6 +131,48 @@ async def upload_roe(
     }
 
 
+class PresetPayload(BaseModel):
+    applied: bool = True
+
+
+@router.get("/{organization_id}/presets")
+def list_presets(
+    organization_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Scope-out presets (f2) and whether this org applied them. None is
+    applied by default."""
+    if not _check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    roe = roe_service.load_roe(db, organization_id)
+    return {"presets": roe_service.preset_state(roe), "roe_enabled": roe_service.is_enabled(roe)}
+
+
+@router.post("/{organization_id}/presets/{preset_id}")
+def apply_preset(
+    organization_id: int,
+    preset_id: str,
+    payload: PresetPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Apply (or remove) a scope-out preset in one click. Audited."""
+    from app.services.platform_audit import record as audit
+
+    if not _check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if preset_id not in roe_service.SCOPE_OUT_PRESETS:
+        raise HTTPException(status_code=404, detail="Unknown preset")
+    config, changed = roe_service.apply_preset(db, organization_id, preset_id, payload.applied)
+    audit("roe.preset_" + ("applied" if payload.applied else "removed"), user=current_user,
+          organization_id=organization_id, target=preset_id,
+          detail={"rules": changed, "roe_enabled": roe_service.is_enabled(config)})
+    return {"presets": roe_service.preset_state(config), "changed": changed,
+            "scope_out": config.get("scope_out") or [],
+            "roe_enabled": roe_service.is_enabled(config)}
+
+
 @router.post("/check")
 def check_roe(
     payload: RoECheckRequest,

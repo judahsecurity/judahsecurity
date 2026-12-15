@@ -26,6 +26,8 @@ import { useToast } from '@/hooks/use-toast';
 import { RewriteRulesCard, SigningHooksCard } from '@/components/settings/TrafficRulesCards';
 import { TargetGateCard } from '@/components/settings/TargetGateCard';
 import { useI18n, tr } from '@/i18n';
+import { AssetScopeRulesCard } from '@/components/settings/AssetScopeRulesCard';
+import { OobIntegrationCard } from '@/components/settings/OobIntegrationCard';
 
 const SELECT = 'h-9 rounded-md border bg-background px-2 text-sm';
 const HOUR = 3600;
@@ -99,6 +101,9 @@ function EgressAndEvidenceCard({ settings, onSave }: {
   const { t } = useI18n();
   const { toast } = useToast();
   const [profile, setProfile] = useState(settings.egress_profile || '');
+  const [tcpKb, setTcpKb] = useState(
+    settings.tcp_capture_bytes ? String(Math.round(settings.tcp_capture_bytes / 1024)) : '');
+  const tcpMaxKb = Math.round((settings.tcp_capture_max || 0) / 1024);
   const [bodyMib, setBodyMib] = useState(
     settings.full_body_max_bytes != null ? String(settings.full_body_max_bytes / MIB) : '');
   const [purgeHost, setPurgeHost] = useState('');
@@ -112,6 +117,7 @@ function EgressAndEvidenceCard({ settings, onSave }: {
       await onSave({
         egress_profile: profile || null,
         full_body_max_bytes: bodyMib.trim() ? Math.round(Number(bodyMib) * MIB) : null,
+        tcp_capture_bytes: tcpKb.trim() ? Math.round(Number(tcpKb) * 1024) : null,
       });
     } finally {
       setBusy('');
@@ -174,6 +180,14 @@ function EgressAndEvidenceCard({ settings, onSave }: {
               placeholder={`default ${Math.round((settings.effective_full_body_max_bytes || 0) / MIB)}`} /></div>
           <p className="text-xs text-muted-foreground">
             {t('common.inEffect')} <Badge variant="secondary">{settings.effective_egress_profile || t('common.passthrough')}</Badge>{t('settingsTraffic.bodiesLargerThanTheInline', { limitMib })}
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="space-y-1"><Label>{t('trafficSettings.tcpCaptureLabel')}</Label>
+            <Input type="number" min={0} max={tcpMaxKb} value={tcpKb} onChange={(e) => setTcpKb(e.target.value)}
+              placeholder="0" /></div>
+          <p className="text-xs text-muted-foreground md:col-span-2">
+            {t('trafficSettings.tcpCaptureHelp', { max: tcpMaxKb })}
           </p>
         </div>
         <Button onClick={save} disabled={busy !== ''}>{busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{t('common.save')}</Button>
@@ -372,7 +386,13 @@ function ProxyPoolCard({ settings, onSave }: {
   );
 }
 
-const SEARCH_LABELS: Record<string, string> = { get tavily() { return tr('common.tavily'); }, get brave() { return tr('common.braveSearch'); } };
+const SEARCH_LABELS: Record<string, string> = {
+  get tavily() { return tr('common.tavily'); },
+  get brave() { return tr('common.braveSearch'); },
+  get duckduckgo() { return tr('settingsTraffic.duckduckgoNoKey'); },
+};
+// f6 (P43): keyless backends are only used when selected; they have no key field.
+const KEYLESS_SEARCH = new Set(['duckduckgo']);
 
 function WebSearchCard({ settings, onSave }: {
   settings: AgentTrafficSettings; onSave: (patch: Partial<AgentTrafficSettings>) => Promise<void>;
@@ -416,7 +436,7 @@ function WebSearchCard({ settings, onSave }: {
             {Object.keys(SEARCH_LABELS).map((name) => <option key={name} value={name}>{SEARCH_LABELS[name]}</option>)}
           </select></div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {Object.keys(SEARCH_LABELS).map((name) => (
+          {Object.keys(SEARCH_LABELS).filter((name) => !KEYLESS_SEARCH.has(name)).map((name) => (
             <div key={name} className="space-y-1"><Label>{t('settingsTraffic.apiKey', { value: SEARCH_LABELS[name] })}</Label>
               <Input type="password" value={keys[name] || ''} onChange={(e) => setKeys({ ...keys, [name]: e.target.value })} /></div>
           ))}
@@ -509,8 +529,10 @@ export default function TrafficSettingsPage() {
         {settings ? (
           <>
             <IdentificationCard key={`id-${settings.identification_user_agent}-${settings.retention_seconds}`} settings={settings} onSave={save} />
-            <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}`} settings={settings} onSave={save} />
+            <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}-${settings.tcp_capture_bytes}`} settings={settings} onSave={save} />
             <TargetGateCard />
+            <AssetScopeRulesCard />
+            <OobIntegrationCard />
             <RewriteRulesCard />
             <SigningHooksCard />
             <ProxyPoolCard settings={settings} onSave={save} />

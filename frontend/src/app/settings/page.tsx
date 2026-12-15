@@ -41,6 +41,7 @@ import { TelegramNotificationsCard } from '@/components/settings/TelegramNotific
 import { NotificationEventsCard } from '@/components/settings/NotificationEventsCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
 import { InterceptionRulesCard } from '@/components/settings/InterceptionRulesCard';
+import { ApprovalDepthCards } from '@/components/settings/ApprovalDepthCards';
 import { useToast } from '@/hooks/use-toast';
 import { useI18n, type MessageKey, tr } from '@/i18n';
 import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher';
@@ -637,6 +638,12 @@ export default function SettingsPage() {
             <Button asChild variant="outline">
               <a href="/settings/prompts">{t('settings.agent.prompts')}</a>
             </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/agents">{t('settings.agent.agents')}</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/agent/assistants">{t('settings.agent.assistants')}</a>
+            </Button>
           </CardContent>
         </Card>
 
@@ -1101,6 +1108,7 @@ export default function SettingsPage() {
         <TelegramNotificationsCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
         <ApprovalReviewerCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
         <InterceptionRulesCard orgId={selectedOrg ? parseInt(selectedOrg) : null} />
+        <ApprovalDepthCards orgId={selectedOrg ? parseInt(selectedOrg) : null} />
 
         {/* Severity evaluation: organization default factor weights */}
         <SeverityWeightsCard />

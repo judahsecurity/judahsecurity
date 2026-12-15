@@ -2,6 +2,13 @@
 {{- $full := include "prowl.fullname" . }}
 {{- $sbx := include "prowl.sandboxNamespace" . }}
 {{- $runnerImage := include "prowl.image" (list . "probeRunner") }}
+{{- $w := .Values.sandbox.worker }}
+{{- $caps := .Values.sandbox.admissionPolicy }}
+{{- /* f1: CEL string literal helper input: values are quoted with single quotes. */}}
+{{- $pullSecrets := list }}
+{{- range .Values.imagePullSecrets }}{{- $pullSecrets = append $pullSecrets (printf "'%s'" .name) }}{{- end }}
+{{- $bindHosts := list }}
+{{- range $w.extraBinds }}{{- $bindHosts = append $bindHosts (printf "'%s'" .hostPath) }}{{- end }}
 # What the probe-runner's ServiceAccount may create: only sandbox Pods with
 # the hardening kube_backend.py writes. A compromised runner holds pods/create
 # in this namespace; this keeps it from starting a privileged Pod, mounting a
@@ -49,19 +56,30 @@ spec:
         (!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default')
       message: no ServiceAccount token
     {{- $kvm := .Values.sandbox.worker.kvm }}
-    {{- if and $kvm.enabled (eq $kvm.mode "hostpath") }}
-    # T58 hostpath mode: the only host path a worker may mount is the KVM
-    # character device, and only workers (never MCP Pods) may mount it.
+    {{- $kvmHost := and $kvm.enabled (eq $kvm.mode "hostpath") }}
+    # emptyDir volumes only. T58 hostpath mode adds the KVM character device,
+    # f1 extra binds add exactly the configured host directories; both for
+    # workers only, never for MCP Pods.
     - expression: >-
-        !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir) ||
+        !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir)
+        {{- if $kvmHost }} ||
           (variables.kind == 'worker' && has(v.hostPath) && v.hostPath.path == '/dev/kvm' &&
-           has(v.hostPath.type) && v.hostPath.type == 'CharDevice'))
-      message: emptyDir volumes only (plus /dev/kvm as a CharDevice for workers)
-    {{- else }}
+           has(v.hostPath.type) && v.hostPath.type == 'CharDevice')
+        {{- end }}
+        {{- if $bindHosts }} ||
+          (variables.kind == 'worker' && has(v.hostPath) && v.hostPath.path in [{{ join ", " $bindHosts }}] &&
+           has(v.hostPath.type) && v.hostPath.type == 'Directory')
+        {{- end }})
+      message: emptyDir volumes only (plus /dev/kvm as a CharDevice and the configured extraBinds directories for workers)
+    # Host paths are mounted read-only (extra binds) or only at /dev/kvm.
     - expression: >-
-        !has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir))
-      message: emptyDir volumes only
-    {{- end }}
+        !has(object.spec.volumes) || variables.containers.all(c, !has(c.volumeMounts) ||
+          c.volumeMounts.all(m, object.spec.volumes.exists(v, v.name == m.name && has(v.emptyDir)) ||
+            (m.mountPath == '/dev/kvm' && object.spec.volumes.exists(v, v.name == m.name && has(v.hostPath) &&
+              v.hostPath.path == '/dev/kvm')) ||
+            (has(m.readOnly) && m.readOnly && m.mountPath.startsWith('/mnt/extra/') &&
+             (!has(m.subPath) || m.subPath == '') && (!has(m.subPathExpr) || m.subPathExpr == ''))))
+      message: host paths are mounted read-only under /mnt/extra/ (or at /dev/kvm), without subPath
     - expression: "!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && size(variables.containers) == 1"
       message: one container, no init or ephemeral containers
     - expression: >-
@@ -85,12 +103,101 @@ spec:
       message: no Secret/ConfigMap references, no host ports, CPU and memory limits
     - expression: "variables.kind != 'worker' || variables.containers.all(c, c.image == '{{ $runnerImage }}')"
       message: workers run the probe-runner image
-    {{- with .Values.sandbox.mcp.allowedImages }}
-    {{- $quoted := list }}
-    {{- range . }}{{- $quoted = append $quoted (printf "'%s'" .) }}{{- end }}
-    - expression: "variables.kind != 'mcp' || variables.containers.all(c, c.image in [{{ join ", " $quoted }}])"
-      message: MCP Pods run an allowed image
+    # --- f1 --------------------------------------------------------------
+    - expression: >-
+        variables.kind != 'worker' || variables.containers.all(c,
+          has(c.command) && c.command == ['python', '-I', '/app/runner.py'] && (!has(c.args) || size(c.args) == 0) &&
+          (!has(c.env) || c.env.all(e, e.name in ['PROBE_RUNNER_TOKEN_SHA256', 'PROBE_WORKER_MODE',
+            'PROBE_IMAGE_REF', 'PROBE_MAX_CONCURRENT', 'PROBE_WORKSPACE_ROOT', 'PLAYWRIGHT_BROWSERS_PATH',
+            'HOME', 'PROBE_WORKER_KVM'])) &&
+          has(c.env) && c.env.exists(e, e.name == 'PROBE_WORKER_MODE' && has(e.value) && e.value == '1'))
+      message: workers run the pinned worker command (python -I /app/runner.py, worker mode, known env only)
+    - expression: "variables.kind != 'mcp' || variables.containers.all(c, !has(c.command))"
+      message: MCP Pods keep their image entrypoint (no command override)
+    - expression: >-
+        !has(object.spec.nodeName) && !has(object.spec.affinity) &&
+        (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler')
+      message: no nodeName, affinity or custom scheduler (placement comes from the chart's values)
+    {{- with $w.nodeSelector }}
+    - expression: >-
+        has(object.spec.nodeSelector) && size(object.spec.nodeSelector) == {{ len . }}
+        {{- range $k, $v := . }} &&
+        '{{ $k }}' in object.spec.nodeSelector && object.spec.nodeSelector['{{ $k }}'] == '{{ $v }}'
+        {{- end }}
+      message: nodeSelector is the chart's sandbox.worker.nodeSelector
+    {{- else }}
+    - expression: "!has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0"
+      message: no nodeSelector (sandbox.worker.nodeSelector is empty)
     {{- end }}
+    # Tolerations: the chart's sandbox.worker.tolerations, plus the
+    # not-ready/unreachable ones the DefaultTolerationSeconds plugin adds.
+    - expression: >-
+        !has(object.spec.tolerations) || object.spec.tolerations.all(t,
+          (has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] &&
+           has(t.operator) && t.operator == 'Exists' && has(t.effect) && t.effect == 'NoExecute')
+          {{- range $w.tolerations }} ||
+          ({{ if .key }}has(t.key) && t.key == '{{ .key }}'{{ else }}!has(t.key) || t.key == ''{{ end }} &&
+           {{ if .operator }}has(t.operator) && t.operator == '{{ .operator }}'{{ else }}(!has(t.operator) || t.operator == 'Equal'){{ end }} &&
+           {{ if .value }}has(t.value) && t.value == '{{ .value }}'{{ else }}(!has(t.value) || t.value == ''){{ end }} &&
+           {{ if .effect }}has(t.effect) && t.effect == '{{ .effect }}'{{ else }}(!has(t.effect) || t.effect == ''){{ end }} &&
+           {{ if hasKey . "tolerationSeconds" }}has(t.tolerationSeconds) && t.tolerationSeconds == {{ .tolerationSeconds }}{{ else }}!has(t.tolerationSeconds){{ end }})
+          {{- end }})
+      message: tolerations are the chart's sandbox.worker.tolerations
+    {{- with $w.runtimeClassName }}
+    - expression: "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ . }}'"
+      message: runtimeClassName is the chart's sandbox.worker.runtimeClassName
+    {{- else }}
+    - expression: "!has(object.spec.runtimeClassName) || object.spec.runtimeClassName == ''"
+      message: no runtimeClassName (sandbox.worker.runtimeClassName is empty)
+    {{- end }}
+    - expression: >-
+        has(object.spec.securityContext.seccompProfile) && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+        variables.containers.all(c, (!has(c.securityContext.seccompProfile) ||
+          c.securityContext.seccompProfile.type == 'RuntimeDefault') &&
+          (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') &&
+          (!has(c.securityContext.windowsOptions) || !has(c.securityContext.windowsOptions.hostProcess) ||
+           !c.securityContext.windowsOptions.hostProcess)) &&
+        (!has(object.spec.securityContext.sysctls) || size(object.spec.securityContext.sysctls) == 0)
+      message: RuntimeDefault seccomp, Default procMount, no sysctls
+    - expression: >-
+        !has(object.spec.hostAliases) && (!has(object.spec.hostUsers) || !object.spec.hostUsers) &&
+        (!has(object.spec.imagePullSecrets) || object.spec.imagePullSecrets.all(s, s.name in [{{ join ", " $pullSecrets }}]))
+      message: no hostAliases, no hostUsers=true, imagePullSecrets only from the chart's imagePullSecrets
+    # shareProcessNamespace stays allowed: the runner sets it so the pause
+    # container reaps orphaned job processes, and a sandbox Pod has one
+    # container (enforced above), so nothing else shares the namespace.
+    {{- if eq (default "none" .Values.probeRunner.env.PROBE_KUBE_WORKER_DNS) "cluster" }}
+    - expression: "!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst'"
+      message: cluster DNS (PROBE_KUBE_WORKER_DNS=cluster)
+    {{- else }}
+    - expression: >-
+        has(object.spec.dnsPolicy) && object.spec.dnsPolicy == 'None' && has(object.spec.dnsConfig) &&
+        has(object.spec.dnsConfig.nameservers) && object.spec.dnsConfig.nameservers == ['127.0.0.1'] &&
+        (!has(object.spec.dnsConfig.searches) || size(object.spec.dnsConfig.searches) == 0) &&
+        (!has(object.spec.dnsConfig.options) || size(object.spec.dnsConfig.options) == 0)
+      message: no DNS (dnsPolicy None, nameserver 127.0.0.1 only)
+    {{- end }}
+    # Resource caps: limits at or under the chart's values.
+    - expression: >-
+        variables.containers.all(c, has(c.resources.limits) &&
+          'ephemeral-storage' in c.resources.limits &&
+          quantity(string(c.resources.limits['cpu'])).compareTo(quantity('{{ $caps.maxCPU | default $w.cpu }}')) <= 0 &&
+          quantity(string(c.resources.limits['memory'])).compareTo(quantity('{{ $caps.maxMemory | default (printf "%vMi" (max 128 (int $w.memoryMB))) }}')) <= 0 &&
+          quantity(string(c.resources.limits['ephemeral-storage'])).compareTo(quantity('{{ $caps.maxEphemeralStorage | default (printf "%vMi" (max 64 (int $w.ephemeralMB))) }}')) <= 0)
+      message: CPU, memory and ephemeral-storage limits within the chart's caps
+    {{- $quoted := list }}
+    {{- $repos := list }}
+    {{- range .Values.sandbox.mcp.allowedImages }}
+    {{- if hasSuffix "@sha256:" . }}
+    {{- $repos = append $repos (printf "c.image.startsWith('%s') && c.image.substring(%d).matches('^[0-9a-f]{64}$')" . (len .)) }}
+    {{- else }}
+    {{- $quoted = append $quoted (printf "'%s'" .) }}
+    {{- end }}
+    {{- end }}
+    - expression: >-
+        variables.kind != 'mcp' || variables.containers.all(c, c.image in [{{ join ", " $quoted }}]
+        {{- range $repos }} || ({{ . }}){{ end }})
+      message: MCP Pods run an allowed image (sandbox.mcp.allowedImages; empty allows none)
     - expression: "variables.kind != 'mcp' || {{ ternary "true" "false" .Values.sandbox.mcp.enabled }}"
       message: MCP Pods are disabled (sandbox.mcp.enabled)
 ---

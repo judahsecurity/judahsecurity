@@ -159,11 +159,43 @@ def tested_from_graph(organization_id: int, session_id: str, db: Any = None) -> 
     return out
 
 
+def _with_run_assets(assets: List[Dict[str, Any]],
+                     run_assets: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows = list(run_assets or [])
+    if not rows:
+        return assets
+    detached = {r.get("host") for r in rows if r.get("detached")}
+    by_host = {r.get("host"): r for r in rows if not r.get("detached") and r.get("host")}
+    out = []
+    seen_ids, seen_hosts = set(), set()
+    for asset in assets:
+        if asset["host"] in detached:
+            continue
+        run = by_host.get(asset["host"])
+        out.append({**asset, "run_source": run["source"]} if run else asset)
+        seen_ids.add(asset["asset_id"])
+        seen_hosts.add(asset["host"])
+    for host, run in by_host.items():
+        if host in seen_hosts or (run.get("asset_id") and run["asset_id"] in seen_ids):
+            continue
+        if len(out) >= MAX_ASSETS:
+            break
+        out.append({"asset_id": run.get("asset_id"), "value": run.get("value") or host,
+                    "host": host, "type": "RUN", "run_source": run.get("source") or ""})
+        seen_hosts.add(host)
+    return out
+
+
 def frontier(organization_id: int, session_id: str, *, scope_hosts: Iterable[str],
              tested_hosts: Iterable[str] = (), tested_asset_ids: Iterable[int] = (),
-             db: Any = None) -> Dict[str, Any]:
-    """In-scope assets split into tested, waived and untested."""
-    assets = in_scope_assets(organization_id, scope_hosts, db=db)
+             run_assets: Iterable[Dict[str, Any]] = (), db: Any = None) -> Dict[str, Any]:
+    """In-scope assets split into tested, waived and untested.
+
+    ``run_assets`` (f7, the per-run asset set) widens the universe: hosts in the
+    run set that the inventory does not cover are listed too (``asset_id`` may
+    be None), and hosts an operator detached from the run are left out.
+    """
+    assets = _with_run_assets(in_scope_assets(organization_id, scope_hosts, db=db), run_assets)
     hosts = {host_of(h) for h in tested_hosts or [] if host_of(h)}
     tested_ids = set(int(a) for a in tested_asset_ids or [])
     try:
@@ -211,14 +243,24 @@ def frontier_for_manager(manager: Any, organization_id: int, session_id: str,
             if isinstance(hyp, dict) and hyp.get("status") not in (None, "", "open"):
                 tested_hosts.add(host_of(hyp.get("target")))
     tested_hosts.discard("")
-    return frontier(organization_id, session_id, scope_hosts=scope, tested_hosts=tested_hosts)
+    run_rows: List[Dict[str, Any]] = []
+    try:
+        from app.services.agent import run_assets
+
+        if run_assets.enabled():
+            run_rows = run_assets.sync_for_manager(manager, organization_id, session_id, scope)
+    except Exception:
+        logger.debug("run asset set unavailable", exc_info=True)
+    return frontier(organization_id, session_id, scope_hosts=scope, tested_hosts=tested_hosts,
+                    run_assets=run_rows)
 
 
 def frontier_block(result: Dict[str, Any], limit: int = 10) -> str:
     untested = result.get("untested") or []
     if result.get("total", 0) < 2 or not untested:
         return ""
-    lines = [f"- #{a['asset_id']} {a['value']}" for a in untested[:limit]]
+    lines = [f"- #{a['asset_id']} {a['value']}" if a.get("asset_id") else f"- (run) {a['value']}"
+             for a in untested[:limit]]
     more = len(untested) - limit
     if more > 0:
         lines.append(f"- … and {more} more (list_untested_assets)")

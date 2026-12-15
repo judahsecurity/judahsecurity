@@ -541,6 +541,8 @@ async def _execute_script(row: Any, values: Dict[str, Any], secrets: Dict[str, s
         timeout_sec=float((row.config or {}).get("timeout_sec") or 20),
         method_policy=method_policy, oob_allowed=bool(getattr(manager, "_oob_callbacks_allowed", False)),
     )
+    if hasattr(manager, "_record_sandbox_streams"):
+        manager._record_sandbox_streams(result)
     exchanges = result.get("exchanges") or []
     if exchanges and hasattr(manager, "_record_probe_exchanges"):
         exchanges = manager._record_probe_exchanges(exchanges)

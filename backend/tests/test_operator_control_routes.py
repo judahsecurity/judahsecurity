@@ -25,12 +25,16 @@ from app.services.agent import (
 def env(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
+    from app.models.agent_run_pause import AgentRunPause, AgentSideConversation
+    from app.services.agent import run_pause
+
     for model in (AgentOperatorConstraint, AgentDeepenRequest, AgentSessionCredential,
-                  AgentSideQuestion):
+                  AgentSideQuestion, AgentSideConversation, AgentRunPause):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     for module in (operator_constraints, operator_deepen, session_credentials, side_questions):
         monkeypatch.setattr(module, "_session", factory)
+    monkeypatch.setattr(run_pause, "_db_factory", factory)
     operator_constraints.invalidate()
     monkeypatch.setattr(agent_run_control, "_session_org",
                         lambda db, user, sid: user.organization_id)
@@ -132,7 +136,8 @@ def test_side_question_does_not_touch_the_run(env, monkeypatch):
 
     monkeypatch.setattr(side_questions, "_resolve_llm", lambda org: FakeLLM())
     steers_before = dict(run_control._steers)
-    response = env.client.post("/agent/sessions/s1/side-questions", json={"question": "What now?"})
+    response = env.client.post("/agent/sessions/s1/side-questions",
+                               json={"question": "What now?", "wait": True})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["answer"] == "It is testing SQLi in search." and body["model"] == "cheap-model"
@@ -145,7 +150,7 @@ def test_side_question_does_not_touch_the_run(env, monkeypatch):
     history = env.client.get("/agent/sessions/s1/side-questions").json()["items"]
     assert [h["question"] for h in history] == ["What now?"]
     # The next question carries the earlier exchange.
-    env.client.post("/agent/sessions/s1/side-questions", json={"question": "And then?"})
+    env.client.post("/agent/sessions/s1/side-questions", json={"question": "And then?", "wait": True})
     assert "Earlier side question: What now?" in prompts[1]
 
 
@@ -159,7 +164,8 @@ def test_side_question_model_failure_is_stored_not_raised(env, monkeypatch):
         raise RuntimeError("no provider")
 
     monkeypatch.setattr(side_questions, "_resolve_llm", no_model)
-    body = env.client.post("/agent/sessions/s1/side-questions", json={"question": "?"}).json()
+    body = env.client.post("/agent/sessions/s1/side-questions",
+                           json={"question": "?", "wait": True}).json()
     assert body["status"] == "failed" and "unavailable" in body["answer"]
 
 

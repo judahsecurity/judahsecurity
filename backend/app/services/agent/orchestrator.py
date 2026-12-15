@@ -101,6 +101,19 @@ _status_callback_var: ContextVar[StatusCallback] = ContextVar('_status_callback_
 _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var', default=None)
 
 
+def turn_deadline_value() -> Optional[float]:
+    """The armed turn deadline (monotonic), moved out by time spent paused (f4b)."""
+    deadline = _turn_deadline_var.get(None)
+    if deadline is None:
+        return None
+    try:
+        from app.services.agent.run_pause import turn_shift
+
+        return deadline + turn_shift()
+    except Exception:
+        return deadline
+
+
 class DateTimeEncoder(json.JSONEncoder):
     """JSON encoder that handles datetime objects."""
     def default(self, obj):
@@ -733,6 +746,25 @@ class AgentOrchestrator:
         else:
             _turn_deadline_var.set(None)
 
+    async def _pause_checkpoint(self, state: AgentState) -> Dict[str, Any]:
+        """Save the run snapshot and describe the commander's state (f4b pause)."""
+        org_id, session_id = state.get("organization_id"), state.get("session_id")
+        if org_id and session_id:
+            from app.services.agent.run_snapshot import save_run_snapshot
+
+            await asyncio.to_thread(save_run_snapshot, org_id, session_id, state)
+        from app.services.agent import run_trace_window
+
+        run_trace_window.publish(session_id, org_id, state.get("execution_trace") or [])
+        usage = state.get("token_usage") or {}
+        return {
+            "iteration": int(state.get("current_iteration") or 0),
+            "phase": state.get("current_phase"),
+            "token_usage": {k: usage.get(k) for k in ("total_tokens", "cost_usd") if k in usage},
+            "snapshot_saved": bool(org_id and session_id),
+            "trace": run_trace_window.local_window(session_id)[-12:],
+        }
+
     def _sync_app_graph(self, organization_id: Any, session_id: Any, *, force: bool = True) -> None:
         """Save the application graph (map, test results, live traffic) for the host."""
         try:
@@ -748,7 +780,7 @@ class AgentOrchestrator:
 
     def _turn_time_remaining(self) -> Optional[float]:
         """Seconds left in the turn budget, or None when no budget is armed."""
-        deadline = _turn_deadline_var.get(None)
+        deadline = turn_deadline_value()
         if deadline is None:
             return None
         return deadline - time.monotonic()
@@ -1682,12 +1714,20 @@ class AgentOrchestrator:
         )
 
         session_id = state.get("session_id")
+        # Operator pause (f4b, run_pause.py): hold here, at the turn boundary,
+        # after saving a checkpoint; a stop or pause timeout ends the run below.
+        from app.services.agent import run_pause as _run_pause
+
+        if _run_pause.is_paused(session_id):
+            await _run_pause.hold(session_id, actor=_run_pause.COMMANDER,
+                                  checkpoint=lambda: self._pause_checkpoint(state))
         if is_stop_requested(session_id):
+            reason = _run_pause.stop_reason(session_id) or "Stopped by operator"
             return {
                 "task_complete": True,
-                "completion_reason": "Stopped by operator",
+                "completion_reason": reason,
                 "messages": [AIMessage(content=(
-                    "Stopped by operator. No further LLM or tool calls will run."
+                    f"{reason}. No further LLM or tool calls will run."
                 ))],
             }
 
@@ -1899,6 +1939,9 @@ class AgentOrchestrator:
                                          "results": work_results[:20]})
             run_work.publish(session_id, org_id, state.get("engagement_brain"),
                              manager=self.tool_manager)
+            from app.services.agent import run_trace_window
+
+            run_trace_window.publish(session_id, org_id, state.get("execution_trace") or [])
         except Exception:
             logger.exception("operator work control failed")
 
@@ -2451,6 +2494,10 @@ class AgentOrchestrator:
                     from app.services.agent.prompt_overrides import commander_extras
 
                     extra_docs, commander_override = await asyncio.to_thread(commander_extras, org_id)
+                    # Tool catalog overrides (f5, P24): descriptions, hidden tools.
+                    from app.services.agent.tool_overrides import apply_to_docs
+
+                    available_tools = await asyncio.to_thread(apply_to_docs, available_tools, org_id)
                     available_tools += extra_docs
                 except Exception:
                     logger.debug("org prompt extras skipped", exc_info=True)
@@ -2588,7 +2635,9 @@ class AgentOrchestrator:
                 if step.get("tool_name") == "discover_parameters" and step.get("success"):
                     try:
                         import json as _json
-                        param_data = _json.loads(step.get("tool_output") or "{}")
+                        from app.services.agent.content_shield import unframe as _unframe
+
+                        param_data = _json.loads(_unframe(step.get("tool_output") or "{}"))
                         discovered_params = param_data.get("parameters", {})
                     except Exception:
                         pass
@@ -2660,6 +2709,11 @@ class AgentOrchestrator:
                 tool_recommendations=tool_recommendations,
                 pilot_web_only=bool((state.get("pilot_policy") or {}).get("web_only")),
             )
+            # Code-owned untrusted-data rule (E34, f3): appended after the
+            # rendered (possibly org-overridden) body so no override drops it.
+            from app.services.agent.content_shield import with_untrusted_rule
+
+            prompt_static = with_untrusted_rule(prompt_static)
 
             # Get LLM decision
             if getattr(settings, "AGENT_NATIVE_DECISION", False):
@@ -3115,14 +3169,21 @@ class AgentOrchestrator:
                           target=target, phase=phase, detail=reason)
 
         from app.services.agent.run_control import is_stop_requested
+        from app.services.agent import run_pause as _run_pause
+
+        if _run_pause.is_paused(session_id):
+            # Paused between choosing and running a tool (f4b): no new tool call.
+            await _run_pause.hold(session_id, actor=_run_pause.COMMANDER,
+                                  checkpoint=lambda: self._pause_checkpoint(state))
         if is_stop_requested(session_id):
-            step_data["tool_output"] = "Stopped by operator."
+            reason = _run_pause.stop_reason(session_id) or "Stopped by operator"
+            step_data["tool_output"] = f"{reason}."
             step_data["success"] = False
             return {
                 "_current_step": step_data,
                 "task_complete": True,
-                "completion_reason": "Stopped by operator",
-                "messages": [AIMessage(content="Stopped by operator. Tool execution skipped.")],
+                "completion_reason": reason,
+                "messages": [AIMessage(content=f"{reason}. Tool execution skipped.")],
             }
 
         if not tool_name:
@@ -3394,7 +3455,9 @@ class AgentOrchestrator:
             for step in reversed(state.get("execution_trace") or []):
                 if step.get("tool_name") == "discover_parameters" and step.get("success"):
                     try:
-                        param_data = json.loads(step.get("tool_output", "{}"))
+                        from app.services.agent.content_shield import unframe as _unframe
+
+                        param_data = json.loads(_unframe(step.get("tool_output", "{}")))
                         tool_args["_parameters"] = param_data.get("parameters", {})
                     except Exception:
                         pass
@@ -3764,6 +3827,14 @@ class AgentOrchestrator:
         # and personal data are redacted and injected instructions are fenced.
         # Raw exchanges remain in the evidence store for verifier replay.
         try:
+            # E18 (f3): note what discovery this call did (raw output).
+            from app.services.agent.discovery_gate import observe_tool_call
+
+            observe_tool_call(self.tool_manager, tool_name, tool_args, bool(step_data.get("success")),
+                              step_data.get("tool_output") or "")
+        except Exception:
+            logger.debug("discovery ledger skipped", exc_info=True)
+        try:
             from app.services.agent.content_shield import shield_tool_output
 
             raw_output = step_data.get("tool_output") or ""
@@ -3786,11 +3857,14 @@ class AgentOrchestrator:
 
         logger.info(f"[{user_id}] Tool result: success={step_data['success']}")
 
+        from app.services.agent.content_shield import unframe as _unframe
+
         await self._emit_status({
             "type": "tool_complete",
             "tool_name": tool_name,
             "success": step_data["success"],
-            "output_summary": (step_data["tool_output"] or "")[:300],
+            # The UI shows the data, not the model-facing frame notice.
+            "output_summary": str(_unframe(step_data["tool_output"] or ""))[:300],
             "iteration": iteration,
         })
 
@@ -3804,7 +3878,7 @@ class AgentOrchestrator:
             phase=phase,
             tool_name=tool_name,
             tool_args=safe_args,
-            tool_output_summary=(step_data["tool_output"] or "")[:500],
+            tool_output_summary=str(_unframe(step_data["tool_output"] or ""))[:500],
             success=step_data["success"],
             thought=step_data.get("thought", ""),
         )
@@ -4155,7 +4229,9 @@ class AgentOrchestrator:
             "get_coverage",
         ) and "engagement_brain" in raw_out:
             try:
-                parsed = json.loads(raw_out)
+                from app.services.agent.content_shield import unframe
+
+                parsed = json.loads(unframe(raw_out))
                 if isinstance(parsed, dict) and parsed.get("engagement_brain"):
                     brain_update = parsed["engagement_brain"]
             except Exception:
@@ -4189,6 +4265,7 @@ class AgentOrchestrator:
         ):
             try:
                 from app.services.agent.assessment_scope import observation_scope_hosts
+                from app.services.agent.content_shield import unframe
                 from app.services.agent.engagement_brain import engagement_brain_from_dict
                 from app.services.agent.recon_observation_adapter import (
                     ingest_capability_observations, ingest_dnsx_cnames,
@@ -4202,19 +4279,19 @@ class AgentOrchestrator:
                 added = 0
                 if tool_name == "execute_subfinder":
                     added += ingest_subfinder_hosts(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )
                 if tool_name == "execute_dnsx":
                     added += ingest_dnsx_cnames(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )
                 if tool_name == "execute_httpx":
                     added += ingest_httpx_observations(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )
@@ -4713,17 +4790,37 @@ class AgentOrchestrator:
                 and state.get("execution_trace")):
             return None, ""
         try:
+            # Commander wrap-up from the org's agent definition (f5, E21):
+            # editable instructions, code-owned output contract; extra turns
+            # re-ask only when a reply has no parseable lead list.
+            instructions, turns = None, 1
+            try:
+                from app.services.agent.agent_definitions import commander_wrapup
+
+                instructions, turns = await asyncio.to_thread(
+                    commander_wrapup, state.get("organization_id"))
+            except Exception:
+                logger.debug("commander wrap-up definition skipped", exc_info=True)
             llm = self._resolve_llm(state, LLMTask.REPORT)
-            response = await _ledger_llm_call(
-                llm, [HumanMessage(content=settlement.build_settlement_prompt(dict(state)))],
-                kind="agent_settlement",
-                target=(state.get("target_info") or {}).get("primary_target") or "",
-                phase=state.get("current_phase", "informational"),
-                timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
-            )
             from app.services.agent.observability import model_id, record_llm_usage
-            record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
-            leads = settlement.parse_settlement_leads(llm_text(response.content))
+
+            convo = [HumanMessage(content=settlement.build_settlement_prompt(
+                dict(state), instructions=instructions))]
+            leads = []
+            for attempt in range(max(1, turns)):
+                response = await _ledger_llm_call(
+                    llm, convo,
+                    kind="agent_settlement",
+                    target=(state.get("target_info") or {}).get("primary_target") or "",
+                    phase=state.get("current_phase", "informational"),
+                    timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
+                )
+                record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
+                reply = llm_text(response.content)
+                leads = settlement.parse_settlement_leads(reply)
+                if leads or settlement.has_lead_array(reply) or attempt + 1 >= turns:
+                    break
+                convo = convo + [AIMessage(content=reply), HumanMessage(content=settlement.RETRY_NOTE)]
             brain, outcomes = settlement.apply_settlement_leads(dict(state), leads)
         except Exception as exc:
             logger.warning("Budget settlement skipped: %s", type(exc).__name__)
@@ -5083,6 +5180,8 @@ class AgentOrchestrator:
         budget_token = None
         register_run(session_id, this_task, organization_id)
         try:
+            from app.services.agent import run_pause as _run_pause_begin
+            await asyncio.to_thread(_run_pause_begin.begin_run, session_id, organization_id)
             pilot_policy = None
             if mode == "pilot":
                 try:
@@ -5139,6 +5238,8 @@ class AgentOrchestrator:
 
             _max_iterations_var.set(max_iterations)
             self._start_turn_deadline(turn_budget_seconds)
+            from app.services.agent import run_pause as _run_pause
+            _run_pause.arm_turn(session_id)
             # Optional run wall-clock deadline (E68, run_work.py): explicit
             # per run/template, else AGENT_RUN_MAX_SECONDS; unset = none.
             from app.services.agent import run_work as _run_work
@@ -5260,11 +5361,13 @@ class AgentOrchestrator:
         except asyncio.CancelledError:
             from app.services.agent.run_control import is_stop_requested
             stopped = is_stop_requested(session_id)
+            from app.services.agent.run_pause import stop_reason as _pause_stop_reason
+            stopped_why = _pause_stop_reason(session_id) or "Stopped by operator"
             logger.info("[%s/%s] %s", user_id, session_id,
-                        "Stopped by operator" if stopped else "External deadline cancelled run")
+                        stopped_why if stopped else "External deadline cancelled run")
             self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "cancelled" if stopped else "timeout",
-                       "Stopped by operator" if stopped else "External deadline cancelled run")
+                       stopped_why if stopped else "External deadline cancelled run")
             evograph.record_chain_end(
                 session_id=session_id, status="cancelled" if stopped else "timeout",
                 outcome="Stopped by operator" if stopped else "External deadline cancelled run",
@@ -5291,6 +5394,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             from app.services.agent import run_work as _run_work
             _run_work.clear_deadline(session_id)
             _run_work.forget(session_id)
@@ -5358,6 +5464,8 @@ class AgentOrchestrator:
         if refused:
             return InvokeResponse(error=refused)
         self._start_turn_deadline()
+        from app.services.agent import run_pause as _run_pause
+        _run_pause.arm_turn(session_id)
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
         clear_stop(session_id)
@@ -5427,6 +5535,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             if status_callback:
                 self.clear_status_callback()
     
@@ -5449,6 +5560,8 @@ class AgentOrchestrator:
         if refused:
             return InvokeResponse(error=refused)
         self._start_turn_deadline()
+        from app.services.agent import run_pause as _run_pause
+        _run_pause.arm_turn(session_id)
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
         clear_stop(session_id)
@@ -5524,6 +5637,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             if status_callback:
                 self.clear_status_callback()
     

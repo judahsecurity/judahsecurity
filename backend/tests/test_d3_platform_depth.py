@@ -625,13 +625,17 @@ def test_steer_reply_says_where_it_went_and_resume_explains_pause(chat_env):  # 
     b.handle_message(msg(chat_env, PRIVATE, PRIVATE, "try the password=hunter2 login"))
     reply = chat_env.api.sent[-1]["text"]
     assert "You said:" in reply and "hunter2" not in reply
+    # f4b: /pause holds the run (no longer a stop); /resume continues it.
     b.handle_message(msg(chat_env, PRIVATE, PRIVATE, "/resume"))
-    assert "still running" in chat_env.api.sent[-1]["text"]
+    assert "not paused" in chat_env.api.sent[-1]["text"]
     b.handle_message(msg(chat_env, PRIVATE, PRIVATE, "/pause"))
-    assert "pause = stop" in chat_env.api.sent[-1]["text"]
-    chat_env.calls.running.clear()
+    assert "Pause requested" in chat_env.api.sent[-1]["text"] and chat_env.calls.stopped == []
     b.handle_message(msg(chat_env, PRIVATE, PRIVATE, "/resume"))
-    assert "no resumable pause" in chat_env.api.sent[-1]["text"]
+    assert chat_env.api.sent[-1]["text"].endswith("resumed.")
+    chat_env.calls.running.clear()
+    chat_env.calls.paused.clear()
+    b.handle_message(msg(chat_env, PRIVATE, PRIVATE, "/resume"))
+    assert "cannot be resumed" in chat_env.api.sent[-1]["text"]
     from app.services.chat_bridge import HELP_TEXT
 
     assert "/resume" in HELP_TEXT

@@ -26,7 +26,7 @@ independent implementation.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from app.services.agent import engine_store
 from app.services.agent.engine_store import clip, iso, now
@@ -157,12 +157,117 @@ def _warnings(outcome: str, scope: Dict[str, Any]) -> List[str]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Provenance checks (f3, E13)
+# ---------------------------------------------------------------------------
+# A model can write "source: tool_output, confidence: observed" about anything.
+# When the caller can look evidence up, an observed tool_output /
+# target_response fact must cite evidence that exists in this session and,
+# when that record has text, quote a line that literally appears in it.
+# Otherwise it is stored as inferred and the agent is told why. A fact that
+# claims the operator said something must quote an actual operator message.
+
+OBSERVED_SOURCES = ("target_response", "tool_output")
+MIN_QUOTE_CHARS = 12
+MIN_OPERATOR_QUOTE_CHARS = 8
+# lookup(evidence_id) -> None (unknown), "" (exists, no text) or the record text.
+EvidenceLookup = Callable[[str], Optional[str]]
+
+
+def _fold(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def quote_in(quote: Any, texts: Iterable[str], minimum: int = MIN_QUOTE_CHARS) -> bool:
+    """True when ``quote`` (case and runs of whitespace folded) is literally in
+    one of ``texts``. A quote shorter than ``minimum`` only counts when it is
+    the whole text."""
+    needle = _fold(quote)
+    if not needle:
+        return False
+    for text in texts:
+        hay = _fold(text)
+        if not hay:
+            continue
+        if len(needle) < minimum and needle != hay:
+            continue
+        if needle in hay:
+            return True
+    return False
+
+
+def _quote_candidates(quote: str, detail: str) -> List[str]:
+    out = [quote] if str(quote or "").strip() else []
+    for line in str(detail or "").splitlines():
+        line = line.strip().strip('"').strip("'").strip()
+        if len(line) >= MIN_QUOTE_CHARS:
+            out.append(line)
+    return out[:20]
+
+
+def check_provenance(source: str, confidence: str, evidence_ids: List[str], *, quote: str = "",
+                     detail: str = "", lookup: Optional[EvidenceLookup] = None
+                     ) -> Tuple[str, List[str], List[str]]:
+    """(confidence, evidence ids that exist, warnings) for one fact."""
+    if lookup is None or source not in OBSERVED_SOURCES:
+        return confidence, evidence_ids, []
+    known: List[str] = []
+    texts: List[str] = []
+    for eid in evidence_ids:
+        try:
+            found = lookup(eid)
+        except Exception:
+            found = None
+        if found is None:
+            continue
+        known.append(eid)
+        if found:
+            texts.append(found)
+    warnings: List[str] = []
+    unknown = [e for e in evidence_ids if e not in known]
+    if unknown:
+        warnings.append("Dropped evidence_ids that do not exist in this session's evidence or "
+                        "receipts: " + ", ".join(unknown[:6]))
+    if confidence != "observed":
+        return confidence, known, warnings
+    if not known:
+        warnings.append(f"provenance_downgraded: a {source} fact must cite evidence_ids "
+                        "recorded in this session; stored as inferred.")
+        return "inferred", known, warnings
+    if texts and not any(quote_in(c, texts) for c in _quote_candidates(quote, detail)):
+        warnings.append(f"provenance_downgraded: quote a line (at least {MIN_QUOTE_CHARS} "
+                        "characters) that literally appears in the cited evidence, in `quote`; "
+                        "none was found, so the fact is stored as inferred.")
+        return "inferred", known, warnings
+    return confidence, known, warnings
+
+
+def check_operator_quote(quote: str, summary: str, operator_texts: Iterable[str]) -> None:
+    """Refuse an ``operator_input`` fact whose quote is not an operator message."""
+    texts = [t for t in operator_texts or [] if str(t or "").strip()]
+    candidates = [c for c in (quote, summary) if str(c or "").strip()]
+    if texts and any(quote_in(c, texts, MIN_OPERATOR_QUOTE_CHARS) for c in candidates):
+        return
+    raise FactError("operator_input facts must quote (in `quote`) text the operator actually "
+                    "wrote in this session (a message, constraint or objective); none matched. "
+                    "Use source=inference for your own conclusion, or third_party_intel / "
+                    "tool_output with evidence.")
+
+
 def record_fact(organization_id: int, session_id: str, *, summary: str, source: str = "inference",
                 outcome: str = "neutral", detail: str = "", confidence: str = "",
                 observation_scope: Any = None, evidence_ids: Any = None, asset_ids: Any = None,
                 intent_ref: str = "", origin: str = "agent", origin_detail: str = "",
-                verified: bool = False, db: Any = None) -> Dict[str, Any]:
-    """Store one fact. Returns ``{"fact": ..., "duplicate": bool, "warnings": [...]}``."""
+                verified: bool = False, db: Any = None, quote: str = "",
+                evidence_lookup: Optional[EvidenceLookup] = None,
+                operator_texts: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """Store one fact. Returns ``{"fact": ..., "duplicate": bool, "warnings": [...]}``.
+
+    With ``evidence_lookup``, observed ``tool_output``/``target_response``
+    facts are checked against the session's evidence (``check_provenance``).
+    With ``operator_texts``, an ``operator_input`` fact from a non-human
+    origin must quote one of them (``check_operator_quote``).
+    """
     summary = clip(summary, 500)
     if not summary:
         raise FactError("summary is required")
@@ -184,6 +289,12 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
         verified = False
         confidence = "inferred"
     evidence = engine_store.str_list(evidence_ids, limit=12, width=64)
+    if source == "operator_input" and origin != "human" and operator_texts is not None:
+        check_operator_quote(quote, summary, operator_texts)
+    confidence, evidence, provenance_warnings = check_provenance(
+        source, confidence, evidence, quote=quote, detail=detail, lookup=evidence_lookup)
+    if provenance_warnings:
+        verified = False
     assets = engine_store.int_list(asset_ids, limit=20)
     key = engine_store.digest(summary, outcome, scope.get("host"), scope.get("path"),
                               scope.get("method"), scope.get("actor"))
@@ -204,7 +315,7 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
                 existing.evidence_ids = merged[:24]
                 s.commit()
             return {"fact": to_dict(existing), "duplicate": True,
-                    "warnings": _warnings(outcome, scope)}
+                    "warnings": provenance_warnings + _warnings(outcome, scope)}
         count = (s.query(model).filter(model.organization_id == int(organization_id),
                                        model.session_id == str(session_id)).count())
         if count >= MAX_FACTS_PER_SESSION:
@@ -228,7 +339,8 @@ def record_fact(organization_id: int, session_id: str, *, summary: str, source: 
             _mirror_to_graph(organization_id, session_id, fact, s)
         except Exception:
             logger.debug("fact graph mirror failed", exc_info=True)
-        return {"fact": fact, "duplicate": False, "warnings": _warnings(outcome, scope)}
+        return {"fact": fact, "duplicate": False,
+                "warnings": provenance_warnings + _warnings(outcome, scope)}
 
 
 def _mirror_to_graph(organization_id: int, session_id: str, fact: Dict[str, Any], db: Any) -> None:
@@ -306,8 +418,14 @@ def format_facts_for_prompt(facts: Iterable[Dict[str, Any]], limit: int = 12) ->
 
 def ingest_specialist_facts(organization_id: Optional[int], session_id: str, specialist: str,
                             facts: Iterable[Any], *, intent_ref: str = "",
-                            evidence_ids: Iterable[str] = ()) -> List[str]:
-    """Store a specialist report's ``facts`` (raw conclusions). Returns graph refs."""
+                            evidence_ids: Iterable[str] = (),
+                            evidence_lookup: Optional[EvidenceLookup] = None,
+                            claim_refusal: Optional[Callable[[str], str]] = None) -> List[str]:
+    """Store a specialist report's ``facts`` (raw conclusions). Returns graph refs.
+
+    ``evidence_lookup`` applies the provenance check to observed facts;
+    ``claim_refusal`` (discovery gate) drops a route-exhaustion claim the run
+    has not earned."""
     if not organization_id or not session_id:
         return []
     refs = []
@@ -317,6 +435,12 @@ def ingest_specialist_facts(organization_id: Optional[int], session_id: str, spe
         summary = item.get("summary") or item.get("fact") or item.get("text")
         if not summary:
             continue
+        if claim_refusal is not None:
+            try:
+                if claim_refusal(f"{summary} {item.get('detail') or ''}"):
+                    continue
+            except Exception:
+                pass
         confidence = str(item.get("confidence") or "inferred").lower()
         outcome = str(item.get("outcome") or "").lower()
         if outcome not in OUTCOMES:
@@ -333,7 +457,9 @@ def ingest_specialist_facts(organization_id: Optional[int], session_id: str, spe
                 confidence="observed" if confidence == "observed" else "inferred",
                 observation_scope=scope, detail=str(item.get("detail") or ""),
                 evidence_ids=item.get("evidence_ids") or list(evidence_ids)[:6],
-                intent_ref=intent_ref, origin="specialist", origin_detail=specialist)
+                intent_ref=intent_ref, origin="specialist", origin_detail=specialist,
+                quote=str(item.get("quote") or item.get("proof_marker") or ""),
+                evidence_lookup=evidence_lookup)
             refs.append(f"fact:{result['fact']['id']}")
         except FactError:
             continue
@@ -343,7 +469,7 @@ def ingest_specialist_facts(organization_id: Optional[int], session_id: str, spe
 
 
 __all__ = [
-    "CONFIDENCES", "FactError", "GENERALISE_WARNING", "ORIGINS", "OUTCOMES", "SOURCES",
+    "CONFIDENCES", "FactError", "check_operator_quote", "check_provenance", "quote_in", "GENERALISE_WARNING", "ORIGINS", "OUTCOMES", "SOURCES",
     "clean_scope", "format_facts_for_prompt", "ingest_specialist_facts", "list_facts",
     "record_fact", "remember_in_brain", "scope_phrase",
 ]

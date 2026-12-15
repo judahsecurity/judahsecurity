@@ -269,8 +269,28 @@ def _stop_locked(sid: str) -> bool:
     return True
 
 
+def _pinned(server: Optional[str], token: Optional[str]):
+    """f6 (T47): apply the organization's OOB server pin, if an agent call is running.
+
+    Returns ``(server, token, error_dict)``; ``error_dict`` is set when the
+    call asked for another server/token or the pin could not be read.
+    """
+    from app.services.agent.integration_settings import (
+        OobPinUnavailable, OobPinViolation, apply_oob_pin,
+    )
+
+    try:
+        server, token = apply_oob_pin(server, token)
+    except (OobPinViolation, OobPinUnavailable) as exc:
+        return server, token, {"success": False, "error": str(exc), "pinned": True}
+    return server, token, None
+
+
 def register(server: Optional[str] = None, token: Optional[str] = None) -> Dict[str, Any]:
     """Start an interactsh-client session and return its unique payload domain."""
+    server, token, refused = _pinned(server, token)
+    if refused:
+        return refused
     if _rpc_enabled():
         return _rpc_call("register", server=server, token=token)
     exe = _binary()
@@ -397,13 +417,18 @@ def ensure_session(
     token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Reuse a live Interactsh session or register a new one."""
+    server, token, refused = _pinned(server, token)
+    if refused:
+        return refused
     if _rpc_enabled():
         return _rpc_call("ensure_session", server=server, token=token)
     with _LOCK:
         _reap_locked()
         for session in _SESSIONS.values():
             if session.proc.poll() is None and session.payload_domain:
-                if server and session.server and session.server != server:
+                # A requested (or pinned) server only reuses a session on that
+                # same server, never one on the client's default server.
+                if server and session.server != server:
                     continue
                 session.last_used = time.time()
                 _persist_session(session)

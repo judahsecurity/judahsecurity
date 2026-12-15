@@ -90,11 +90,31 @@ def env():
     store = ConfirmationStore(persist=False)
     api = FakeApi()
     clock = Clock()
-    calls = SimpleNamespace(stopped=[], steered=[], running={"sess-aaaa1111"})
+    calls = SimpleNamespace(stopped=[], steered=[], running={"sess-aaaa1111"}, paused=[],
+                            resumed=[], asked=[])
+
+    def pause_run(org, sid, by):
+        if sid not in calls.running:
+            raise LookupError("the run is not running")
+        calls.paused.append((org, sid, by))
+        return {"state": "pausing"}
+
+    def resume_run(org, sid, by):
+        if not any(p[1] == sid for p in calls.paused):
+            raise LookupError("the run is not paused")
+        calls.resumed.append((org, sid, by))
+        return {"state": "running", "resume_mode": "live"}
+
+    def ask(org, sid, question):
+        calls.asked.append((org, sid, question))
+        return {"status": "answered",
+                "answer": "It is testing /admin with password=hunter2.\n```\nGET /x\n```"}
+
     bridge = cb.Bridge([cfg, other], api, session_factory=factory, store=store, clock=clock,
                        stop_run=lambda sid: calls.stopped.append(sid) or True,
                        steer=lambda sid, text: calls.steered.append((sid, text)) or True,
-                       running=lambda sid: sid in calls.running)
+                       running=lambda sid: sid in calls.running,
+                       pause_run=pause_run, resume_run=resume_run, ask=ask)
     return SimpleNamespace(bridge=bridge, api=api, store=store, clock=clock, factory=factory,
                            calls=calls, cfg=cfg)
 
@@ -163,7 +183,7 @@ def test_commands_are_tenant_scoped(env):
     assert "SQL injection" in last(env) and "Other org" not in last(env)
     env.bridge.handle_message(msg(env, PRIVATE, PRIVATE, "focus on the admin API"))
     assert env.calls.steered == [("sess-aaaa1111", "focus on the admin API")]
-    env.bridge.handle_message(msg(env, PRIVATE, PRIVATE, "/pause"))
+    env.bridge.handle_message(msg(env, PRIVATE, PRIVATE, "/stop"))
     assert env.calls.stopped == ["sess-aaaa1111"]
     env.calls.running.clear()
     env.bridge.handle_message(msg(env, PRIVATE, PRIVATE, "more"))

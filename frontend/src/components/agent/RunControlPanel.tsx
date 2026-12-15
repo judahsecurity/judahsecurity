@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Globe, KeyRound, Loader2, MessageCircleQuestion, Plus, RefreshCw, Search, ShieldBan, Trash2, Zap } from "lucide-react";
+import { Bot, Globe, KeyRound, Loader2, MessageCircleQuestion, Plus, RefreshCw, ShieldBan, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,13 +13,14 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/store/auth";
 import { NoiseTab, ScopeRequestsTab } from "@/components/agent/NetworkControlTabs";
 import { RunWorkSection } from "@/components/agent/RunWorkSection";
+import { RunPauseControl } from "@/components/agent/RunPauseControl";
+import { SideQuestionsPanel } from "@/components/agent/SideQuestionsPanel";
 import {
   api,
   AgentDeepenableFinding,
   AgentOperatorConstraint,
   AgentRunControlView,
   AgentSessionCredential,
-  AgentSideQuestion,
 } from "@/lib/api";
 import { useI18n } from '@/i18n';
 
@@ -87,9 +88,13 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
             <Badge className="h-5 bg-amber-500 text-[10px] text-black">{t('runControlPanel.networkRequest', { pendingNetwork })}</Badge>
           )}
         </CardTitle>
+        <span className="flex items-center gap-1">
+        <RunPauseControl sessionId={sessionId} runActive={!!view?.run_in_progress} readOnly={readOnly}
+          pause={view?.pause} onChange={refresh} />
         <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={refresh} aria-label={t('runControlPanel.refreshRunControl')}>
           <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
         </Button>
+        </span>
       </CardHeader>
       <CardContent className="text-xs">
         {readOnly && (
@@ -116,7 +121,8 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
             <ConstraintsTab sessionId={sessionId} rows={view?.constraints ?? []} onChange={refresh} onError={fail} />
           </TabsContent>
           <TabsContent value="ask">
-            <SideQuestionsTab sessionId={sessionId} onError={fail} />
+            <SideQuestionsPanel sessionId={sessionId} specialists={view?.specialists ?? []}
+              readOnly={readOnly} onError={fail} />
           </TabsContent>
           <TabsContent value="deepen">
             <DeepenTab sessionId={sessionId} view={view} onChange={refresh} onError={fail} />
@@ -306,52 +312,6 @@ function ConstraintsTab({ sessionId, rows, onChange, onError }: TabProps & {
             onClick={() => run(() => api.deleteAgentConstraint(sessionId, c.id))}>
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function SideQuestionsTab({ sessionId, onError }: TabProps) {
-  const { t } = useI18n();
-  const [items, setItems] = useState<AgentSideQuestion[]>([]);
-  const [question, setQuestion] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api.getAgentSideQuestions(sessionId).then((r) => setItems(r.items)).catch(() => {});
-  }, [sessionId]);
-
-  const ask = async () => {
-    if (!question.trim()) return;
-    setBusy(true);
-    try {
-      const answered = await api.askAgentSideQuestion(sessionId, question.trim());
-      setItems((prev) => [answered, ...prev]);
-      setQuestion("");
-    } catch (err) {
-      onError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      <p className="text-muted-foreground">
-        {t('runControlPanel.askAboutTheRunWithout')}
-      </p>
-      <div className="flex gap-2">
-        <Input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={t('runControlPanel.whyDidItSkipAdmin')}
-          className="h-8 text-xs" maxLength={2000} onKeyDown={(e) => { if (e.key === "Enter") ask(); }} />
-        <Button size="sm" className="h-8 px-2" disabled={busy || !question.trim()} onClick={ask} aria-label={t('common.ask')}>
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-        </Button>
-      </div>
-      {items.map((q) => (
-        <div key={q.id} className="rounded border p-2">
-          <p className="font-medium">{q.question}</p>
-          <p className={`mt-1 whitespace-pre-wrap ${q.status === "failed" ? "text-amber-500" : "text-muted-foreground"}`}>{q.answer}</p>
         </div>
       ))}
     </div>

@@ -163,11 +163,15 @@ def _report_out(result: BbotImportResult, ev: BbotEvent, reason: str) -> None:
 
 def import_bbot_events(db: Session, organization_id: int, items: Iterable[Tuple[int, Any]],
                        *, scope: Optional[ImportScope] = None,
-                       dry_run: bool = False) -> BbotImportResult:
-    """Import parsed bbot items into the org. Commits unless ``dry_run``."""
+                       dry_run: bool = False, session_id: Optional[str] = None) -> BbotImportResult:
+    """Import parsed bbot items into the org. Commits unless ``dry_run``.
+
+    f6: the org's asset block/allow rules (and the run's, with ``session_id``)
+    are part of the scope; ``AssetRulesUnavailable`` propagates (nothing written).
+    """
     from app.core.config import settings
 
-    scope = scope or ImportScope.load(db, organization_id)
+    scope = scope or ImportScope.load(db, organization_id, session_id)
     result = BbotImportResult()
     stats = result.stats
     max_events = int(getattr(settings, "BBOT_IMPORT_MAX_EVENTS", 200000) or 200000)
@@ -265,7 +269,7 @@ def import_bbot_events(db: Session, organization_id: int, items: Iterable[Tuple[
 
 
 def import_bbot_file(db: Session, organization_id: int, raw: bytes | str, *,
-                     dry_run: bool = False) -> Dict[str, Any]:
+                     dry_run: bool = False, session_id: Optional[str] = None) -> Dict[str, Any]:
     from app.core.config import settings
 
     limit = int(getattr(settings, "BBOT_IMPORT_MAX_BYTES", 52428800) or 52428800)
@@ -273,7 +277,7 @@ def import_bbot_file(db: Session, organization_id: int, raw: bytes | str, *,
         raise BbotParseError(f"File is larger than the {limit // (1024 * 1024)} MiB import limit")
     max_events = int(getattr(settings, "BBOT_IMPORT_MAX_EVENTS", 200000) or 200000)
     items = iter_raw_events(raw, max_events=max_events + 1)
-    result = import_bbot_events(db, organization_id, items, dry_run=dry_run)
+    result = import_bbot_events(db, organization_id, items, dry_run=dry_run, session_id=session_id)
     out = result.as_dict()
     out["dry_run"] = dry_run
     return out

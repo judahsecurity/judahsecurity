@@ -218,7 +218,10 @@ async def test_orchestrator_backgrounds_slow_scanner_and_announces_completion(mo
         await tool_executions.wait(execution, 2)
         second = await orchestrator._execute_tool_node(
             state("query_assets", {"search": "app.test"}))
-        output = second["_current_step"]["tool_output"]
+        # f3 (E34): query_assets output is framed as untrusted data.
+        from app.services.agent.content_shield import unframe
+
+        output = unframe(second["_current_step"]["tool_output"])
         assert output.startswith("quick result")
         assert f"execute_testssl completed (execution_id={execution.id})" in output
     finally:

@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 CACHE_TTL = 5.0
 MAX_RULES = 200
 MAX_HOOKS = 50
-SEARCH_BACKENDS = ("tavily", "brave")
+SEARCH_BACKENDS = ("tavily", "brave", "duckduckgo")
+KEYLESS_SEARCH_BACKENDS = ("duckduckgo",)
 PROXY_SCHEMES = ("http", "https")
 _cache: dict[tuple, tuple[float, Any]] = {}
 _lock = threading.Lock()
@@ -559,7 +560,8 @@ def settings_dict(db, organization_id: int) -> dict:
         "llm_egress_proxy_id": row.llm_egress_proxy_id if row is not None else None,
         "search_backend": (row.search_backend if row is not None else None) or "",
         **_egress_settings(row),
-        "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS},
+        "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS
+                        if name not in KEYLESS_SEARCH_BACKENDS},
     }
 
 
@@ -582,8 +584,50 @@ def _egress_settings(row) -> dict:
         "full_body_max_bytes": full_cap,
         "effective_full_body_max_bytes": effective_full_body_max(full_cap),
         "full_body_max_limit": FULL_BODY_HARD_MAX,
+        **_tcp_capture_settings(row),
     }
 
+
+def _tcp_capture_settings(row) -> dict:
+    value = getattr(row, "tcp_capture_bytes", None) if row is not None else None
+    return {"tcp_capture_bytes": value, "effective_tcp_capture_bytes": effective_tcp_capture(value),
+            "tcp_capture_max": tcp_capture_hard_max()}
+
+
+def tcp_capture_hard_max() -> int:
+    from app.core.config import settings as app_settings
+
+    configured = int(getattr(app_settings, "AGENT_TCP_CAPTURE_MAX_BYTES", 256 * 1024) or 0)
+    return max(0, min(configured, TCP_CAPTURE_CEILING))
+
+
+def effective_tcp_capture(org_value=None) -> int:
+    """Per-direction raw TCP capture for an org: 0 (off) unless the org set it."""
+    if org_value in (None, ""):
+        return 0
+    return max(0, min(int(org_value), tcp_capture_hard_max()))
+
+
+def org_tcp_capture(organization_id: Any) -> int:
+    """Cached; call off the event loop (f7, T11)."""
+    def loader():
+        db = _session()
+        try:
+            row = _settings_row(db, int(organization_id))
+            return getattr(row, "tcp_capture_bytes", None) if row is not None else None
+        finally:
+            db.close()
+
+    try:
+        value = _cached(("tcp_capture", int(organization_id)), loader)
+    except Exception:
+        value = None
+    return effective_tcp_capture(value)
+
+
+# f7 (T11): hard ceiling of the per-direction raw TCP capture (the relay
+# clamps to its own PROBE_TCP_CAPTURE_MAX as well).
+TCP_CAPTURE_CEILING = 1024 * 1024
 
 # Full response bodies stored for the blob endpoint (d4): default from
 # AGENT_TRAFFIC_FULL_BODY_MAX_BYTES, per-org override, hard ceiling.
@@ -685,10 +729,19 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
             if not 0 <= cap <= FULL_BODY_HARD_MAX:
                 raise ValueError(f"full body cap must be between 0 and {FULL_BODY_HARD_MAX} bytes")
             row.full_body_max_bytes = cap
+    if "tcp_capture_bytes" in data:
+        value = data.get("tcp_capture_bytes")
+        if value in (None, ""):
+            row.tcp_capture_bytes = None
+        else:
+            cap = int(value)
+            if not 0 <= cap <= tcp_capture_hard_max():
+                raise ValueError(f"raw TCP capture must be between 0 and {tcp_capture_hard_max()} bytes")
+            row.tcp_capture_bytes = cap
     if isinstance(data.get("search_keys"), dict):
         keys = decrypt_json(row.search_keys_encrypted or "")
         for name, value in data["search_keys"].items():
-            if name not in SEARCH_BACKENDS or is_masked(value):
+            if name not in SEARCH_BACKENDS or name in KEYLESS_SEARCH_BACKENDS or is_masked(value):
                 continue
             text = str(value or "").strip()
             if len(text) > 500:

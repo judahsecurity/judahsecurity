@@ -172,6 +172,13 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         db.commit()
         notify = (row.organization_id, row.objective, row.session_id)
     try:
+        # f4a: a slot is free; wake this process's run queue admission.
+        from app.services.agent.run_queue import kick
+
+        kick()
+    except Exception:
+        logger.debug("run queue kick skipped", exc_info=True)
+    try:
         from app.services.chat_notifier import notify_run_finished
 
         notify_run_finished(notify[0], objective=notify[1], status=status,

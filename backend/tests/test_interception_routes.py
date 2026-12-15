@@ -83,9 +83,13 @@ async def test_turbo_switch_is_recorded_and_accepts_requests(env):
 
     result = await confirmation.gate("execute_nuclei", {"args": "-t cves/ -u https://a.test"}, 7, "s1")
     assert result["decision"] == "auto" and result["decided_by_kind"] == "turbo"
+    # The test engine is one shared sqlite connection: let the history writer
+    # finish before the next gate or request uses it.
+    flush_history()
     # Another session is unaffected.
     other = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "s2")
     assert other["decision"] == "confirm"
+    flush_history()
 
     env.client.put("/agent/sessions/s1/turbo", json={"enabled": False})
     assert (await confirmation.gate("execute_nuclei", {}, 7, "s1"))["decision"] == "confirm"

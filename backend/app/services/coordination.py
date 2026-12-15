@@ -157,6 +157,17 @@ class MemoryBackend:
             self._kv.pop(key, None)
             self._hashes.pop(key, None)
 
+    def incr(self, key: str, ttl: Optional[float] = None) -> int:
+        """Atomic counter; the TTL is set when the key is created (f6 rate limits)."""
+        with self._lock:
+            if self._live(key):
+                value, deadline = self._kv[key]
+                count = int(value) + 1
+                self._kv[key] = (str(count), deadline)
+                return count
+            self._kv[key] = ("1", time.monotonic() + ttl if ttl else None)
+            return 1
+
     def _hash(self, name: str) -> Dict[str, str]:
         expiry = self._hash_expiry.get(name)
         if expiry is not None and expiry <= time.monotonic():
@@ -219,8 +230,8 @@ class _RedisSubscription:
 
 
 class RedisBackend:
-    """Redis keys + pub/sub. Uses only SET (PX, NX), GET, DEL, HSET, HGETALL,
-    HDEL, PEXPIRE, PUBLISH and SUBSCRIBE."""
+    """Redis keys + pub/sub. Uses only SET (PX, NX), GET, DEL, INCR, HSET,
+    HGETALL, HDEL, PEXPIRE, PUBLISH and SUBSCRIBE."""
 
     name = "redis"
 
@@ -247,6 +258,13 @@ class RedisBackend:
 
     def delete(self, key: str) -> None:
         self.client.delete(key)
+
+    def incr(self, key: str, ttl: Optional[float] = None) -> int:
+        """INCR, plus PEXPIRE when the key was just created (f6 rate limits)."""
+        count = int(self.client.incr(key))
+        if count == 1 and ttl:
+            self.client.pexpire(key, max(1, int(ttl * 1000)))
+        return count
 
     def hset(self, name: str, field: str, value: str) -> None:
         self.client.hset(name, field, value)
@@ -724,6 +742,12 @@ class Coordinator:
     def delete(self, key: str) -> None:
         if self.distributed:
             self._safe("delete", lambda: self.backend.delete(PREFIX + key))
+
+    def incr(self, key: str, ttl: Optional[float] = None) -> Optional[int]:
+        """Shared counter value after incrementing, or None (not distributed / failure)."""
+        if not self.distributed:
+            return None
+        return self._safe("incr", lambda: self.backend.incr(PREFIX + key, ttl))
 
     def hput_json(self, name: str, field: str, value: Any, ttl: Optional[float] = None) -> None:
         if not self.distributed:

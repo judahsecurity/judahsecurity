@@ -53,6 +53,16 @@ class SpecialistProfile:
     epithet: str = ""  # Aegis pantheon display name (Samson, Daniel, …)
     # model_router task: recon (cheap) vs offensive (flagship proof)
     llm_task: str = "offensive"
+    # Set from an org agent definition (agent_definitions.py, f5). Defaults
+    # keep the built-in behaviour.
+    run_seconds: int = 0
+    web_search: Optional[bool] = None
+    interactive_shell: Optional[bool] = None
+    llm_profile_id: Optional[int] = None
+    wrapup_prompt: str = ""
+    wrapup_turns: int = 0
+    description: str = ""
+    custom: bool = False
 
     def __post_init__(self) -> None:
         if not self.epithet:
@@ -1201,7 +1211,20 @@ def sandbox_first_guidance(allowed_tools: Iterable[str]) -> str:
 
 
 def get_specialist(name: str) -> Optional[SpecialistProfile]:
-    return _SPECIALISTS_BY_NAME.get(name)
+    """The specialist for ``name`` as the current org defines it.
+
+    Built-in roles get the org's definition applied (tools, limits, wrap-up);
+    custom agents resolve by key; a disabled role resolves to None. Reads the
+    definitions cache only (agent_definitions.warm refreshes it off the loop).
+    """
+    base = _SPECIALISTS_BY_NAME.get(name)
+    try:
+        from app.services.agent import agent_definitions
+
+        return agent_definitions.resolve(name, base, _tenant_org())
+    except Exception:
+        logger.debug("agent definition resolution failed for %s", name, exc_info=True)
+        return base
 
 
 # ---------------------------------------------------------------------------
@@ -1531,7 +1554,9 @@ INSTRUCTIONS:
 SPECIALIST_FACTS_GUIDANCE = (
     "\n\nrecord_fact: record a conclusion as you reach it, with its source "
     "(target_response | tool_output | third_party_intel | inference) and observation_scope "
-    "{host, path, method, actor, status_code}. A negative is only true for the scope you tested."
+    "{host, path, method, actor, status_code}. A negative is only true for the scope you tested. "
+    "For target_response / tool_output, cite the evidence_ids and copy a line from that "
+    "evidence into quote, or the fact is stored as inferred."
 )
 
 
@@ -1580,6 +1605,17 @@ def _tool_contract(tools_manager: Any, tool_name: str) -> str:
         optional = "?" if parameter.default is not inspect.Parameter.empty else ""
         names.append(f"{parameter.name}{optional}")
     return f"  - {tool_name}({', '.join(names)})"
+
+
+def _tool_overrides_contract(tools_manager: Any, tool_name: str) -> str:
+    """The tool contract plus the org's description override and defaults (f5, P24)."""
+    line = _tool_contract(tools_manager, tool_name)
+    try:
+        from app.services.agent import tool_overrides
+
+        return tool_overrides.decorate_contract(_tenant_org(), tool_name, line)
+    except Exception:
+        return line
 
 
 # Peer trace search: specialists in one session can read what other specialists'
@@ -1692,14 +1728,35 @@ _WRAPUP_TURNS = 2
 _WRAPUP_MAX_TOOL_CALLS = 3
 _WRAPUP_RESERVE_SECONDS = 45.0
 
-_WRAPUP_PROMPT = """\
+# The editable head (an org agent definition may replace it, f5/E21) and the
+# code-owned contract. The default is today's text.
+_WRAPUP_HEAD = """\
 BUDGET STOP ({reason}). Do not probe the target again.
-Write back only what earlier tool results already evidence. Allowed now: {tools}.
+Write back only what earlier tool results already evidence. Allowed now: {tools}."""
+_WRAPUP_CONTRACT = """\
 Then respond with done=true and the usual summary contract, plus:
   "progress": "what you tested, where you stopped, and the exact next step to try"
   "facts": [one object per distinct conclusion, positive or negative, with
             "confidence": "inferred" for anything you could not finish testing]
 Never claim a result that a tool output above does not show."""
+_WRAPUP_PROMPT = _WRAPUP_HEAD + "\n" + _WRAPUP_CONTRACT
+
+
+def wrapup_message(profile: Any, reason: str, tools: str) -> str:
+    """The wrap-up turn's instruction: the org's head (if any) plus the code-owned contract."""
+    from app.services.agent.prompt_overrides import substitute
+
+    head = str(getattr(profile, "wrapup_prompt", "") or "").strip() or _WRAPUP_HEAD
+    text = substitute(head, {"reason": reason, "tools": tools,
+                             "specialist": getattr(profile, "name", "")})
+    if "{tools}" not in head:
+        text = f"{text.rstrip()}\nAllowed now: {tools}."
+    return f"{text}\n{_WRAPUP_CONTRACT}"
+
+
+def wrapup_turns(profile: Any) -> int:
+    turns = int(getattr(profile, "wrapup_turns", 0) or 0)
+    return max(1, min(5, turns)) if turns else _WRAPUP_TURNS
 
 
 async def _wrap_up_specialist(
@@ -1719,14 +1776,14 @@ async def _wrap_up_specialist(
     """Give a budget-stopped specialist a bounded turn to save its leads."""
     write_back = [name for name in _WRAPUP_TOOLS if name in allowed_tools]
     stop_summary = report.summary
-    calls_left = _WRAPUP_MAX_TOOL_CALLS
-    messages.append(HumanMessage(content=_WRAPUP_PROMPT.format(
-        reason=exhausted_by.replace("_", " "),
-        tools=", ".join(write_back) or "none (summary only)",
+    turns = wrapup_turns(profile)
+    calls_left = _WRAPUP_MAX_TOOL_CALLS + max(0, turns - _WRAPUP_TURNS)
+    messages.append(HumanMessage(content=wrapup_message(
+        profile, exhausted_by.replace("_", " "), ", ".join(write_back) or "none (summary only)",
     )))
     from app.services.agent.orchestrator import _ledger_llm_call
 
-    for _turn in range(_WRAPUP_TURNS):
+    for _turn in range(turns):
         try:
             response = await _ledger_llm_call(
                 llm, conversation_breakpoints(llm, messages), kind="agent_specialist_wrapup",
@@ -1806,6 +1863,7 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
     """
     from app.services import mcp_registry as _mcp_registry
 
+    profile = await _definition_profile(profile)
     refused = await _capability_refusal(profile, *args, **kwargs)
     if refused is None:
         refused = _constant_gate_refusal(profile, *args, **kwargs)
@@ -1828,8 +1886,30 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
         _mcp_registry.current_specialist.reset(token)
     await _record_specialist_memory(profile, report, kwargs.get("directive") or
                                     (args[4] if len(args) > 4 else None),
-                                    args[1] if len(args) > 1 else kwargs.get("targets"))
+                                    args[1] if len(args) > 1 else kwargs.get("targets"),
+                                    tools_manager=kwargs.get("tools_manager")
+                                    or (args[3] if len(args) > 3 else None))
     return report
+
+
+async def _definition_profile(profile: SpecialistProfile) -> SpecialistProfile:
+    """Refresh the org's agent definitions and tool overrides off the event loop
+    (f5), then apply the definition to a built-in profile that was resolved
+    while the cache was cold. A disabled role that was already dispatched runs
+    as resolved."""
+    org = _tenant_org()
+    if not org:
+        return profile
+    try:
+        from app.services.agent import agent_definitions, tool_overrides
+
+        await asyncio.to_thread(agent_definitions.warm, org)
+        await asyncio.to_thread(tool_overrides.warm, org)
+        if profile is _SPECIALISTS_BY_NAME.get(profile.name):
+            return agent_definitions.resolve(profile.name, profile, org) or profile
+    except Exception:
+        logger.debug("agent definition refresh skipped", exc_info=True)
+    return profile
 
 
 def _memory_ids() -> tuple:
@@ -1903,7 +1983,8 @@ async def _capability_refusal(profile: SpecialistProfile, *args: Any, **kwargs: 
 
 
 async def _record_specialist_memory(profile: SpecialistProfile, report: "SpecialistReport",
-                                    directive: Any, targets: Any) -> None:
+                                    directive: Any, targets: Any, *,
+                                    tools_manager: Any = None) -> None:
     org_id, session_id = _memory_ids()
     if not org_id or not session_id or report is None:
         return
@@ -1929,8 +2010,18 @@ async def _record_specialist_memory(profile: SpecialistProfile, report: "Special
             org_id, session_id, run_key=report.run_key, specialist=profile.name,
             mission=report.mission, verdict=report.verdict or report.stop_reason or "done",
             summary=report.summary, hypothesis_ids=report.hypothesis_ids, target=target)
-        refs = fact_store.ingest_specialist_facts(org_id, session_id, profile.name, report.facts,
-                                                  intent_ref=dispatch_ref, evidence_ids=evidence)
+        # f3: observed facts must cite this session's evidence and quote it
+        # (E13); route-exhaustion claims need a discovery artifact (E18).
+        from app.services.agent.discovery_gate import refusal_for_claim
+        from app.services.agent.engine_memory_tools import evidence_lookup_for
+
+        lookup = evidence_lookup_for(tools_manager, org_id, session_id) \
+            if tools_manager is not None else None
+        refs = fact_store.ingest_specialist_facts(
+            org_id, session_id, profile.name, report.facts, intent_ref=dispatch_ref,
+            evidence_ids=evidence, evidence_lookup=lookup,
+            claim_refusal=(lambda text: refusal_for_claim(tools_manager, text))
+            if tools_manager is not None else None)
         for ref in refs:
             exploration_graph.link_refs(org_id, session_id, dispatch_ref, ref, "yields")
 
@@ -2280,6 +2371,16 @@ async def _run_specialist_body(
         # The manager also enforces this at execution time, but filtering here
         # keeps the fresh verifier from wasting turns on denied tools.
         allowed_tools = [name for name in allowed_tools if name in pilot.allowed_tools]
+    else:
+        # Org agent definition switches (web search, interactive shell) and the
+        # tool catalog (disabled tools, per-agent binding), f5. Both only
+        # narrow or pick from the catalog; execution gates are unchanged.
+        from app.services.agent import agent_definitions as _defs
+        from app.services.agent import tool_overrides as _tool_overrides
+
+        allowed_tools = _defs.apply_runtime_tools(profile, allowed_tools)
+        allowed_tools = _tool_overrides.filter_for_agent(_tenant_org(), profile.name, allowed_tools)
+    if pilot is not None:
         suffix += (
             "\n\nBounded pilot: only anonymous GET/HEAD on the exact HTTPS origin "
             "and port. Every network request needs analyst approval and uses "
@@ -2333,7 +2434,7 @@ async def _run_specialist_body(
         mission=mission_for_prompt,
         targets=", ".join(target_list) or "<see analyze_attack_surface output>",
         tool_list="\n".join(
-            [_tool_contract(tools_manager, t) for t in allowed_tools]
+            [_tool_overrides_contract(tools_manager, t) for t in allowed_tools]
             + ([_PEER_CONTRACT] if peer_board is not None else [])
             + ([_ASK_OPERATOR_CONTRACT] if ask_operator_on else [])
         ),
@@ -2378,16 +2479,48 @@ async def _run_specialist_body(
         lessons_text = ""
     if lessons_text:
         sys_prompt = f"{sys_prompt}\n\n{lessons_text}"
+    # Skill index (E46, f3): names and one-line descriptions of the org skills
+    # this specialist may load, so it knows they exist before it needs one.
+    if "load_skill" in allowed_tools and org_id:
+        try:
+            from app.services.agent.skill_index import skill_index_block
+
+            skill_index = await asyncio.to_thread(skill_index_block, org_id, profile.name)
+        except Exception:
+            logger.debug("specialist skill index skipped", exc_info=True)
+            skill_index = ""
+        if skill_index:
+            sys_prompt = f"{sys_prompt}\n\n{skill_index}"
+    # Code-owned untrusted-data rule (E34, f3): last, after every editable
+    # part, so a role override or skill text cannot drop it.
+    from app.services.agent.content_shield import with_untrusted_rule
+
+    sys_prompt = with_untrusted_rule(sys_prompt)
 
     messages: list = [SystemMessage(content=sys_prompt)]
     opening = _specialist_opening(tools_manager, profile.name)
-    if leases_on:
-        # Task brief: who holds which host's mutation lease right now.
+    # Task brief (E28, f3): goals, teammates and their directives, open
+    # hypotheses, newest facts and findings, lease holders. Independent of the
+    # lease flag; framed as untrusted data and capped.
+    from app.services.agent import task_brief as _task_brief
+
+    brief_text = ""
+    if _task_brief.enabled() and pilot is None:
+        try:
+            own_handle = specialist_control.current_handle.get()
+            brief_text = await asyncio.to_thread(
+                _task_brief.build_task_brief, tools_manager, org_id,
+                str(constraint_session or ""), specialist=profile.name,
+                handle_id=str(getattr(own_handle, "id", "") or ""))
+        except Exception:
+            logger.debug("specialist task brief skipped", exc_info=True)
+            brief_text = ""
+    elif leases_on:
         from app.services.agent.mutation_leases import format_lease_brief
 
-        lease_brief = format_lease_brief(exclude_holder=profile.name)
-        if lease_brief:
-            opening = lease_brief + "\n\n" + opening
+        brief_text = format_lease_brief(exclude_holder=profile.name)
+    if brief_text:
+        opening = brief_text + "\n\n" + opening
     messages.append(HumanMessage(content=opening))
 
     iteration = 0
@@ -2405,6 +2538,9 @@ async def _run_specialist_body(
     seconds = (float(directive.max_seconds)
                if isinstance(directive, OperationDirective) and directive.max_seconds
                else float(time_budget_seconds or 0))
+    if getattr(profile, "run_seconds", 0):
+        # Org definition run-time limit (f5): a soft cap that triggers the wrap-up.
+        seconds = min(seconds, float(profile.run_seconds)) if seconds else float(profile.run_seconds)
     if seconds:
         soft_deadline = time.monotonic() + seconds - min(_WRAPUP_RESERVE_SECONDS, seconds * 0.2)
     exhausted_by = ""
@@ -2413,7 +2549,28 @@ async def _run_specialist_body(
 
     sweep_abort_at = sweep_abort_threshold()
     gate_refusals = 0
+    # Operator pause (f4b, run_pause.py): hold before each model call; paused
+    # time does not count against the soft deadline.
+    from app.services.agent import run_pause as _run_pause
+
+    pause_session = session_id or (control.session_id if control is not None else "")
+    pause_base = _run_pause.paused_total(pause_session)
     while iteration < max_iter:
+        if _run_pause.is_paused(pause_session):
+            held = await _run_pause.hold(pause_session)
+            if held:
+                report.verdict = "inconclusive"
+                report.stop_reason = "blocked"
+                report.rewrite_hint = ("operator_stopped: the run was stopped while paused"
+                                       if held == "stopped" else
+                                       f"{_run_pause.PAUSED_TIMEOUT}: the run was paused too long")
+                report.summary = report.summary or "Stopped while the run was paused."
+                break
+        if soft_deadline and pause_base is not None:
+            shift = _run_pause.shift_since(pause_session, pause_base)
+            if shift:
+                soft_deadline += shift
+                pause_base += shift
         if spend_cap and report.reported_spend_usd >= spend_cap:
             report.verdict = "inconclusive"
             report.rewrite_hint = "specialist reported spend budget exhausted"
@@ -2869,6 +3026,10 @@ async def _safe_invoke(
         result = await tools_manager.execute(tool_name, args or {})
         success = bool(result.get("success"))
         summary = _stringify_tool_result(result)
+        # E18 (f3): note what discovery this call did, before the shield.
+        from app.services.agent.discovery_gate import observe_tool_call
+
+        observe_tool_call(tools_manager, tool_name, args, success, summary)
         if result.get("evidence_ids"):
             summary = json.dumps({"evidence_ids": result["evidence_ids"]}) + "\n" + summary
         import re
@@ -2999,6 +3160,10 @@ async def run_fireteam(
     """
     start = datetime.utcnow()
     directives = directives or {}
+    from app.services.agent import run_pause as _run_pause
+    from app.services.agent.tools import current_session_id as _current_session_id
+
+    pause_session = _current_session_id.get() or ""
 
     resolved: list[SpecialistProfile] = []
     for s in specialists:
@@ -3112,9 +3277,9 @@ async def run_fireteam(
                     member_timeout_sec,
                     float(getattr(directive, "max_seconds", 0) or member_timeout_sec),
                 )
-                done, _ = await asyncio.wait(
-                    {member_task}, timeout=max(0.01, member_cap)
-                )
+                # Paused time does not count against the member cap (f4b).
+                done, _ = await _run_pause.wait(
+                    {member_task}, max(0.01, member_cap), pause_session)
                 if done:
                     rep = member_task.result()
                 else:
@@ -3174,10 +3339,16 @@ async def run_fireteam(
              for p, progress in zip(resolved, execution_progress)]
     loop = asyncio.get_running_loop()
     wave_deadline = loop.time() + max(0.01, wave_timeout_sec)
+    wave_pause_base = _run_pause.paused_total(pause_session)
     refills_left = max(0, int(max_refills)) if refill is not None else 0
     pending: set = set(tasks)
     try:
         while pending:
+            # The wave clock stops while the run is paused (f4b).
+            shift = _run_pause.shift_since(pause_session, wave_pause_base)
+            if shift:
+                wave_deadline += shift
+                wave_pause_base += shift
             remaining = wave_deadline - loop.time()
             if remaining <= 0:
                 break
@@ -3191,6 +3362,7 @@ async def run_fireteam(
             # Top up free slots from the queue while the wave has time left.
             while (refills_left > 0
                    and len(pending) < max(1, max_parallel)
+                   and not _run_pause.is_paused(pause_session)
                    and wave_deadline - loop.time() >= refill_min_seconds):
                 nxt = await refill()
                 if not nxt:

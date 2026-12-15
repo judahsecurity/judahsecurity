@@ -126,6 +126,12 @@ def _jadx(args: list, cwd: str) -> subprocess.CompletedProcess:
                           timeout=JADX_TIMEOUT)
 
 
+def _tail(proc: subprocess.CompletedProcess) -> str:
+    """Last error lines of a jadx run (jadx logs ERROR lines to stdout)."""
+    lines = [ln for ln in (proc.stdout or "").splitlines() if "ERROR" in ln or "Exception" in ln]
+    return ((proc.stderr or "")[-300:] + " " + " | ".join(lines[-3:])[-300:]).strip()
+
+
 def _decompile(job: str, cls: str) -> str:
     if not _CLASS.match(cls or ""):
         raise ToolError("class must be a fully qualified class name")
@@ -135,7 +141,7 @@ def _decompile(job: str, cls: str) -> str:
         target = os.path.join(out, "out.java")
         proc = _jadx(["--no-res", "--single-class", cls, "--single-class-output", target, path], out)
         if not os.path.exists(target):
-            raise ToolError(f"jadx produced no output for {cls}: {proc.stderr[-400:]}")
+            raise ToolError(f"jadx produced no output for {cls}: {_tail(proc)}")
         with open(target, encoding="utf-8", errors="replace") as handle:
             return handle.read(MAX_OUTPUT + 1)
     finally:

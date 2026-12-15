@@ -242,36 +242,143 @@ def read_text(organization_id: int, session_id: str, rel: str,
     return out
 
 
+def write_max_bytes() -> int:
+    """Cap of one text write (operator API and agent tool), f7."""
+    return max(1, int(getattr(_settings(), "AGENT_WORKSPACE_WRITE_MAX_BYTES", 1024 * 1024) or 1))
+
+
+# f7: sections a person may write through the API. ``sandbox/`` mirrors the
+# runner and ``scripts/`` records what the agent ran: both stay machine-written.
+OPERATOR_WRITABLE = (UPLOADS, "artifacts")
+AGENT_WRITABLE = ("artifacts",)
+
+
+def _open_dir_chain(base: str, parts: List[str], *, create: bool) -> int:
+    """Open ``base/parts...`` one component at a time with O_NOFOLLOW.
+
+    Each step is opened relative to the previous descriptor, so a component
+    swapped for a symlink after the path checks is refused by the kernel
+    instead of followed out of the workspace."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(base, flags)
+    try:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o750, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                next_fd = os.open(part, flags, dir_fd=fd)
+            except OSError:
+                raise WorkspaceError("path not allowed") from None
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def write_file(organization_id: int, session_id: str, rel: str, data: bytes, *,
-               overwrite: bool = True) -> Dict[str, Any]:
+               overwrite: bool = True, expected_sha256: Optional[str] = None) -> Dict[str, Any]:
+    """Create or replace a file inside the session workspace.
+
+    Confinement (f7, after ARTEX's workspace write): the path is validated
+    part by part, every component is re-checked as not being a symlink and
+    the real path must stay under the session directory; the parent chain is
+    then opened component by component with O_NOFOLLOW, the file itself with
+    O_NOFOLLOW (O_EXCL when new), and the opened descriptor must be a
+    single-link regular file that is the same inode the path check saw. Only
+    then is it truncated and written. ``expected_sha256`` refuses the write
+    when the current content changed since the caller read it."""
+    import stat as _stat
+
     if len(data) > max_file_bytes():
         raise WorkspaceError(f"file exceeds {max_file_bytes() // 1024} KB")
     base = session_dir(organization_id, session_id, create=True)
+    rel = clean_relative(rel)
     target = _resolve(base, rel)
     used, _count = _usage(base)
-    existing = os.lstat(target).st_size if os.path.isfile(target) else 0
-    if existing and not overwrite:
-        raise WorkspaceError("file exists")
+    try:
+        before = os.lstat(target)
+    except FileNotFoundError:
+        before = None
+    if before is not None:
+        if _stat.S_ISLNK(before.st_mode) or not _stat.S_ISREG(before.st_mode):
+            raise WorkspaceError("not a regular file")
+        if before.st_nlink > 1:
+            raise WorkspaceError(HARD_LINK_REFUSAL)
+        if not overwrite:
+            raise WorkspaceError("file exists")
+    existing = before.st_size if before is not None else 0
     if used - existing + len(data) > max_session_bytes():
         raise WorkspaceError("session workspace is full")
-    os.makedirs(os.path.dirname(target), mode=0o750, exist_ok=True)
-    # Re-check after creating parents (a parent could not be a link: _resolve refused it).
-    _resolve(base, rel)
-    _refuse_hard_link_path(target)
-    # No O_TRUNC: the file is checked on the opened descriptor first, so a
-    # hard link swapped in after the path check is refused, not truncated.
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(target, flags, 0o640)
+    parts = rel.split("/")
+    parent_fd = _open_dir_chain(base, parts[:-1], create=True)
     try:
-        _refuse_hard_link_fd(fd)
+        # Re-check after creating parents (a parent could not be a link: _resolve refused it).
+        _resolve(base, rel)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if before is None:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow
+        else:
+            # No O_TRUNC: the descriptor is checked first, so a hard link or
+            # another file swapped in after the path check is refused, not truncated.
+            # Read-write: an expected_sha256 check reads the current content.
+            flags = os.O_RDWR | nofollow
+        try:
+            fd = os.open(parts[-1], flags, 0o640, dir_fd=parent_fd)
+        except FileExistsError:
+            raise WorkspaceError("the file appeared while writing; retry") from None
+        except OSError:
+            raise WorkspaceError("path not allowed") from None
+    finally:
+        os.close(parent_fd)
+    try:
+        opened = _refuse_hard_link_fd(fd)
+        if before is not None and (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise WorkspaceError("the file changed while writing; retry")
+        if expected_sha256 is not None:
+            current = hashlib.sha256()
+            if before is not None:
+                with open(fd, "rb", closefd=False) as reader:
+                    for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                        current.update(chunk)
+            if before is None or current.hexdigest() != str(expected_sha256).lower():
+                raise WorkspaceError("the file changed since it was read")
         os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
     except Exception:
         os.close(fd)
         raise
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
-    return {"path": clean_relative(rel), "size": len(data),
-            "sha256": hashlib.sha256(data).hexdigest()}
+    return {"path": rel, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "created": before is None}
+
+
+def write_text(organization_id: int, session_id: str, rel: str, content: str, *,
+               writer: str = "operator", overwrite: bool = True,
+               expected_sha256: Optional[str] = None) -> Dict[str, Any]:
+    """A bounded text write by a person (``operator``) or the agent (f7).
+
+    Operators may write uploads (bare names) and ``artifacts/``; the agent
+    ``artifacts/`` only. ``sandbox/`` and ``scripts/`` stay machine-written."""
+    if not enabled():
+        raise WorkspaceError("the session workspace is disabled")
+    rel = clean_relative(rel)
+    allowed = OPERATOR_WRITABLE if writer == "operator" else AGENT_WRITABLE
+    if section_of(rel) not in allowed:
+        names = ", ".join("top-level file names" if s == UPLOADS else f"{s}/" for s in allowed)
+        raise WorkspaceError(f"this section is read-only; write to {names}")
+    if not isinstance(content, str) or "\x00" in content:
+        raise WorkspaceError("content must be text")
+    data = content.encode("utf-8")
+    if len(data) > write_max_bytes():
+        raise WorkspaceError(f"content exceeds {write_max_bytes() // 1024} KB")
+    return write_file(organization_id, session_id, rel, data, overwrite=overwrite,
+                      expected_sha256=expected_sha256)
 
 
 def delete_file(organization_id: int, session_id: str, rel: str) -> bool:

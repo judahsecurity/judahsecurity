@@ -15,6 +15,8 @@ One workspace per session (``services/agent/workspace.py``, directory
   markdown, json; 256 KB cap).
 * ``GET    /agent/sessions/{id}/workspace/download?path=``: the file, always as
   an attachment with ``nosniff``.
+* ``PUT    /agent/sessions/{id}/workspace/file``: write a text file (f7);
+  analyst; audited.
 * ``DELETE /agent/sessions/{id}/workspace/file?path=``: analyst; audited.
 * ``GET    /agent/mentions?q=``: findings, assets and sessions of the caller's org.
 
@@ -26,9 +28,11 @@ reach another org's files. See ``services/agent/session_workspace.py``.
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_analyst, require_viewer
@@ -144,6 +148,44 @@ async def download_file(session_id: str, path: str = Query(..., max_length=ws.MA
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox",
     })
+
+
+class WorkspaceWrite(BaseModel):
+    path: str = Field(..., min_length=1, max_length=ws.MAX_PATH_CHARS)
+    content: str
+    overwrite: bool = True
+    # Refuse the write when the file changed since it was read (optimistic lock).
+    expected_sha256: Optional[str] = Field(None, pattern="^[0-9a-fA-F]{64}$")
+
+
+@router.put("/sessions/{session_id}/workspace/file")
+async def write_file(session_id: str, body: WorkspaceWrite, request: Request,
+                     db: Session = Depends(get_db), current_user: User = Depends(require_analyst)):
+    """f7: create or replace a text file (uploads or ``artifacts/``); analyst; audited.
+
+    Confined to the session workspace (realpath check, no symlink component,
+    O_NOFOLLOW opens, hard links refused), capped by
+    AGENT_WORKSPACE_WRITE_MAX_BYTES and the session quota."""
+    org = _browser_org(db, current_user, session_id)
+    if len(body.content.encode("utf-8", errors="replace")) > ws.write_max_bytes():
+        raise HTTPException(status_code=413, detail=f"content exceeds {ws.write_max_bytes() // 1024} KB")
+    try:
+        saved = await asyncio.to_thread(ws.write_text, org, session_id, body.path, body.content,
+                                        writer="operator", overwrite=body.overwrite,
+                                        expected_sha256=body.expected_sha256)
+    except ws.WorkspaceError as exc:
+        status = 409 if "changed" in str(exc) or "exists" in str(exc) else 400
+        audit("agent.workspace.write", user=current_user, organization_id=org, target=session_id,
+              request=request, outcome="refused",
+              detail={"path": body.path[:ws.MAX_PATH_CHARS], "reason": str(exc)[:200]})
+        raise HTTPException(status_code=status, detail=str(exc)) from None
+    except OSError:
+        raise HTTPException(status_code=503, detail="Workspace storage is unavailable") from None
+    audit("agent.workspace.write", user=current_user, organization_id=org, target=session_id,
+          request=request, detail={"path": saved["path"], "size": saved["size"],
+                                   "sha256": saved["sha256"], "created": saved["created"],
+                                   "actor": "operator"})
+    return {**saved, "preview": ws.preview_kind(saved["path"])}
 
 
 @router.delete("/sessions/{session_id}/workspace/file", status_code=204)

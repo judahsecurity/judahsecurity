@@ -145,3 +145,53 @@ def test_checker_accepts_the_baseline_and_flags_violations():
     def hostpath(docs):
         docs[1]["spec"]["template"]["spec"]["volumes"] = [{"name": "x", "hostPath": {"path": "/"}}]
     assert any("hostPath" in e for e in broken(hostpath))
+
+
+# --- f1 -----------------------------------------------------------------------
+
+_cases_spec = importlib.util.spec_from_file_location(
+    "admission_cases", ROOT / "deploy" / "helm" / "test" / "admission_cases.py")
+admission_cases = importlib.util.module_from_spec(_cases_spec)
+_cases_spec.loader.exec_module(admission_cases)
+
+
+@needs_helm
+def test_f1_admission_policy_and_cases():
+    """The f1 rules are rendered, and the Pods kube_backend writes are the
+    allow cases admission-live.sh sends to a real API server."""
+    docs = _render("minimal.yaml", "host-mounts.yaml")
+    vap = next(d for d in docs if d["kind"] == "ValidatingAdmissionPolicy")
+    messages = " | ".join(v["message"] for v in vap["spec"]["validations"])
+    for needle in ("pinned worker command", "nodeName, affinity", "tolerations", "RuntimeDefault seccomp",
+                   "hostAliases", "no DNS", "caps", "read-only under /mnt/extra/", "allowed image"):
+        assert needle in messages, needle
+    expressions = " ".join(v["expression"] for v in vap["spec"]["validations"])
+    assert "'/srv/prowl/wordlists', '/srv/prowl/corpus'" in expressions
+    assert "quantity('2')" in expressions and "quantity('2048Mi')" in expressions
+    assert "c.image.startsWith('ghcr.io/example/mcp-semgrep@sha256:')" in expressions
+    namespace, cases = admission_cases.build(docs)
+    assert namespace == "prowl-sbx"
+    names = {f"{e}--{n}" for e, n, _p in cases}
+    assert {"allow--worker", "allow--mcp", "deny--extra-bind-writable", "deny--command",
+            "strip--host-users", "deny--mcp-tag-of-digest-repo"} <= names
+    worker = next(p for e, n, p in cases if n == "worker")
+    mounts = {m["mountPath"]: m for m in worker["spec"]["containers"][0]["volumeMounts"]}
+    assert mounts["/mnt/extra/wordlists"]["readOnly"] is True and "/dev/kvm" in mounts
+    runner = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-probe-runner"))
+    env = {e["name"]: e.get("value") for e in runner["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["PROBE_MCP_ALLOWED_IMAGES"] == "prowl-test-mcp-echo:latest,ghcr.io/example/mcp-semgrep@sha256:"
+    assert env["PROBE_WORKER_EXTRA_BIND_ROOTS"] == "/srv/prowl"
+
+
+@needs_helm
+def test_f1_chart_refuses_mcp_without_allowlist_and_hostpath_binds_under_restricted():
+    base = [HELM, "template", "rel", str(CHART), "-n", "prowl", "--kube-version", "1.31.0",
+            "-f", str(VALUES / "minimal.yaml")]
+    out = subprocess.run(base + ["--set", "sandbox.mcp.enabled=true"], capture_output=True, text=True, timeout=120)
+    assert out.returncode != 0 and "needs sandbox.mcp.allowedImages" in out.stderr
+    out = subprocess.run(base + ["--set", "sandbox.createNamespace=true", "--set", "sandbox.namespace=sbx",
+                                 "--set", "sandbox.worker.extraBinds[0].hostPath=/srv/x",
+                                 "--set", "sandbox.worker.extraBinds[0].mountPath=/mnt/extra/x",
+                                 "--set", "sandbox.worker.extraBindRoots={/srv}"],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode != 0 and "extraBinds mounts host directories" in out.stderr

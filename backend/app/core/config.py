@@ -51,10 +51,12 @@ class Settings(BaseSettings):
     # (rebinding) is never used. Off = the pre-check only (emergency switch).
     EGRESS_PINNING: bool = True
     # Assessment traffic (pinned transport): refuse a host *name* other than
-    # localhost that resolves to a loopback address. Off by default because
-    # local labs map names to 127.0.0.1; metadata addresses, RoE exclusions and
-    # scope-request pins are always enforced at connect time.
-    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = False
+    # localhost / *.localhost that resolves to a loopback address (DNS
+    # rebinding onto the platform's own services). On by default since f1;
+    # local labs that map other names to 127.0.0.1 set it false. The
+    # never-list (metadata, link-local, unspecified, multicast), RoE
+    # exclusions and scope-request pins are always enforced at connect time.
+    AGENT_ASSESSMENT_REFUSE_LOOPBACK_NAMES: bool = True
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -288,8 +290,9 @@ class Settings(BaseSettings):
     # P16: fireteam_dispatch refuses a specialist whose specialist + target +
     # goal (hypothesis ids / coverage cell) duplicates one still running in the
     # same session, naming the running one, and gives back the leases the
-    # refused member claimed. Off by default (changes which members run).
-    AGENT_DISPATCH_INFLIGHT_DEDUP: bool = False
+    # refused member claimed. On by default since f3 (duplicate work wastes
+    # budget and races on the same target).
+    AGENT_DISPATCH_INFLIGHT_DEDUP: bool = True
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later
@@ -332,6 +335,11 @@ class Settings(BaseSettings):
     AGENT_RERUN_ATTEMPTS: int = 1
     # Longest delay (not_before) a work item may be given (E66).
     AGENT_MAX_WORK_DELAY_SECONDS: int = 3600
+    # Pause / resume (docs/parity/f4b-pause-resume.md). Only acts when an
+    # operator pauses a run; the turn-boundary gates are no-ops otherwise.
+    AGENT_RUN_PAUSE_ENABLED: bool = True
+    # A run paused longer than this is stopped with reason ``paused_timeout``.
+    AGENT_RUN_PAUSE_MAX_SECONDS: int = 86400
     # Orchestrator chat: a conversation that drives runs through operator tools (E63).
     AGENT_MAIN_AGENT: bool = False
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
@@ -408,6 +416,18 @@ class Settings(BaseSettings):
     # only when TAVILY_API_KEY or BRAVE_SEARCH_API_KEY is set (old behavior).
     AGENT_WEB_SEARCH_ORG_BACKENDS: bool = False
     BRAVE_SEARCH_API_KEY: Optional[str] = None
+    # f6 (security): add_asset checks the asset rules, the RoE and the org's
+    # scope before inserting; outside the run's declared scope it needs an
+    # operator's approval; out of scope becomes a fact. Off: the old behavior.
+    AGENT_ADD_ASSET_SCOPE_CHECK: bool = True
+    # f6 (P41): queue DNS resolution + HTTP probe scans for in-scope assets the
+    # agent inserts (per-org switch in Settings > Traffic; off = none).
+    AGENT_ASSET_ENRICHMENT: bool = False
+    AGENT_ASSET_ENRICHMENT_PER_HOUR: int = 30
+    AGENT_ASSET_ENRICHMENT_DEDUPE_HOURS: float = 24.0
+    # f6: longest wait for an LLM profile's rate limit before the call fails
+    # over to the next profile in the chain (or fails when it is the last).
+    LLM_PROFILE_RATE_LIMIT_MAX_WAIT_SECONDS: float = 10.0
     # Default User-Agent of agent HTTP clients when the engagement sets none.
     AGENT_DEFAULT_USER_AGENT: str = "Mozilla/5.0 (compatible; JudahSecurity-Prowl/1.0; authorized assessment)"
     # URL fetched through an upstream proxy by its health check.
@@ -438,7 +458,9 @@ class Settings(BaseSettings):
     AGENT_BUDGET_WRAPUP_RESERVE: float = 0.1
     # Per-host mutation leases (mutation_leases.py): state-changing tool calls
     # from concurrent specialists on one host run one at a time per run.
-    AGENT_MUTATION_LEASES: bool = False
+    # f2 (T52/E29): on by default since f2, as in ARTEX. Set false to let
+    # concurrent specialists change state on one host at the same time.
+    AGENT_MUTATION_LEASES: bool = True
     AGENT_MUTATION_LEASE_WAIT_SECONDS: float = 90.0
     # Engine depth (docs/parity/d2-engine-depth.md).
     # Past the full run ceiling (wrap-up reserve spent), stop the run with no
@@ -449,8 +471,13 @@ class Settings(BaseSettings):
     AGENT_INTENT_LEASES: bool = False
     AGENT_MUTATION_LEASE_TTL_SECONDS: float = 900.0
     # Refuse a mutation to a host until a 2xx/3xx GET/HEAD to it was recorded
-    # in the run; needs AGENT_MUTATION_LEASES.
-    AGENT_MUTATION_BASELINE_GATE: bool = False
+    # in the run; needs AGENT_MUTATION_LEASES. On by default since f2: login
+    # and auth endpoints, and the org's exemption list, do not need a baseline
+    # (docs/parity/f2-approval-depth.md).
+    AGENT_MUTATION_BASELINE_GATE: bool = True
+    # f2 (T31): model judge for calls no interception rule matched. Each org
+    # also opts in (intercept_judge.mode: freeform | closed). Default off.
+    AGENT_INTERCEPT_JUDGE: bool = False
     # Constant-response gate depth: end a specialist after this many gate
     # refusals (0 = never), and refuse a dispatch onto a gated route unless it
     # cites hypothesis ids or a reopen_reason (strict).
@@ -479,6 +506,17 @@ class Settings(BaseSettings):
     # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
     # Marker text inside the data is neutralised so it cannot close the frame.
     AGENT_UNTRUSTED_BOUNDARY: bool = True
+    # f3 (docs/parity/f3-injection-hardening.md).
+    # Constant-response gate mode: off | shadow | enforce. Shadow (default)
+    # detects and records gates and warns the planner but never refuses or
+    # blocks; AGENT_CONSTANT_RESPONSE_GATE=true still means enforce.
+    AGENT_CONSTANT_GATE_MODE: str = "shadow"
+    # E18 discovery gate: refuse "route space exhausted" / "no more routes" /
+    # coverage-complete fact claims until the run did real discovery.
+    AGENT_DISCOVERY_GATE: bool = True
+    # E28 task brief in each specialist's opening message (goals, teammates,
+    # open hypotheses, newest facts/findings), framed as data and capped.
+    AGENT_TASK_BRIEF: bool = True
     # Deterministic duplicate check in create_finding (finding_fingerprint.py):
     # class + host + endpoint/parameter. An open match or a reviewer's
     # false_positive/accepted match is not filed again; a resolved match is
@@ -700,6 +738,10 @@ class Settings(BaseSettings):
     # Side questions about a running session, answered by the recon-task
     # model from a read-only snapshot (never written into the run).
     AGENT_SIDE_QUESTIONS: bool = True
+    # Async side questions (f4b): answers running at once per process, and the
+    # wall clock one answer (summaries included) may take.
+    AGENT_SIDE_QUESTION_MAX_CONCURRENT: int = 4
+    AGENT_SIDE_QUESTION_TIMEOUT_SECONDS: int = 120
     # Closing a hypothesis needs a close_reason; reopening a closed one (or
     # adding a close variant) needs new_evidence and a reopen_reason.
     AGENT_HYPOTHESIS_REOPEN_GATE: bool = False
@@ -733,6 +775,14 @@ class Settings(BaseSettings):
     AGENT_RUN_ARCHIVE_SCHEDULER_INTERVAL_SECONDS: int = 300
     # Event triggers worker. Each trigger is created disabled.
     AGENT_RUN_TRIGGERS_ENABLED: bool = True
+    # f4a run concurrency queue. The worker only admits queued launches; nothing
+    # is queued unless a cap is set (org max_running_runs or the global cap).
+    AGENT_RUN_QUEUE_WORKER: bool = True
+    # Global cap on running runs across all orgs (0 = off).
+    AGENT_MAX_RUNNING_RUNS: int = 0
+    AGENT_RUN_QUEUE_POLL_SECONDS: float = 10.0
+    # Queued launches older than this are expired (never started).
+    AGENT_RUN_QUEUE_MAX_WAIT_HOURS: int = 24
     # G3 (docs/parity/g3-functional.md).
     # ScopeSentry scheduled sync worker. Off by default; each connection also
     # needs its own sync_interval_minutes (NULL = on demand only).
@@ -824,9 +874,24 @@ class Settings(BaseSettings):
     # Sandbox results and the planner prompt carry a compact note of refused
     # egress (and hosts approved since, to retry). Additive.
     AGENT_EGRESS_DENIAL_NOTES: bool = True
+    # f7 (T14): let probe-egress tunnel WebSocket upgrades from sandbox tools
+    # (scope, never-list, method policy and request ceiling still apply) and
+    # record their frames as traffic. False: the relay strips Upgrade as before.
+    AGENT_SANDBOX_WEBSOCKET: bool = True
+    # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
+    # kept as evidence blobs when an org turns capture on in its traffic
+    # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.
+    AGENT_TCP_CAPTURE_MAX_BYTES: int = 256 * 1024
     # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
     # addresses of in-scope hosts in the allowlist (lab targets).
     AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False
+    # f1: shared secret for GET /admin/sandbox/egress-guard/feed, the
+    # endpoint the egress-guard sidecar (deploy/egress-guard/guard.sh) polls to
+    # refresh its nftables sets. Empty = the feed is off (404). At least 24
+    # characters. The feed covers every organization's live sessions (the
+    # guard protects the one shared probe-egress), so treat it as a platform
+    # operator credential.
+    AGENT_EGRESS_GUARD_FEED_TOKEN: str = ""
     # Task-scoped stdio MCP servers in per-session containers (needs the
     # runner's docker backend, PROBE_SANDBOX_BACKEND=docker). Off by default.
     AGENT_MCP_CONTAINERS: bool = False
@@ -880,6 +945,10 @@ class Settings(BaseSettings):
     # allowlisted chats. Off by default: it is a remote control surface.
     CHAT_BRIDGE_ENABLED: bool = False
     CHAT_BRIDGE_POLL_TIMEOUT_SECONDS: int = 25
+    # f4b: free text that reads as a question is answered through side
+    # questions (read-only) instead of being sent to the run as a steer.
+    # /ask and /steer force either path.
+    CHAT_BRIDGE_ANSWER_QUESTIONS: bool = True
     # MCP server exposing the platform (mcp_platform_server.py) at
     # /api/v1/mcp/platform. Additive: requires an agent API key that carries
     # the mcp:read (and, to start runs, mcp:run) scope.
@@ -899,12 +968,28 @@ class Settings(BaseSettings):
     # person (or the AI reviewer). Default on; false restores the old behaviour.
     AGENT_AUTONOMOUS_NEVER_AUTO_HUMAN: bool = True
     AGENT_CUSTOM_PROMPTS_ENABLED: bool = True
+    # f5 (docs/parity/f5-agent-definitions.md): org agent definitions
+    # (built-in role changes, custom specialists, wrap-up) and tool catalog
+    # overrides. Additive: nothing changes until an admin saves one.
+    AGENT_DEFINITIONS_ENABLED: bool = True
+    AGENT_TOOL_OVERRIDES_ENABLED: bool = True
+    # User-created chat assistants (read-only tools; start_run only when an
+    # admin grants it). Off by default.
+    AGENT_CUSTOM_ASSISTANTS: bool = False
     # Workspace browser on top of the P13b session workspace
     # (AGENT_WORKSPACE_DIR, services/agent/workspace.py): chat attachments,
     # scripts the agent ran, mirrored sandbox task files, saved artifacts
     # (session_workspace.py). Per-file cap: AGENT_WORKSPACE_MAX_FILE_BYTES.
     AGENT_WORKSPACE_ENABLED: bool = True
     AGENT_WORKSPACE_MAX_SESSION_BYTES: int = 1024 * 1024 * 1024
+    # f7: largest text file one write may store, for the operator write API
+    # (PUT /agent/sessions/{id}/workspace/file) and the agent's
+    # workspace_write_file. Every write is audited.
+    AGENT_WORKSPACE_WRITE_MAX_BYTES: int = 1024 * 1024
+    # f7 (E17): keep a per-run asset set (scope hosts, add_asset hosts,
+    # hosts with recorded traffic, operator attach/detach) and widen
+    # list_untested_assets inside a run to it. Additive: on by default.
+    AGENT_RUN_ASSET_SET: bool = True
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

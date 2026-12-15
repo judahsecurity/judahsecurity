@@ -282,7 +282,8 @@ def default_agent_config():
         "brute_force_max_attempts": 3,
         # Per-tool confirmation policy. Patterns support ``*`` suffix wildcards
         # (e.g. ``execute_*``). Values: "auto" (run), "confirm" (pause & ask),
-        # "deny" (refuse outright). More specific patterns win.
+        # "deny" (refuse outright), "risk" (auto unless the deterministic risk
+        # score is >= 60, then confirm). More specific patterns win.
         "tool_confirmation_policy": {
             # Active/destructive tools need approval; light recon is auto
             # (also enforced in confirmation_service.SAFE_RECON_TOOLS).
@@ -307,12 +308,19 @@ def default_agent_config():
             "run_intruder_batch": "confirm",
             "create_scan": "confirm",
             "add_asset": "auto",
+            # f6: a host outside the run's declared scope waits for a person.
+            "add_asset_out_of_run_scope": "confirm",
             "import_bbot_output": "confirm",
             "ingest_android_surface": "confirm",
             # n7 (T57): device commands, installs and other adb operations.
             "adb_shell": "confirm",
             "adb_install": "confirm",
             "adb": "confirm",
+            # f2: shell lines run unattended unless their risk score is high
+            # (>= 60), then they ask ("risk"). shell_send lines are gated as
+            # sandbox_shell; orgs without an entry get the same behaviour.
+            "sandbox_shell": "risk",
+            "shell_send": "risk",
         },
         # Global override: when true, the gate is active; when false the
         # confirmation layer is bypassed (handy for headless automation).

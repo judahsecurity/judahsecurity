@@ -656,6 +656,14 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
         pace = None
     if pace:
         payload["pace"] = pace
+    # f7: WebSocket tunnelling (T14) and raw TCP capture (T11) for this job.
+    # An older egress image ignores both fields.
+    try:
+        from app.services.agent.sandbox_streams import job_fields
+
+        payload.update(await asyncio.to_thread(job_fields, org))
+    except Exception:
+        pass
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout_sec + 15) as client:
             response = await client.post(
@@ -695,6 +703,11 @@ async def _post_to_relay_once(job: dict[str, Any], hosts: List[str], timeout_sec
            if isinstance(result.get("paced_wait_seconds"), (int, float))
            and result["paced_wait_seconds"] else {}),
         **({"udp": result["udp"]} if isinstance(result.get("udp"), dict) else {}),
+        # f7 (T14): WebSockets the job's tools opened; recorded by the caller
+        # (sandbox_streams.record_sandbox_streams), never shown raw to the model.
+        **({"websockets": [w for w in result["websockets"][:20] if isinstance(w, dict)],
+            "websockets_dropped": int(result.get("websockets_dropped") or 0)}
+           if isinstance(result.get("websockets"), list) and result["websockets"] else {}),
         # n7 (T57): the ADB broker's allow_adb / deny_adb decisions.
         **({"adb": result["adb"]} if isinstance(result.get("adb"), dict) else {}),
         **({"cancelled": True} if result.get("cancelled") else {}),

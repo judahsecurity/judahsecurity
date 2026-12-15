@@ -151,7 +151,8 @@ echo "lab $LAB_IP, out of scope $OTHER_IP, API server $API_ENDPOINT (service $AP
 log "helm install (minimal + e2e-k3s)"
 "$HELM" upgrade --install "$REL" "$CHART" -n "$NS" --create-namespace \
 	-f "$HERE/values/minimal.yaml" -f "$HERE/values/e2e-k3s.yaml" \
-	--set "networkPolicy.apiServerCIDRs={$API_ENDPOINT/32}" --wait --timeout 5m >"$OUT/helm.log"
+	--set "networkPolicy.apiServerCIDRs={$API_ENDPOINT/32}" --set "sandbox.mcp.allowedImages={$MCP_IMAGE}" \
+	--wait --timeout 5m >"$OUT/helm.log"
 ok "release installed: $(k get deploy -o name | tr '\n' ' ')"
 
 log "relay client Pod"

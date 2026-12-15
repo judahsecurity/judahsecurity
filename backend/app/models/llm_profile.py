@@ -77,6 +77,12 @@ class LLMProfile(Base):
     posture_status = Column(String(16), nullable=False, default="unknown")
     posture_checked_at = Column(DateTime, nullable=True)
     posture_result = Column(JSON, nullable=True)
+    # f6: shared request rate limit (None = unlimited), applied by model_router.
+    rate_per_second = Column(Float, nullable=True)
+    rate_per_minute = Column(Integer, nullable=True)
+    # f6: Anthropic extended thinking budget; OpenAI-wire reasoning_effort.
+    thinking_budget_tokens = Column(Integer, nullable=True)
+    reasoning_effort = Column(String(16), nullable=True)
     created_by = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -160,6 +166,10 @@ class LLMProfile(Base):
             "posture_status": self.posture_status or "unknown",
             "posture_checked_at": self.posture_checked_at.isoformat() if self.posture_checked_at else None,
             "posture_result": self.posture_result or None,
+            "rate_per_second": self.rate_per_second,
+            "rate_per_minute": self.rate_per_minute,
+            "thinking_budget_tokens": self.thinking_budget_tokens,
+            "reasoning_effort": self.reasoning_effort or "",
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

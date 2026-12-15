@@ -200,6 +200,51 @@ def list_exchanges(store: Optional[EvidenceStore], *, limit: int = 50, offset: i
     return {**page, "cursor": index.latest_cursor()}
 
 
+ORG_LIST_MAX_SESSIONS = 300
+ORG_LIST_MAX_WINDOW = 5000
+
+
+def org_list(organization_id: int, sessions: List[Dict[str, Any]], *, limit: int = 50,
+             offset: int = 0, **filters: Any) -> Dict[str, Any]:
+    """f7: traffic of every session of one organization, newest first.
+
+    ``sessions`` must come from a query filtered by the caller's
+    organization id (the route does that); each session's store is opened
+    under that same organization (namespace and at-rest key), so nothing of
+    another tenant can be read even for a session id that exists elsewhere.
+    Rows carry their ``session_id`` and the session title. Pages are merged
+    from each session's index (bounded: ``ORG_LIST_MAX_SESSIONS`` most recent
+    sessions, offset + limit at most ``ORG_LIST_MAX_WINDOW``)."""
+    clean = _clean_filters(filters)
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
+    window = offset + limit
+    if window > ORG_LIST_MAX_WINDOW:
+        raise TrafficError(422, f"offset + limit may not exceed {ORG_LIST_MAX_WINDOW}; narrow the filters")
+    total = 0
+    merged: List[Dict[str, Any]] = []
+    searched = 0
+    for session in sessions[:ORG_LIST_MAX_SESSIONS]:
+        session_id = str(session.get("session_id") or "")
+        if not session_id:
+            continue
+        store = session_store(organization_id, session_id)
+        if store is None:
+            continue
+        searched += 1
+        page = store.index().browse(limit=window, offset=0, **clean)
+        total += int(page["total"])
+        for row in page["items"]:
+            row.pop("cursor", None)
+            row["session_id"] = session_id
+            row["session_title"] = str(session.get("title") or "")[:200]
+            merged.append(row)
+    merged.sort(key=lambda r: (float(r.get("created_at") or 0), r.get("evidence_id") or ""),
+                reverse=True)
+    return {"total": total, "items": merged[offset:window], "sessions_searched": searched,
+            "sessions_truncated": len(sessions) > ORG_LIST_MAX_SESSIONS}
+
+
 def tail(store: Optional[EvidenceStore], cursor: int, *, limit: int = 100,
          **filters: Any) -> Dict[str, Any]:
     """Exchanges indexed after ``cursor``, oldest first, and the new cursor."""
@@ -291,17 +336,74 @@ def exchange_detail(store: Optional[EvidenceStore], evidence_id: str, *,
            if isinstance(payload.get("bot_checkpoint"), dict) else {}),
         "signing_errors": list(payload.get("signing_errors") or []),
         "websocket": _websocket_view(payload.get("websocket")),
+        "tcp": _tcp_view(payload.get("tcp"), store, evidence_id),
         "sse_events": _sse_events(_dict(response.get("headers")), resp_text),
     }
+
+
+_WS_STATS = ("end_reason", "close_code", "opened_at", "closed_at", "duration_s", "bytes_up",
+             "bytes_down", "frames_up", "frames_down", "compressed", "tool", "origin")
 
 
 def _websocket_view(value: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict):
         return None
     frames = [f for f in (value.get("frames") or []) if isinstance(f, dict)][:2000]
-    return {"url": str(value.get("url") or ""), "frames": frames,
-            "frames_dropped": int(value.get("frames_dropped") or 0),
-            "closed": bool(value.get("closed")), "error": str(value.get("error") or "")}
+    out = {"url": str(value.get("url") or ""), "frames": frames,
+           "frames_dropped": int(value.get("frames_dropped") or 0),
+           "closed": bool(value.get("closed")), "error": str(value.get("error") or "")}
+    # f7: sandbox tunnels carry connection statistics too.
+    out.update({k: value[k] for k in _WS_STATS if k in value})
+    return out
+
+
+def _tcp_view(value: Any, store: Any, evidence_id: str) -> Optional[Dict[str, Any]]:
+    """f7 (T11): a captured raw TCP stream (bytes are fetched separately)."""
+    if not isinstance(value, dict):
+        return None
+    capture = _dict(value.get("capture"))
+    out = {k: value.get(k) for k in ("host", "port", "ip", "bytes_up", "bytes_down",
+                                     "duration_s", "opened_at", "tool")}
+    if capture:
+        stored = (store.body_info(evidence_id) is not None) if capture.get("blob") else True
+        out["capture"] = {"up_bytes": int(capture.get("up_bytes") or 0),
+                          "down_bytes": int(capture.get("down_bytes") or 0),
+                          "up_truncated": bool(capture.get("up_truncated")),
+                          "down_truncated": bool(capture.get("down_truncated")),
+                          "available": stored}
+    return out
+
+
+TCP_PREVIEW_BYTES = 64 * 1024
+
+
+def tcp_capture(store: Optional[EvidenceStore], evidence_id: str, direction: str) -> bytes:
+    """One direction of a captured TCP stream (f7, T11)."""
+    from app.services.agent.sandbox_streams import capture_slice
+
+    record = store.records.get(evidence_id) if store is not None else None
+    if not record or record.get("kind") != "http_exchange":
+        raise TrafficError(404, "Exchange not found or expired")
+    try:
+        return capture_slice(store, evidence_id, direction)
+    except ValueError as exc:
+        if "direction" in str(exc):
+            raise TrafficError(422, str(exc)) from None
+        raise TrafficError(410, "the captured bytes do not verify") from None
+    except (LookupError, FileNotFoundError):
+        raise TrafficError(404, "No raw TCP capture is stored for this exchange") from None
+
+
+def capture_preview(data: bytes, limit: int = TCP_PREVIEW_BYTES) -> Dict[str, Any]:
+    """Text when the bytes are mostly printable, else hex; capped."""
+    head = data[:limit]
+    printable = sum(1 for b in head if 32 <= b < 127 or b in (9, 10, 13))
+    out: Dict[str, Any] = {"bytes": len(data), "truncated": len(data) > limit}
+    if head and printable / len(head) >= 0.7:
+        out["text"] = head.decode("latin-1")
+    else:
+        out["hex"] = head.hex()
+    return out
 
 
 MAX_SSE_EVENTS = 500
@@ -407,6 +509,8 @@ def har_document(store: Optional[EvidenceStore], *, limit: int = MAX_HAR_ENTRIES
         page = store.index().browse(limit=limit, oldest_first=True, **clean)
         total = page["total"]
         for row in page["items"]:
+            if row.get("method") == "TCP":
+                continue  # f7: raw TCP streams are not HTTP; HAR has no place for them
             try:
                 entries.append(har_entry(exchange_detail(store, row["evidence_id"],
                                                          max_body=MAX_BODY_CHARS)))

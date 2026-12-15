@@ -38,6 +38,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import {
+  EMPTY_LIMITS, LlmProfileLimitsFields, limitsError, type LlmProfileLimitsDraft,
+} from '@/components/settings/LlmProfileLimitsFields';
+import { useT } from '@/i18n';
+import type { MessageKey } from '@/i18n';
+import {
   api,
   getApiErrorMessage,
   type LlmConnectionTest,
@@ -76,6 +81,7 @@ type Draft = {
   session_header_mode: 'off' | 'auto' | 'custom';
   session_header_name: string;
   extra_body: string;
+  limits: LlmProfileLimitsDraft;
 };
 
 // P54 presets for the extra_body picker.
@@ -103,6 +109,7 @@ const EMPTY: Draft = {
   session_header_mode: 'off',
   session_header_name: '',
   extra_body: '',
+  limits: EMPTY_LIMITS,
 };
 
 const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
@@ -128,6 +135,12 @@ function draftFrom(p: LlmProfile): Draft {
     session_header_mode: p.session_header_mode,
     session_header_name: p.session_header_name,
     extra_body: p.extra_body && Object.keys(p.extra_body).length ? JSON.stringify(p.extra_body, null, 2) : '',
+    limits: {
+      rate_per_second: str(p.rate_per_second),
+      rate_per_minute: str(p.rate_per_minute),
+      thinking_budget_tokens: str(p.thinking_budget_tokens),
+      reasoning_effort: p.reasoning_effort || '',
+    },
   };
 }
 
@@ -150,6 +163,7 @@ function fmtSeconds(s: number) {
 export default function LlmSettingsPage() {
   const { t: tl } = useI18n();
   const { toast } = useToast();
+  const t = useT();
   const [profiles, setProfiles] = useState<LlmProfile[]>([]);
   const [health, setHealth] = useState<LlmHealth | null>(null);
   const [policy, setPolicy] = useState<LlmPolicy | null>(null);
@@ -204,7 +218,15 @@ export default function LlmSettingsPage() {
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
+  const setLimit = <K extends keyof LlmProfileLimitsDraft>(key: K, value: LlmProfileLimitsDraft[K]) =>
+    setDraft((d) => ({ ...d, limits: { ...d.limits, [key]: value } }));
+
   const save = async () => {
+    const limitsProblem = limitsError(draft.provider_format, draft.limits, draft.max_output_tokens);
+    if (limitsProblem) {
+      toast({ variant: 'destructive', title: t('llmLimits.invalid'), description: t(limitsProblem as MessageKey) });
+      return;
+    }
     let extraBody: Record<string, unknown> = {};
     if (draft.extra_body.trim()) {
       try {
@@ -237,6 +259,10 @@ export default function LlmSettingsPage() {
       session_header_mode: draft.session_header_mode,
       session_header_name: draft.session_header_name.trim(),
       extra_body: extraBody,
+      rate_per_second: num(draft.limits.rate_per_second),
+      rate_per_minute: num(draft.limits.rate_per_minute),
+      thinking_budget_tokens: num(draft.limits.thinking_budget_tokens),
+      reasoning_effort: draft.limits.reasoning_effort,
     };
     if (draft.api_key.trim() || !editing) body.api_key = draft.api_key.trim();
     setSaving(true);
@@ -697,6 +723,7 @@ export default function LlmSettingsPage() {
               <Switch checked={draft.enabled} onCheckedChange={(v) => set('enabled', v)} />
               <Label>{tl('common.enabled')}</Label>
             </div>
+            <LlmProfileLimitsFields format={draft.provider_format} value={draft.limits} onChange={setLimit} />
             {openaiWire && (
               <>
                 <div className="space-y-2">

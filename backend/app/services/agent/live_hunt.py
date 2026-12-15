@@ -329,9 +329,9 @@ def _setting(name: str, default: float) -> float:
 
 
 def turn_seconds_left() -> Optional[float]:
-    from app.services.agent.orchestrator import _turn_deadline_var
+    from app.services.agent.orchestrator import turn_deadline_value
 
-    deadline = _turn_deadline_var.get(None)
+    deadline = turn_deadline_value()
     return None if deadline is None else deadline - time.monotonic()
 
 

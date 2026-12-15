@@ -809,10 +809,22 @@ def bulk_update_vulnerabilities(
     - status: Optional[str] - New status for all vulnerabilities
     - assigned_to: Optional[str] - User to assign findings to
     - remediation_deadline: Optional[str] - Deadline for remediation
+    - report_state: Optional[str] - Disclosure/bounty state (f4a; same values
+      and history entry as PUT /vulnerabilities/{id}/report-state)
+    - report_note: Optional[str] - Note stored in the report-state history
     
     Returns count of updated vulnerabilities.
     """
     vuln_ids = update_data.get("vulnerability_ids", [])
+    report_state = update_data.get("report_state")
+    if report_state is not None:
+        from app.services.finding_proof import REPORT_STATES
+
+        report_state = str(report_state).strip().lower()
+        if report_state not in REPORT_STATES:
+            raise HTTPException(status_code=422,
+                                detail=f"report_state must be one of {', '.join(REPORT_STATES)}")
+    report_note = str(update_data.get("report_note") or "").strip()[:2000]
     
     if not vuln_ids:
         raise HTTPException(
@@ -844,7 +856,19 @@ def bulk_update_vulnerabilities(
     fp_templates: set = set()  # templates newly marked false_positive
     
     status_changes = []
+    report_changes = []
+    actor = f"analyst:{current_user.email or current_user.username or current_user.id}"
     for vuln in vulns:
+        if report_state is not None and (vuln.report_state or "none") != report_state:
+            previous_report = vuln.report_state or "none"
+            meta = dict(vuln.metadata_ or {})
+            history = list(meta.get("report_state_history") or [])
+            history.append({"from": previous_report, "to": report_state, "note": report_note,
+                            "by": actor, "at": datetime.utcnow().timestamp()})
+            meta["report_state_history"] = history[-50:]
+            vuln.metadata_ = meta
+            vuln.report_state = None if report_state == "none" else report_state
+            report_changes.append({"id": vuln.id, "from": previous_report})
         if new_status:
             status_enum = VulnerabilityStatus(new_status)
             previous = vuln.status.value if vuln.status else "open"
@@ -870,6 +894,18 @@ def bulk_update_vulnerabilities(
         updated_count += 1
     
     db.commit()
+    if report_changes:
+        from app.services.platform_audit import record as audit
+
+        asset_orgs = {a.id: a.organization_id for a in db.query(Asset).filter(
+            Asset.id.in_({v.asset_id for v in vulns})).all()}
+        vuln_org = {v.id: asset_orgs.get(v.asset_id) for v in vulns}
+        for org_id in sorted({o for o in vuln_org.values() if o}):
+            changes = [c for c in report_changes if vuln_org.get(c["id"]) == org_id]
+            if changes:
+                audit("finding.report_state_bulk", user=current_user, organization_id=org_id,
+                      target=f"{len(changes)} findings",
+                      detail={"to": report_state, "changes": changes[:200]})
     if status_changes:
         _emit_status_changed(db, status_changes,
                              current_user.email or current_user.username or "unknown")
@@ -901,6 +937,7 @@ def bulk_update_vulnerabilities(
     return {
         "success": True,
         "updated_count": updated_count,
+        "report_state_changed": len(report_changes),
         "message": f"Updated {updated_count} vulnerabilities"
     }
 

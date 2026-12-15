@@ -11,6 +11,10 @@ See ``app/services/agent/run_work.py`` and ``docs/parity/n6-run-control.md``.
   item's ``not_before`` (analyst, audited).
 * ``POST /agent/sessions/{id}/extend`` adds seconds to the run deadline
   (analyst, audited, capped).
+* ``GET  /agent/sessions/{id}/pause`` reads the pause state (viewer);
+  ``POST /agent/sessions/{id}/pause`` and ``/resume`` hold and release a
+  live run at its next turn boundary (analyst, audited, f4b). A paused run
+  whose process ended is rebuilt from its checkpoint on resume.
 
 A live run gets the command through its owner process (G1) and applies it at
 its next think turn. A run that has ended is changed in its saved snapshot;
@@ -49,6 +53,10 @@ class ScheduleRequest(BaseModel):
 
 class ExtendRequest(BaseModel):
     seconds: int = Field(gt=0, le=86400)
+
+
+class PauseRequest(BaseModel):
+    reason: str = Field(default="", max_length=500)
 
 
 def _org(db: Session, user: User, session_id: str) -> int:
@@ -152,13 +160,15 @@ def list_run_work(session_id: str, current_user: User = Depends(require_viewer),
 _reviving: set = set()
 
 
-async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> bool:
+async def revive_run(session_id: str, org_id: int, conv: Any, note: str,
+                     run_max_seconds: Optional[int] = None) -> Any:
     """Start a continuation run on an ended session so re-queued work runs.
 
     Same path as a REST launch (background invoke, conversation saved). The
     run restores its brain from the snapshot the rerun just changed. Returns
     False when the session cannot be revived (pilot, runtime unavailable, or
-    a run already started)."""
+    a run already started), ``"queued"`` when the run waits in the run queue
+    (f4a concurrency cap)."""
     from app.api.routes import agent as agent_routes
     from app.services.agent.run_control import has_running_task, register_run
 
@@ -166,23 +176,34 @@ async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> bool
         return False
     if session_id in _reviving or has_running_task(session_id):
         return False
-    _reviving.add(session_id)
     user_id, mode = conv.user_id, conv.mode or "assist"
+    # f4a: a revive takes a run slot like any launch; past the cap it queues.
+    try:
+        queued = await agent_routes._queue_launch(org_id, session_id, user_id, "revive",
+                                                  {"question": note, "mode": mode})
+    except HTTPException:
+        return False
     await asyncio.to_thread(agent_routes._save_conversation, None, session_id, user_id, org_id,
                             "user", note, mode=mode)
+    if queued is not None:
+        return "queued"  # type: ignore[return-value]
+    _reviving.add(session_id)
 
     async def _run() -> None:
         try:
             from app.core.config import settings
 
             orch = await agent_routes.get_agent_orchestrator(initialize=False)
+            from app.services.agent.run_pause import wait_run
+
             task = asyncio.create_task(orch.invoke(
                 question=note, user_id=str(user_id), organization_id=org_id,
                 session_id=session_id, mode=mode,
-                max_iterations=settings.AGENT_WS_MAX_ITERATIONS))
+                max_iterations=settings.AGENT_WS_MAX_ITERATIONS,
+                run_max_seconds=run_max_seconds))
             register_run(session_id, task, org_id)
             _reviving.discard(session_id)
-            result = await asyncio.wait_for(task, timeout=agent_routes._run_timeout_s())
+            result = await wait_run(task, agent_routes._run_timeout_s(), session_id)
             await asyncio.to_thread(agent_routes._save_conversation, None, session_id, user_id,
                                     org_id, "agent", result.error or result.answer or "", result,
                                     mode=mode)
@@ -351,3 +372,144 @@ async def extend_run_deadline(session_id: str, body: ExtendRequest, request: Req
     _audit("agent.run.extend", current_user, org_id, session_id, request, seconds=body.seconds,
            extended_seconds=out.get("extended_seconds"), deadline_at=out.get("deadline_at"))
     return {"ok": True, "session_id": session_id, **out}
+
+
+# ---------------------------------------------------------------- pause / resume (f4b)
+
+
+def _pause_enabled() -> None:
+    from app.services.agent import run_pause
+
+    if not run_pause.enabled():
+        raise HTTPException(status_code=404, detail="pause/resume is disabled")
+
+
+@router.get("/sessions/{session_id}/pause")
+def get_run_pause(session_id: str, current_user: User = Depends(require_viewer),
+                  db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from app.services.agent import run_pause
+
+    org_id = _org(db, current_user, session_id)
+    try:
+        view = run_pause.view_for(session_id, org_id)
+    except LookupError as exc:
+        raise _http(exc) from None
+    view["running"] = _live(session_id)
+    view["enabled"] = run_pause.enabled()
+    view["max_pause_seconds"] = run_pause.max_pause_seconds()
+    return view
+
+
+@router.post("/sessions/{session_id}/pause")
+async def pause_run(session_id: str, body: PauseRequest, request: Request,
+                    current_user: User = Depends(require_analyst),
+                    db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Hold the commander and every specialist at their next turn boundary."""
+    from app.services.agent import run_pause
+
+    _pause_enabled()
+    org_id = _guard(db, current_user, session_id, request, "agent.run.pause")
+    try:
+        out = await asyncio.to_thread(run_pause.request_pause, session_id,
+                                      organization_id=org_id, by=_by(current_user),
+                                      reason=body.reason)
+    except (LookupError, ValueError, PermissionError) as exc:
+        _audit("agent.run.pause_refused", current_user, org_id, session_id, request,
+               outcome="denied", reason=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc).strip("'\"")) from None
+    _audit("agent.run.pause", current_user, org_id, session_id, request, reason=body.reason[:200],
+           deadline_remaining_seconds=out.get("deadline_remaining_seconds"))
+    return {"ok": True, "session_id": session_id, **out}
+
+
+def _resume_note(view: Dict[str, Any]) -> str:
+    steps = [s for s in (view.get("trace") or []) if isinstance(s, dict)][-5:]
+    recent = "; ".join(f"{s.get('tool') or 'think'}" for s in steps)
+    return ("[operator resume] This run was paused and its process ended; it continues from the "
+            "saved checkpoint (engagement brain and work items restored)."
+            + (f" Last steps before the pause: {recent}." if recent else "")
+            + " Re-check what was in flight, then continue the assessment from the open work "
+              "items and report.")
+
+
+@router.post("/sessions/{session_id}/resume")
+async def resume_run(session_id: str, request: Request,
+                     current_user: User = Depends(require_analyst),
+                     db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Release a paused run, or rebuild it from its checkpoint when its process is gone."""
+    from app.services.agent import run_pause
+
+    _pause_enabled()
+    org_id = _guard(db, current_user, session_id, request, "agent.run.resume")
+    by = _by(current_user)
+
+    def refuse(status: int, reason: str) -> HTTPException:  # noqa: E306
+        _audit("agent.run.resume_refused", current_user, org_id, session_id, request,
+               outcome="denied", reason=reason)
+        return HTTPException(status_code=status, detail=reason)
+
+    try:
+        out = await asyncio.to_thread(run_pause.request_resume, session_id,
+                                      organization_id=org_id, by=by)
+    except (LookupError, ValueError, PermissionError) as exc:
+        raise refuse(409, str(exc).strip("'\"")) from None
+    if out:
+        _audit("agent.run.resume", current_user, org_id, session_id, request, mode="live",
+               paused_seconds=out.get("paused_seconds"))
+        return {"ok": True, "session_id": session_id, **out}
+    # No process holds a pause: rebuild from the checkpoint if one is open.
+    try:
+        out = await rebuild_paused_run(org_id, session_id, by)
+    except RebuildRefused as exc:
+        raise refuse(exc.status, str(exc)) from None
+    _audit("agent.run.resume", current_user, org_id, session_id, request, mode="rebuilt",
+           revived=out.get("revived"))
+    return {"ok": True, "session_id": session_id, **out}
+
+
+class RebuildRefused(ValueError):
+    def __init__(self, status: int, reason: str):
+        super().__init__(reason)
+        self.status = status
+
+
+async def rebuild_paused_run(org_id: int, session_id: str, by: str) -> Dict[str, Any]:
+    """Continue a paused run whose process ended, from its saved checkpoint.
+
+    Uses the rerun revive path: same session and conversation, brain and work
+    items restored from the run snapshot, the deadline re-armed with what was
+    left at the pause. Raises RebuildRefused (``status`` = HTTP code)."""
+    from app.services.agent import run_pause
+
+    await asyncio.to_thread(run_pause.sweep_expired, org_id, session_id)
+    row = await asyncio.to_thread(run_pause.active_row, org_id, session_id)
+    if row is None:
+        raise RebuildRefused(409, "the run is not paused")
+    if _live(session_id):
+        raise RebuildRefused(409, "the run is still running; its pause is being applied, try again")
+
+    def _conv():
+        with run_pause._session() as db:
+            conv = _conversation(db, org_id, session_id)
+            if conv is not None:
+                db.expunge(conv)
+            return conv
+
+    conv = await asyncio.to_thread(_conv)
+    if conv is None or (conv.mode or "assist") == "pilot":
+        raise RebuildRefused(409, "this run cannot be rebuilt here (pilot or missing "
+                                  "conversation); start a new run instead")
+    admitted, why = run_pause.admit_rebuild(session_id, org_id)
+    if not admitted:
+        raise RebuildRefused(429, why or "the organization cannot start another run now")
+    checkpoint = dict(row.checkpoint or {})
+    remaining = checkpoint.get("deadline_remaining_seconds")
+    await asyncio.to_thread(run_pause.close_rows, org_id, session_id, "resumed",
+                            "rebuilt from the checkpoint", by=by, mode="rebuilt")
+    revived = await revive_run(session_id, org_id, conv, _resume_note(checkpoint),
+                               run_max_seconds=int(remaining) if remaining else None)
+    # f4a: past the concurrency cap the rebuilt run waits in the run queue
+    # (it then starts with the run's default deadline, not the remainder).
+    state = "queued" if revived == "queued" else ("running" if revived else "resumed")
+    return {"state": state, "resume_mode": "rebuilt",
+            "revived": revived, "deadline_remaining_seconds": remaining}
