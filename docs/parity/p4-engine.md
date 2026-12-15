@@ -13,7 +13,7 @@ Rows: E32, E19, E20, E29 (= T52), E50, E23, E36. Ideas from ARTEX
 | `AGENT_CONSTANT_RESPONSE_GATE_N` | 6 | E32 | Distinct inputs with identical responses before a gate trips |
 | `AGENT_HIERARCHICAL_BUDGET` | off | E19/E20 | Clamps specialists and can skip one |
 | `AGENT_BUDGET_WRAPUP_RESERVE` | 0.1 | E19/E20 | Share of each run ceiling kept for the final round (max 0.5) |
-| `AGENT_MUTATION_LEASES` | off | E29 | Serializes calls, which can slow a wave |
+| `AGENT_MUTATION_LEASES` | off (on since f2) | E29 | Serializes calls, which can slow a wave |
 | `AGENT_MUTATION_LEASE_WAIT_SECONDS` | 90 | E29 | How long a state-changing call waits for a host's lease |
 | `AGENT_REFUSAL_FAILOVER` | **on** | E50 | Only acts on an explicit provider refusal signal, and only when another model is in the chain. Without it the call returns an empty refusal anyway |
 | `AGENT_REFUSAL_TEXT_FAILOVER` | off | E50 | Text heuristic ("I can't help with that"); it can misfire |

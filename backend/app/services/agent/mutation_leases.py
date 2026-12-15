@@ -44,6 +44,12 @@ d2 additions (docs/parity/d2-engine-depth.md):
 * **Baseline gate** (``AGENT_MUTATION_BASELINE_GATE``): a mutation to a host is
   refused until a successful (2xx/3xx) GET or HEAD to that host was recorded
   in this run.
+
+f2 (docs/parity/f2-approval-depth.md): both flags default on. A mutation
+needs no baseline when every URL it changes is an auth endpoint (a POST to a
+login/token/session path, a URL the auth tooling used, or the scoped
+assessment's ``auth_login_path``) or matches the org's
+``mutation_baseline_exemptions`` list.
 """
 
 from __future__ import annotations
@@ -90,7 +96,7 @@ current_specialist: ContextVar[str] = ContextVar("current_specialist", default="
 def leases_enabled() -> bool:
     from app.core.config import settings
 
-    return bool(getattr(settings, "AGENT_MUTATION_LEASES", False))
+    return bool(getattr(settings, "AGENT_MUTATION_LEASES", True))
 
 
 def _wait_seconds() -> float:
@@ -624,7 +630,7 @@ def format_lease_brief(exclude_holder: str = "") -> str:
 def baseline_gate_enabled() -> bool:
     from app.core.config import settings
 
-    return bool(getattr(settings, "AGENT_MUTATION_BASELINE_GATE", False))
+    return bool(getattr(settings, "AGENT_MUTATION_BASELINE_GATE", True))
 
 
 def observe_exchange(store: Any, payload: Any) -> None:
@@ -651,7 +657,151 @@ def observe_exchange(store: Any, payload: Any) -> None:
     seen.add(host_key(url))
 
 
-def baseline_refusal(manager: Any, tool_name: str, args: Any) -> Optional[dict]:
+# ---------------------------------------------------------------------------
+# Baseline exemptions (f2): auth endpoints and the org's list
+# ---------------------------------------------------------------------------
+
+BASELINE_EXEMPTIONS_KEY = "mutation_baseline_exemptions"
+MAX_BASELINE_EXEMPTIONS = 100
+# Tools of the identity/auth tooling: every URL they send to is an auth endpoint.
+AUTH_TOOLS = frozenset({"test_credential_spray"})
+# A POST whose path ends in one of these is a login or token request: it
+# changes no target state worth a baseline (the lease still applies).
+_AUTH_TAIL = re.compile(
+    r"/(?:login|log-in|log_in|signin|sign-in|sign_in|logon|authenticate|auth|token|tokens|"
+    r"session|sessions|j_security_check|wp-login\.php|login\.php|login\.aspx|login\.jsp|"
+    r"oauth2?/token|oauth2?/access_token|connect/token|auth/login|auth/token|saml2?/acs|"
+    r"users/sign_in|user/login|account/login|accounts/login|api-token-auth|token-auth)/?$",
+    re.I)
+_EXEMPTION_OK = re.compile(r"^(?:https?://)?[A-Za-z0-9.*:\[\]-]*/[A-Za-z0-9._~%/*?=&:@+!$,;-]*$")
+
+
+def validate_baseline_exemptions(items: Any) -> list:
+    """Clean an org's exemption list or raise ``ValueError``.
+
+    An entry is a path glob (``/api/auth/*``, any host), ``host/path`` or a
+    URL glob (``https://app.example.com/login``). Only ``*`` is a wildcard."""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError("exemptions must be a list")
+    if len(items) > MAX_BASELINE_EXEMPTIONS:
+        raise ValueError(f"at most {MAX_BASELINE_EXEMPTIONS} exemptions")
+    out: list = []
+    for raw in items:
+        entry = str(raw or "").strip()
+        if not entry:
+            continue
+        if len(entry) > 300 or not _EXEMPTION_OK.match(entry):
+            raise ValueError(f"'{entry[:60]}' is not a path, host/path or URL pattern")
+        if entry.strip("/*") == "" or re.fullmatch(r"(https?://)?\*?/\*", entry):
+            raise ValueError(f"'{entry}' would exempt every request")
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
+def mark_auth_endpoint(manager: Any, url: str) -> None:
+    """Remember a URL the identity/auth tooling logged in to (no baseline needed)."""
+    store = getattr(manager, "_evidence_store", None)
+    if store is None or "://" not in str(url or ""):
+        return
+    store.__dict__.setdefault("_baseline_auth_urls", set()).add(_url_key(str(url)))
+
+
+def _url_key(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    from app.services.agent.egress_governor import host_key
+
+    try:
+        path = urlsplit(url).path or "/"
+    except ValueError:
+        path = "/"
+    return host_key(url) + (path.rstrip("/") or "/")
+
+
+def mutation_urls(args: Any) -> list:
+    args = args if isinstance(args, dict) else {}
+    return sorted({raw.rstrip(".)") for raw in _URL.findall(json.dumps(args, default=str))})
+
+
+def _exempt_url(url: str, *, auth_tool: bool, post_only: bool, manager: Any,
+                exemptions: list) -> bool:
+    from fnmatch import fnmatchcase
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    path = parts.path or "/"
+    host = (parts.hostname or "").lower()
+    if auth_tool:
+        return True
+    store = getattr(manager, "_evidence_store", None)
+    if _url_key(url) in (getattr(store, "_baseline_auth_urls", None) or set()):
+        return True
+    login_path = str(getattr(manager, "_scoped_auth_login_path", "") or "")
+    if post_only and login_path and path.rstrip("/") == login_path.rstrip("/"):
+        return True
+    if post_only and _AUTH_TAIL.search(path):
+        return True
+    for entry in exemptions or []:
+        pattern = entry.lower()
+        if pattern.startswith("/"):
+            if fnmatchcase(path.lower(), pattern):
+                return True
+            continue
+        pattern = pattern.split("://", 1)[-1]
+        if fnmatchcase(f"{host}{path}".lower(), pattern) or (
+                parts.port and fnmatchcase(f"{host}:{parts.port}{path}".lower(), pattern)):
+            return True
+    return False
+
+
+def _org_exemptions_sync(organization_id: Any) -> list:
+    if not organization_id:
+        return []
+    from app.services.agent.interception_store import _cached, _session
+
+    def load() -> list:
+        from app.models.project_settings import MODULE_AGENT, ProjectSettings
+
+        db = _session()
+        try:
+            cfg = ProjectSettings.get_config(db, int(organization_id), MODULE_AGENT) or {}
+        finally:
+            db.close()
+        try:
+            return validate_baseline_exemptions(cfg.get(BASELINE_EXEMPTIONS_KEY))
+        except ValueError:
+            return []
+
+    try:
+        return _cached(("baseline_exemptions", organization_id), load)
+    except Exception:
+        logger.debug("baseline exemptions unavailable", exc_info=True)
+        return []
+
+
+async def baseline_refusal_async(manager: Any, tool_name: str, args: Any,
+                                 organization_id: Any = None) -> Optional[dict]:
+    """``baseline_refusal`` with the org's exemption list, read off the event loop
+    (only when a refusal is otherwise due)."""
+    first = baseline_refusal(manager, tool_name, args)
+    if first is None or not organization_id:
+        return first
+    import asyncio as _asyncio
+
+    exemptions = await _asyncio.to_thread(_org_exemptions_sync, organization_id)
+    if not exemptions:
+        return first
+    return baseline_refusal(manager, tool_name, args, exemptions=exemptions)
+
+
+def baseline_refusal(manager: Any, tool_name: str, args: Any,
+                     exemptions: Optional[list] = None) -> Optional[dict]:
     """A refusal when a mutation targets a host with no successful GET/HEAD yet."""
     if not leases_enabled() or not baseline_gate_enabled() or not is_mutation(tool_name, args):
         return None
@@ -664,18 +814,40 @@ def baseline_refusal(manager: Any, tool_name: str, args: Any) -> Optional[dict]:
         pass
     store = getattr(manager, "_evidence_store", None)
     seen = getattr(store, "_baseline_hosts", None) or set() if store is not None else set()
-    missing = [h for h in mutation_hosts(args) if h not in seen]
+    auth_tool = tool_name in AUTH_TOOLS
+    methods = _methods(tool_name, args if isinstance(args, dict) else {}) - SAFE_METHODS
+    post_only = auth_tool or methods <= {"POST"}
+    from app.services.agent.egress_governor import host_key
+
+    urls = mutation_urls(args)
+    if urls:
+        exempt = [u for u in urls if _exempt_url(u, auth_tool=auth_tool, post_only=post_only,
+                                                 manager=manager, exemptions=exemptions or [])]
+        if auth_tool:
+            for url in exempt:
+                mark_auth_endpoint(manager, url)
+        targets = sorted({host_key(u) for u in urls if u not in exempt})
+        targets = [h for h in targets if h.split("://", 1)[-1].split(":")[0]]
+    else:
+        targets = mutation_hosts(args)
+    missing = [h for h in targets if h not in seen]
     if not missing:
         return None
     host = missing[0]
     return {
         "success": False,
         "error": "mutation_baseline_missing",
+        "host": host,
         "output": (
-            f"Not sent: {tool_name} would change state on {host}, but this run has not yet "
-            f"seen a successful GET or HEAD to {host}. Read first: fetch the page or "
-            "resource you are about to change (a 2xx/3xx answer), so the change can be "
-            "compared against a known baseline, then retry the change."
+            f"Not sent (safety check, not an error from the target): {tool_name} would change "
+            f"state on {host}, and this run has no baseline for that host yet, meaning no "
+            f"successful GET or HEAD to it has been recorded. Do this first: send a GET or "
+            f"HEAD to the page or resource you are about to change (any 2xx or 3xx answer "
+            f"counts), so the change can be compared with a known state. Then retry the same "
+            f"call. A login or token request (a POST to a path such as /login, /signin or "
+            f"/oauth/token) needs no baseline; if this call is one, send it to that exact "
+            f"login URL. If the change must be the first request, the operator can add its "
+            f"path to the organization's baseline exemptions."
         ),
     }
 

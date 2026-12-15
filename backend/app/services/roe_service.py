@@ -118,6 +118,16 @@ def _host_matches(target: str, rule: str) -> bool:
     except ValueError:
         pass
 
+    # Country-code wildcard (f2 presets): "*.gov.*" covers gov.uk and
+    # x.gov.uk, not gov.example.com. The trailing label must be two letters.
+    if rule.startswith("*.") and rule.endswith(".*") and len(rule) > 4:
+        middle = rule[2:-2]
+        labels = target.split(".")
+        if len(labels) < 2 or not re.fullmatch(r"[a-z]{2}", labels[-1]):
+            return False
+        head = ".".join(labels[:-1])
+        return head == middle or head.endswith("." + middle)
+
     # Wildcard
     if rule.startswith("*."):
         suffix = rule[2:]
@@ -282,6 +292,60 @@ def accept_roe(
     ProjectSettings.set_config(db, organization_id, MODULE_RULES_OF_ENGAGEMENT, new)
     db.commit()
     return new
+
+
+# ---------------------------------------------------------------------------
+# Scope-out presets (f2)
+# ---------------------------------------------------------------------------
+
+# One-click additions to ``scope_out``. Off by default and never applied to an
+# existing org automatically: an admin applies one (``POST
+# /roe/{org}/presets/{id}``, audited) and can remove it the same way.
+SCOPE_OUT_PRESETS: dict = {
+    "gov_edu": {
+        "name": "Block government, military and education domains",
+        "description": ("Adds .gov, .gov.<cc>, .mil, .edu, .edu.<cc> and .ac.<cc> to the "
+                        "out-of-scope list, so scans and the agent refuse those hosts."),
+        "rules": ["*.gov", "*.gov.*", "*.mil", "*.mil.*", "*.edu", "*.edu.*", "*.ac.*"],
+    },
+}
+PRESETS_KEY = "scope_out_presets"
+
+
+def preset_state(roe: dict) -> list[dict]:
+    applied = set(roe.get(PRESETS_KEY) or [])
+    scope_out = set(str(r).strip().lower() for r in roe.get("scope_out") or [])
+    return [{"id": pid, "name": p["name"], "description": p["description"], "rules": p["rules"],
+             "applied": pid in applied,
+             "missing_rules": [r for r in p["rules"] if r not in scope_out]}
+            for pid, p in SCOPE_OUT_PRESETS.items()]
+
+
+def apply_preset(db, organization_id: int, preset_id: str, applied: bool) -> tuple[dict, list[str]]:
+    """Add (or remove) a preset's rules in ``scope_out``. Returns the new
+    config and the rules added or removed. ``KeyError`` for an unknown preset."""
+    preset = SCOPE_OUT_PRESETS[preset_id]
+    existing = ProjectSettings.get_config(db, organization_id, MODULE_RULES_OF_ENGAGEMENT)
+    new = dict(existing)
+    scope_out = list(existing.get("scope_out") or [])
+    lowered = [str(r).strip().lower() for r in scope_out]
+    names = [p for p in (existing.get(PRESETS_KEY) or []) if p in SCOPE_OUT_PRESETS]
+    if applied:
+        changed = [r for r in preset["rules"] if r not in lowered]
+        scope_out.extend(changed)
+        if preset_id not in names:
+            names.append(preset_id)
+    else:
+        # Keep a rule another applied preset also needs.
+        keep = {r for pid in names if pid != preset_id for r in SCOPE_OUT_PRESETS[pid]["rules"]}
+        changed = [r for r in preset["rules"] if r in lowered and r not in keep]
+        scope_out = [r for r in scope_out if str(r).strip().lower() not in changed]
+        names = [p for p in names if p != preset_id]
+    new["scope_out"] = _dedupe(scope_out)
+    new[PRESETS_KEY] = names
+    ProjectSettings.set_config(db, organization_id, MODULE_RULES_OF_ENGAGEMENT, new)
+    db.commit()
+    return new, changed
 
 
 def _dedupe(items: Iterable[str]) -> list[str]:

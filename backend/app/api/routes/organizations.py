@@ -629,6 +629,9 @@ DEDICATED_AGENT_KEYS = {
     "tool_confirmation_policy": "PUT /agent/tool-catalog/policy",
     "interception_rules": "PUT /agent/interception/rules",
     "untrusted_code_allowlist": "PUT /agent/interception/trusted-sources",
+    "interception_builtin_overrides": "PUT /agent/interception/builtin-rules/{rule_id}",
+    "intercept_judge": "PUT /agent/interception/judge",
+    "mutation_baseline_exemptions": "PUT /agent/interception/baseline-exemptions",
     "llm_retry": "PUT /llm/policy",
     "llm_records": "PUT /llm/policy",
 }
