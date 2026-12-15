@@ -341,10 +341,40 @@ def projection(db: Session, run_id: str, intent: Any, targets: Optional[List[str
             + (f" lease={v['lease_holder']}" if v["lease_holder"] else "")
             for h, v in list(hs.items())[:10]
         ))
+    playbook = class_playbook(
+        str(getattr(intent, "vuln_class", "") or payload.get("vuln_class") or
+            (getattr(goal, "vuln_class", "") if goal is not None else "") or ""))
+    if playbook:
+        lines.append(playbook)
     from app.services.agent.david import memory
 
     lines.append(memory.render_brief(db, run_id, exclude_intent=str(intent.id)))
     return "\n".join(lines)
+
+
+PLAYBOOK_PACKS = 2
+PLAYBOOK_CHARS = 3500
+
+
+def class_playbook(vuln_class: str) -> str:
+    """The procedure packs for the intent's class, up front (trusted platform text).
+
+    The planner can look packs up for itself; a worker on a classed intent
+    gets them without asking, as ARTEX's skills reach its workers.
+    """
+    if not vuln_class.strip():
+        return ""
+    try:
+        from app.services.agent.david import knowledge
+        from app.services.agent.methodology_procedures import format_procedures_for_prompt
+
+        text = format_procedures_for_prompt(knowledge.resolve(vuln_class), limit=PLAYBOOK_PACKS)
+    except Exception:
+        logger.warning("david: playbook for %r unavailable", vuln_class, exc_info=True)
+        return ""
+    if not text:
+        return ""
+    return f"Playbook for {vuln_class} (trusted, from the platform):\n" + text[:PLAYBOOK_CHARS]
 
 
 def _save(r: _Run) -> None:

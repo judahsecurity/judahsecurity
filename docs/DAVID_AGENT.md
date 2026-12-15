@@ -966,6 +966,11 @@ detectors, so it no longer has to go through the dispatch path to use them.
   need a read-only baseline and the per-host lease; an unknown cell is refused.
   The platform's confirmation gate and scope checks apply as before.
 
+**Playbooks up front.** A worker whose intent (or its goal) has a vuln class
+gets that class's procedure packs in its brief (at most 2 packs, 3,500
+characters): steps, preferred tools, pass and kill signals. The planner can
+still look packs up for other classes.
+
 A probe's `proof_confirmed` is a strong lead. The worker replays the exchange so
 the finding cites its own recorded traffic (the bound-traffic proof bar).
 

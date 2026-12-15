@@ -146,3 +146,15 @@ async def test_mutating_cell_probe_needs_baseline_and_host_lease(db):
                                                                     "readback_url": ""})
     finally:
         hostlock.current_intent.reset(token)
+
+
+def test_classed_intent_gets_its_playbook_in_the_brief(db):
+    run_id, _ = _run(db)
+    goal = gs.add_node(db, run_id, kind=S.KIND_GOAL, vuln_class="ssti", payload={"statement": "Prove SSTI"})
+    it = gs.add_node(db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN,
+                     payload={"summary": "probe greeting", "goal_id": goal.id})
+    text = aw.projection(db, run_id, it)
+    assert "Playbook for ssti" in text and "web_ssti" in text
+    plain = gs.add_node(db, run_id, kind=S.KIND_INTENT, state=S.INTENT_OPEN, payload={"summary": "map"})
+    assert "Playbook" not in aw.projection(db, run_id, plain)
+    assert aw.class_playbook("no-such-class-xyz") == ""
