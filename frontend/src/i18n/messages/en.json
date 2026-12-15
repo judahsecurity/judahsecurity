@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "Resumed {count} runs",
   "agent.batchRefused": "{count} refused (not running, not paused, stopped or not yours)",
   "agent.batchPauseFailed": "Batch pause failed",
-  "agent.batchResumeFailed": "Batch resume failed"
+  "agent.batchResumeFailed": "Batch resume failed",
+  "runLlmChain.title": "Model chain",
+  "runLlmChain.ownChain": "{count} profiles",
+  "runLlmChain.orgRouting": "Organization routing",
+  "runLlmChain.hintRunning": "Changes apply from the run's next model call.",
+  "runLlmChain.hintIdle": "Changes apply when this run continues or is resumed.",
+  "runLlmChain.apply": "Apply chain",
+  "runLlmChain.useOrgRouting": "Use organization routing",
+  "runLlmChain.saved": "Model chain updated",
+  "runLlmChain.appliesNextCall": "The running run uses it from its next model call.",
+  "runLlmChain.appliesNextRun": "It applies when the run continues.",
+  "runLlmChain.saveFailed": "Could not change the model chain"
 }

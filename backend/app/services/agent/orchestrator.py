@@ -567,7 +567,11 @@ class AgentOrchestrator:
         # still lands within a minute. Keyed by session too: a run may carry its
         # own launch-time model chain (llm_chain).
         cache = self.__dict__.setdefault("_llm_cache", {})
-        key = (org_id, str(task), session_id)
+        from app.services.agent.llm_chain import chain_revision
+
+        # An operator chain change (PUT /agent/sessions/{id}/llm) bumps the
+        # revision, so the next call resolves again.
+        key = (org_id, str(task), session_id, chain_revision(session_id))
         hit = cache.get(key)
         now = time.monotonic()
         if hit and now - hit[0] < _LLM_RESOLVE_TTL_SECONDS:

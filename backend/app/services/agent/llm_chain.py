@@ -89,15 +89,82 @@ def get_session_chain(db, session_id: Optional[str]) -> Optional[dict]:
     return chain
 
 
+_REVISIONS: "dict[str, int]" = {}
+
+
+def chain_revision(session_id: Optional[str]) -> int:
+    """Bumped whenever an operator changes a run's chain in this process.
+
+    Model caches keyed by session (the orchestrator's resolved-LLM cache)
+    include it, so a change lands on the run's next model call instead of
+    after their TTL.
+    """
+    if not session_id:
+        return 0
+    with _LOCK:
+        return _REVISIONS.get(str(session_id), 0)
+
+
+def apply_chain_change(session_id: str, chain: Optional[dict]) -> int:
+    """Install ``chain`` for ``session_id`` in this process and bump its revision."""
+    sid = str(session_id)
+    _remember(sid, chain)
+    with _LOCK:
+        _REVISIONS[sid] = _REVISIONS.get(sid, 0) + 1
+        while len(_REVISIONS) > 4096:
+            _REVISIONS.pop(next(iter(_REVISIONS)))
+        return _REVISIONS[sid]
+
+
+def propagate_chain_change(session_id: str, chain: Optional[dict]) -> str:
+    """Apply a changed chain here and, if another process runs the session, there (G1).
+
+    Returns ``"local"`` or ``"owner"``. When the owner process cannot be
+    reached it still picks the change up from the database within the cache
+    TTL; that case returns ``"stored"``.
+    """
+    apply_chain_change(session_id, chain)
+    try:
+        from app.services import coordination
+
+        owner = coordination.remote_owner("run", str(session_id))
+        if not owner:
+            return "local"
+        coordination.get().request(owner, "llm.chain", {"session_id": str(session_id), "chain": chain})
+        return "owner"
+    except Exception:
+        logger.warning("Could not tell the owner process of %s about its new LLM chain",
+                       session_id, exc_info=True)
+        return "stored"
+
+
+def _register_handler() -> None:
+    try:
+        from app.services.coordination import handler
+    except Exception:  # pragma: no cover - coordination always importable in the app
+        return
+
+    @handler("llm.chain")
+    def _on_chain(payload: dict) -> dict:
+        chain = payload.get("chain")
+        return {"revision": apply_chain_change(str(payload.get("session_id") or ""),
+                                               chain if isinstance(chain, dict) else None)}
+
+
+_register_handler()
+
+
 def clear_cache() -> None:
     with _LOCK:
         _CACHE.clear()
+        _REVISIONS.clear()
 
 
 def forget_session(session_id: str) -> None:
     """Drop the cached model chain of a deleted session (sec3)."""
     with _LOCK:
         _CACHE.pop(str(session_id), None)
+        _REVISIONS.pop(str(session_id), None)
 
 
 from app.services.agent.session_purge import register as _register_purge  # noqa: E402

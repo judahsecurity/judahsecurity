@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "{count} exécutions reprises",
   "agent.batchRefused": "{count} refusées (non en cours, non suspendues, arrêtées ou pas à vous)",
   "agent.batchPauseFailed": "La suspension groupée a échoué",
-  "agent.batchResumeFailed": "La reprise groupée a échoué"
+  "agent.batchResumeFailed": "La reprise groupée a échoué",
+  "runLlmChain.title": "Chaîne de modèles",
+  "runLlmChain.ownChain": "{count} profils",
+  "runLlmChain.orgRouting": "Routage de l’organisation",
+  "runLlmChain.hintRunning": "Les changements s’appliquent dès le prochain appel au modèle de l’exécution.",
+  "runLlmChain.hintIdle": "Les changements s’appliquent lorsque cette exécution continue ou reprend.",
+  "runLlmChain.apply": "Appliquer la chaîne",
+  "runLlmChain.useOrgRouting": "Utiliser le routage de l’organisation",
+  "runLlmChain.saved": "Chaîne de modèles mise à jour",
+  "runLlmChain.appliesNextCall": "L’exécution en cours l’utilise dès son prochain appel au modèle.",
+  "runLlmChain.appliesNextRun": "Elle s’applique lorsque l’exécution continue.",
+  "runLlmChain.saveFailed": "Impossible de modifier la chaîne de modèles"
 }

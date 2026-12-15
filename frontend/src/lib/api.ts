@@ -3239,7 +3239,7 @@ export interface LlmTaskResolution {
 
 export interface LlmSessionResolution {
   session_id: string;
-  chain: { profile_ids: number[]; rotate: boolean } | null;
+  chain: { profile_ids: number[]; rotate: boolean; rotation?: 'priority' | 'round_robin' } | null;
   tasks: LlmTaskResolution[];
   used: { task: string | null; agent: string | null; model: string | null; profile_id: number | null; calls: number; errors: number }[];
 }
@@ -6174,6 +6174,17 @@ class ApiClient {
   async getLlmRecord(id: number): Promise<LlmRecord> {
     const response = await this.client.get(`/llm/records/${id}`);
     return response.data;
+  }
+
+  /** P6: change a run's model chain after launch (empty ids = org routing). */
+  async updateSessionLlmChain(sessionId: string, body: { llm_profile_ids: number[]; llm_rotate?: boolean; llm_rotation?: 'priority' | 'round_robin' }): Promise<{
+    session_id: string;
+    chain: LlmSessionResolution['chain'];
+    previous: LlmSessionResolution['chain'];
+    running: boolean;
+    applies: 'next_model_call' | 'next_run';
+  }> {
+    return (await this.client.put(`/agent/sessions/${encodeURIComponent(sessionId)}/llm`, body)).data;
   }
 
   async getSessionLlmResolution(sessionId: string): Promise<LlmSessionResolution> {

@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "{count} Läufe fortgesetzt",
   "agent.batchRefused": "{count} abgelehnt (nicht aktiv, nicht angehalten, gestoppt oder nicht Ihre)",
   "agent.batchPauseFailed": "Stapel-Anhalten fehlgeschlagen",
-  "agent.batchResumeFailed": "Stapel-Fortsetzen fehlgeschlagen"
+  "agent.batchResumeFailed": "Stapel-Fortsetzen fehlgeschlagen",
+  "runLlmChain.title": "Modellkette",
+  "runLlmChain.ownChain": "{count} Profile",
+  "runLlmChain.orgRouting": "Routing der Organisation",
+  "runLlmChain.hintRunning": "Änderungen gelten ab dem nächsten Modellaufruf des Laufs.",
+  "runLlmChain.hintIdle": "Änderungen gelten, wenn dieser Lauf fortgesetzt wird.",
+  "runLlmChain.apply": "Kette anwenden",
+  "runLlmChain.useOrgRouting": "Routing der Organisation verwenden",
+  "runLlmChain.saved": "Modellkette aktualisiert",
+  "runLlmChain.appliesNextCall": "Der laufende Lauf verwendet sie ab seinem nächsten Modellaufruf.",
+  "runLlmChain.appliesNextRun": "Sie gilt, wenn der Lauf fortgesetzt wird.",
+  "runLlmChain.saveFailed": "Modellkette konnte nicht geändert werden"
 }

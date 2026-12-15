@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "{count} 件の実行を再開しました",
   "agent.batchRefused": "{count} 件は拒否されました（実行中でない、一時停止中でない、停止済み、または権限なし）",
   "agent.batchPauseFailed": "一括一時停止に失敗しました",
-  "agent.batchResumeFailed": "一括再開に失敗しました"
+  "agent.batchResumeFailed": "一括再開に失敗しました",
+  "runLlmChain.title": "モデルチェーン",
+  "runLlmChain.ownChain": "{count} 個のプロファイル",
+  "runLlmChain.orgRouting": "組織のルーティング",
+  "runLlmChain.hintRunning": "変更は実行の次のモデル呼び出しから適用されます。",
+  "runLlmChain.hintIdle": "変更はこの実行が続行または再開されたときに適用されます。",
+  "runLlmChain.apply": "チェーンを適用",
+  "runLlmChain.useOrgRouting": "組織のルーティングを使用",
+  "runLlmChain.saved": "モデルチェーンを更新しました",
+  "runLlmChain.appliesNextCall": "実行中の処理は次のモデル呼び出しからこれを使用します。",
+  "runLlmChain.appliesNextRun": "実行が続行されたときに適用されます。",
+  "runLlmChain.saveFailed": "モデルチェーンを変更できませんでした"
 }

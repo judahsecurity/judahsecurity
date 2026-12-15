@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "已恢复 {count} 个运行",
   "agent.batchRefused": "{count} 个被拒绝（未运行、未暂停、已停止或不属于你）",
   "agent.batchPauseFailed": "批量暂停失败",
-  "agent.batchResumeFailed": "批量恢复失败"
+  "agent.batchResumeFailed": "批量恢复失败",
+  "runLlmChain.title": "模型链",
+  "runLlmChain.ownChain": "{count} 个配置",
+  "runLlmChain.orgRouting": "组织路由",
+  "runLlmChain.hintRunning": "更改将从该运行的下一次模型调用开始生效。",
+  "runLlmChain.hintIdle": "更改将在该运行继续或恢复时生效。",
+  "runLlmChain.apply": "应用模型链",
+  "runLlmChain.useOrgRouting": "使用组织路由",
+  "runLlmChain.saved": "模型链已更新",
+  "runLlmChain.appliesNextCall": "正在进行的运行将从下一次模型调用开始使用它。",
+  "runLlmChain.appliesNextRun": "将在运行继续时生效。",
+  "runLlmChain.saveFailed": "无法更改模型链"
 }

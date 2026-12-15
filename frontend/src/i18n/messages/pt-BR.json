@@ -6375,5 +6375,16 @@
   "agent.batchResumed": "{count} execuções retomadas",
   "agent.batchRefused": "{count} recusadas (não em execução, não pausadas, paradas ou não suas)",
   "agent.batchPauseFailed": "Falha ao pausar em lote",
-  "agent.batchResumeFailed": "Falha ao retomar em lote"
+  "agent.batchResumeFailed": "Falha ao retomar em lote",
+  "runLlmChain.title": "Cadeia de modelos",
+  "runLlmChain.ownChain": "{count} perfis",
+  "runLlmChain.orgRouting": "Roteamento da organização",
+  "runLlmChain.hintRunning": "As alterações valem a partir da próxima chamada de modelo da execução.",
+  "runLlmChain.hintIdle": "As alterações valem quando esta execução continuar ou for retomada.",
+  "runLlmChain.apply": "Aplicar cadeia",
+  "runLlmChain.useOrgRouting": "Usar o roteamento da organização",
+  "runLlmChain.saved": "Cadeia de modelos atualizada",
+  "runLlmChain.appliesNextCall": "A execução em andamento a usará a partir da próxima chamada de modelo.",
+  "runLlmChain.appliesNextRun": "Ela vale quando a execução continuar.",
+  "runLlmChain.saveFailed": "Não foi possível alterar a cadeia de modelos"
 }
