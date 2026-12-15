@@ -654,7 +654,9 @@ These tools implement specialized offensive test workflows and require the explo
 - All Exploitation tools
 """
 
-    tools = informational_tools
+    from app.services.agent.protocol_common import PROTOCOL_TOOL_DOCS
+
+    tools = informational_tools + ARTIFACT_TOOL_DOCS + PROTOCOL_TOOL_DOCS
 
     # Offered only when the private executor has been configured. An operator
     # binds the exact-origin run to this session before the model can use it.
@@ -981,6 +983,16 @@ TOOL_PHASE_MAP = {
     "run_port_scan": ["informational", "exploitation", "post_exploitation"],
     "check_http_status": ["informational", "exploitation", "post_exploitation"],
 }
+
+
+# HAR / APK / Ghidra / bbot tools (artifact_tools.py) keep their own table.
+from app.services.agent.artifact_tools import ARTIFACT_TOOL_DOCS, ARTIFACT_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(ARTIFACT_TOOL_PHASES)
+
+from app.services.agent.protocol_common import PROTOCOL_TOOL_PHASES  # noqa: E402
+
+TOOL_PHASE_MAP.update(PROTOCOL_TOOL_PHASES)
 
 
 def is_tool_allowed_in_phase(tool_name: str, phase: str) -> bool:

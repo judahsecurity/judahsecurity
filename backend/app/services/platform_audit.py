@@ -3,7 +3,9 @@
 The agent's own actions are in ``action_ledger``; this log answers "who
 logged in, changed settings, approved a tool call, exported a report or
 managed users". Details are redacted (secret-looking keys and values) and
-capped; rows older than ``AUDIT_RETENTION_DAYS`` are pruned.
+capped; rows older than ``AUDIT_RETENTION_DAYS`` are pruned. Every row is also
+mirrored into the hash-chained ``governance_audit_chain`` (``audit_chain.py``),
+which is never pruned.
 """
 
 from __future__ import annotations
@@ -82,7 +84,7 @@ def record(
         ip, agent = _client(request)
         org = organization_id if organization_id is not None else getattr(user, "organization_id", None)
         with db_factory() as db:
-            db.add(PlatformAuditLog(
+            entry = PlatformAuditLog(
                 organization_id=org,
                 user_id=getattr(user, "id", None),
                 actor=(actor if actor is not None else _actor(user))[:255],
@@ -92,8 +94,16 @@ def record(
                 ip=ip,
                 user_agent=agent,
                 detail=_safe_detail(detail),
-            ))
+            )
+            db.add(entry)
             db.commit()
+            mirrored = {"organization_id": org, "user_id": entry.user_id, "actor": entry.actor,
+                        "target": entry.target, "outcome": entry.outcome,
+                        "detail": entry.detail, "platform_audit_id": entry.id}
+        # Mirror into the tamper-evident governance chain (audit_chain.py).
+        from app.services.audit_chain import append as chain_append
+
+        chain_append(action[:64], db_factory=db_factory, **mirrored)
         _maybe_prune(db_factory)
     except Exception:
         logger.exception("Audit record failed for %s", action)

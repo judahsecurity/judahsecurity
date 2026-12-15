@@ -225,6 +225,111 @@ def _reserve_sent(job: dict) -> bool:
         return True
 
 
+# --------------------------------------------------------------------------
+# per-job pacing (the backend run's egress governor profile)
+# --------------------------------------------------------------------------
+
+RETRY_AFTER_MAX = 300.0
+
+
+class JobPacer:
+    """Per-host token bucket, concurrency cap and 429/503 cooldown for one job.
+
+    The backend sends its run's egress-governor profile (``AGENT_EGRESS_PROFILE``)
+    and any host cooldowns already in force; the cooldowns this job hits go
+    back in the result so the run's governor honors them too. Threads sleep
+    here (this proxy is a threading server). A request never waits longer
+    than ``max_wait`` in total; past that it is refused with 429.
+    """
+
+    def __init__(self, spec: dict):
+        self.rate = max(0.0, float(spec.get("rate_per_second") or 0))
+        self.burst = max(1, int(spec.get("burst") or 1))
+        self.max_concurrent = max(0, int(spec.get("max_concurrent") or 0))
+        self.base = max(0.0, float(spec.get("backoff_base_seconds") or 0))
+        self.cap = max(0.0, float(spec.get("backoff_cap_seconds") or 0))
+        self.max_wait = max(1.0, min(float(spec.get("max_wait_seconds") or 30), 120.0))
+        self._lock = threading.Lock()
+        self._hosts: dict[str, dict] = {}
+        self.events: list[dict] = []
+        self.waited = 0.0
+        now = time.monotonic()
+        for host, seconds in (spec.get("cooldowns") or {}).items():
+            try:
+                delay = max(0.0, min(float(seconds), RETRY_AFTER_MAX))
+            except (TypeError, ValueError):
+                continue
+            self._state(str(host), now)["blocked_until"] = now + delay
+
+    def _state(self, key: str, now: float) -> dict:
+        state = self._hosts.get(key)
+        if state is None:
+            state = self._hosts[key] = {"tokens": float(self.burst), "updated": now,
+                                        "in_flight": 0, "blocked_until": 0.0, "failures": 0}
+        return state
+
+    def acquire(self, key: str) -> bool:
+        started = time.monotonic()
+        while True:
+            now = time.monotonic()
+            with self._lock:
+                state = self._state(key, now)
+                wait = 0.0
+                if state["blocked_until"] > now:
+                    wait = state["blocked_until"] - now
+                elif self.max_concurrent and state["in_flight"] >= self.max_concurrent:
+                    wait = 0.02
+                elif self.rate > 0:
+                    state["tokens"] = min(float(self.burst),
+                                          state["tokens"] + (now - state["updated"]) * self.rate)
+                    state["updated"] = now
+                    if state["tokens"] < 1.0:
+                        wait = (1.0 - state["tokens"]) / self.rate
+                    else:
+                        state["tokens"] -= 1.0
+                if wait <= 0:
+                    state["in_flight"] += 1
+                    self.waited += now - started
+                    return True
+            if now - started + wait > self.max_wait:
+                return False
+            time.sleep(wait)
+
+    def release(self, key: str, status: int | None, retry_after: str = "") -> None:
+        now = time.monotonic()
+        with self._lock:
+            state = self._state(key, now)
+            state["in_flight"] = max(0, state["in_flight"] - 1)
+            if status not in (429, 503):
+                if status is not None:
+                    state["failures"] = 0
+                return
+            state["failures"] += 1
+            text = str(retry_after or "").strip()
+            if text.isdigit():
+                delay, source = min(float(text), RETRY_AFTER_MAX), "retry-after"
+            else:
+                delay = min(self.cap, self.base * (2 ** (state["failures"] - 1)))
+                source = "exponential"
+            state["blocked_until"] = max(state["blocked_until"], now + delay)
+            self.events.append({"host": key, "status": status, "delay_seconds": round(delay, 3),
+                                "source": source, "consecutive": state["failures"]})
+
+
+def parse_pacing(raw) -> JobPacer | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        pacer = JobPacer(raw)
+    except (TypeError, ValueError):
+        return None
+    return pacer if (pacer.rate or pacer.max_concurrent or pacer.base) else None
+
+
+def pace_key(scheme: str, host: str, port: int) -> str:
+    return f"{scheme}://{_norm_host(host)}:{port}"
+
+
 def _job_for(header: str | None) -> tuple[str, dict] | tuple[None, None]:
     if not header or not header.lower().startswith("basic "):
         return None, None
@@ -623,17 +728,35 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._deny(403, why, wfile)
             return
         # Counted only once the request will actually be sent upstream.
-        if not _reserve_sent(job):
-            entry.update(allowed=False, reason="run request ceiling reached")
-            self._deny(429, "the run's request ceiling allows no more requests from this job", wfile)
+        pacer = job.get("pacer")
+        key = pace_key(scheme, host, port)
+        if pacer is not None and not pacer.acquire(key):
+            entry.update(allowed=False, reason="egress pacing wait exceeded")
+            self._deny(429, "egress pacing: host is cooling down or saturated", wfile)
             return
+        status = None
+        retry_after = ""
+        try:
+            if not _reserve_sent(job):
+                entry.update(allowed=False, reason="run request ceiling reached")
+                self._deny(429, "the run's request ceiling allows no more requests from this job",
+                           wfile)
+                return
+            status, retry_after = self._send(job, entry, scheme, host, port, addresses, method,
+                                             target, request, wfile)
+        finally:
+            if pacer is not None:
+                pacer.release(key, status, retry_after)
+
+    def _send(self, job, entry, scheme, host, port, addresses, method, target, request, wfile):
+        """Send one exchange upstream; returns (status or None, Retry-After)."""
         started = time.monotonic()
         try:
             upstream, entry["ip"] = connect_checked(addresses, port, SOCKET_TIMEOUT)
         except OSError:
             entry["reason"] = "upstream connect failed"
             self._deny(502, "upstream connect failed", wfile)
-            return
+            return None, ""
         try:
             if scheme == "https":
                 try:
@@ -641,11 +764,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except ssl.SSLCertVerificationError:
                     entry["reason"] = "upstream certificate verification failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
                 except (ssl.SSLError, OSError):
                     entry["reason"] = "upstream TLS handshake failed"
                     self._deny(502, entry["reason"], wfile)
-                    return
+                    return None, ""
             upstream.settimeout(SOCKET_TIMEOUT)
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
@@ -653,15 +776,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 entry["reason"] = f"bad upstream response: {exc}"
                 self._deny(502, "bad upstream response", wfile)
-                return
+                return None, ""
             if response is None:
                 entry["reason"] = "upstream closed without a response"
                 self._deny(502, entry["reason"], wfile)
-                return
+                return None, ""
             wfile.write(_serialize(response.start, response.headers, response.raw_body))
             wfile.flush()
             self._record(job, entry, scheme, host, port, method, target, request, response,
                          time.monotonic() - started)
+            parts = response.start.split(" ", 2)
+            code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+            return code, response.header("Retry-After")
         finally:
             try:
                 upstream.close()
@@ -894,6 +1020,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             workspace = str(req.get("workspace") or "")
             if workspace and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", workspace):
                 raise ValueError("invalid workspace")
+            pacer = parse_pacing(req.get("egress_pacing"))
             browser = bool(req.get("browser")) and not command
             ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
@@ -906,7 +1033,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(24)
         job = {"allowed": allowed, "oob": oob, "log": [], "exchanges": [],
                "recorded_bytes": 0, "dropped": 0, "tcp": {}, "tcp_count": 0,
-               "policy": policy, "max_requests": max_requests, "sent": 0}
+               "policy": policy, "max_requests": max_requests, "sent": 0, "pacer": pacer}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -926,6 +1053,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         # the backend charges exactly that against the run's ceiling.
         result["requests_sent"] = int(job.get("sent") or 0)
         result["tcp"] = _tcp_summary(job)
+        if pacer is not None:
+            result["egress_backoffs"] = pacer.events[-50:]
+            result["egress_wait_s"] = round(pacer.waited, 3)
         self._json(200, result)
 
 

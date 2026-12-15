@@ -71,6 +71,8 @@ async def scan_js_sinks(
 ) -> Dict[str, Any]:
     import httpx
 
+    from app.services.agent.assessment_proxy import assessment_httpx_options
+
     urls = [str(u).strip() for u in urls if str(u).strip().startswith(("http://", "https://"))][:MAX_URLS]
     if not urls:
         return {"ok": False, "error": "no https URLs"}
@@ -82,7 +84,8 @@ async def scan_js_sinks(
     analyzed_urls: List[str] = []
     analyzed = 0
     errors: List[str] = []
-    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout,
+                                 **assessment_httpx_options(budget_phase="discovery")) as client:
         for url in urls:
             parsed = urlparse(url)
             if (not parsed.hostname or parsed.username or parsed.password or

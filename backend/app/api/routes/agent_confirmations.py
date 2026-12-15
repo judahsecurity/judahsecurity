@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from app.api.deps import require_analyst
 from app.models.user import User
 from app.services.agent.confirmation_service import get_store, preview_tool_args
+from app.services.agent.governance.approvals import check_approver, public_view, record_decision
 
 router = APIRouter(prefix="/agent/confirmations", tags=["agent-confirmations"])
 
@@ -53,6 +54,8 @@ def list_confirmations(
             "status": pc.status,
             # Set when the AI reviewer passed this call to a human, with its reason.
             "ai_review": pc.ai_review,
+            # Risky class / risk score reasons when governance requires a human.
+            "governance": public_view(pc),
         }
         for pc in pending
     ]
@@ -69,6 +72,9 @@ def decide_confirmation(
         raise HTTPException(status_code=404, detail="Unknown or expired confirmation token")
     if not current_user.is_superuser and pc.organization_id and pc.organization_id != current_user.organization_id:
         raise HTTPException(status_code=403, detail="Access denied to this confirmation")
+    refusal = check_approver(pc, current_user, approved=payload.approved, reason=payload.reason or "")
+    if refusal:
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
     decided = get_store().decide(
         token,
         approved=payload.approved,
@@ -82,9 +88,11 @@ def decide_confirmation(
     audit("agent.confirmation_" + ("approve" if payload.approved else "deny"), user=current_user,
           organization_id=pc.organization_id, target=getattr(pc, "tool_name", "") or "",
           detail={"session_id": getattr(pc, "session_id", ""), "reason": payload.reason or ""})
+    record_decision(pc, current_user, approved=payload.approved, reason=payload.reason or "")
     return {
         "token": decided.token,
         "status": decided.status,
         "decided_by": decided.decided_by,
         "reason": decided.reason,
+        "decided_at": decided.decided_at,
     }

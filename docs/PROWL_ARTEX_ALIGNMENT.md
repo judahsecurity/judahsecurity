@@ -1,8 +1,12 @@
 # Aligning Prowl with ARTEX's planner/worker model
 
-Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off by
-default, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed planner tool docs,
-which are on. All five gaps are closed. Tracking issue:
+Status: phases 1, 2, 4 and item 3a are merged. Their new behavior is off in
+the code defaults, except judahsecurity/judahsecurity#219's cheaper analysis model and trimmed
+planner tool docs, which are on. `docker-compose.yml` turns the worker pool,
+early attack wave, provider rotation, `balanced` egress profile and the
+Postgres checkpointer on for deployments; set them back in the environment to
+roll back. Governance and decision triage stay in `shadow`. All five gaps are
+closed. Tracking issue:
 judahsecurity/judahsecurity#226.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
@@ -48,7 +52,7 @@ graph changes. This doc maps that shape onto what Prowl already has.
    workers don't share one rate limit.
 6. **Commander analysis ran on the flagship model.** Addressed by
    judahsecurity/judahsecurity#219 (`AGENT_ANALYZE_TASK`, and
-   `AGENT_FOLD_OUTPUT_ANALYSIS` to drop the separate analysis call).
+   `AGENT_FOLD_OUTPUT_ANALYSIS`, on by default, to drop the separate analysis call).
 
 ## Phases
 
@@ -149,30 +153,119 @@ How it behaves:
   `asyncio.to_thread` workers and sleep there; a governed urllib call made on
   the event loop thread is not paced (and logs a warning) instead of blocking it.
 
-What it covers (in-process traffic built from `assessment_proxy.py`):
+What it covers:
 
-- httpx clients from `assessment_httpx_options()`: `_http_exchange` (and the
-  request tools built on it), the CSRF probe and the assessment-proxy preflight.
-- urllib openers wrapped by `assessment_governed_opener()`: `observe_get`
+- **In-process httpx clients** from `assessment_httpx_options()`:
+  `_http_exchange` (and the request tools built on it), the CSRF probe, the
+  assessment-proxy preflight, and the ad-hoc agent tools that used to build
+  their own clients: `bypass_403`, `test_cache_poisoning`, `test_saml_sso`,
+  `test_credential_spray`, `discover_parameters`, the kickoff homepage fetch,
+  `js_endpoints`, `js_sinks`, `lazy_chunks` and `assessment_kickoff`. Each
+  keeps its redirect handling and timeouts; tools that used `verify=False`
+  pass `verify_target=False`, which keeps that without an assessment proxy
+  (with one, the client verifies the proxy's CA bundle as before). Moving
+  them onto the helper also routes them through the assessment proxy when one
+  is configured and counts them against the run's request ceiling
+  (`discovery` share for the kickoff, homepage, parameter discovery and JS
+  inspection; testing share for the probes).
+- **urllib openers** wrapped by `assessment_governed_opener()`: `observe_get`
   (`scoped_http_get`, `scoped_http_compare`, query/authz probes), body,
   injection, response/CORS and JWT probes.
+- **External CLI scanners and the assessment browser**, through the run's
+  local governed forward proxy (below).
+- **`custom_probe` / `sandbox_shell` jobs**, through per-job pacing in
+  probe-egress (below).
+
+##### Per-run forward proxy (`egress_forward_proxy.py`)
+
+Modeled on ARTEX's per-task egress proxy. When `AGENT_EGRESS_PROFILE` is not
+`passthrough` and the caller is inside an agent run, the first scanner or
+browser launch of a run starts an asyncio HTTP/HTTPS forward proxy on
+`127.0.0.1:<ephemeral port>` for that run's governor key (profile,
+organization, session, run). All proxies run on one background thread with
+its own event loop.
+
+- **Credential.** Each proxy requires its own random `Proxy-Authorization`
+  (basic) credential, carried in the proxy URL handed to scanners and in the
+  Playwright `proxy` option, so other runs and other local processes cannot
+  use it (407 otherwise).
+- **Scope.** Every destination must pass the session's assessment scope rule
+  (`assessment_scope.host_in_scope`, the host rule of `assert_url_in_scope`:
+  exact or `*.` wildcard entry, IP literals need an exact entry). The proxy
+  reads the hosts `register_scope` publishes for the session, plus the seed
+  target; a scheduled autonomous turn's `allowed_hosts` replace them. OAST
+  hosts (interactsh, collaborator) are allowed so OOB templates can register.
+  When connecting directly, a hostname that resolves to a loopback,
+  link-local, unspecified, multicast or cloud-metadata address is refused
+  unless that exact host is in scope, and the connection is pinned to the
+  address that was checked. Refusals are 403 with `X-Prowl-Egress: refused`;
+  nothing is sent. If the session has no registered scope, scanners and the
+  browser run without the proxy, as before.
+- **Governor.** The proxy uses the run's own `EgressGovernor`, so scanner,
+  browser and in-process traffic share one per-host budget.
+  - Plain HTTP is governed per request: token bucket, a concurrency slot
+    until the response headers arrive, and a 429/503 cooldown from the status
+    and `Retry-After` (recorded as a `backoff` ledger receipt, as in-process).
+    One request per client connection (`Connection: close`).
+  - `CONNECT` tunnels are governed per connection: opening a tunnel takes a
+    token and a concurrency slot for `https://host:port`, held until the
+    tunnel closes. Idle tunnels are closed after 15 s so a keep-alive
+    connection cannot sit on a slot. Status codes inside TLS are invisible,
+    so a tunnel never starts a cooldown, but new tunnels wait out a cooldown
+    started by any other traffic to that host.
+- **Upstream.** With `AEGIS_ASSESSMENT_PROXY_URL` set, plain requests and
+  tunnels are chained to it (CONNECT through it); otherwise they go direct.
+  Scanners then also get `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
+  `CURL_CA_BUNDLE` pointing at `AEGIS_ASSESSMENT_CA_BUNDLE`.
+- **Scanners.** `MCPServer._run_command` passes target-HTTP scanners through
+  `govern_scanner_command`: `HTTP_PROXY`/`HTTPS_PROXY` (both cases) point at
+  the proxy, `NO_PROXY`/`ALL_PROXY` are removed, and tool flags are added
+  unless the agent already gave one: nuclei `-proxy`, katana `-proxy`,
+  ProjectDiscovery httpx `-http-proxy`, ffuf `-x`, sqlmap `--proxy=`, dalfox
+  `--proxy`, feroxbuster `--proxy`, wpscan `--proxy`. curl, whatweb, nikto,
+  wafw00f, arjun, xsstrike, commix, cmseek, kiterunner, schemathesis and
+  jwt_tool get the environment only (tools that ignore proxy variables are
+  then not governed). Help invocations are left alone.
+- **Browser.** `browser_runtime.launch_options()` (the scoped assessment
+  browser, previously on the assessment proxy only) launches Chromium with
+  the run's proxy as `proxy.server`. The shared-browser pool closes a browser
+  whose forward proxy has shut down.
+- **Lifetime.** The proxy shuts down (listener and open connections) when its
+  run's governor leaves the registry: idle eviction after an hour,
+  `egress_governor.drop_governor()` or `reset()`.
+
+##### Probe relay pacing (`custom_probe` → probe-egress)
+
+Sandbox jobs leave from the probe-egress container, which cannot reach a
+backend loopback proxy. Under a non-passthrough profile, each job request to
+the relay carries `egress_pacing`: the run's profile (rate, burst,
+concurrency, backoff) and the governor's current host cooldowns. probe-egress
+paces that job's requests per host with them (it already sees each decrypted
+exchange, so 429/503 and `Retry-After` start cooldowns there), refuses with
+429 a request that would wait more than 30 s, and returns the cooldowns it
+started as `egress_backoffs`, which the backend applies to the run's
+governor (`backoff` receipts with source `relay:...`). Pacing is per job:
+concurrent sandbox jobs and in-process traffic share cooldowns, not one
+token bucket.
 
 What it does not cover:
 
-- **Race probe**: its bounded burst (at most 20) must leave together, so it
-  uses `assessment_httpx_options(governed=False)`.
-- **External CLIs** (nuclei, katana, httpx, naabu, ffuf, ...) open their own
-  connections. Their own rate flags and the specialist contracts still apply.
-  Routing them through the assessment proxy does not put them under the
-  governor, because the governor is in-process.
-- **The Playwright browser**: it uses the assessment proxy but not the
-  governor.
-- **Agent HTTP not built from the assessment helpers**: `bypass_403`,
-  `test_cache_poisoning`, `test_race_condition`, `test_saml_sso`,
-  `test_credential_spray`, `discover_parameters`, homepage fetch,
-  `js_endpoints`, `js_sinks`, `lazy_chunks`, `assessment_kickoff` and
-  `custom_probe`'s relay. Moving these onto `assessment_httpx_options()` would
-  bring them under the governor (and the proxy). That is follow-up work.
+- **Race probes**: `test_race_condition` and the scoped race probe send a
+  bounded burst that must leave together, so they use
+  `assessment_httpx_options(governed=False)` (assessment proxy, request
+  ceiling and write recording still apply).
+- **Raw-TCP scanners**: naabu, masscan, nmap, testssl, sslyze and hydra
+  cannot use an HTTP proxy. Their own rate flags (`-rate`, `--rate`,
+  `--max-rate`) and the specialist contracts still apply.
+- **Passive/OSINT tools** (subfinder, subfaster, dnsx, tldfinder,
+  waybackurls, gau, amass, knockpy, crt.sh, trufflehog): they query third
+  parties, not the target, so they are not routed through the scoped proxy.
+- **The other Chromium launches**: `execute_browser`
+  (`browser_automation_service.py`) and `execute_deep_crawl`
+  (`deep_crawl_service.py`) launch their own browsers without a proxy; the
+  deep crawl records third-party hosts, which a scoped proxy would refuse.
+- **Scanners that ignore proxy settings** (no proxy flag added and no
+  environment support) are not governed.
 - Model-provider, search and CVE-database calls, which are not target traffic.
 
 #### 4b: provider rotation (`AGENT_PROVIDER_ROTATION`, shipped)
@@ -212,12 +305,51 @@ passing `rotation_scope` to `get_llm_for_task` once per run.
 - **State.** Cursors are kept in process memory, keyed by organization,
   session and task, so organizations never share one. Bounded LRU (4096
   scopes); picking never awaits, so concurrent specialists can't receive the
-  same slot.
+  same slot. With a Redis store (4c) cursors also survive a restart.
 - **Accounting.** Each specialist report carries `model` (`provider:model`)
   and its own `token_usage`. Every specialist model call is also added to the
   session's `token_usage.calls` with its `model`, `task` and `agent` name.
   This means specialist spend now counts toward `AGENT_PRICE_LIMIT_USD` and the
   run budgets, whether rotation is on or off.
+
+#### 4c: model-layer resilience (streaming failover, persisted breakers, local models)
+
+Independent Python implementations of ideas in ARTEX `llmpool/pool.go`,
+`server/llmpool.go`, `llmpolicy/` and ARTEX-Ultra `server/local_gateways.go`.
+
+- **Mid-stream-safe failover** (always on). `ResilientFallbackChatModel` now
+  implements `_stream`/`_astream`. It fails over to the next provider (same
+  credit/quota/auth rule and breakers as `invoke`) only while nothing has
+  reached the caller: opening chunks without output (Anthropic `message_start`,
+  usage-only chunks, empty text/thinking block starts) are held until the
+  first text or tool-call chunk. After that a failure is raised as-is (and
+  still trips the breaker) instead of splicing a second provider's answer
+  onto the first. `invoke` keeps the atomic `_generate` chain even when a
+  streaming callback is attached. Chain members without streaming yield
+  their whole reply as one chunk.
+- **Persisted breakers and rotation cursors** (`llm_state_store.py`).
+  `AGENT_LLM_STATE_STORE=auto` (default) uses Redis when
+  `AGENT_LLM_STATE_REDIS_URL` or `REDIS_URL` is set, else memory; `redis` and
+  `memory` force a mode. Keys: `prowl:llmstate:v1:breaker:<provider:model|key
+  digest>` (trip count and reopen time, TTL equal to the 1 / 5 / 30 minute
+  window) and `prowl:llmstate:v1:rot:<org>:<task>:<scope digest>` (TTL
+  `AGENT_LLM_ROTATION_CURSOR_TTL_SECONDS`, default 86400). No key material is
+  stored. Each process re-reads a breaker at most every 10 s. Redis calls use
+  a 250 ms timeout; any failure silently falls back to in-memory state for
+  30 s, which is exactly the old behaviour.
+- **Local model discovery** (`local_model_discovery.py`,
+  `POST /integrations/local-models/detect`, admin + `integrations.manage`).
+  Probes Ollama (`/api/tags`), LM Studio, vLLM, llama.cpp, LocalAI, LiteLLM,
+  Jan, TGI, One/New API, text-generation-webui, KoboldCpp, SGLang and GPT4All
+  (`/v1/models`) in parallel with a 700 ms timeout. Only hosts in
+  `LOCAL_MODEL_DISCOVERY_HOSTS` (default `127.0.0.1,host.docker.internal`)
+  plus the host of `OLLAMA_BASE_URL` are probed, on the catalog's fixed ports;
+  the request carries no host, so it cannot be used for SSRF. Probes send no
+  credentials (`trust_env=False`, no redirects, 256 KiB cap). Settings > API
+  Keys > Ollama has a "Detect local models" button; picking a preset saves it
+  on the org's Ollama entry and shows the `OLLAMA_BASE_URL`/`OLLAMA_MODEL`
+  values the router reads. `LOCAL_MODEL_DISCOVERY_ENABLED` (default on) turns
+  the endpoint off.
 
 ### Phase 5: guards and memory borrowed from ARTEX's agent
 
@@ -232,6 +364,8 @@ independent Python implementation.
 | Nonce-framed untrusted-output boundary (`data_envelope.go`) | `content_shield.frame_untrusted`, applied to every non-JSON target-content tool output | on (`AGENT_UNTRUSTED_BOUNDARY`) |
 | Deterministic finding fingerprint (`finding_fingerprint.go`) | `finding_fingerprint.py`, checked in `create_finding` | on (`AGENT_FINDING_DEDUP`) |
 | Evidence-gated lessons from closed tasks (RSI shadow mode) | `finding_lessons.py`, read at run start | shadow (`AGENT_FINDING_LESSONS`) |
+| Cold-node digests (`coldgraph.go`, `compaction.go`) | `cold_graph.py`, in Joshua's brain rendering | autonomy runs (`AGENT_COLD_GRAPH_COMPACTION`) |
+| Decision-model triage (`triage.go`) | `decision_triage.py`, second duplicate opinion in `create_finding` | shadow (`AGENT_DECISION_TRIAGE`) |
 
 **Loop guard.** A call with the same tool and (redacted) arguments that fails
 with the same error three times in a row is not sent a fourth time; the agent
@@ -392,12 +526,161 @@ candidates satisfy it automatically; otherwise the agent passes
 `evidence_refs`. Static `source_verified` findings and version-only CVE leads
 are exempt.
 
+**Cold-node digests** (`cold_graph.py`, after ARTEX `coldgraph.go` /
+`compaction.go`; `AGENT_COLD_GRAPH_COMPACTION`, default `autonomy`). On long
+runs the brain's settled cards and approaches outgrow the planner prompt, and
+older ones simply fell off the rendering. Each planner round (Joshua's plan
+step) marks nodes hot or cold:
+
+- hot, never folded: open / in-progress cards; task-graph nodes that are
+  pending, ready, running, retrying, blocked, leased or awaiting recovery;
+  proven cards; cards a pending candidate or risk assessment points at; every
+  ancestor and direct child of a live card; the newest 8 approaches;
+- a node whose content changed restarts its cold clock;
+- after `AGENT_COLD_GRAPH_COLD_ROUNDS` (6) cold rounds a node is eligible.
+  Eligible nodes are grouped along lineage (parent card, task dependency),
+  then leftover singletons by host; groups below `AGENT_COLD_GRAPH_MIN_BLOCK`
+  (2) are left alone, larger ones split at `AGENT_COLD_GRAPH_MAX_BLOCK` (24).
+
+When `AGENT_COLD_GRAPH_MIN_UNCOVERED` (8) eligible nodes have no digest, an
+`asyncio` task (one per session, `AGENT_COLD_GRAPH_COOLDOWN_S` 60 s apart, 90 s
+cap) asks the org's `recon`-tier model for a short digest per group. The
+planner never waits. A digest is keyed by a signature over its members' and
+parents' ids and content, reused while it is unchanged, and dropped as soon as
+any member changes (the members then render as before until a new digest is
+ready). The prompt shows each digest with its covered ids and their evidence
+ids (from the data, not the model); covered killed titles and approaches are
+left out of their lists, and the counts stay. The brain data is not changed
+and `get_engagement_brain` still returns every card. State is process memory;
+a restart only restarts the cold clocks. Specialist openings
+(`fireteam_service._specialist_opening`) do not use digests yet.
+
+`autonomy` turns it on only for scheduled autonomy turns
+(`current_autonomy_limits` set); `on` for every run, `off` to disable. It is
+additive and fails open, so `autonomy` is the default.
+
+**Closed-list decision triage** (`decision_triage.py`, after ARTEX
+`triage.go`; `AGENT_DECISION_TRIAGE`, default `shadow`). A tiny prompt to the
+cheapest model (the org's `recon` tier, or an OpenAI-compatible endpoint set by
+`AGENT_TRIAGE_BASE_URL` + `AGENT_TRIAGE_MODEL`, e.g. llama.cpp or Ollama
+`/v1`) answers a closed-list question: options become letters, `max_tokens` is
+5, and the reply must be exactly one listed letter. Confidence is the chosen
+letter's probability when the provider returns logprobs (the local endpoint,
+OpenAI-family models), otherwise unknown. Any error, timeout (15 s),
+refusal or unparseable reply returns nothing and the caller carries on as
+before. Helpers: `duplicate_of`, `is_in_scope` (advisory only, never a
+substitute for the scope gate) and `choose_label`.
+
+Wired into `create_finding` after the fingerprint check, when it found no
+duplicate and the finding is not a regression: the asset's open agent findings
+that did not share the fingerprint (up to 10, same class and overlapping path
+first; the `variant_of` parent excluded) are offered as options.
+
+- `shadow`: the question runs in the background and its answer is logged
+  (`decision triage [shadow] duplicate: ...`); filing is unchanged.
+- `enforce`: an answer naming an existing finding with confidence of at least
+  `AGENT_TRIAGE_MIN_CONFIDENCE` (0.7) stops the filing once, with a message
+  naming it. Filing the same title again in the session goes through. Answers
+  without logprobs never act.
+
+Move to `enforce` once the shadow logs show the duplicate answers are right.
+
 **Not borrowed: ARTEX's discovery checklist.** Its five checks before a route
 space may be called exhausted (wordlist run, nested paths, parameters, method
 matrix, static/JS review) are already enforced by Prowl's completion gate
 (`tester_loop.complete_blocked_reason`: crawl, directory brute force counting
 only successful runs, JS surface, parameter mining, fireteam, first-pass class
 coverage). Adding a second checklist would duplicate it.
+
+### Phase 6: worker efficiency (sweep guard, compaction, layered budgets, projection)
+
+Four more ideas from ARTEX's `agent/` package, again as independent Python
+implementations. All four are on by default; each has its own flag.
+
+| ARTEX idea | Prowl | Flag (default) |
+|---|---|---|
+| Constant-gate / sweep-loop detector (`gate_constant.go`) | `loop_guard.check_sweep`, inside `check_before_call` (Joshua's tool node and the specialist loop) | `AGENT_SWEEP_GUARD` (on), `AGENT_SWEEP_GUARD_THRESHOLD` (5) |
+| Worker compaction and tool-output spill (`compaction.go`) | `specialist_compaction.py`, in `_run_specialist` | `AGENT_SPECIALIST_COMPACTION` (on), `_CHARS` (80000), `_KEEP_TURNS` (4), `_DIGEST_CHARS` (300) |
+| Hierarchical budgets with wrap-up reserve (`budget.go`, `wrapup.go`) | `layered_budget.py`, in `run_fireteam`, `_run_specialist` and the orchestrator's tool node and routes | `AGENT_LAYERED_BUDGET` (on), `AGENT_BUDGET_WRAPUP_RESERVE_PCT` (0.05), `AGENT_BUDGET_WRAPUP_RESERVE_MIN_USD` (0.25), `AGENT_MIN_WORKER_BUDGET_USD` (0.10) |
+| Worker intent projection (`worker_projection.go`) | `worker_projection.py`, in `_specialist_opening` plus a local `brain_overview` tool | `AGENT_WORKER_PROJECTION` (on) |
+
+**Sweep guard.** The loop guard only catches exact repeats. A worker that
+keeps changing the value it sends to one route (ids, passwords, payloads)
+and gets the same answer every time makes a new call each time, so the
+repeat check never fires. The sweep guard groups calls by tool and route
+(method + scheme/host/path from `url`, `endpoint`, `target` and similar
+arguments, with the query string and body left out). Once the last 5 calls
+of a tool to a route carried at least two different argument sets and gave
+one normalized response, further calls of that tool to that route are refused
+with verdict `sweep_loop`. Normalization removes the call's own input values
+(so an echoed id doesn't count as a different answer), untrusted-frame
+nonces, UUIDs, long hex ids, timestamps and timing fields. The refusal tells
+the agent to change something structural (method, content type, parameter
+location, identity, route), record the gate as a negative, or ask the
+operator. Polling tools are exempt. A different tool or route is not
+affected. Refusals are not counted as attempts. A specialist refused for two
+turns stops as `blocked` with a `sweep guard: …` rewrite hint.
+
+**Specialist compaction.** A specialist's transcript is append-only, and
+each tool result can be up to 6000 characters. Once the transcript passes
+80000 characters, tool results older than the last 4 turns are replaced by
+digests: tool, success, the first 300 characters, evidence ids, and a `ref`.
+The full text stays in memory. The specialist can get it back with the local
+`recall_tool_output(ref)` tool (at most 6 times, not counted against its tool
+budget), or with `read_evidence` when the result has evidence ids. Compaction
+only runs once at least 4 old turns are uncompacted, and then compacts all of
+them at once. Between compactions the transcript stays append-only, so the
+cached prefix (`conversation_breakpoints`) keeps hitting. The system prompt
+and the opening are never changed.
+
+**Layered budgets.** Before each tool call the orchestrator publishes the
+run's tightest cost cap and what is left of it: `AGENT_RUN_COST_BUDGET_USD`,
+and the session price limit minus the `AGENT_FINAL_VERIFY_SPEND_SHARE` that
+planning already holds back. It goes in a context variable, so
+`run_fireteam`'s call site in `tools.py` did not change. `run_fireteam` (or
+an explicit `parent_budget=`) builds one shared `RunBudget` for the wave.
+
+- Every specialist model call, wrap-up turns included, is charged to the
+  shared budget as it happens.
+- A specialist may spend min(its directive's `max_spend_usd`, run remaining
+  − reserve). The reserve is max(5% of the cap, $0.25), never more than half
+  the cap.
+- If its own cap is the one it hits, it stops with `spend` and gets no
+  wrap-up, as before. If the run's share runs out, it stops with
+  `run spend budget exhausted` and gets the usual write-back wrap-up, paid
+  from the reserve. A specialist that never made a model call skips the
+  wrap-up.
+- The worker pool stops claiming (leasing) task-graph work once the next
+  specialist can't be afforded. "Afforded" means the larger of
+  `AGENT_MIN_WORKER_BUDGET_USD` and the average spend of the specialists that
+  finished in this wave.
+- When the pool stops, the fireteam result carries a `budget_note`, the
+  merged debrief says "do not dispatch again", and the fireteam asks the
+  commander to wrap up. The orchestrator's routes then go straight to
+  `generate_response`, which runs the usual pre-stop verification (the reason
+  says "spend cap") and one final report call. The run is not cut off at the
+  hard cap mid-plan.
+
+With no run cap, or with `AGENT_LAYERED_BUDGET=false`, nothing changes. The
+default `AGENT_PRICE_LIMIT_USD` is $20, so the budget is normally active.
+
+**Worker projection.** In deep mode a specialist used to open with the first
+6000 characters of the whole engagement brain. It now gets a view scoped to
+its directive:
+
+- hosts: the directive's target, its allowed hosts, and the hosts of its
+  hypotheses;
+- its hypotheses and their lineage: cards that share an observation, a parent
+  finding, or a methodology card on the same host;
+- other hypotheses on those hosts, proven and killed first;
+- approaches already tried there;
+- credentials valid there (redacted);
+- candidates, confirmed findings and next steps that mention those hosts.
+
+A footer says how many hypotheses are shown. The local `brain_overview(scope=
+host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
+budget) returns more on demand. Standard mode still opens with a bare
+"Begin.". Bounded pilots don't get `brain_overview`.
 
 ### Later: Go, only where it measurably helps
 

@@ -107,6 +107,13 @@ CAPTCHA_SECRET_KEY=
 # AEGIS_AGENT_EGRESS_IP=your.public.egress.ip
 # REDIS_URL=redis://redis:6379/0
 
+# --- Agent org scope ---
+# On by default: agent scanner tools may only target hosts registered as the
+# calling org's assets (hosts, URL hosts, root domains, IP_RANGE assets and
+# in-scope netblocks). Register a target as an asset before testing it.
+# Turn off only on a single-tenant lab host doing ad-hoc recon.
+# AGENT_ENFORCE_ORG_SCOPE=false
+
 # --- Rate limiting ---
 # On by default. Uses in-process memory storage (fine for a single backend
 # worker). For multiple workers/instances, point at Redis so limits are shared.
@@ -279,8 +286,9 @@ AEGIS_VANGUARD_IMAGE=aegis-vanguard:latest
 # Models that cannot bind tools keep answering in text.
 # AGENT_NATIVE_DECISION=false
 # Planner reads each tool's output in its next decision instead of a separate
-# analysis model call: one model call per tool step instead of two. Pilot mode
-# keeps its separate analysis.
+# analysis model call: one model call per tool step instead of two. On by
+# default; pilot mode keeps its separate analysis. Set false to restore the
+# separate analysis call.
 # AGENT_FOLD_OUTPUT_ANALYSIS=false
 
 # Tool guard: regex block-list checked before any agent tool runs, on top of

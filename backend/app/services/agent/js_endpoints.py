@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.services.agent.assessment_proxy import assessment_httpx_options
+
 from app.services.js_recon_service import ENDPOINT_PATTERN
 
 _STATIC_NOISE = (".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".woff", ".woff2",
@@ -182,7 +184,9 @@ async def extract_js_endpoints(
     params: Set[str] = set()
     analyzed = 0
     errors: List[str] = []
-    async with httpx.AsyncClient(follow_redirects=True, verify=False, timeout=timeout) as client:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout,
+                                 **assessment_httpx_options(verify_target=False,
+                                                            budget_phase="discovery")) as client:
         for url in urls:
             try:
                 r = await client.get(url)

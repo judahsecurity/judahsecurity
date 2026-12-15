@@ -575,10 +575,14 @@ def _format_vulnx_search_output(raw_json: str, query: str) -> str:
 
 
 from app.services.agent.session_runtime import SessionValue
+# Ad-hoc target HTTP clients: assessment proxy + egress governor (Phase 4a).
+from app.services.agent.assessment_proxy import assessment_httpx_options as _target_http  # noqa: E402
 
 
 from app.services.agent.assessment_capabilities import AssessmentCapabilities, CAPABILITY_TOOLS
 from app.services.agent.scoped_assessment_tools import ScopedAssessmentTools
+from app.services.agent.artifact_tools import ARTIFACT_TOOLS, ArtifactTools
+from app.services.agent.protocol_assessment import PROTOCOL_TOOLS, ProtocolAssessmentTools
 
 
 
@@ -596,7 +600,8 @@ def _in_worker_thread(func):
 
     return wrapper
 
-class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
+class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactTools,
+                      ProtocolAssessmentTools):
     """Manager for ASM platform tools accessible by the AI agent."""
     
     _proof_plans = SessionValue(dict)
@@ -934,6 +939,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         tools["search_vulnx"] = self.search_vulnx       # single CVE deep-dive by ID
         tools["vulnx_query"] = self.vulnx_query         # search CVEs by technology/query
         tools.update({name: getattr(self, name) for name in CAPABILITY_TOOLS})
+        tools.update({name: getattr(self, name) for name in ARTIFACT_TOOLS})
+        tools.update({name: getattr(self, name) for name in PROTOCOL_TOOLS})
         return tools
 
     def get_tool(self, name: str) -> Optional[callable]:
@@ -3865,6 +3872,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if denied:
             return denied
 
+        # Explainable risk score + taint (governance/); the gate below reads it.
+        from app.services.agent.governance import pre_tool_call
+        await pre_tool_call(self, tool_name, tool_args)
+
         # -- Per-tool confirmation gate ---------------------------------------
         # Consult the org's agent confirmation policy. Dangerous tools
         # (execute_*, create_scan, ...) either pause for a human ``approve`` or
@@ -6193,6 +6204,26 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                                              "status": decision.existing_status}
             except Exception:
                 logger.debug("create_finding fingerprint check failed", exc_info=True)
+            if not regression_of:
+                # Cheap closed-list second opinion (decision_triage.py): shadow
+                # logs only; enforce may stop a confident near-duplicate once.
+                triage_msg = None
+                try:
+                    from app.services.agent.decision_triage import duplicate_second_opinion
+                    triage_msg = await duplicate_second_opinion(
+                        db, asset_id=asset.id, title=title or "", description=description or "",
+                        vulnerability_class=str(kwargs.get("vulnerability_class")
+                                                or getattr(verified, "vulnerability_class", "") or ""),
+                        target=target or "", parameter=str(kwargs.get("parameter") or ""),
+                        severity=str(severity or ""), fingerprint=fingerprint,
+                        skip_ids=[variant_of["finding_id"]] if variant_of else [],
+                        organization_id=org_id, session_id=str(current_session_id.get() or ""),
+                    )
+                except Exception:
+                    logger.debug("create_finding decision triage skipped", exc_info=True)
+                if triage_msg:
+                    db.rollback()
+                    return triage_msg
             vuln = Vulnerability(
                 title=(title or "Agent finding")[:500],
                 description=(description or "")[:10000] if description else None,
@@ -6225,6 +6256,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             db.add(vuln)
             db.commit()
             db.refresh(vuln)
+            from app.services.agent.governance import audit_event
+            audit_event("finding.published", organization_id=org_id, target=f"vulnerability:{vuln.id}",
+                        detail={"title": title[:200], "severity": str(severity)})
             ra_msg = ""
             try:
                 from app.services.agent.risk_assessment import (
@@ -7584,7 +7618,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         from app.services.agent.injection_payloads import INTERESTING_PARAM_NAMES
 
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True, **_target_http(verify_target=False, budget_phase="discovery")) as client:
                 resp = await client.get(url)
         except Exception as e:
             return json.dumps({"error": f"Failed to fetch {url}: {e}"})
@@ -9156,7 +9190,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 return "", {}, f"{target} (fetch failed: {e})"
         try:
             async with httpx.AsyncClient(
-                verify=False,
+                **_target_http(verify_target=False, budget_phase="discovery"),
                 headers={"User-Agent": "JudahASM-Kickoff/1.0"},
                 follow_redirects=True,
                 timeout=15.0,
@@ -10402,7 +10436,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         baseline_status = None
         baseline_length = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 br = await client.get(url, headers=base_headers)
                 baseline_status = br.status_code
                 baseline_length = len(br.content)
@@ -10413,7 +10447,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def probe_one(p: Dict) -> Dict:
             try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                     method = p.get("method", "GET")
                     if method == "POST":
                         resp = await client.post(p["url"], headers=p["headers"])
@@ -10649,7 +10683,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
             probe_hdrs = {header_name: canary_value, "Cache-Control": "no-cache", "Pragma": "no-cache"}
             probe_url = busted(url)
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                     # Poison probe on a unique cache key
                     r1 = await client.get(probe_url, headers={**probe_hdrs, "User-Agent": "Mozilla/5.0 (Security Assessment)"})
                     body1 = r1.text[:4000]
@@ -10688,7 +10722,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # Fat GET probe: inject query param into body for GET request
         fat_get_result = None
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 r = await client.request("GET", busted(url), content=f"utm_content={canary}",
                                          headers={"Content-Length": str(len(f"utm_content={canary}")),
                                                   "Content-Type": "application/x-www-form-urlencoded"})
@@ -10759,7 +10793,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
 
         async def one_request(idx: int) -> Dict[str, Any]:
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, **_target_http(governed=False, verify_target=False)) as client:
                     req_start = _time.monotonic()
                     if method in ("POST", "PUT", "PATCH"):
                         resp = await client.request(method, url, json=body, headers=headers)
@@ -10867,7 +10901,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 "/auth/realms/", "/auth/oauth2/callback", "/login/oauth/callback",
             ]
             discovered_endpoints: List[str] = []
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 for p in saml_paths:
                     probes_run += 1
                     try:
@@ -10887,7 +10921,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         # 2. OAuth state parameter check
         if "oauth_bypass" in active:
             oauth_paths = ["/oauth/authorize", "/oauth2/authorize", "/connect/authorize", "/auth/realms/"]
-            async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **_target_http(verify_target=False)) as client:
                 for p in oauth_paths:
                     probes_run += 1
                     try:
@@ -10916,7 +10950,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
         if "oidc_misconfig" in active:
             probes_run += 1
             try:
-                async with httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, **_target_http(verify_target=False)) as client:
                     r = await client.get(f"{url}/.well-known/openid-configuration")
                     if r.status_code == 200:
                         try:
@@ -11079,7 +11113,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities):
                 await _asyncio.sleep(delay_seconds)
                 try:
                     payload = {username_field: username, password_field: password}
-                    async with httpx.AsyncClient(timeout=15, verify=False, follow_redirects=True) as client:
+                    async with httpx.AsyncClient(timeout=15, follow_redirects=True, **_target_http(verify_target=False)) as client:
                         resp = await client.post(login_url, json=payload,
                                                  headers={"Content-Type": "application/json",
                                                           "User-Agent": "Mozilla/5.0 (Authorized Security Test)"})

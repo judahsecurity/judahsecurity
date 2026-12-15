@@ -1,6 +1,15 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
 /** Resolve the URL Axios actually requested (baseURL + path), for error text. */
+export interface SessionArtifact {
+  artifact_id: string;
+  kind: 'har' | 'apk' | 'binary';
+  filename: string;
+  size: number;
+  sha256: string;
+  uploaded_at: number;
+}
+
 export function resolveAxiosRequestUrl(error: { config?: { baseURL?: string; url?: string; method?: string } } | null | undefined): string {
   const cfg = error?.config;
   if (!cfg) return '';
@@ -2026,6 +2035,14 @@ class ApiClient {
     return response.data;
   }
 
+  /** Admin: probe operator-allowlisted hosts for local OpenAI-compatible model servers. */
+  async detectLocalModels(): Promise<LocalModelDetectResult> {
+    const response = await this.client.post('/integrations/local-models/detect', null, {
+      timeout: 15000,
+    });
+    return response.data;
+  }
+
   async enrichDomainsDns(options?: {
     organizationId?: number;
     domainIds?: number[];
@@ -3003,6 +3020,32 @@ class ApiClient {
   async uploadCaptureHar(sessionId: string, body: { identity: string; role?: string; tenant?: string; har: unknown }) {
     const response = await this.client.post(`/agent/sessions/${sessionId}/har`, body);
     return response.data as { accepted: number; batches: number; identity: string };
+  }
+
+  async listSessionArtifacts(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/artifacts`);
+    return response.data as { session_id: string; artifacts: SessionArtifact[] };
+  }
+
+  async uploadSessionArtifact(sessionId: string, file: File, kind?: 'har' | 'apk' | 'binary') {
+    const form = new FormData();
+    form.append('file', file);
+    if (kind) form.append('kind', kind);
+    const response = await this.client.post(`/agent/sessions/${sessionId}/artifacts`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data as SessionArtifact & { agent_tool: string };
+  }
+
+  async deleteSessionArtifact(sessionId: string, artifactId: string) {
+    await this.client.delete(`/agent/sessions/${sessionId}/artifacts/${artifactId}`);
+  }
+
+  async exportSessionTrafficHar(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/traffic.har`, {
+      responseType: 'blob',
+    });
+    return response.data as Blob;
   }
 
   async getCaptureStatus(sessionId: string) {
@@ -4178,3 +4221,24 @@ class ApiClient {
 
 export const api = new ApiClient();
 export default api;
+
+export interface LocalModelPreset {
+  id: string;
+  gateway: string;
+  name: string;
+  candidates: string[];
+  provider: string;
+  base_url: string;
+  host: string;
+  port: number;
+  models: string[];
+  model_count: number;
+  auth_required: boolean;
+}
+
+export interface LocalModelDetectResult {
+  enabled: boolean;
+  presets: LocalModelPreset[];
+  hosts: string[];
+  probed: number;
+}

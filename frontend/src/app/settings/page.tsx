@@ -40,6 +40,7 @@ import { api } from '@/lib/api';
 import { SeverityWeightsCard } from '@/components/settings/SeverityWeightsCard';
 import { TelegramNotificationsCard } from '@/components/settings/TelegramNotificationsCard';
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
+import { LocalModelDetect } from '@/components/settings/LocalModelDetect';
 import { useToast } from '@/hooks/use-toast';
 
 interface ApiConfig {
@@ -792,6 +793,12 @@ export default function SettingsPage() {
                       </div>
                     )}
                   </div>
+                  {service.name === 'ollama' && (
+                    <LocalModelDetect
+                      orgId={selectedOrg ? parseInt(selectedOrg) : null}
+                      onSaved={() => selectedOrg && fetchApiConfigs(parseInt(selectedOrg))}
+                    />
+                  )}
                 </div>
               );
             })}

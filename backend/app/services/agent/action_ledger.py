@@ -52,6 +52,9 @@ def start_run(*, session_id: str, organization_id: int, user_id: int,
             started_at=now, deadline_at=now + timedelta(seconds=budget_seconds),
         ))
         db.commit()
+    from app.services.agent.governance import audit_event
+    audit_event("agent.run_started", organization_id=organization_id, user_id=user_id, run_id=run_id,
+                session_id=session_id, target=safe_target(objective)[:200], detail={"mode": mode})
     return run_id
 
 
@@ -152,6 +155,17 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
         row.ended_at = datetime.utcnow()
         db.commit()
         notify = (row.organization_id, row.objective, row.session_id)
+        ended = {"organization_id": row.organization_id, "user_id": row.user_id,
+                 "session_id": row.session_id}
+    try:
+        from app.services.agent.egress_governor import drop_run
+
+        drop_run(run_id)  # closes the run's local forward proxy now
+    except Exception:
+        logger.debug("egress governor drop skipped", exc_info=True)
+    from app.services.agent.governance import audit_event
+    audit_event("agent.run_finished", run_id=run_id, outcome=status[:16],
+                detail={"status": status, "reason": reason[:300]}, **ended)
     try:
         from app.services.chat_notifier import notify_run_finished
 
@@ -159,6 +173,22 @@ def finish_run(run_id: str | None, status: str, reason: str = "") -> None:
                             reason=reason[:300], session_id=notify[2])
     except Exception:
         logger.debug("run-finished notification skipped", exc_info=True)
+
+
+# Protocol and artifact tools (protocol_common.py, artifact_tools.py) in the
+# coverage stages: schema/service discovery and offline surface extraction map
+# the surface; requests and identity comparisons test logic.
+_MAPPING_TOOLS = frozenset({
+    "graphql_introspect", "graphql_operations", "grpc_list_services",
+    "import_har", "analyze_apk_surface", "analyze_binary_ghidra",
+})
+_LOGIC_TOOLS = frozenset({
+    "graphql_request", "graphql_authz_compare", "graphql_idor_probe",
+    "graphql_injection_probe", "graphql_abuse_probe",
+    "websocket_session", "websocket_replay", "websocket_authz_compare",
+    "websocket_origin_check", "grpc_invoke", "grpc_authz_compare",
+    "replay_har_entry",
+})
 
 
 def record_hypotheses(run_id: str | None, snapshot: dict) -> None:
@@ -303,7 +333,9 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
                       "parameter_discovery", "link_discovery", "parameter_reflection_check",
                       "execute_arjun", "ingest_urls_into_map"):
             stage = "surface_mapping"
-        elif tool in ("assessment_kickoff", "spawn_recon_workers") or tool.startswith("recon_worker:"):
+        elif tool in _MAPPING_TOOLS:
+            stage = "surface_mapping"
+        elif tool in ("assessment_kickoff", "spawn_recon_workers", "run_bbot") or tool.startswith("recon_worker:"):
             stage = "discovery"
         elif tool.startswith("specialist:") or tool in (
                       "compare_requests", "test_authorization_boundary",
@@ -311,7 +343,7 @@ def latest_run(db, *, session_id: str, organization_id: int, user_id: int,
                       "mutate_captured_request", "run_intruder_batch", "browser_xss_check",
                       "scoped_assessment_probe_assigned", "scoped_input_probe_assigned", "scoped_query_probe",
                       "scoped_numeric_sqli", "scoped_string_sqli", "scoped_body_probe",
-                      "probe_observed_input_batch", "client_first_pass"):
+                      "probe_observed_input_batch", "client_first_pass") or tool in _LOGIC_TOOLS:
             stage = "logic_testing"
         elif tool in ("execute_nuclei", "execute_nikto", "execute_ffuf", "execute_wpscan"):
             stage = "scanner_coverage"

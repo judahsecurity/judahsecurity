@@ -296,6 +296,8 @@ def sanitize_for_model(text: str) -> Tuple[str, ShieldReport]:
     return fence(redacted), report
 
 
+from app.services.agent.protocol_common import PROTOCOL_TOOLS as _PROTOCOL_TOOLS  # noqa: E402
+
 # Tools whose output is (or embeds) bytes the target controls.
 TARGET_CONTENT_TOOLS = frozenset({
     "execute_browser", "execute_curl", "replay_http_request", "compare_requests",
@@ -309,7 +311,7 @@ TARGET_CONTENT_TOOLS = frozenset({
     "execute_whatweb", "llm_red_team", "web_search", "probe_observed_input_batch",
     "client_first_pass",
     "fireteam_dispatch",
-})
+}) | frozenset(_PROTOCOL_TOOLS)
 
 
 def shield_tool_output(tool_name: str, output: str) -> Tuple[str, ShieldReport]:
@@ -317,6 +319,9 @@ def shield_tool_output(tool_name: str, output: str) -> Tuple[str, ShieldReport]:
     if tool_name not in TARGET_CONTENT_TOOLS:
         return output, ShieldReport()
     shielded, report = sanitize_for_model(output)
+    if report.injection:  # taint the run: its next calls are escalated (governance/)
+        from app.services.agent.governance import note_shield_report
+        note_shield_report(tool_name, report)
     if (untrusted_boundary_enabled() and isinstance(shielded, str) and shielded
             and not is_framed(shielded) and not _is_json_object(shielded)):
         # JSON objects stay parseable for downstream readers; their injected

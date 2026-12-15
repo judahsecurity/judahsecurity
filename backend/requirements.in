@@ -85,8 +85,13 @@ anthropic>=0.34.0
 # Graph Database
 neo4j==5.15.0
 
-# WebSocket support
-websockets>=14,<16
+# WebSocket support (agent websocket_* tools need the 15.0+ proxy= argument)
+websockets>=15,<16
+
+# gRPC assessment tools: native HTTP/2 calls, server reflection, JSON mapping
+grpcio==1.76.0
+grpcio-reflection==1.76.0
+protobuf>=6.31.1,<7
 
 # GitHub API for secret scanning
 PyGithub==2.1.1

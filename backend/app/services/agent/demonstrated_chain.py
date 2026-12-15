@@ -52,6 +52,10 @@ PROOF_TOOLS = frozenset({
     "scoped_assessment_probe",
     "scoped_input_probe_assigned",
     "scoped_assessment_probe_assigned",
+    # GraphQL / WebSocket / gRPC probes (protocol_common.PROTOCOL_TOOLS)
+    "graphql_request", "graphql_authz_compare", "graphql_idor_probe", "graphql_injection_probe",
+    "websocket_session", "websocket_replay", "websocket_authz_compare", "websocket_origin_check",
+    "grpc_invoke", "grpc_authz_compare",
 })
 
 _SKIP_RECORD = frozenset({

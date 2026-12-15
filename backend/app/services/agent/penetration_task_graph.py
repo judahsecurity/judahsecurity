@@ -776,9 +776,20 @@ def wave_changes(
     }
 
 
-def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -> str:
-    """Compact PTG view for Joshua — summaries only, no scan dumps."""
+def format_graph_for_scheduler(
+    graph: PenetrationTaskGraph,
+    *,
+    limit: int = 8,
+    omit_settled_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Compact PTG view for Joshua — summaries only, no scan dumps.
+
+    ``omit_settled_ids``: killed nodes already summarised by a cold-graph
+    digest (cold_graph.py); their titles are left out of the killed list.
+    Counts are unchanged.
+    """
     snap = graph.snapshot()
+    omit = set(omit_settled_ids or ())
     lines = [
         "PENETRATION TASK GRAPH (schedule this; do not hunt it yourself):",
         f"  ready={len(snap['ready'])} running={len(snap['running'])} "
@@ -802,8 +813,11 @@ def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -
     killed = snap.get("killed") or []
     if proven:
         lines.append("  proven: " + "; ".join(r["title"] for r in proven[:6]))
-    if killed:
-        lines.append("  killed: " + "; ".join(r["title"] for r in killed[:6]))
+    shown_killed = [r for r in killed if r.get("id") not in omit] if omit else killed
+    if shown_killed:
+        lines.append("  killed: " + "; ".join(r["title"] for r in shown_killed[:6]))
+    if len(shown_killed) < len(killed):
+        lines.append(f"  killed in digests: {len(killed) - len(shown_killed)}")
     lines.append(
         "Next: fireteam_dispatch(specialists='auto') for ready nodes; "
         "queue_finding_followups on proven; coverage only when unblocked."
