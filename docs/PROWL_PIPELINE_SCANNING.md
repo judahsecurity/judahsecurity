@@ -1,27 +1,27 @@
-# Prowl pipeline scanning
+# Judah pipeline scanning: Prowl and Lavi
 
 Status: proposal for the live assessment path; the source-only PR scan below works with the current code.
 
 ## Decision
 
-Prowl remains the assessment planner and the source of truth for findings. Pipeline scans use Prowl's existing source leads, specialists, evidence ledger, and independent verifier. Active probes run in scoped workers. Strix can be used as a benchmark or optional lead-producing engine, but it does not publish Prowl findings directly.
+Prowl owns defensive source and pull-request scanning. Lavi owns live offensive assessments of approved targets; Joshua remains Lavi's internal engagement commander. The Judah platform owns shared assets, scope, evidence, findings, and reports. Prowl hands source leads and a bound source snapshot to Lavi after a trusted build reaches staging. Lavi's specialists and independent verifier decide whether a lead becomes a finding. Strix can serve as a benchmark or optional lead-producing engine, but it does not publish Judah findings directly.
 
-This design builds on [Prowl's consolidation direction](PROWL_AGENT_MIGRATION.md), the [tester process](TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md), and the [source-aware assessment](SOURCE_AWARE_PROWL.md).
+This is a target product boundary. The current code still calls the live agent Prowl, and `David` is currently the display name of the legacy `injection` specialist. Lavi can be adopted without renaming that specialist; preserve existing API identifiers as compatibility aliases. See the [current Prowl consolidation direction](PROWL_AGENT_MIGRATION.md), the [tester process](TESTER_PROCESS_AND_ENGAGEMENT_BRAIN.md), and the [role map](../backend/app/services/agent/aegis_pantheon.py).
 
 ## Feature comparison relevant to CI
 
 This table compares documented behavior, not measured detection quality. “Not documented” means the capability should be checked before claiming parity.
 
-| Capability | Strix | Prowl today | Pipeline action |
+| Capability | Strix | Judah today | Pipeline action |
 | --- | --- | --- | --- |
-| Reconnaissance, browser and HTTP testing, parallel specialists | Documented | Documented | Reuse Prowl's tester process and workers. |
-| Source plus live target | Documented | Supported through `source_ref` and an agent-mode run | Bind the source snapshot and deployed target to one CI scan. |
-| Evidence-backed exploit validation | PoCs and validation are documented | Hunter proof and fresh independent verification are documented | Gate only on independently verified findings. |
+| Reconnaissance, browser and HTTP testing, parallel specialists | Documented | Present in the agent currently named Prowl | Rebrand this runtime as Lavi and reuse its tester process and workers. |
+| Source plus live target | Documented | Supported through `source_ref` and an agent-mode run | Bind Prowl's source snapshot and Lavi's deployed target to one CI scan. |
+| Evidence-backed exploit validation | PoCs and validation are documented | Hunter proof and fresh independent verification are documented | Gate only on Lavi's independently verified findings. |
 | Headless pull-request scan | Headless CLI with CI example | `backend/scripts/prowl_pr.py` scans changed source and emits SARIF; its results are leads | Add the source-only job now; build a durable live CI driver. |
-| API contract as a direct scan target | OpenAPI, Swagger, and Postman inputs are documented | Prowl discovers and stores OpenAPI endpoints; equivalent contract-file input for a CI scan was not found in the reviewed docs | Add an explicit contract input after the live CI job exists. |
-| Patch or fix pull request | Strix documents auto-fix | Remediation guidance exists; an equivalent automated fix PR flow was not found in the reviewed Prowl docs | Treat patch generation and retest as a later feature. |
-| Continuous scanning | Strix documents CI and cloud scheduling | Prowl has scheduled tester-process runs | Reuse scheduled work and results where possible. |
-| Shareable reporting | Strix documents reports and SARIF output | Prowl generates finding reports and the PR script emits SARIF | Define one CI artifact contract for leads, verified findings, and incomplete scans. |
+| API contract as a direct scan target | OpenAPI, Swagger, and Postman inputs are documented | Judah discovers and stores OpenAPI endpoints; equivalent contract-file input for a CI scan was not found in the reviewed docs | Add an explicit Lavi contract input after the live CI job exists. |
+| Patch or fix pull request | Strix documents auto-fix | Remediation guidance exists; an equivalent automated fix PR flow was not found in the reviewed Judah docs | Treat patch generation and retest as a later feature. |
+| Continuous scanning | Strix documents CI and cloud scheduling | Judah has scheduled tester-process runs | Reuse scheduled work and results under Lavi. |
+| Shareable reporting | Strix documents reports and SARIF output | Judah generates finding reports and the Prowl PR script emits SARIF | Define one CI artifact contract for leads, verified findings, and incomplete scans. |
 
 References: [Strix README](https://github.com/usestrix/strix#readme), [Prowl source-aware scan](SOURCE_AWARE_PROWL.md), [Prowl autonomy](PROWL_AUTONOMY.md), [Prowl assessment capabilities](ASSESSMENT_CAPABILITIES.md), [OpenAPI inventory](../backend/app/services/rest_inventory_service.py), and [report service](../backend/app/services/report_service.py).
 
@@ -81,11 +81,11 @@ jobs:
 
 The SARIF upload is limited to same-repository PRs. Fork PRs still run the source scan without repository secrets; the artifact remains available. Pin the Semgrep version and action commit SHAs before making this a required check. Do not use `pull_request_target` to execute PR code with privileged credentials. See [GitHub's SARIF upload guide](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file).
 
-### Stage 2: verified scan of a deployed build (requires implementation)
+### Stage 2: Lavi verifies a deployed build (requires implementation)
 
-Start this only after a trusted build has been deployed to an authorized staging target. A CI service identity submits the commit SHA, source snapshot, exact target origin, scope policy, and scan budget. Prowl creates a durable work item, runs scoped recon and specialists, independently verifies candidates, and emits a final result. The pipeline polls that result rather than holding one HTTP request open.
+Start this only after a trusted build has been deployed to an authorized staging target. A CI service identity submits the commit SHA, Prowl source snapshot, exact target origin, scope policy, and scan budget. Lavi creates a durable work item, runs scoped recon and specialists, independently verifies candidates, and emits a final result. The pipeline polls that result rather than holding one HTTP request open.
 
-The current `POST /api/v1/agent/query` is not a CI job API: it authenticates a user, starts an in-process `asyncio` task, and immediately returns `running`. `source_ref` also names a checkout already under `AGENT_SOURCE_ROOT` on the backend. A hosted CI runner cannot assume its own checkout exists there. Implement a durable job API and a read-only source snapshot handoff before wiring a live pipeline job to Prowl. Reuse the scheduled autonomy worker's durable state and action ledger where practical.
+The current `POST /api/v1/agent/query` is not a CI job API: it authenticates a user, starts an in-process `asyncio` task, and immediately returns `running`. `source_ref` also names a checkout already under `AGENT_SOURCE_ROOT` on the backend. A hosted CI runner cannot assume its own checkout exists there. Implement a durable Lavi job API and a read-only source snapshot handoff before wiring a live pipeline job to the agent. Reuse the scheduled autonomy worker's durable state and action ledger where practical.
 
 Proposed job contract (names and route are to be settled in implementation):
 
@@ -113,16 +113,16 @@ The pipeline check fails on independently verified high or critical findings at 
 - Set time, request-rate, parallelism, and dollar budgets for each job. Record a stop reason when any limit is reached.
 - Keep production state-changing probes and credential tests outside the default CI policy. Use dedicated test identities and disposable fixtures for authorization or write proofs.
 - Run active browser, shell, and exploit work in an isolated worker. The CI service identity must not receive the verifier's publication capability.
-- Require Prowl's fresh independent verifier receipt before a candidate can block a merge or publish a finding.
+- Require Lavi's fresh independent verifier receipt before a candidate can block a merge or publish a finding.
 - Review [Prowl governance](PROWL_GOVERNANCE.md) before enabling live CI: risk scoring and risky-action approvals default to `shadow`, which records decisions without enforcing them.
 
 ## Implementation sequence
 
 1. Add the source-only PR workflow above and publish its SARIF and JSON as advisory output.
 2. Add a durable CI scan record and service authentication with idempotent submission, polling, cancellation, and final artifacts. Preserve the action ledger across worker restarts.
-3. Add a source snapshot handoff that records a digest, excludes secrets and build output, and makes the approved checkout read-only to Prowl. Bind it to the deployed commit and reject a changed snapshot.
-4. Run live scans against an approved staging deployment. Reuse the existing tester process, specialist budgets, evidence ledger, and independent verifier.
-5. Start in advisory mode. Use the [Prowl harness](../harness/README.md) to compare verified recall, false positives, duration, spend, and scope violations against Strix on authorized lab targets. Make the live check required only after its failure and stop states are reliable.
+3. Add a source snapshot handoff that records a digest, excludes secrets and build output, and makes the approved checkout read-only to Lavi. Bind it to the deployed commit and reject a changed snapshot.
+4. Run Lavi live scans against an approved staging deployment. Reuse the existing tester process, specialist budgets, evidence ledger, and independent verifier.
+5. Start in advisory mode. Use the [Judah harness](../harness/README.md) to compare verified recall, false positives, duration, spend, and scope violations against Strix on authorized lab targets. Make the live check required only after its failure and stop states are reliable.
 6. Add patch proposals and retests after the scan result contract and proof gate are stable.
 
 ## Acceptance criteria for the live CI path
