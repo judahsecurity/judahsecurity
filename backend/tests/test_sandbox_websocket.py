@@ -103,8 +103,10 @@ class EchoServer:
                 conn.sendall(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 4\r\n"
                              b"Connection: close\r\n\r\nnope")
                 return
+            # RFC 6455 handshake digest, not a security use.
             accept = base64.b64encode(hashlib.sha1(
-                (headers["sec-websocket-key"] + _GUID).encode()).digest()).decode()
+                (headers["sec-websocket-key"] + _GUID).encode(),
+                usedforsecurity=False).digest()).decode()
             # The greeting rides in the same write as the 101 head.
             conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                           f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").encode()
