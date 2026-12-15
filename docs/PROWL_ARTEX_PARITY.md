@@ -17,28 +17,25 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 51 | 0 | 0 | 1 |
 | Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
-| Platform, integrations | 66 | 11 | 53 | 2 | 0 | 0 |
-| **Total** | **201** | **44** | **154** | **2** | **0** | **1** |
+| Platform, integrations | 66 | 11 | 54 | 1 | 0 | 0 |
+| **Total** | **201** | **44** | **155** | **1** | **0** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-No rows are MISSING. Two are PARTIAL:
+No rows are MISSING. One is PARTIAL:
 
-- **P52** multi-format reverse engineering: the jadx MCP sidecar is written
-  (`deploy/mcp-rea/`) but has not been built or run here; the pure-Python
-  fallback lists classes/strings and recovers JS source maps but does not
-  decompile, and IPA/WASM are not covered.
 - **P57** UI localisation: framework, switcher and the app shell, login,
   dashboard and settings index are translated (7 locales, machine-drafted);
   the remaining pages are listed in `docs/parity/n8-i18n.md`.
 
 Features not verified against real hardware or services: T57 (ADB, tested
 against a fake adb server/device), T58 (KVM, not run on a cluster with a KVM
-device plugin), the jadx sidecar, and the Cloudflare/Akamai WAF connectors in
-T62 (mocked HTTP only).
+device plugin), and the Cloudflare/Akamai WAF connectors in
+T62 (mocked HTTP only). The jadx sidecar (P52) was built and run live in
+B1 (`docs/parity/b1-rea-sidecar-live.md`).
 
 The `e24929d` re-audit added 36 rows; a depth check of DONE rows found
 narrower or fail-open behaviour in about 20 of them, fixed in
@@ -320,7 +317,7 @@ accepts target approvals).
 | P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
 | P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
-| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | PARTIAL | N7: jadx MCP sidecar (`deploy/mcp-rea`, "rea" P22 profile, `re_decompile`) plus pure-Python `re_archive` (APK/JAR/AAR/DEX/class) and `re_sourcemap` (JS); facts cite evidence ids. Sidecar image not built or run here (no image pulls/downloads allowed), only its server against a fake jadx; no IPA or WASM |
+| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | DONE | N7 + B1: jadx MCP sidecar (`deploy/mcp-rea`, jadx 1.5.7 pinned by SHA-256) built and run live through the P22 registry, the "rea" profile and the docker sandbox backend (`re_decompile` on in-test APK and JAR: source, evidence ids, org scoping, no network / read-only root / caps dropped / uid 65534; opt-in test `test_live_rea_sidecar.py`). Pure-Python fallback: `re_archive` (APK/JAR/AAR/DEX/class), `re_ipa` (Info.plist, ATS, URL schemes, provisioning entitlements, Mach-O headers, frameworks, hosts, redacted secrets), `re_wasm` (sections, imports/exports, data strings, name/producers sections), `re_sourcemap` (JS) |
 | P53 | Asset query DSL | DONE | N1: `asset_dsl.py` (bound params, limits, error positions), `?dsl=` on assets + export, saved views, UI input |
 | P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md` |
 | P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |

@@ -1076,6 +1076,8 @@ TOOL_PHASE_MAP = {
     "re_archive": ["informational", "exploitation", "post_exploitation"],
     "re_sourcemap": ["informational", "exploitation", "post_exploitation"],
     "re_decompile": ["informational", "exploitation", "post_exploitation"],
+    "re_ipa": ["informational", "exploitation", "post_exploitation"],
+    "re_wasm": ["informational", "exploitation", "post_exploitation"],
 
     # Legacy scanning tools
     "run_nuclei_scan": ["informational", "exploitation", "post_exploitation"],

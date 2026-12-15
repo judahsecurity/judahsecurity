@@ -204,6 +204,110 @@ def dex(strings: List[str]) -> bytes:
     return bytes(header) + bytes(ids) + bytes(blob)
 
 
+def _uleb128(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def dex_class(cls: str, fields: Dict[str, str]) -> bytes:
+    """A complete, loadable dex (035) with one public class holding
+    ``public static final String`` constants (no code items), for real
+    decompilers: ``cls`` is a dotted name, ``fields`` maps name -> value.
+    Header checksum (adler32) and SHA-1 signature are filled in."""
+    import hashlib
+    import zlib
+
+    desc = "L" + cls.replace(".", "/") + ";"
+    obj, string_t = "Ljava/lang/Object;", "Ljava/lang/String;"
+    strings = sorted({desc, obj, string_t, *fields, *fields.values()})
+    sidx = {v: i for i, v in enumerate(strings)}
+    types = sorted({desc, obj, string_t}, key=lambda t: sidx[t])
+    tidx = {t: i for i, t in enumerate(types)}
+    names = sorted(fields, key=lambda n: sidx[n])  # field_ids order: class, name, type
+
+    string_ids_off = 0x70
+    type_ids_off = string_ids_off + 4 * len(strings)
+    field_ids_off = type_ids_off + 4 * len(types)
+    class_defs_off = field_ids_off + 8 * len(names)
+    data_off = class_defs_off + 32
+    data = bytearray()
+    string_offs = []
+    for value in strings:
+        string_offs.append(data_off + len(data))
+        data += _uleb128(len(value)) + value.encode("utf-8") + b"\x00"
+    class_data_off = data_off + len(data)
+    data += _uleb128(len(names)) + _uleb128(0) + _uleb128(0) + _uleb128(0)
+    for i, _name in enumerate(names):
+        data += _uleb128(0 if i == 0 else 1) + _uleb128(0x19)  # public static final
+    static_values_off = data_off + len(data)
+    data += _uleb128(len(names))
+    for name in names:
+        idx = sidx[fields[name]]
+        raw = idx.to_bytes(max(1, (idx.bit_length() + 7) // 8), "little")
+        data += bytes([((len(raw) - 1) << 5) | 0x17]) + raw  # VALUE_STRING
+    while len(data) % 4:
+        data += b"\x00"
+    map_off = data_off + len(data)
+    sections = [(0x0000, 1, 0), (0x0001, len(strings), string_ids_off), (0x0002, len(types), type_ids_off),
+                (0x0004, len(names), field_ids_off), (0x0006, 1, class_defs_off),
+                (0x2002, len(strings), string_offs[0]), (0x2000, 1, class_data_off),
+                (0x2005, 1, static_values_off), (0x1000, 1, map_off)]
+    data += struct.pack("<I", len(sections))
+    for kind, size, off in sections:
+        data += struct.pack("<HHII", kind, 0, size, off)
+
+    body = bytearray()
+    body += b"".join(struct.pack("<I", o) for o in string_offs)
+    body += b"".join(struct.pack("<I", sidx[t]) for t in types)
+    body += b"".join(struct.pack("<HHI", tidx[desc], tidx[string_t], sidx[n]) for n in names)
+    body += struct.pack("<8I", tidx[desc], 0x1, tidx[obj], 0, NO_INDEX, 0, class_data_off, static_values_off)
+    file_size = data_off + len(data)
+    header = bytearray(b"dex\n035\x00" + b"\x00" * (0x70 - 8))
+    struct.pack_into("<IIIIII", header, 32, file_size, 0x70, 0x12345678, 0, 0, map_off)
+    struct.pack_into("<10I", header, 56, len(strings), string_ids_off, len(types), type_ids_off, 0, 0,
+                     len(names), field_ids_off, 0, 0)
+    struct.pack_into("<4I", header, 96, 1, class_defs_off, len(data), data_off)
+    blob = bytearray(header + body + data)
+    blob[12:32] = hashlib.sha1(blob[32:], usedforsecurity=False).digest()  # dex format checksum
+    struct.pack_into("<I", blob, 8, zlib.adler32(bytes(blob[12:])) & 0xFFFFFFFF)
+    return bytes(blob)
+
+
+def class_file(cls: str, fields: Dict[str, str]) -> bytes:
+    """A minimal Java class file (major 52) with ``public static final String``
+    constants (ConstantValue attributes, no methods); the javac-free fallback."""
+    pool: List[bytes] = []
+
+    def utf8(text: str) -> int:
+        raw = text.encode("utf-8")
+        pool.append(b"\x01" + struct.pack(">H", len(raw)) + raw)
+        return len(pool)
+
+    def ref(tag: int, index: int) -> int:
+        pool.append(bytes([tag]) + struct.pack(">H", index))
+        return len(pool)
+
+    this_cls = ref(7, utf8(cls.replace(".", "/")))
+    super_cls = ref(7, utf8("java/lang/Object"))
+    const_attr = utf8("ConstantValue")
+    string_desc = utf8("Ljava/lang/String;")
+    body = bytearray()
+    for name, value in fields.items():
+        body += struct.pack(">HHHH", 0x19, utf8(name), string_desc, 1)
+        body += struct.pack(">HIH", const_attr, 2, ref(8, utf8(value)))
+    out = bytearray(struct.pack(">IHHH", 0xCAFEBABE, 0, 52, len(pool) + 1))
+    out += b"".join(pool)
+    out += struct.pack(">HHHH", 0x21, this_cls, super_cls, 0)  # public super, no interfaces
+    out += struct.pack(">H", len(fields)) + body
+    out += struct.pack(">HH", 0, 0)  # no methods, no attributes
+    return bytes(out)
+
+
 def apk(members: Dict[str, bytes], *, compression: int = zipfile.ZIP_DEFLATED) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression) as zf:
