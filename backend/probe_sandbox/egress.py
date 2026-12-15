@@ -103,6 +103,14 @@ MAX_TCP_CAPTURE_PER_JOB = 16 * 1024 * 1024
 SOCKS_UDP = os.environ.get("PROBE_SOCKS_UDP", "").lower() in ("1", "true", "yes")
 MAX_UDP_PER_JOB = int(os.environ.get("PROBE_MAX_UDP_PER_JOB", "2000"))
 MAX_UDP_LOG = 500
+# s2 (T12): optional datagram previews per job ("udp_capture" bytes per
+# datagram, asked for by the backend; 0 = off, the default). Each relayed
+# datagram (out and in) keeps a capped, redacted preview, grouped by flow
+# (host:port), returned for the backend to store as evidence rows.
+UDP_CAPTURE_MAX = max(0, min(int(os.environ.get("PROBE_UDP_CAPTURE_MAX", "4096")), 65535))
+MAX_UDP_FLOWS = 100
+MAX_UDP_PREVIEWS_PER_FLOW = 50
+MAX_UDP_CAPTURE_PER_JOB = 1024 * 1024
 # Scope-checking DNS resolver for transparent capture (runner PROBE_TRANSPARENT=1):
 # a job's SOCKS UDP datagram to RESOLVER_NAME:53 is answered here, A/AAAA only
 # for in-scope names, REFUSED otherwise. Off by default; works without
@@ -2156,10 +2164,84 @@ def _udp_note(job: dict, entry: dict, host: str, port: int, allowed: bool, reaso
             job["udp_log"].append(entry)
 
 
-def _udp_summary(job: dict) -> dict:
+def _udp_summary(job: dict, *, drain: bool = False) -> dict:
     rows = sorted(job["udp"].values(), key=lambda r: (-r["allowed"], r["host"], r["port"]))
-    return {"datagrams": job["udp_count"], "destinations": rows[:300], "log": job["udp_log"],
-            "log_truncated": job["udp_count"] > len(job["udp_log"])}
+    out = {"datagrams": job["udp_count"], "destinations": rows[:300], "log": job["udp_log"],
+           "log_truncated": job["udp_count"] > len(job["udp_log"])}
+    with _jobs_lock:
+        flows = list((job.get("udp_flows") or {}).values())
+        if drain:
+            job["udp_flows"] = {}
+    if flows:
+        out["flows"] = flows
+        if job.get("udp_flows_dropped"):
+            out["flows_dropped"] = int(job["udp_flows_dropped"])
+    return out
+
+
+def datagram_preview(data: bytes, cap: int) -> dict:
+    """A capped, redacted preview of one datagram (s2).
+
+    Mostly-printable payloads become text with credential-shaped values
+    masked (same patterns as stream previews); binary payloads become hex of
+    the first ``cap`` bytes, with any span the same patterns match inside the
+    latin-1 view overwritten by ``*`` first.
+    """
+    head = bytes(data[:max(0, cap)])
+    out: dict = {"bytes": len(data), "truncated": len(data) > len(head)}
+    if not head:
+        return out
+    printable = sum(1 for b in head if 32 <= b < 127 or b in (9, 10, 13))
+    if printable / len(head) >= 0.7:
+        text = "".join(c if (32 <= ord(c) < 127 or c in "\r\n\t") else "." for c in head.decode("latin-1"))
+        for pattern, repl in _REDACTIONS:
+            text = pattern.sub(repl, text)
+        out["text"] = text
+        return out
+    view = bytearray(head)
+    latin = head.decode("latin-1")
+    masked = False
+    for pattern, _repl in _REDACTIONS:
+        for match in pattern.finditer(latin):
+            view[match.start():match.end()] = b"*" * (match.end() - match.start())
+            masked = True
+    out["hex"] = bytes(view).hex()
+    if masked:
+        out["redacted"] = True
+    return out
+
+
+def _udp_capture(job: dict, direction: str, host: str, port: int, ip: str, data: bytes,
+                 dns: "dict | None" = None) -> None:
+    """Keep a preview of one relayed datagram when the job asked for capture."""
+    cap = int(job.get("udp_capture") or 0)
+    if cap <= 0:
+        return
+    preview = datagram_preview(data, cap)
+    preview.update(dir=direction, at=round(time.time(), 3))
+    if dns:
+        preview["dns"] = dns
+    size = len(preview.get("text") or "") + len(preview.get("hex") or "") // 2
+    with _jobs_lock:
+        flows = job.setdefault("udp_flows", {})
+        key = f"{host}:{port}"
+        flow = flows.get(key)
+        if flow is None:
+            if len(flows) >= MAX_UDP_FLOWS:
+                job["udp_flows_dropped"] = job.get("udp_flows_dropped", 0) + 1
+                return
+            flow = flows[key] = {"host": host, "port": port, "ip": ip, "first_at": preview["at"],
+                                 "datagrams_up": 0, "datagrams_down": 0, "bytes_up": 0,
+                                 "bytes_down": 0, "datagrams": [], "previews_dropped": 0}
+        flow["last_at"] = preview["at"]
+        flow["datagrams_up" if direction == "out" else "datagrams_down"] += 1
+        flow["bytes_up" if direction == "out" else "bytes_down"] += len(data)
+        used = job.get("udp_captured_bytes", 0)
+        if len(flow["datagrams"]) >= MAX_UDP_PREVIEWS_PER_FLOW or used + size > MAX_UDP_CAPTURE_PER_JOB:
+            flow["previews_dropped"] += 1
+            return
+        job["udp_captured_bytes"] = used + size
+        flow["datagrams"].append(preview)
 
 
 def udp_check(job: dict, host: str, port: int) -> tuple:
@@ -2317,6 +2399,8 @@ def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0,
                     relay.sendto(payload, (addresses[0], port))
                 except OSError:
                     entry["reason"] = "send failed"
+                else:
+                    _udp_capture(job, "out", host, port, addresses[0], payload, entry.get("dns"))
             elif (source[0], source[1]) in sent_to and client_addr is not None:
                 host = sent_to[(source[0], source[1])]
                 entry = {"dir": "in", "host": host, "port": source[1], "bytes": len(data),
@@ -2326,6 +2410,7 @@ def _udp_associate(client: socket.socket, job: dict, idle: float = 60.0,
                 with _jobs_lock:
                     if len(job["udp_log"]) < MAX_UDP_LOG:
                         job["udp_log"].append(entry)
+                _udp_capture(job, "in", host, source[1], source[0], data, entry.get("dns"))
                 relay.sendto(udp_reply_header(source[0], source[1]) + data, client_addr)
     except OSError:
         return
@@ -2493,6 +2578,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             # f7: the backend may switch WebSocket tunnelling off per job.
             websocket = req.get("websocket") is not False
             tcp_capture = max(0, min(int(req.get("tcp_capture") or 0), TCP_CAPTURE_MAX))
+            udp_capture = max(0, min(int(req.get("udp_capture") or 0), UDP_CAPTURE_MAX))
             ceiling = MAX_SHELL_TIMEOUT if command or browser else MAX_TIMEOUT
             timeout = max(3.0, min(float(req.get("timeout_sec") or 20), ceiling))
             job_id = str(req.get("job_id") or "")
@@ -2523,7 +2609,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
                "pace": pace, "checkpoints": [], "paced_wait": 0.0,
                "adb": adb, "adb_log": [], "websocket": websocket, "websockets": [],
-               "tcp_capture": tcp_capture}
+               "tcp_capture": tcp_capture, "udp_capture": udp_capture}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -2600,7 +2686,7 @@ def _drain_job(job: dict) -> dict:
     if shaping_errors:
         out["shaping_errors"] = shaping_errors
     if job.get("udp_count") or job.get("udp"):
-        out["udp"] = _udp_summary(job)
+        out["udp"] = _udp_summary(job, drain=True)
     if closed:
         out["websockets"] = closed
     return out
@@ -2636,6 +2722,7 @@ def shell_request(op: str, req: dict) -> tuple:
             max_requests = (MAX_REQUESTS_PER_JOB if max_requests is None
                             else max(0, min(int(max_requests), PTY_MAX_REQUESTS)))
             tcp_capture = max(0, min(int(req.get("tcp_capture") or 0), TCP_CAPTURE_MAX))
+            udp_capture = max(0, min(int(req.get("udp_capture") or 0), UDP_CAPTURE_MAX))
         except (ValueError, TypeError):
             return 400, {"error": "invalid shell request"}
         if not allowed:
@@ -2651,7 +2738,7 @@ def shell_request(op: str, req: dict) -> tuple:
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
                "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True,
                "websocket": req.get("websocket") is not False, "websockets": [],
-               "tcp_capture": tcp_capture}
+               "tcp_capture": tcp_capture, "udp_capture": udp_capture}
         with _jobs_lock:
             _jobs[token] = job
             _shells[job_id] = token

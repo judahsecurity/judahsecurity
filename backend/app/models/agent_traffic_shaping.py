@@ -140,6 +140,9 @@ class AgentTrafficSettings(Base):
     # f7 (T11): raw TCP (SOCKS) payload kept per direction as an evidence
     # blob (bytes); NULL or 0 = off (byte counts and redacted first bytes only).
     tcp_capture_bytes = Column(Integer, nullable=True)
+    # s2 (T12): preview kept per SOCKS UDP datagram (bytes); NULL or 0 = off
+    # (datagram counts and the destination log only).
+    udp_capture_bytes = Column(Integer, nullable=True)
     # {"tavily": key, "brave": key} encrypted with secret_box.
     search_keys_encrypted = Column(Text, nullable=True)
     updated_by = Column(String(200), nullable=True)

@@ -590,8 +590,46 @@ def _egress_settings(row) -> dict:
 
 def _tcp_capture_settings(row) -> dict:
     value = getattr(row, "tcp_capture_bytes", None) if row is not None else None
+    udp = getattr(row, "udp_capture_bytes", None) if row is not None else None
     return {"tcp_capture_bytes": value, "effective_tcp_capture_bytes": effective_tcp_capture(value),
-            "tcp_capture_max": tcp_capture_hard_max()}
+            "tcp_capture_max": tcp_capture_hard_max(),
+            "udp_capture_bytes": udp, "effective_udp_capture_bytes": effective_udp_capture(udp),
+            "udp_capture_max": udp_capture_hard_max()}
+
+
+# s2 (T12): hard ceiling of the per-datagram UDP preview (one datagram).
+UDP_CAPTURE_CEILING = 65535
+
+
+def udp_capture_hard_max() -> int:
+    from app.core.config import settings as app_settings
+
+    configured = int(getattr(app_settings, "AGENT_UDP_CAPTURE_MAX_BYTES", 4096) or 0)
+    return max(0, min(configured, UDP_CAPTURE_CEILING))
+
+
+def effective_udp_capture(org_value=None) -> int:
+    """Per-datagram UDP preview for an org: 0 (off) unless the org set it."""
+    if org_value in (None, ""):
+        return 0
+    return max(0, min(int(org_value), udp_capture_hard_max()))
+
+
+def org_udp_capture(organization_id: Any) -> int:
+    """Cached; call off the event loop (s2, T12)."""
+    def loader():
+        db = _session()
+        try:
+            row = _settings_row(db, int(organization_id))
+            return getattr(row, "udp_capture_bytes", None) if row is not None else None
+        finally:
+            db.close()
+
+    try:
+        value = _cached(("udp_capture", int(organization_id)), loader)
+    except Exception:
+        value = None
+    return effective_udp_capture(value)
 
 
 def tcp_capture_hard_max() -> int:
@@ -738,6 +776,15 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
             if not 0 <= cap <= tcp_capture_hard_max():
                 raise ValueError(f"raw TCP capture must be between 0 and {tcp_capture_hard_max()} bytes")
             row.tcp_capture_bytes = cap
+    if "udp_capture_bytes" in data:
+        value = data.get("udp_capture_bytes")
+        if value in (None, ""):
+            row.udp_capture_bytes = None
+        else:
+            cap = int(value)
+            if not 0 <= cap <= udp_capture_hard_max():
+                raise ValueError(f"UDP datagram capture must be between 0 and {udp_capture_hard_max()} bytes")
+            row.udp_capture_bytes = cap
     if isinstance(data.get("search_keys"), dict):
         keys = decrypt_json(row.search_keys_encrypted or "")
         for name, value in data["search_keys"].items():

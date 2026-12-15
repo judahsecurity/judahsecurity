@@ -897,6 +897,10 @@ class Settings(BaseSettings):
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.
     AGENT_TCP_CAPTURE_MAX_BYTES: int = 256 * 1024
+    # s2 (T12): most an org may set for the per-datagram preview kept for
+    # SOCKS UDP traffic (capture stays off until the org sets
+    # udp_capture_bytes in its traffic settings).
+    AGENT_UDP_CAPTURE_MAX_BYTES: int = 4096
     # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
     # addresses of in-scope hosts in the allowlist (lab targets).
     AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False

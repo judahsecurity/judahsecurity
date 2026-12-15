@@ -2417,6 +2417,7 @@ export interface AgentTrafficDetail {
   signing_errors?: { hook: number; version: number; error: string }[];
   websocket?: AgentWebSocketView | null;
   tcp?: AgentTcpStreamView | null;
+  udp?: AgentUdpFlowView | null;
   sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
 }
 
@@ -2462,6 +2463,33 @@ export interface AgentTcpStreamView {
     down_truncated: boolean;
     available: boolean;
   };
+}
+
+/** s2 (T12): a SOCKS UDP flow with capped, redacted datagram previews. */
+export interface AgentUdpDatagram {
+  dir: 'out' | 'in';
+  bytes?: number;
+  at?: number;
+  truncated?: boolean;
+  text?: string;
+  hex?: string;
+  redacted?: boolean;
+  dns?: { qname?: string; qtype?: number | string; rcode?: number; answers?: number };
+}
+
+export interface AgentUdpFlowView {
+  host: string;
+  port: number;
+  ip?: string;
+  datagrams_up: number;
+  datagrams_down: number;
+  bytes_up: number;
+  bytes_down: number;
+  first_at?: number | null;
+  last_at?: number | null;
+  previews_dropped?: number;
+  tool?: string;
+  datagrams: AgentUdpDatagram[];
 }
 
 export interface AgentTcpCapturePreview {
@@ -2626,6 +2654,9 @@ export interface AgentTrafficSettings {
   tcp_capture_bytes?: number | null;
   effective_tcp_capture_bytes?: number;
   tcp_capture_max?: number;
+  udp_capture_bytes?: number | null;
+  effective_udp_capture_bytes?: number;
+  udp_capture_max?: number;
   full_body_max_limit?: number;
 }
 

@@ -180,3 +180,73 @@ def test_revoke_drops_job_credentials_by_job_or_session():
         with egress._jobs_lock:
             egress._jobs.pop("tok-a", None)
             egress._jobs.pop("tok-b", None)
+
+
+# ------------------------------------------------- s2: UDP datagram previews
+
+
+def test_datagram_preview_caps_and_redacts_text_and_binary():
+    text = egress.datagram_preview(b"login?password=hunter2&x=1 tail", 64)
+    assert "hunter2" not in text["text"] and text["truncated"] is False
+    cut = egress.datagram_preview(b"A" * 10 + b"B" * 10, 10)
+    assert cut == {"bytes": 20, "truncated": True, "text": "A" * 10}
+    secret = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09" + b"token " + b"Z" * 30 + bytes(range(10, 40))
+    binary = egress.datagram_preview(secret, 4096)
+    assert "hex" in binary and binary.get("redacted") is True
+    assert b"Z" * 30 not in bytes.fromhex(binary["hex"])
+    assert egress.datagram_preview(b"", 10) == {"bytes": 0, "truncated": False}
+
+
+def test_udp_capture_is_off_by_default_and_bounded(monkeypatch):
+    job = _job(["127.0.0.1"])
+    egress._udp_capture(job, "out", "h", 53, "127.0.0.1", b"x" * 10)
+    assert "udp_flows" not in job  # no udp_capture asked for: counts only
+    job["udp_capture"] = 4
+    for i in range(egress.MAX_UDP_PREVIEWS_PER_FLOW + 5):
+        egress._udp_capture(job, "out", "h", 53, "127.0.0.1", b"abcdefgh")
+    flow = job["udp_flows"]["h:53"]
+    assert flow["datagrams_up"] == egress.MAX_UDP_PREVIEWS_PER_FLOW + 5
+    assert len(flow["datagrams"]) == egress.MAX_UDP_PREVIEWS_PER_FLOW
+    assert flow["previews_dropped"] == 5 and flow["datagrams"][0]["text"] == "abcd"
+    for i in range(egress.MAX_UDP_FLOWS + 2):
+        egress._udp_capture(job, "out", f"x{i}", 1, "127.0.0.1", b"a")
+    assert len(job["udp_flows"]) == egress.MAX_UDP_FLOWS
+    assert job["udp_flows_dropped"] == 3
+    summary = egress._udp_summary(job, drain=True)
+    assert len(summary["flows"]) == egress.MAX_UDP_FLOWS and job["udp_flows"] == {}
+
+
+def test_udp_associate_keeps_previews_of_relayed_datagrams(socks, monkeypatch):
+    port, token, job = socks
+    job["udp_capture"] = 512
+    monkeypatch.setattr(egress, "SOCKS_UDP", True)
+    echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    echo.bind(("127.0.0.1", 0))
+
+    def serve():
+        data, addr = echo.recvfrom(4096)
+        echo.sendto(b"pong password=s3cret", addr)
+
+    threading.Thread(target=serve, daemon=True).start()
+    control, reply = _socks_handshake(port, token, 3, "0.0.0.0", 0)
+    relay_addr = (socket.inet_ntoa(reply[4:8]), int.from_bytes(reply[8:10], "big"))
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.settimeout(5)
+    udp.bind(("127.0.0.1", 0))
+    echo_port = echo.getsockname()[1]
+    udp.sendto(b"\x00\x00\x00\x01" + socket.inet_aton("127.0.0.1") + echo_port.to_bytes(2, "big")
+               + b"ping api_key=abcdef", relay_addr)
+    udp.recvfrom(4096)
+    # Out of scope: never relayed, never previewed.
+    udp.sendto(b"\x00\x00\x00\x03" + bytes([8]) + b"evil.tst" + (9).to_bytes(2, "big") + b"x", relay_addr)
+    time.sleep(0.2)
+    control.close()
+    flows = egress._udp_summary(job)["flows"]
+    assert [f["host"] for f in flows] == ["127.0.0.1"]
+    flow = flows[0]
+    assert flow["datagrams_up"] == 1 and flow["datagrams_down"] == 1
+    texts = [d["text"] for d in flow["datagrams"]]
+    assert texts[0].startswith("ping api_key=[redacted]") and "s3cret" not in texts[1]
+    assert [d["dir"] for d in flow["datagrams"]] == ["out", "in"]
+    udp.close()
+    echo.close()

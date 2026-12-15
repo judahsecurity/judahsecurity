@@ -30,7 +30,7 @@ import { useI18n, tr } from '@/i18n';
 
 const PAGE = 50;
 const LIVE_MAX = 500;
-const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TCP"];
+const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TCP", "UDP"];
 const REPLAY_METHODS = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 const selectClass =
@@ -249,15 +249,52 @@ function TcpStreamView({ detail, sessionId }: { detail: AgentTrafficDetail; sess
   );
 }
 
+function UdpFlowView({ detail }: { detail: AgentTrafficDetail }) {
+  const t = useT();
+  const udp = detail.udp;
+  if (!udp) return null;
+  return (
+    <div className="space-y-2 text-[11px]">
+      <p className="text-muted-foreground">
+        {t("traffic.udpSummary", {
+          host: udp.host, port: udp.port, up: udp.datagrams_up, down: udp.datagrams_down,
+          bytesUp: udp.bytes_up, bytesDown: udp.bytes_down,
+        })}
+      </p>
+      <p className="text-muted-foreground">{t("traffic.udpNote")}</p>
+      {udp.datagrams.map((d, i) => (
+        <div key={i} className="rounded border p-2">
+          <div className="mb-1 flex items-center gap-2 text-muted-foreground">
+            <Badge variant="outline" className="text-[10px]">
+              {d.dir === "out" ? t("traffic.udpSent") : t("traffic.udpReceived")}
+            </Badge>
+            <span>{t("traffic.tcpBytes", { count: d.bytes ?? 0 })}</span>
+            {d.dns?.qname && <span className="font-mono">{d.dns.qname}</span>}
+          </div>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono">
+            {d.text ?? d.hex ?? ""}
+            {d.truncated && <span className="text-amber-500"> …</span>}
+          </pre>
+        </div>
+      ))}
+      {Boolean(udp.previews_dropped) && (
+        <p className="text-amber-600">{t("traffic.udpPreviewsDropped", { count: udp.previews_dropped ?? 0 })}</p>
+      )}
+    </div>
+  );
+}
+
 function ExchangeView({ detail, sessionId }: { detail: AgentTrafficDetail; sessionId?: string }) {
   const { t } = useI18n();
   const ws = Boolean(detail.websocket);
   const sse = Boolean(detail.sse_events);
   const tcp = Boolean(detail.tcp);
+  const udp = Boolean(detail.udp);
   return (
-    <Tabs defaultValue={tcp ? "tcp" : ws ? "frames" : sse ? "events" : "response"}>
+    <Tabs defaultValue={tcp ? "tcp" : udp ? "udp" : ws ? "frames" : sse ? "events" : "response"}>
       <TabsList className="h-8">
         {tcp && <TabsTrigger value="tcp" className="text-xs">{t("traffic.tcpTab")}</TabsTrigger>}
+        {udp && <TabsTrigger value="udp" className="text-xs">{t("traffic.udpTab")}</TabsTrigger>}
         <TabsTrigger value="request" className="text-xs">{t('common.request')}</TabsTrigger>
         <TabsTrigger value="response" className="text-xs">
           {t('trafficPanel.response', { value: detail.response.status ?? "" })}
@@ -266,6 +303,7 @@ function ExchangeView({ detail, sessionId }: { detail: AgentTrafficDetail; sessi
         {sse && <TabsTrigger value="events" className="text-xs">{t('trafficPanel.events', { sse_eventsCount: detail.sse_events?.length })}</TabsTrigger>}
       </TabsList>
       {tcp && <TabsContent value="tcp"><TcpStreamView detail={detail} sessionId={sessionId} /></TabsContent>}
+      {udp && <TabsContent value="udp"><UdpFlowView detail={detail} /></TabsContent>}
       {ws && <TabsContent value="frames"><WebSocketFrames detail={detail} /></TabsContent>}
       {sse && <TabsContent value="events"><SseEvents detail={detail} /></TabsContent>}
       <TabsContent value="request">
@@ -523,6 +561,7 @@ export function TrafficPanel({ sessionId }: { sessionId: string }) {
           <option value="analyst_replay">{t('common.analystReplays')}</option>
           <option value="websocket">{t('common.websocket')}</option>
           <option value="socks_tcp">{t("traffic.sourceSocksTcp")}</option>
+          <option value="socks_udp">{t("traffic.sourceSocksUdp")}</option>
         </select>
         <select className={selectClass} value={draft.rewritten === undefined ? "" : String(draft.rewritten)}
           onChange={(e) => setDraft((d) => ({ ...d, rewritten: e.target.value === "" ? undefined : e.target.value === "true" }))}

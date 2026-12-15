@@ -23,7 +23,7 @@ import { useT } from '@/i18n';
 
 const PAGE = 50;
 const SELECT = 'h-9 rounded-md border border-input bg-background px-2 text-sm';
-const METHODS = ['', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TCP'];
+const METHODS = ['', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TCP', 'UDP'];
 const RANGES: { key: string; seconds: number | null }[] = [
   { key: 'orgTraffic.rangeAny', seconds: null },
   { key: 'orgTraffic.rangeHour', seconds: 3600 },
