@@ -927,6 +927,15 @@ export interface AgentRunDeadline {
   expired: boolean;
 }
 
+/** Orchestrator chat message (N6, E63). */
+export interface OrchestratorChatMessage {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  ok?: boolean;
+}
+
 export interface AgentRunWorkView {
   session_id: string;
   live: boolean;
@@ -6270,6 +6279,26 @@ class ApiClient {
     const response = await this.client.post(
       `/agent/sessions/${sessionId}/specialists/${specialistId}/kill`, { reason });
     return response.data as { killed: boolean; tool_inflight: boolean };
+  }
+
+  async listOrchestratorChatTools() {
+    const response = await this.client.get('/agent/orchestrator-chat/tools');
+    return response.data as { tools: { name: string; description: string; role: string }[] };
+  }
+
+  async listOrchestratorChats() {
+    const response = await this.client.get('/agent/orchestrator-chat');
+    return response.data as { id: number; title: string; updated_at: string | null }[];
+  }
+
+  async getOrchestratorChat(chatId: number) {
+    const response = await this.client.get(`/agent/orchestrator-chat/${chatId}`);
+    return response.data as { id: number; title: string; messages: OrchestratorChatMessage[] };
+  }
+
+  async sendOrchestratorChat(message: string, chatId?: number | null) {
+    const response = await this.client.post('/agent/orchestrator-chat', { message, chat_id: chatId ?? null });
+    return response.data as { chat_id: number; reply: string; messages: OrchestratorChatMessage[] };
   }
 
   async getAgentRunWork(sessionId: string) {
