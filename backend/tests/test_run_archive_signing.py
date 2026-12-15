@@ -355,3 +355,42 @@ def test_s3_store_refuses_unconfirmed_encryption_and_other_buckets(env, monkeypa
     monkeypatch.setattr(settings, "AGENT_RUN_ARCHIVE_S3_BUCKET", "")
     with pytest.raises(ArchiveError, match="BUCKET is required"):
         run_archive.S3Store()
+
+
+def test_s3_keys_are_confined_to_the_configured_prefix(env, monkeypatch, s3):
+    store = run_archive.S3Store()
+    assert store.prefix == "runs"
+    assert store._key("s3://prowl-archives/runs/7/a.tar.gz") == "runs/7/a.tar.gz"
+    for bad in ("s3://prowl-archives/other/7/a.tar.gz",       # another prefix
+                "s3://prowl-archives/runsX/7/a.tar.gz",       # prefix lookalike
+                "s3://prowl-archives/runs/../secrets/a",      # climbs out
+                "s3://prowl-archives/runs/7/./a",
+                "s3://prowl-archives/runs//a",
+                "s3://prowl-archives//runs/7/a",
+                "s3://prowl-archives/runs/7\\a",
+                "s3://prowl-archives/runs/7/a\nb"):
+        with pytest.raises(ArchiveError):
+            store.fetch(bad)
+        with pytest.raises(ArchiveError):
+            store.delete(bad)
+    assert not any(c[0] == "get" for c in s3.calls)
+    with pytest.raises(ArchiveError):
+        store.put("../escape.tar.gz", b"x")
+    assert store.put("7/ok.tar.gz", b"x") == "s3://prowl-archives/runs/7/ok.tar.gz"
+
+
+@pytest.mark.parametrize("prefix", ["/runs", "runs/../x", "..", "a//b", "./runs", "a\\b", "runs//"])
+def test_s3_prefix_is_validated_at_init(monkeypatch, s3, prefix):
+    monkeypatch.setattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", prefix)
+    with pytest.raises(ArchiveError, match="AGENT_RUN_ARCHIVE_S3_PREFIX"):
+        run_archive.S3Store()
+
+
+def test_s3_empty_and_nested_prefixes(monkeypatch, s3):
+    monkeypatch.setattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", "")
+    store = run_archive.S3Store()
+    assert store._key("s3://prowl-archives/7/a.tar.gz") == "7/a.tar.gz"
+    with pytest.raises(ArchiveError, match="malformed"):
+        store._key("s3://prowl-archives/../a")
+    monkeypatch.setattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", "prod/prowl/")
+    assert run_archive.S3Store().prefix == "prod/prowl"
