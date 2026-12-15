@@ -4,6 +4,7 @@ import { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { cn } from '@/lib/utils';
 import { STATUS_COLORS } from './types';
+import { useI18n } from '@/i18n';
 
 function portColor(type?: string) {
   switch (type) {
@@ -22,6 +23,7 @@ function portColor(type?: string) {
 }
 
 function WorkflowNodeComponent({ data, selected }: NodeProps) {
+  const { t } = useI18n();
   const d = data as any;
   const kind = d.nodeKind || 'tool';
   const status = d.runStatus as string | undefined;
@@ -55,9 +57,9 @@ function WorkflowNodeComponent({ data, selected }: NodeProps) {
           <div className="text-[10px] uppercase tracking-wide text-muted-foreground truncate">
             {kind}
             {d.tool_id ? ` · ${d.tool_id}` : ''}
-            {d.script_id ? ` · script` : ''}
+            {d.script_id ? ' ' + t('common.script2') : ''}
           </div>
-          <div className="text-sm font-medium truncate">{d.label || 'Node'}</div>
+          <div className="text-sm font-medium truncate">{d.label || t('common.node')}</div>
           {kind === 'manual' && d.tools?.length > 0 && (
             <div className="text-[10px] text-amber-300/80 truncate" title={d.description || ''}>
               {d.tools.join(' · ')}

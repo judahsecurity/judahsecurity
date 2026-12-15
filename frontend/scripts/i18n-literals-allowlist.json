@@ -7,24 +7,21 @@
     ],
     "src/components/assets/SitemapInventory.tsx": [
       "{\"requests\": [...]}"
+    ],
+    "src/app/scans/page.tsx": [
+      "example.com&#10;sub.example.com&#10;192.168.1.1"
+    ],
+    "src/app/schedules/page.tsx": [
+      "192.168.1.0/24&#10;10.0.0.1&#10;example.com"
     ]
   },
   "pending": [
     "src/app/audit/page.tsx",
     "src/app/change-password/page.tsx",
-    "src/app/discovery/AppStructureContent.tsx",
-    "src/app/discovery/page.tsx",
     "src/app/integrations/page.tsx",
-    "src/app/netblocks/[id]/page.tsx",
     "src/app/organizations/[id]/page.tsx",
     "src/app/organizations/page.tsx",
-    "src/app/ports/page.tsx",
     "src/app/roles/page.tsx",
-    "src/app/scan-profiles/page.tsx",
-    "src/app/scans/[id]/page.tsx",
-    "src/app/scans/page.tsx",
-    "src/app/schedules/page.tsx",
-    "src/app/screenshots/page.tsx",
     "src/app/settings/llm/page.tsx",
     "src/app/settings/llm/usage/page.tsx",
     "src/app/settings/mcp-servers/page.tsx",
@@ -36,9 +33,6 @@
     "src/app/settings/tools/page.tsx",
     "src/app/settings/traffic/page.tsx",
     "src/app/users/page.tsx",
-    "src/app/wayback/page.tsx",
-    "src/app/workflows/[id]/page.tsx",
-    "src/app/workflows/page.tsx",
     "src/components/dashboard/ValueFunnelCard.tsx",
     "src/components/dashboard/WhatMattersNow.tsx",
     "src/components/integrations/CrowdStrikeSection.tsx",
@@ -51,8 +45,6 @@
     "src/components/map/WorldMap.tsx",
     "src/components/organizations/OrganizationSetupWizard.tsx",
     "src/components/sandbox/EmergencyStopBanner.tsx",
-    "src/components/scanning/NmapScanConfigurator.tsx",
-    "src/components/scanning/ScanNavTabs.tsx",
     "src/components/settings/AdbEndpointsCard.tsx",
     "src/components/settings/ApprovalReviewerCard.tsx",
     "src/components/settings/InterceptionRulesCard.tsx",
@@ -60,13 +52,6 @@
     "src/components/settings/SeverityWeightsCard.tsx",
     "src/components/settings/TargetGateCard.tsx",
     "src/components/settings/TelegramNotificationsCard.tsx",
-    "src/components/settings/TrafficRulesCards.tsx",
-    "src/components/workflows/NodeIOPanel.tsx",
-    "src/components/workflows/NodeInspector.tsx",
-    "src/components/workflows/NodePalette.tsx",
-    "src/components/workflows/RunSidebar.tsx",
-    "src/components/workflows/ScriptEditor.tsx",
-    "src/components/workflows/WorkflowNode.tsx",
-    "src/components/workflows/WorkflowPlanCard.tsx"
+    "src/components/settings/TrafficRulesCards.tsx"
   ]
 }

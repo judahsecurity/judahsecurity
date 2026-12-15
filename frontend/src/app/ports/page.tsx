@@ -34,6 +34,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatDate, downloadCSV } from '@/lib/utils';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import Link from 'next/link';
+import { useI18n } from '@/i18n';
 
 interface PortResult {
   id: number;
@@ -94,6 +95,7 @@ const CHART_COLORS = [
 ];
 
 export default function PortsPage() {
+  const { t } = useI18n();
   const [ports, setPorts] = useState<PortResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -120,8 +122,8 @@ export default function PortsPage() {
     } catch (error) {
       console.error('Failed to fetch ports:', error);
       toast({
-        title: 'Error',
-        description: 'Failed to fetch port data',
+        title: t('common.error'),
+        description: t('ports.failedToFetchPortData'),
         variant: 'destructive',
       });
     } finally {
@@ -140,28 +142,28 @@ export default function PortsPage() {
       });
       if (response.success) {
         toast({
-          title: 'Finding Created',
+          title: t('common.findingCreated'),
           description: response.message,
         });
         fetchData(); // Refresh to show updated risky status
       } else {
         toast({
-          title: 'Finding Exists',
+          title: t('common.findingExists'),
           description: response.message,
           variant: 'default',
         });
       }
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create finding',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('ports.failedToCreateFinding'),
         variant: 'destructive',
       });
     }
   };
 
   const handleMarkRisky = async (portId: number) => {
-    const reason = prompt('Enter reason why this port is risky:');
+    const reason = prompt(t('ports.enterReasonWhyThisPort'));
     if (!reason) return;
     
     try {
@@ -169,14 +171,14 @@ export default function PortsPage() {
         method: 'POST',
       });
       toast({
-        title: 'Port Marked as Risky',
-        description: 'The port has been flagged for attention.',
+        title: t('ports.portMarkedAsRisky'),
+        description: t('ports.thePortHasBeenFlagged'),
       });
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to mark port as risky',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('ports.failedToMarkPortAs'),
         variant: 'destructive',
       });
     }
@@ -191,8 +193,8 @@ export default function PortsPage() {
       });
       
       toast({
-        title: 'Port Verified',
-        description: `Port ${response.port} is ${response.state.toUpperCase()}${response.service ? ` (${response.service})` : ''}`,
+        title: t('common.portVerified'),
+        description: t('assetsIdDetail.portIs', { port: response.port, value: response.state.toUpperCase(), value2: response.service ? ` (${response.service})` : '' }),
         variant: response.state === 'open' ? 'default' : 'destructive',
       });
       
@@ -200,8 +202,8 @@ export default function PortsPage() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Verification Failed',
-        description: error.response?.data?.detail || 'Failed to verify port with nmap',
+        title: t('common.verificationFailed'),
+        description: error.response?.data?.detail || t('assetsIdDetail.failedToVerifyPortWith'),
         variant: 'destructive',
       });
     } finally {
@@ -218,16 +220,16 @@ export default function PortsPage() {
     
     if (unverifiedPorts.length === 0) {
       toast({
-        title: 'No Ports to Verify',
-        description: 'All displayed open ports have been verified.',
+        title: t('ports.noPortsToVerify'),
+        description: t('ports.allDisplayedOpenPortsHave'),
       });
       return;
     }
     
     if (unverifiedPorts.length > 100) {
       toast({
-        title: 'Too Many Ports',
-        description: `Can only verify up to 100 ports at once. Found ${unverifiedPorts.length} unverified ports.`,
+        title: t('ports.tooManyPorts'),
+        description: t('ports.canOnlyVerifyUpTo', { unverifiedPortsCount: unverifiedPorts.length }),
         variant: 'destructive',
       });
       return;
@@ -240,13 +242,13 @@ export default function PortsPage() {
       });
       
       toast({
-        title: 'Bulk Verification Queued',
-        description: `Verification queued for ${response.ports_queued} ports. Scan ID: ${response.scan_id}`,
+        title: t('assetsIdDetail.bulkVerificationQueued'),
+        description: t('ports.verificationQueuedForPortsScan', { ports_queued: response.ports_queued, scan_id: response.scan_id }),
       });
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to queue bulk verification',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('assetsIdDetail.failedToQueueBulkVerification'),
         variant: 'destructive',
       });
     }
@@ -257,8 +259,8 @@ export default function PortsPage() {
     const orgId = orgFilter !== 'all' ? parseInt(orgFilter) : organizations[0]?.id;
     if (!orgId) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization first',
+        title: t('common.error'),
+        description: t('inventoryNetblocksContent.pleaseSelectAnOrganizationFirst'),
         variant: 'destructive',
       });
       return;
@@ -271,19 +273,19 @@ export default function PortsPage() {
       
       if (response.unverified_count === 0) {
         toast({
-          title: 'No Ports to Verify',
-          description: 'All ports have already been verified.',
+          title: t('ports.noPortsToVerify'),
+          description: t('ports.allPortsHaveAlreadyBeen'),
         });
       } else {
         toast({
-          title: 'Background Verification Started',
-          description: `Scan ${response.scan_id} queued to verify ${response.ports_to_verify} ports. Check Scans page for progress.`,
+          title: t('ports.backgroundVerificationStarted'),
+          description: t('ports.scanQueuedToVerifyPorts', { scan_id: response.scan_id, ports_to_verify: response.ports_to_verify }),
         });
       }
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to start background verification',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('ports.failedToStartBackgroundVerification'),
         variant: 'destructive',
       });
     }
@@ -294,8 +296,8 @@ export default function PortsPage() {
     const orgId = orgFilter !== 'all' ? parseInt(orgFilter) : organizations[0]?.id;
     if (!orgId) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization first',
+        title: t('common.error'),
+        description: t('inventoryNetblocksContent.pleaseSelectAnOrganizationFirst'),
         variant: 'destructive',
       });
       return;
@@ -308,19 +310,19 @@ export default function PortsPage() {
       
       if (response.unknown_count === 0) {
         toast({
-          title: 'No Unknown Services',
-          description: 'All services have already been identified.',
+          title: t('ports.noUnknownServices'),
+          description: t('ports.allServicesHaveAlreadyBeen'),
         });
       } else {
         toast({
-          title: 'Service Detection Started',
-          description: `Scan ${response.scan_id} queued to identify ${response.ports_to_scan} unknown services. Check Scans page for progress.`,
+          title: t('ports.serviceDetectionStarted'),
+          description: t('ports.scanQueuedToIdentifyUnknown', { scan_id: response.scan_id, ports_to_scan: response.ports_to_scan }),
         });
       }
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to start service detection',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('ports.failedToStartServiceDetection'),
         variant: 'destructive',
       });
     }
@@ -345,8 +347,8 @@ export default function PortsPage() {
       'ports'
     );
     toast({
-      title: 'Export Started',
-      description: 'Your CSV file is being downloaded.',
+      title: t('common.exportStarted'),
+      description: t('assets.yourCsvFileIsBeing'),
     });
   };
 
@@ -420,7 +422,7 @@ export default function PortsPage() {
 
   return (
     <MainLayout>
-      <Header title="Ports" subtitle="Open ports and services discovered across assets" />
+      <Header title={t('nav.ports')} subtitle={t('ports.openPortsAndServicesDiscovered')} />
 
       <div className="p-6">
         {/* Toolbar */}
@@ -428,7 +430,7 @@ export default function PortsPage() {
           <div className="relative flex-1 min-w-[250px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search by host, IP, port, or service..."
+              placeholder={t('ports.searchByHostIpPort')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="pl-9"
@@ -439,10 +441,10 @@ export default function PortsPage() {
             <Select value={orgFilter} onValueChange={setOrgFilter}>
               <SelectTrigger className="w-[200px]">
                 <Filter className="h-4 w-4 mr-2" />
-                <SelectValue placeholder="Organization" />
+                <SelectValue placeholder={t('dashboard.breakdown.group.organization')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Organizations</SelectItem>
+                <SelectItem value="all">{t('common.allOrganizations2')}</SelectItem>
                 {organizations.map((org) => (
                   <SelectItem key={org.id} value={org.id.toString()}>
                     {org.name}
@@ -455,31 +457,31 @@ export default function PortsPage() {
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm">
                   <ScanLine className="h-4 w-4 mr-2" />
-                  Nmap Scans
+                  {t('common.nmapScans')}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={handleBackgroundVerify}>
                   <CheckCircle2 className="h-4 w-4 mr-2 text-green-500" />
-                  Verify All Ports (Background)
-                  <span className="ml-2 text-xs text-muted-foreground">Confirm open/filtered</span>
+                  {t('ports.verifyAllPortsBackground')}
+                  <span className="ml-2 text-xs text-muted-foreground">{t('common.confirmOpenFiltered')}</span>
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={handleServiceDetection}>
                   <Search className="h-4 w-4 mr-2 text-blue-500" />
-                  Detect Unknown Services
-                  <span className="ml-2 text-xs text-muted-foreground">Identify service versions</span>
+                  {t('ports.detectUnknownServices')}
+                  <span className="ml-2 text-xs text-muted-foreground">{t('ports.identifyServiceVersions')}</span>
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={handleBulkVerify}>
                   <RefreshCw className="h-4 w-4 mr-2 text-yellow-500" />
-                  Quick Verify (Displayed)
-                  <span className="ml-2 text-xs text-muted-foreground">Max 100 ports</span>
+                  {t('ports.quickVerifyDisplayed')}
+                  <span className="ml-2 text-xs text-muted-foreground">{t('ports.max100Ports')}</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
 
             <Button variant="outline" size="sm" onClick={handleExport}>
               <Download className="h-4 w-4 mr-2" />
-              Export
+              {t('common.export')}
             </Button>
           </div>
         </div>
@@ -493,7 +495,7 @@ export default function PortsPage() {
               </div>
               <div>
                 <p className="text-2xl font-bold">{ports.filter((p) => effectivePortState(p)?.toLowerCase() === 'open').length}</p>
-                <p className="text-sm text-muted-foreground">Open Ports</p>
+                <p className="text-sm text-muted-foreground">{t('common.openPorts')}</p>
               </div>
             </div>
           </Card>
@@ -504,7 +506,7 @@ export default function PortsPage() {
               </div>
               <div>
                 <p className="text-2xl font-bold">{ports.filter((p) => effectivePortState(p)?.toLowerCase() === 'filtered').length}</p>
-                <p className="text-sm text-muted-foreground">Filtered Ports</p>
+                <p className="text-sm text-muted-foreground">{t('common.filteredPorts')}</p>
               </div>
             </div>
           </Card>
@@ -517,7 +519,7 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {new Set(ports.map((p) => p.asset_value || p.hostname || p.ip_address)).size}
                 </p>
-                <p className="text-sm text-muted-foreground">Unique Hosts</p>
+                <p className="text-sm text-muted-foreground">{t('common.uniqueHosts')}</p>
               </div>
             </div>
           </Card>
@@ -530,7 +532,7 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {new Set(ports.map((p) => p.service_name).filter(Boolean)).size}
                 </p>
-                <p className="text-sm text-muted-foreground">Services</p>
+                <p className="text-sm text-muted-foreground">{t('common.services')}</p>
               </div>
             </div>
           </Card>
@@ -546,7 +548,7 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {ports.filter((p) => p.is_risky && !isNonExposedPort(p)).length}
                 </p>
-                <p className="text-sm text-muted-foreground">Risky Ports</p>
+                <p className="text-sm text-muted-foreground">{t('common.riskyPorts')}</p>
               </div>
             </div>
           </Card>
@@ -559,14 +561,14 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {ports.filter((p) => !isNonExposedPort(p) && [21, 22, 23, 3389, 5900, 3306, 5432, 27017, 6379].includes(p.port)).length}
                 </p>
-                <p className="text-sm text-muted-foreground">Critical Ports</p>
+                <p className="text-sm text-muted-foreground">{t('common.criticalPorts')}</p>
               </div>
             </div>
           </Card>
           <Card 
             className="p-4 cursor-pointer hover:border-blue-500/40 transition-colors"
             onClick={handleBackgroundVerify}
-            title="Click to start background verification scan"
+            title={t('ports.clickToStartBackgroundVerification')}
           >
             <div className="flex items-center gap-3">
               <div className="p-2 rounded-lg bg-blue-500/10">
@@ -576,14 +578,14 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {ports.filter((p) => !p.verified && p.state?.toLowerCase() === 'open').length}
                 </p>
-                <p className="text-sm text-muted-foreground">Unverified Ports</p>
+                <p className="text-sm text-muted-foreground">{t('common.unverifiedPorts')}</p>
               </div>
             </div>
           </Card>
           <Card 
             className="p-4 cursor-pointer hover:border-orange-500/40 transition-colors"
             onClick={handleServiceDetection}
-            title="Click to start service detection scan"
+            title={t('ports.clickToStartServiceDetection')}
           >
             <div className="flex items-center gap-3">
               <div className="p-2 rounded-lg bg-orange-500/10">
@@ -593,7 +595,7 @@ export default function PortsPage() {
                 <p className="text-2xl font-bold">
                   {ports.filter((p) => !p.service_name || p.service_name === 'unknown').length}
                 </p>
-                <p className="text-sm text-muted-foreground">Unknown Services</p>
+                <p className="text-sm text-muted-foreground">{t('common.unknownServices')}</p>
               </div>
             </div>
           </Card>
@@ -606,7 +608,7 @@ export default function PortsPage() {
             <CardHeader className="pb-2">
               <CardTitle className="text-base font-medium flex items-center gap-2">
                 <Network className="h-4 w-4 text-blue-500" />
-                Top Ports
+                {t('common.topPorts')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -642,7 +644,7 @@ export default function PortsPage() {
                 </div>
               ) : (
                 <div className="h-[250px] flex items-center justify-center text-muted-foreground">
-                  No port data available
+                  {t('graph.noPortDataAvailable')}
                 </div>
               )}
             </CardContent>
@@ -653,7 +655,7 @@ export default function PortsPage() {
             <CardHeader className="pb-2">
               <CardTitle className="text-base font-medium flex items-center gap-2">
                 <Shield className="h-4 w-4 text-green-500" />
-                Top Services
+                {t('common.topServices')}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -689,7 +691,7 @@ export default function PortsPage() {
                 </div>
               ) : (
                 <div className="h-[250px] flex items-center justify-center text-muted-foreground">
-                  No service data available
+                  {t('ports.noServiceDataAvailable')}
                 </div>
               )}
             </CardContent>
@@ -701,17 +703,17 @@ export default function PortsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Host</TableHead>
-                <TableHead>Port</TableHead>
-                <TableHead>Protocol</TableHead>
-                <TableHead>Service</TableHead>
-                <TableHead>Product / Version</TableHead>
-                <TableHead>State</TableHead>
-                <TableHead>Verified</TableHead>
-                <TableHead>Risk</TableHead>
-                <TableHead>Finding</TableHead>
-                <TableHead>Last Seen</TableHead>
-                <TableHead className="w-[60px]">Actions</TableHead>
+                <TableHead>{t('common.host')}</TableHead>
+                <TableHead>{t('common.port')}</TableHead>
+                <TableHead>{t('common.protocol')}</TableHead>
+                <TableHead>{t('common.service')}</TableHead>
+                <TableHead>{t('ports.productVersion')}</TableHead>
+                <TableHead>{t('common.state')}</TableHead>
+                <TableHead>{t('common.verified')}</TableHead>
+                <TableHead>{t('common.risk')}</TableHead>
+                <TableHead>{t('common.finding')}</TableHead>
+                <TableHead>{t('common.lastSeen')}</TableHead>
+                <TableHead className="w-[60px]">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -724,7 +726,7 @@ export default function PortsPage() {
               ) : filteredPorts.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={11} className="text-center py-8 text-muted-foreground">
-                    No port scan results found. Run a port scan to discover services.
+                    {t('ports.noPortScanResultsFound')}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -762,7 +764,7 @@ export default function PortsPage() {
                       ) : port.verified ? (
                         <div 
                           className="flex items-center gap-1"
-                          title={`Verified: ${port.verified_state?.toUpperCase() || 'unknown'} at ${port.verified_at ? new Date(port.verified_at).toLocaleString() : 'unknown time'}`}
+                          title={t('ports.verifiedAt', { state: port.verified_state?.toUpperCase() || t('ports.unknownState'), time: port.verified_at ? new Date(port.verified_at).toLocaleString() : t('ports.unknownTime') })}
                         >
                           <CheckCircle2 className={`h-4 w-4 ${
                             port.verified_state === 'open' ? 'text-green-500' : 
@@ -779,7 +781,7 @@ export default function PortsPage() {
                               'border-gray-500/50 text-gray-400'
                             }`}
                           >
-                            {port.verified_state || 'verified'}
+                            {port.verified_state || t('common.verified2')}
                           </Badge>
                         </div>
                       ) : (
@@ -788,23 +790,23 @@ export default function PortsPage() {
                           size="sm" 
                           className="h-6 px-2 text-xs text-muted-foreground hover:text-primary"
                           onClick={() => handleVerifyPort(port.id)}
-                          title="Run nmap verification scan"
+                          title={t('ports.runNmapVerificationScan')}
                         >
                           <ScanLine className="h-3 w-3 mr-1" />
-                          Verify
+                          {t('common.verify')}
                         </Button>
                       )}
                     </TableCell>
                     <TableCell>
                       {effectivePortState(port)?.toLowerCase() === 'filtered' ? (
-                        <Badge className="bg-yellow-500/20 text-yellow-400" title="Port is filtered - may be behind firewall">
+                        <Badge className="bg-yellow-500/20 text-yellow-400" title={t('ports.portIsFilteredMayBe')}>
                           <AlertTriangle className="h-3 w-3 mr-1" />
-                          Filtered
+                          {t('common.filtered')}
                         </Badge>
                       ) : port.is_risky ? (
                         <Badge className="bg-red-500/20 text-red-400" title={port.risk_reason}>
                           <AlertTriangle className="h-3 w-3 mr-1" />
-                          Risky
+                          {t('common.risky')}
                         </Badge>
                       ) : (
                         <span className="text-muted-foreground text-xs">-</span>
@@ -819,17 +821,17 @@ export default function PortsPage() {
                           className="inline-flex items-center gap-1 text-primary hover:underline text-sm"
                         >
                           <Shield className="h-3 w-3" />
-                          View
+                          {t('common.view')}
                           <ExternalLink className="h-3 w-3" />
                         </Link>
                       ) : port.is_risky ? (
                         <Link 
                           href={`/findings?search=port+${port.port}`}
                           className="inline-flex items-center gap-1 text-orange-400 hover:underline text-sm"
-                          title="Search for related findings"
+                          title={t('ports.searchForRelatedFindings')}
                         >
                           <Bug className="h-3 w-3" />
-                          Search
+                          {t('common.search')}
                         </Link>
                       ) : (
                         <span className="text-muted-foreground text-xs">-</span>
@@ -851,23 +853,23 @@ export default function PortsPage() {
                             disabled={verifyingPorts.has(port.id)}
                           >
                             <ScanLine className="h-4 w-4 mr-2 text-blue-500" />
-                            {port.verified ? 'Re-verify with Nmap' : 'Verify with Nmap'}
+                            {port.verified ? t('ports.reVerifyWithNmap') : t('ports.verifyWithNmap')}
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => handleCreateFinding(port.id, 'critical')}>
                             <Bug className="h-4 w-4 mr-2 text-red-500" />
-                            Create Critical Finding
+                            {t('ports.createCriticalFinding')}
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => handleCreateFinding(port.id, 'high')}>
                             <Bug className="h-4 w-4 mr-2 text-orange-500" />
-                            Create High Finding
+                            {t('ports.createHighFinding')}
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => handleCreateFinding(port.id, 'medium')}>
                             <Bug className="h-4 w-4 mr-2 text-yellow-500" />
-                            Create Medium Finding
+                            {t('ports.createMediumFinding')}
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => handleMarkRisky(port.id)}>
                             <Flag className="h-4 w-4 mr-2 text-red-500" />
-                            Mark as Risky
+                            {t('ports.markAsRisky')}
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -880,7 +882,7 @@ export default function PortsPage() {
         </Card>
 
         <div className="flex items-center justify-between mt-4 text-sm text-muted-foreground">
-          <span>Showing {filteredPorts.length} ports</span>
+          <span>{t('ports.showingPorts', { filteredPortsCount: filteredPorts.length })}</span>
         </div>
       </div>
     </MainLayout>

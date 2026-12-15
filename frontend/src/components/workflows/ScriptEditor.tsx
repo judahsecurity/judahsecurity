@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface Props {
   open: boolean;
@@ -42,6 +43,7 @@ print(f"wrote {len(lines)} lines")
 `;
 
 export function ScriptEditor({ open, organizationId, onOpenChange, onCreated }: Props) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [name, setName] = useState('Normalize hosts');
   const [language, setLanguage] = useState('python');
@@ -60,11 +62,11 @@ export function ScriptEditor({ open, organizationId, onOpenChange, onCreated }: 
         input_ports: [{ name: 'hosts', type: 'FILE_LIST' }],
         output_ports: [{ name: 'hosts', type: 'FILE_LIST' }],
       });
-      toast({ title: 'Script created' });
+      toast({ title: t('common.scriptCreated') });
       onCreated();
       onOpenChange(false);
     } catch (e: any) {
-      toast({ title: 'Failed to create script', description: e?.message, variant: 'destructive' });
+      toast({ title: t('scriptEditor.failedToCreateScript'), description: e?.message, variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -74,27 +76,27 @@ export function ScriptEditor({ open, organizationId, onOpenChange, onCreated }: 
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>New workflow script</DialogTitle>
+          <DialogTitle>{t('scriptEditor.newWorkflowScript')}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1">
-            <Label>Name</Label>
+            <Label>{t('common.name')}</Label>
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label>Language</Label>
+            <Label>{t('language.label')}</Label>
             <Select value={language} onValueChange={setLanguage}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="python">Python</SelectItem>
-                <SelectItem value="bash">Bash</SelectItem>
+                <SelectItem value="python">{t('common.python')}</SelectItem>
+                <SelectItem value="bash">{t('common.bash')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Source</Label>
+            <Label>{t('common.source')}</Label>
             <textarea
               className="w-full h-64 rounded-md border border-border bg-background p-3 font-mono text-xs"
               value={source}
@@ -104,10 +106,10 @@ export function ScriptEditor({ open, organizationId, onOpenChange, onCreated }: 
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button onClick={save} disabled={saving}>
-            Save script
+            {t('common.saveScript')}
           </Button>
         </DialogFooter>
       </DialogContent>

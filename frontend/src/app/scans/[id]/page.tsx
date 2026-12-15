@@ -41,6 +41,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface ScanResults {
   summary?: Record<string, any>;
@@ -76,6 +77,7 @@ interface Scan {
 }
 
 export default function ScanDetailPage() {
+  const { t } = useI18n();
   const params = useParams();
   const router = useRouter();
   const scanId = params.id as string;
@@ -93,8 +95,8 @@ export default function ScanDetailPage() {
       setScan(data);
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to fetch scan details',
+        title: t('common.error'),
+        description: t('scansIdDetail.failedToFetchScanDetails'),
         variant: 'destructive',
       });
     } finally {
@@ -126,14 +128,14 @@ export default function ScanDetailPage() {
     try {
       await api.cancelScan(scan.id);
       toast({
-        title: 'Scan Cancelled',
-        description: 'The scan has been stopped.',
+        title: t('common.scanCancelled'),
+        description: t('scansIdDetail.theScanHasBeenStopped'),
       });
       fetchScan();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to cancel scan',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('scansIdDetail.failedToCancelScan'),
         variant: 'destructive',
       });
     } finally {
@@ -148,15 +150,15 @@ export default function ScanDetailPage() {
     try {
       const newScan = await api.rescan(scan.id);
       toast({
-        title: 'Rescan Started',
-        description: `New scan "${newScan.name}" has been queued.`,
+        title: t('common.rescanStarted'),
+        description: t('scansIdDetail.newScanHasBeenQueued', { name: newScan.name }),
       });
       // Navigate to the new scan
       router.push(`/scans/${newScan.id}`);
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to start rescan',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('scansIdDetail.failedToStartRescan'),
         variant: 'destructive',
       });
     } finally {
@@ -171,14 +173,14 @@ export default function ScanDetailPage() {
     try {
       await api.retryScan(scan.id);
       toast({
-        title: 'Scan Retry Started',
-        description: 'The scan has been reset to pending and will be processed shortly.',
+        title: t('scansIdDetail.scanRetryStarted'),
+        description: t('scansIdDetail.theScanHasBeenReset'),
       });
       fetchScan();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to retry scan',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('scansIdDetail.failedToRetryScan'),
         variant: 'destructive',
       });
     } finally {
@@ -249,10 +251,10 @@ export default function ScanDetailPage() {
       <MainLayout>
         <div className="flex flex-col items-center justify-center h-96 gap-4">
           <AlertTriangle className="h-12 w-12 text-muted-foreground" />
-          <p className="text-muted-foreground">Scan not found</p>
+          <p className="text-muted-foreground">{t('scansIdDetail.scanNotFound')}</p>
           <Button variant="outline" onClick={() => router.push('/scans')}>
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Scans
+            {t('scansIdDetail.backToScans')}
           </Button>
         </div>
       </MainLayout>
@@ -271,7 +273,7 @@ export default function ScanDetailPage() {
         <div className="flex items-center justify-between">
           <Button variant="outline" onClick={() => router.push('/scans')}>
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Scans
+            {t('scansIdDetail.backToScans')}
           </Button>
           <div className="flex gap-2">
             {(scan.status === 'running' || scan.status === 'pending') && (
@@ -285,7 +287,7 @@ export default function ScanDetailPage() {
                 ) : (
                   <StopCircle className="h-4 w-4 mr-2" />
                 )}
-                Stop Scan
+                {t('common.stopScan')}
               </Button>
             )}
             {(scan.status === 'running' || scan.status === 'failed' || scan.status === 'cancelled') && (
@@ -299,7 +301,7 @@ export default function ScanDetailPage() {
                 ) : (
                   <RefreshCw className="h-4 w-4 mr-2" />
                 )}
-                Retry
+                {t('common.retry')}
               </Button>
             )}
             {(scan.status === 'completed' || scan.status === 'failed' || scan.status === 'cancelled') && (
@@ -312,12 +314,12 @@ export default function ScanDetailPage() {
                 ) : (
                   <Play className="h-4 w-4 mr-2" />
                 )}
-                Rescan
+                {t('common.rescan')}
               </Button>
             )}
             <Button variant="outline" onClick={handleRefresh} disabled={refreshing}>
               <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
-              Refresh
+              {t('common.refresh')}
             </Button>
           </div>
         </div>
@@ -341,7 +343,7 @@ export default function ScanDetailPage() {
                     </Badge>
                     {scan.progress > 0 && scan.progress < 100 && (
                       <span className="text-sm text-muted-foreground">
-                        {scan.progress}% complete
+                        {t('scansIdDetail.complete', { progress: scan.progress })}
                       </span>
                     )}
                   </div>
@@ -383,8 +385,8 @@ export default function ScanDetailPage() {
                   <p className="text-sm text-muted-foreground">
                     {scan.results?.targets_expanded && scan.results?.targets_original && 
                      scan.results.targets_expanded !== scan.results.targets_original
-                      ? `IPs (from ${scan.results.targets_original} ${scan.results.targets_original === 1 ? 'range' : 'ranges'})`
-                      : (scan.results?.domains_scanned != null || scan.results?.targets_crawled != null) ? 'Domains scanned' : 'Targets'}
+                      ? t('scansIdDetail.ipsFromRanges', { count: scan.results.targets_original })
+                      : (scan.results?.domains_scanned != null || scan.results?.targets_crawled != null) ? t('common.domainsScanned') : t('common.targets')}
                   </p>
                 </div>
               </div>
@@ -402,7 +404,7 @@ export default function ScanDetailPage() {
                       : scan.results?.live_hosts || scan.results?.host_results?.filter((h: any) => h.is_live).length || scan.assets_discovered || 0}
                   </p>
                   <p className="text-sm text-muted-foreground">
-                    {scan.scan_type === 'screenshot' ? 'Screenshots captured' : 'Live Assets'}
+                    {scan.scan_type === 'screenshot' ? t('common.screenshotsCaptured') : t('common.liveAssets')}
                   </p>
                 </div>
               </div>
@@ -417,7 +419,7 @@ export default function ScanDetailPage() {
                     <AlertTriangle className="h-8 w-8 text-amber-400" />
                     <div>
                       <p className="text-2xl font-bold">{scan.results?.screenshots_failed ?? 0}</p>
-                      <p className="text-sm text-muted-foreground">Screenshots failed</p>
+                      <p className="text-sm text-muted-foreground">{t('common.screenshotsFailed')}</p>
                     </div>
                   </>
                 ) : scan.scan_type === 'port_scan' ? (
@@ -425,7 +427,7 @@ export default function ScanDetailPage() {
                     <Shield className="h-8 w-8 text-purple-400" />
                     <div>
                       <p className="text-2xl font-bold">{scan.results?.ports_found || 0}</p>
-                      <p className="text-sm text-muted-foreground">Ports Found</p>
+                      <p className="text-sm text-muted-foreground">{t('common.portsFound')}</p>
                     </div>
                   </>
                 ) : (
@@ -433,7 +435,7 @@ export default function ScanDetailPage() {
                     <Bug className="h-8 w-8 text-red-400" />
                     <div>
                       <p className="text-2xl font-bold">{scan.vulnerabilities_found || 0}</p>
-                      <p className="text-sm text-muted-foreground">Vulnerabilities</p>
+                      <p className="text-sm text-muted-foreground">{t('common.vulnerabilities')}</p>
                     </div>
                   </>
                 )}
@@ -449,7 +451,7 @@ export default function ScanDetailPage() {
                   <p className="text-2xl font-bold">
                     {scan.started_at ? formatDuration(scan.started_at, scan.completed_at) : '—'}
                   </p>
-                  <p className="text-sm text-muted-foreground">Duration</p>
+                  <p className="text-sm text-muted-foreground">{t('common.duration')}</p>
                 </div>
               </div>
             </CardContent>
@@ -461,31 +463,31 @@ export default function ScanDetailPage() {
           {/* Scan Info */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg">Scan Information</CardTitle>
+              <CardTitle className="text-lg">{t('common.scanInformation')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Organization</span>
-                <span className="font-medium">{scan.organization_name || `Org #${scan.organization_id}`}</span>
+                <span className="text-muted-foreground">{t('dashboard.breakdown.group.organization')}</span>
+                <span className="font-medium">{scan.organization_name || t('scansIdDetail.org', { organization_id: scan.organization_id })}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Scan Type</span>
+                <span className="text-muted-foreground">{t('common.scanType')}</span>
                 <Badge variant="outline">{scan.scan_type?.replace(/_/g, ' ')}</Badge>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Started By</span>
+                <span className="text-muted-foreground">{t('common.startedBy')}</span>
                 <span className="font-medium">{scan.started_by || '—'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Created</span>
+                <span className="text-muted-foreground">{t('common.created')}</span>
                 <span className="text-sm">{formatDate(scan.created_at)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Started</span>
+                <span className="text-muted-foreground">{t('common.started')}</span>
                 <span className="text-sm">{scan.started_at ? formatDate(scan.started_at) : '—'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Completed</span>
+                <span className="text-muted-foreground">{t('common.completed')}</span>
                 <span className="text-sm">{scan.completed_at ? formatDate(scan.completed_at) : '—'}</span>
               </div>
             </CardContent>
@@ -494,7 +496,7 @@ export default function ScanDetailPage() {
           {/* Configuration */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg">Configuration</CardTitle>
+              <CardTitle className="text-lg">{t('common.configuration2')}</CardTitle>
             </CardHeader>
             <CardContent>
               {scan.config && Object.keys(scan.config).length > 0 ? (
@@ -503,13 +505,13 @@ export default function ScanDetailPage() {
                     <div key={key} className="flex justify-between">
                       <span className="text-muted-foreground">{key.replace(/_/g, ' ')}</span>
                       <span className="font-mono text-sm">
-                        {typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value)}
+                        {typeof value === 'boolean' ? (value ? t('common.yes') : t('common.no')) : String(value)}
                       </span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-muted-foreground text-sm">Default configuration</p>
+                <p className="text-muted-foreground text-sm">{t('common.defaultConfiguration')}</p>
               )}
             </CardContent>
           </Card>
@@ -520,22 +522,21 @@ export default function ScanDetailPage() {
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
               <Target className="h-5 w-5" />
-              Targets
+              {t('common.targets')}
               {scan.results?.targets_expanded ? (
                 <Badge variant="default" className="ml-2">
-                  {scan.results.targets_expanded.toLocaleString()} IPs
+                  {t('scansIdDetail.ips', { targets_expanded: scan.results.targets_expanded.toLocaleString() })}
                 </Badge>
               ) : (
                 <Badge variant="outline" className="ml-2">
-                  {scan.results?.targets_total || scan.targets_count || scan.targets?.length || 0} entries
-                  {scan.results?.targets_truncated ? ' (preview)' : ''}
+                  {scan.results?.targets_total || scan.targets_count || scan.targets?.length || 0} {scan.results?.targets_truncated ? t('scansIdDetail.entriesPreview') : t('scansIdDetail.entries')}
                 </Badge>
               )}
             </CardTitle>
             <CardDescription>
               {scan.results?.cidr_count && scan.results.cidr_count > 0
-                ? `${scan.results.cidr_count} CIDR ranges + ${scan.results.host_count || 0} hosts = ${scan.results.targets_expanded?.toLocaleString()} total IPs`
-                : 'Assets scanned in this job'}
+                ? t('scansIdDetail.cidrRangesHostsTotalIps', { cidr_count: scan.results.cidr_count, value: scan.results.host_count || 0, targets_expanded: scan.results.targets_expanded?.toLocaleString() })
+                : t('scansIdDetail.assetsScannedInThisJob')}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -572,7 +573,7 @@ export default function ScanDetailPage() {
               </div>
             ) : (
               <p className="text-muted-foreground text-sm">
-                No specific targets — scanning all organization assets
+                {t('scansIdDetail.noSpecificTargetsScanningAll')}
               </p>
             )}
           </CardContent>
@@ -584,13 +585,13 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Shield className="h-5 w-5 text-amber-500" />
-                AI sensitive data findings
+                {t('scansIdDetail.aiSensitiveDataFindings')}
                 <Badge variant="default" className="ml-2">
-                  {(scan.results as any).ai_secrets_urls_with_findings ?? (scan.results as any).ai_secrets_findings.length} URLs with findings
+                  {(scan.results as any).ai_secrets_urls_with_findings ?? (scan.results as any).ai_secrets_findings.length} {t('scansIdDetail.urlsWithFindings')}
                 </Badge>
               </CardTitle>
               <CardDescription>
-                Passwords, API keys, tokens, or other sensitive data detected in JS/files by AI. Review and remediate.
+                {t('scansIdDetail.passwordsApiKeysTokensOr')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -619,13 +620,13 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <FileText className="h-5 w-5" />
-                JS files for AI review
+                {t('scansIdDetail.jsFilesForAiReview')}
                 <Badge variant="default" className="ml-2">
-                  {(scan.results as any).js_files_for_review.length} URLs
+                  {(scan.results as any).js_files_for_review.length} {t('common.urls')}
                 </Badge>
               </CardTitle>
               <CardDescription>
-                Collected JS URLs for sensitive-data or AI assessment. Copy and paste into your workflow.
+                {t('scansIdDetail.collectedJsUrlsForSensitive')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -635,10 +636,10 @@ export default function ScanDetailPage() {
                 onClick={() => {
                   const list = (scan.results as any).js_files_for_review as string[];
                   navigator.clipboard.writeText(list.join('\n'));
-                  toast({ title: 'Copied', description: `${list.length} JS URLs copied to clipboard.` });
+                  toast({ title: t('common.copied'), description: t('scansIdDetail.jsUrlsCopiedToClipboard', { listCount: list.length }) });
                 }}
               >
-                Copy all URLs
+                {t('scansIdDetail.copyAllUrls')}
               </Button>
               <div className="max-h-48 overflow-auto rounded border bg-muted/30 p-2 font-mono text-xs">
                 {((scan.results as any).js_files_for_review as string[]).slice(0, 50).map((url, i) => (
@@ -646,7 +647,7 @@ export default function ScanDetailPage() {
                 ))}
                 {(scan.results as any).js_files_for_review.length > 50 && (
                   <p className="text-muted-foreground mt-1">
-                    … and {(scan.results as any).js_files_for_review.length - 50} more (use Copy all).
+                    {t('scansIdDetail.andMoreUseCopyAll', { value: (scan.results as any).js_files_for_review.length - 50 })}
                   </p>
                 )}
               </div>
@@ -660,24 +661,24 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Server className="h-5 w-5" />
-                Discovered Hosts ({scan.results.host_results.length})
+                {t('scansIdDetail.discoveredHosts')}{scan.results.host_results.length})
                 <Badge variant="default" className="ml-2">
-                  {scan.results.host_results.filter((h: any) => h.is_live).length} Live
+                  {scan.results.host_results.filter((h: any) => h.is_live).length} {t('common.live')}
                 </Badge>
               </CardTitle>
               <CardDescription>
-                Hosts discovered during the scan with their port information
+                {t('scansIdDetail.hostsDiscoveredDuringTheScan')}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Host / IP</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Open Ports</TableHead>
-                    <TableHead>Port Count</TableHead>
-                    <TableHead>Asset</TableHead>
+                    <TableHead>{t('scansIdDetail.hostIp')}</TableHead>
+                    <TableHead>{t('common.status')}</TableHead>
+                    <TableHead>{t('common.openPorts')}</TableHead>
+                    <TableHead>{t('common.portCount')}</TableHead>
+                    <TableHead>{t('common.asset')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -688,24 +689,24 @@ export default function ScanDetailPage() {
                         {host.is_cidr ? (
                           host.is_live ? (
                             <Badge className="bg-green-500/20 text-green-400">
-                              {host.live_hosts_in_cidr} / {host.usable_hosts} Live
+                              {host.live_hosts_in_cidr} / {host.usable_hosts} {t('common.live')}
                             </Badge>
                           ) : (
                             <Badge variant="secondary">
-                              0 / {host.usable_hosts ?? '?'} Live
+                              0 / {host.usable_hosts ?? '?'} {t('common.live')}
                             </Badge>
                           )
                         ) : host.is_live ? (
-                          <Badge className="bg-green-500/20 text-green-400">Live</Badge>
+                          <Badge className="bg-green-500/20 text-green-400">{t('common.live')}</Badge>
                         ) : (
-                          <Badge variant="secondary">No Response</Badge>
+                          <Badge variant="secondary">{t('common.noResponse')}</Badge>
                         )}
                       </TableCell>
                       <TableCell>
                         {host.is_cidr ? (
                           host.is_live ? (
                             <span className="text-xs text-muted-foreground">
-                              {host.live_hosts_in_cidr} host{host.live_hosts_in_cidr !== 1 ? 's' : ''} with open ports
+                              {t('scansIdDetail.hostWithOpenPorts', { count: host.live_hosts_in_cidr })}
                             </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
@@ -719,7 +720,7 @@ export default function ScanDetailPage() {
                             ))}
                             {host.open_ports.length > 10 && (
                               <Badge variant="secondary" className="text-xs">
-                                +{host.open_ports.length - 10} more
+                                {t('assetsIdDetail.more', { value: host.open_ports.length - 10 })}
                               </Badge>
                             )}
                           </div>
@@ -738,10 +739,10 @@ export default function ScanDetailPage() {
                               className="h-auto p-0 text-primary"
                               onClick={() => router.push(`/assets/${host.asset_id}`)}
                             >
-                              View Asset
+                              {t('common.viewAsset')}
                             </Button>
                             {host.asset_created && (
-                              <Badge className="bg-blue-500/20 text-blue-400 text-xs">New</Badge>
+                              <Badge className="bg-blue-500/20 text-blue-400 text-xs">{t('common.new')}</Badge>
                             )}
                           </div>
                         ) : (
@@ -762,26 +763,26 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Shield className="h-5 w-5" />
-                Port Scan Summary
+                {t('scansIdDetail.portScanSummary')}
               </CardTitle>
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="text-center p-4 bg-secondary/50 rounded-lg">
                   <p className="text-2xl font-bold text-blue-400">{scan.results.ports_found || 0}</p>
-                  <p className="text-sm text-muted-foreground">Ports Found</p>
+                  <p className="text-sm text-muted-foreground">{t('common.portsFound')}</p>
                 </div>
                 <div className="text-center p-4 bg-secondary/50 rounded-lg">
                   <p className="text-2xl font-bold text-green-400">{scan.results.ports_imported || 0}</p>
-                  <p className="text-sm text-muted-foreground">Ports Imported</p>
+                  <p className="text-sm text-muted-foreground">{t('common.portsImported')}</p>
                 </div>
                 <div className="text-center p-4 bg-secondary/50 rounded-lg">
                   <p className="text-2xl font-bold text-yellow-400">{scan.results.ports_updated || 0}</p>
-                  <p className="text-sm text-muted-foreground">Ports Updated</p>
+                  <p className="text-sm text-muted-foreground">{t('common.portsUpdated')}</p>
                 </div>
                 <div className="text-center p-4 bg-secondary/50 rounded-lg">
                   <p className="text-2xl font-bold text-purple-400">{scan.results.live_hosts || scan.results.host_results?.filter((h: any) => h.is_live).length || 0}</p>
-                  <p className="text-sm text-muted-foreground">Live Hosts</p>
+                  <p className="text-sm text-muted-foreground">{t('common.liveHosts')}</p>
                 </div>
               </div>
             </CardContent>
@@ -797,13 +798,13 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Code2 className="h-5 w-5 text-violet-400" />
-                jsluice — JS Endpoints &amp; Parameters
+                {t('scansIdDetail.jsluiceJsEndpointsParameters')}
                 <Badge variant="default" className="ml-2 bg-violet-500/20 text-violet-300 border-violet-500/30">
-                  {(scan.results as any)?.jsluice_paths?.length ?? 0} endpoints with params
+                  {(scan.results as any)?.jsluice_paths?.length ?? 0} {t('scansIdDetail.endpointsWithParams')}
                 </Badge>
               </CardTitle>
               <CardDescription>
-                Paths, query parameters, and body parameters extracted from JavaScript bundles via AST analysis.
+                {t('scansIdDetail.pathsQueryParametersAndBody')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -814,27 +815,27 @@ export default function ScanDetailPage() {
                     {(scan.results as any)?.js_files_analyzed ??
                      (scan.results as any)?.scripts_analyzed ?? 0}
                   </p>
-                  <p className="text-xs text-muted-foreground">JS Files Analyzed</p>
+                  <p className="text-xs text-muted-foreground">{t('scansIdDetail.jsFilesAnalyzed')}</p>
                 </div>
                 <div className="text-center p-3 bg-secondary/50 rounded-lg">
                   <p className="text-xl font-bold text-blue-400">
                     {(scan.results as any)?.paths_found ??
                      (scan.results as any)?.js_paths_found ?? 0}
                   </p>
-                  <p className="text-xs text-muted-foreground">Paths Found</p>
+                  <p className="text-xs text-muted-foreground">{t('common.pathsFound')}</p>
                 </div>
                 <div className="text-center p-3 bg-secondary/50 rounded-lg">
                   <p className="text-xl font-bold text-green-400">
                     {(scan.results as any)?.params_found ??
                      (scan.results as any)?.js_params_found ?? 0}
                   </p>
-                  <p className="text-xs text-muted-foreground">Parameters Extracted</p>
+                  <p className="text-xs text-muted-foreground">{t('common.parametersExtracted')}</p>
                 </div>
                 <div className="text-center p-3 bg-secondary/50 rounded-lg">
                   <p className="text-xl font-bold text-red-400">
                     {(scan.results as any)?.secrets_found ?? 0}
                   </p>
-                  <p className="text-xs text-muted-foreground">Secrets Found</p>
+                  <p className="text-xs text-muted-foreground">{t('common.secretsFound')}</p>
                 </div>
               </div>
 
@@ -843,8 +844,8 @@ export default function ScanDetailPage() {
                 <>
                   <div className="flex items-center justify-between mt-2">
                     <p className="text-sm font-medium text-muted-foreground">
-                      Endpoints with parameter data (
-                      {(scan.results as any).jsluice_paths.length} shown
+                      {t('scansIdDetail.endpointsWithParameterData')}
+                      {(scan.results as any).jsluice_paths.length} {t('common.shown2')}
                       {(scan.results as any)?.paths_found > (scan.results as any).jsluice_paths.length &&
                         ` of ${(scan.results as any).paths_found}`}
                       )
@@ -859,22 +860,22 @@ export default function ScanDetailPage() {
                           )
                           .join('\n');
                         navigator.clipboard.writeText('Method\tURL\tQuery Params\tBody Params\tSource JS\n' + rows);
-                        toast({ title: 'Copied', description: 'Endpoint data copied as TSV.' });
+                        toast({ title: t('common.copied'), description: t('scansIdDetail.endpointDataCopiedAsTsv') });
                       }}
                     >
-                      Copy as TSV
+                      {t('scansIdDetail.copyAsTsv')}
                     </Button>
                   </div>
                   <div className="rounded border overflow-hidden">
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-20">Method</TableHead>
-                          <TableHead>Endpoint / Path</TableHead>
-                          <TableHead>Query Params</TableHead>
-                          <TableHead>Body Params</TableHead>
-                          <TableHead className="w-32">Call Type</TableHead>
-                          <TableHead>Source JS</TableHead>
+                          <TableHead className="w-20">{t('common.method')}</TableHead>
+                          <TableHead>{t('scansIdDetail.endpointPath')}</TableHead>
+                          <TableHead>{t('common.queryParams')}</TableHead>
+                          <TableHead>{t('common.bodyParams')}</TableHead>
+                          <TableHead className="w-32">{t('common.callType')}</TableHead>
+                          <TableHead>{t('common.sourceJs')}</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -951,7 +952,7 @@ export default function ScanDetailPage() {
                 <details className="mt-2">
                   <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground flex items-center gap-2">
                     <Search className="h-4 w-4" />
-                    All extracted paths ({(scan.results as any).jsluice_all_paths.length}) — including paths without parameters
+                    {t('scansIdDetail.allExtractedPaths')}{(scan.results as any).jsluice_all_paths.length}{t('scansIdDetail.includingPathsWithoutParameters')}
                   </summary>
                   <div className="mt-2 max-h-64 overflow-auto rounded border bg-muted/30 p-2 font-mono text-xs space-y-1">
                     {((scan.results as any).jsluice_all_paths as any[]).map((p: any, i: number) => (
@@ -979,14 +980,14 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">
                 <FileText className="h-5 w-5" />
-                Raw Results
+                {t('common.rawResults')}
               </CardTitle>
-              <CardDescription>Full scan output data (JSON format)</CardDescription>
+              <CardDescription>{t('scansIdDetail.fullScanOutputDataJson')}</CardDescription>
             </CardHeader>
             <CardContent>
               <details className="group">
                 <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground mb-2">
-                  Click to expand raw JSON data
+                  {t('scansIdDetail.clickToExpandRawJson')}
                 </summary>
                 <pre className="bg-secondary/50 p-4 rounded-lg overflow-x-auto text-sm max-h-96 overflow-y-auto">
                   {JSON.stringify(scan.results, null, 2)}
@@ -1002,7 +1003,7 @@ export default function ScanDetailPage() {
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2 text-red-400">
                 <AlertCircle className="h-5 w-5" />
-                Error Details
+                {t('common.errorDetails')}
               </CardTitle>
             </CardHeader>
             <CardContent>
