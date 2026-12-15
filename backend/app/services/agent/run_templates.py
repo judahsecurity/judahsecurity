@@ -20,7 +20,7 @@ MODES = ("assist", "agent")
 ASSESSMENT_MODES = (None, "standard", "deep")
 MAX_TARGETS = 50
 MAX_RULES = 50
-FLAG_KEYS = {"targetless", "price_limit_usd"}
+FLAG_KEYS = {"targetless", "price_limit_usd", "run_max_seconds"}
 
 
 def _model():
@@ -107,6 +107,11 @@ def validate(db: Any, organization_id: int, data: Dict[str, Any]) -> Dict[str, A
             out["targetless"] = bool(flags["targetless"])
         if flags.get("price_limit_usd") not in (None, ""):
             out["price_limit_usd"] = max(0.0, float(flags["price_limit_usd"]))
+        if flags.get("run_max_seconds") not in (None, "", 0):
+            seconds = int(flags["run_max_seconds"])
+            if not 60 <= seconds <= 86400:
+                raise ValueError("run_max_seconds must be between 60 and 86400")
+            out["run_max_seconds"] = seconds
         clean["flags"] = out
     if "category_id" in data:
         clean["category_id"] = data.get("category_id")
@@ -157,6 +162,7 @@ def request_fields(template: Any, *, target: Optional[str] = None) -> Dict[str, 
         "assessment_policy": template.assessment_policy,
         "targetless": bool(flags.get("targetless")),
         "price_limit_usd": flags.get("price_limit_usd"),
+        "run_max_seconds": flags.get("run_max_seconds"),
         "template_id": template.id,
         "category_id": template.category_id,
     }

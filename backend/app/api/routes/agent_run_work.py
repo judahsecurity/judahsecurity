@@ -1,0 +1,353 @@
+"""Live run work control routes: rerun, delay and deadline extension (E65, E66, E68).
+
+See ``app/services/agent/run_work.py`` and ``docs/parity/n6-run-control.md``.
+
+* ``GET  /agent/sessions/{id}/work`` lists the run's work items, its live
+  budget admission and its deadline (viewer).
+* ``POST /agent/sessions/{id}/work/{item_id}/rerun`` and
+  ``POST /agent/sessions/{id}/work/rerun-blocked`` re-queue blocked/exhausted
+  items (analyst, audited).
+* ``POST /agent/sessions/{id}/work/{item_id}/schedule`` sets or clears an
+  item's ``not_before`` (analyst, audited).
+* ``POST /agent/sessions/{id}/extend`` adds seconds to the run deadline
+  (analyst, audited, capped).
+
+A live run gets the command through its owner process (G1) and applies it at
+its next think turn. A run that has ended is changed in its saved snapshot;
+with ``revive`` (default) a rerun then starts a continuation run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, require_analyst, require_viewer
+from app.models.user import User
+from app.services.agent import run_work
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/agent", tags=["agent-run-work"])
+
+
+class RerunRequest(BaseModel):
+    acknowledge_reconciliation: bool = False
+    allowance: Optional[int] = Field(default=None, ge=1, le=run_work.MAX_RERUN_ALLOWANCE)
+    revive: bool = True
+
+
+class ScheduleRequest(BaseModel):
+    # RFC 3339 with timezone, or seconds from now ("+600" / 600). Empty clears.
+    not_before: Optional[Any] = None
+
+
+class ExtendRequest(BaseModel):
+    seconds: int = Field(gt=0, le=86400)
+
+
+def _org(db: Session, user: User, session_id: str) -> int:
+    from app.api.routes.agent import _require_session_org
+
+    return _require_session_org(db, user, session_id)
+
+
+def _by(user: User) -> str:
+    return str(getattr(user, "email", "") or getattr(user, "username", "") or f"user:{user.id}")
+
+
+def _conversation(db: Session, org_id: int, session_id: str):
+    from app.models.agent_conversation import AgentConversation
+
+    return db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.organization_id == org_id).first()
+
+
+def _run_stopped(db: Session, org_id: int, session_id: str) -> bool:
+    """The operator stopped the run (stop flag, or its last ledger run was cancelled)."""
+    from app.services.agent.run_control import has_running_task, is_stop_requested
+
+    if is_stop_requested(session_id):
+        return True
+    if has_running_task(session_id):
+        return False
+    try:
+        from app.models.agent_run_ledger import AgentRunLedger
+
+        row = db.query(AgentRunLedger).filter(
+            AgentRunLedger.session_id == session_id,
+            AgentRunLedger.organization_id == org_id,
+        ).order_by(AgentRunLedger.started_at.desc()).first()
+        return bool(row is not None and row.status == "cancelled")
+    except Exception:
+        return False
+
+
+def _halted(org_id: int) -> bool:
+    from app.services.agent.kill_switch import is_halted
+
+    return bool(is_halted(org_id))
+
+
+def _audit(action: str, user: User, org_id: int, session_id: str, request: Request,
+           outcome: str = "success", **detail: Any) -> None:
+    from app.services import platform_audit
+
+    platform_audit.record(action, user=user, organization_id=org_id, target=session_id,
+                          outcome=outcome, request=request, detail=detail or None)
+
+
+def _guard(db: Session, user: User, session_id: str, request: Request, action: str) -> int:
+    """Org check, then refuse archived, stopped or emergency-stopped runs."""
+    org_id = _org(db, user, session_id)
+    reason = ""
+    conv = _conversation(db, org_id, session_id)
+    if conv is not None and getattr(conv, "archived_at", None) is not None:
+        reason = "the run is archived"
+    elif _halted(org_id):
+        reason = "emergency stop is engaged for this organization"
+    elif _run_stopped(db, org_id, session_id):
+        reason = "the run was stopped by an operator; start a new run instead"
+    if reason:
+        _audit(f"{action}_refused", user, org_id, session_id, request, outcome="denied", reason=reason)
+        raise HTTPException(status_code=409, detail=reason)
+    return org_id
+
+
+def _live(session_id: str) -> bool:
+    from app.services.agent.run_control import has_running_task
+
+    return has_running_task(session_id)
+
+
+def _http(exc: Exception) -> HTTPException:
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc).strip("'\""))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=428, detail=str(exc))
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/sessions/{session_id}/work")
+def list_run_work(session_id: str, current_user: User = Depends(require_viewer),
+                  db: Session = Depends(get_db)) -> Dict[str, Any]:
+    org_id = _org(db, current_user, session_id)
+    try:
+        view = run_work.view_for(session_id, org_id)
+    except LookupError as exc:
+        raise _http(exc) from None
+    view["running"] = _live(session_id)
+    view.pop("organization_id", None)
+    return view
+
+
+# ---------------------------------------------------------------- revive (ended runs)
+
+_reviving: set = set()
+
+
+async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> bool:
+    """Start a continuation run on an ended session so re-queued work runs.
+
+    Same path as a REST launch (background invoke, conversation saved). The
+    run restores its brain from the snapshot the rerun just changed. Returns
+    False when the session cannot be revived (pilot, runtime unavailable, or
+    a run already started)."""
+    from app.api.routes import agent as agent_routes
+    from app.services.agent.run_control import has_running_task, register_run
+
+    if conv is None or (conv.mode or "assist") == "pilot" or not agent_routes._agent_runtime_available():
+        return False
+    if session_id in _reviving or has_running_task(session_id):
+        return False
+    _reviving.add(session_id)
+    user_id, mode = conv.user_id, conv.mode or "assist"
+    await asyncio.to_thread(agent_routes._save_conversation, None, session_id, user_id, org_id,
+                            "user", note, mode=mode)
+
+    async def _run() -> None:
+        try:
+            from app.core.config import settings
+
+            orch = await agent_routes.get_agent_orchestrator(initialize=False)
+            task = asyncio.create_task(orch.invoke(
+                question=note, user_id=str(user_id), organization_id=org_id,
+                session_id=session_id, mode=mode,
+                max_iterations=settings.AGENT_WS_MAX_ITERATIONS))
+            register_run(session_id, task, org_id)
+            _reviving.discard(session_id)
+            result = await asyncio.wait_for(task, timeout=agent_routes._run_timeout_s())
+            await asyncio.to_thread(agent_routes._save_conversation, None, session_id, user_id,
+                                    org_id, "agent", result.error or result.answer or "", result,
+                                    mode=mode)
+        except Exception:
+            logger.exception("rerun revive failed for session %s", session_id)
+        finally:
+            _reviving.discard(session_id)
+
+    asyncio.create_task(_run())
+    return True
+
+
+def _revive_note(items: List[Dict[str, Any]]) -> str:
+    names = "; ".join(f"{i['id']} ({i['specialist']}: {i['title'][:80]})" for i in items[:8])
+    return ("[operator rerun] Re-queued work items: " + names + ". Continue the assessment: "
+            "dispatch fireteam_dispatch(specialists='auto') for the re-queued items, verify any "
+            "candidates, then report.")
+
+
+async def _rerun_ended(db: Session, org_id: int, session_id: str, item_ids: List[str],
+                       body: RerunRequest, by: str) -> Dict[str, Any]:
+    """Rerun items of an ended run in its snapshot, then optionally revive it."""
+    from app.services.agent.run_snapshot import load_run_snapshot, save_run_snapshot
+
+    snap = await asyncio.to_thread(load_run_snapshot, org_id, session_id)
+    brain = snap.get("engagement_brain") if isinstance(snap, dict) else None
+    if not isinstance(brain, dict):
+        raise LookupError("this run has no saved work to rerun")
+    done, skipped = [], []
+    for item_id in item_ids:
+        try:
+            done.append(run_work.rerun_in_brain(
+                brain, item_id, allowance=run_work.rerun_allowance(body.allowance),
+                acknowledge_reconciliation=body.acknowledge_reconciliation, by=by))
+        except (LookupError, ValueError, PermissionError) as exc:
+            if len(item_ids) == 1:
+                raise
+            skipped.append({"id": item_id, "reason": str(exc)})
+    if done:
+        snap["engagement_brain"] = brain
+        await asyncio.to_thread(save_run_snapshot, org_id, session_id, snap)
+    revived = False
+    if done and body.revive:
+        revived = await revive_run(session_id, org_id, _conversation(db, org_id, session_id),
+                                   _revive_note(done))
+    return {"applied": "snapshot", "rerun": done, "skipped": skipped, "revived": revived}
+
+
+@router.post("/sessions/{session_id}/work/{item_id}/rerun")
+async def rerun_work_item(session_id: str, item_id: str, body: RerunRequest, request: Request,
+                          current_user: User = Depends(require_analyst),
+                          db: Session = Depends(get_db)) -> Dict[str, Any]:
+    org_id = _guard(db, current_user, session_id, request, "agent.work.rerun")
+    by = _by(current_user)
+    try:
+        if _live(session_id):
+            out = await asyncio.to_thread(run_work.queue_command, session_id, {
+                "kind": "rerun", "item_id": item_id, "organization_id": org_id, "by": by,
+                "allowance": run_work.rerun_allowance(body.allowance),
+                "acknowledge_reconciliation": body.acknowledge_reconciliation})
+            out = {"applied": "next_turn", **out}
+        else:
+            out = await _rerun_ended(db, org_id, session_id, [item_id], body, by)
+    except (LookupError, ValueError, PermissionError) as exc:
+        _audit("agent.work.rerun_refused", current_user, org_id, session_id, request,
+               outcome="denied", item_id=item_id, reason=str(exc))
+        raise _http(exc) from None
+    _audit("agent.work.rerun", current_user, org_id, session_id, request, item_id=item_id,
+           applied=out.get("applied"), revived=out.get("revived", False),
+           acknowledge_reconciliation=body.acknowledge_reconciliation)
+    return {"ok": True, "session_id": session_id, **out}
+
+
+@router.post("/sessions/{session_id}/work/rerun-blocked")
+async def rerun_blocked_work(session_id: str, body: RerunRequest, request: Request,
+                             current_user: User = Depends(require_analyst),
+                             db: Session = Depends(get_db)) -> Dict[str, Any]:
+    org_id = _guard(db, current_user, session_id, request, "agent.work.rerun_blocked")
+    by = _by(current_user)
+    try:
+        view = run_work.view_for(session_id, org_id)
+    except LookupError as exc:
+        raise _http(exc) from None
+    candidates = [i for i in view["items"] if i["state"] in run_work.RERUNNABLE]
+    skipped = [{"id": i["id"], "reason": i["not_rerunnable_reason"]}
+               for i in candidates if not i["rerunnable"]]
+    wanted = []
+    for item in candidates:
+        if not item["rerunnable"]:
+            continue
+        if item["recovery_required"] and not body.acknowledge_reconciliation:
+            skipped.append({"id": item["id"], "reason": "needs acknowledge_reconciliation"})
+            continue
+        wanted.append(item["id"])
+    queued: List[str] = []
+    out: Dict[str, Any] = {}
+    if wanted and _live(session_id):
+        for item_id in wanted:
+            try:
+                await asyncio.to_thread(run_work.queue_command, session_id, {
+                    "kind": "rerun", "item_id": item_id, "organization_id": org_id, "by": by,
+                    "allowance": run_work.rerun_allowance(body.allowance),
+                    "acknowledge_reconciliation": body.acknowledge_reconciliation})
+                queued.append(item_id)
+            except (LookupError, ValueError, PermissionError) as exc:
+                skipped.append({"id": item_id, "reason": str(exc)})
+        out = {"applied": "next_turn", "queued": queued}
+    elif wanted:
+        try:
+            out = await _rerun_ended(db, org_id, session_id, wanted, body, by)
+        except (LookupError, ValueError, PermissionError) as exc:
+            raise _http(exc) from None
+        queued = [i["id"] for i in out.get("rerun", [])]
+        skipped.extend(out.pop("skipped", []))
+    _audit("agent.work.rerun_blocked", current_user, org_id, session_id, request,
+           count=len(queued), skipped=len(skipped), applied=out.get("applied", "none"))
+    return {"ok": True, "session_id": session_id, "count": len(queued), "skipped": skipped, **out}
+
+
+@router.post("/sessions/{session_id}/work/{item_id}/schedule")
+async def schedule_work_item(session_id: str, item_id: str, body: ScheduleRequest, request: Request,
+                             current_user: User = Depends(require_analyst),
+                             db: Session = Depends(get_db)) -> Dict[str, Any]:
+    org_id = _guard(db, current_user, session_id, request, "agent.work.schedule")
+    try:
+        due = run_work.parse_not_before(body.not_before)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    try:
+        if _live(session_id):
+            out = await asyncio.to_thread(run_work.queue_command, session_id, {
+                "kind": "schedule", "item_id": item_id, "organization_id": org_id,
+                "by": _by(current_user), "not_before": due})
+            out = {"applied": "next_turn", **out}
+        else:
+            from app.services.agent.run_snapshot import load_run_snapshot, save_run_snapshot
+
+            snap = await asyncio.to_thread(load_run_snapshot, org_id, session_id)
+            brain = snap.get("engagement_brain") if isinstance(snap, dict) else None
+            if not isinstance(brain, dict):
+                raise LookupError("this run has no saved work")
+            item = run_work.schedule_in_brain(brain, item_id, due)
+            snap["engagement_brain"] = brain
+            await asyncio.to_thread(save_run_snapshot, org_id, session_id, snap)
+            out = {"applied": "snapshot", "item": item}
+    except (LookupError, ValueError, PermissionError) as exc:
+        raise _http(exc) from None
+    _audit("agent.work.schedule", current_user, org_id, session_id, request, item_id=item_id,
+           not_before=run_work._iso(due) if due else "")
+    return {"ok": True, "session_id": session_id, "not_before": run_work._iso(due) if due else "",
+            **out}
+
+
+@router.post("/sessions/{session_id}/extend")
+async def extend_run_deadline(session_id: str, body: ExtendRequest, request: Request,
+                              current_user: User = Depends(require_analyst),
+                              db: Session = Depends(get_db)) -> Dict[str, Any]:
+    org_id = _guard(db, current_user, session_id, request, "agent.run.extend")
+    try:
+        out = await asyncio.to_thread(run_work.extend_deadline, session_id, body.seconds,
+                                      by=_by(current_user), organization_id=org_id)
+    except (LookupError, ValueError, PermissionError) as exc:
+        _audit("agent.run.extend_refused", current_user, org_id, session_id, request,
+               outcome="denied", seconds=body.seconds, reason=str(exc))
+        raise _http(exc) from None
+    _audit("agent.run.extend", current_user, org_id, session_id, request, seconds=body.seconds,
+           extended_seconds=out.get("extended_seconds"), deadline_at=out.get("deadline_at"))
+    return {"ok": True, "session_id": session_id, **out}

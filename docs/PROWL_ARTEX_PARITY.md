@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 70 | 18 | 47 | 1 | 3 | 1 |
+| Agent engine | 70 | 18 | 51 | 0 | 0 | 1 |
 | Traffic, evidence, control | 65 | 15 | 48 | 0 | 2 | 0 |
 | Platform, integrations | 66 | 11 | 53 | 1 | 1 | 0 |
-| **Total** | **201** | **44** | **148** | **2** | **6** | **1** |
+| **Total** | **201** | **44** | **152** | **1** | **3** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -175,12 +175,12 @@ accepts target approvals).
 | E60 | APK static surface extractor (`android_surface.v1`) | DONE | N2: pure-Python AXML/ARSC/manifest/deep-link/NSC/host/secret extractor, zip-bomb caps; tool `android_surface` |
 | E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated |
 | E62 | Coverage entry vector + `requires_device` cells | DONE | N2: web/android_static/device vectors; device cells don't block completion |
-| E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | MISSING | Nearest: MCP platform `start_run`, Telegram `/run` |
+| E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | DONE | N6: orchestrator chat (`AGENT_MAIN_AGENT`, off): start/list/status/stop/steer runs, trace search, LLM profile names, disabled tool/skill/MCP drafts for admin approval; role+org checked, audited per call. Pause = stop |
 | E64 | Interactive PTY shell sessions in the sandbox | DONE | N5: `shell_open/send/read/close/list` on a pty under a per-job uid, every line through the interception gate (`AGENT_SANDBOX_PTY`, off) |
-| E65 | Re-run blocked/exhausted work items | PARTIAL | N1: rerun for blocked scheduled-assessment work; live in-run intents are in-memory only |
-| E66 | Delayed intents (`not_before`) | MISSING | E31 waits have no due time |
+| E65 | Re-run blocked/exhausted work items | DONE | N1 scheduled work; N6: live fireteam work items (task graph) as a G1 read model, rerun / rerun-blocked inside the live budget, revives an ended run. Hunt-engine intents stay planner-owned |
+| E66 | Delayed intents (`not_before`) | DONE | N6: `not_before` on task-graph items (dispatch arg + operator API), filtered before the wave cut, planner sees "waiting until", bounded by `AGENT_MAX_WORK_DELAY_SECONDS` |
 | E67 | Bot-checkpoint detection in HTTP tools | DONE | D4: `bot_checkpoint.py` (Cloudflare/Akamai/PerimeterX/DataDome/Imperva markers) in HTTP tools and probe egress; host cool-down + halved rate |
-| E68 | Task deadline extension | MISSING | Needs a run wall clock first |
+| E68 | Task deadline extension | DONE | N6: run deadline (`AGENT_RUN_MAX_SECONDS`, per run/template) with wrap-up at turn boundaries; `POST /agent/sessions/{id}/extend`, capped total |
 | E69 | White-box code audit | HAVE | `services/pentest/source_analysis.py` |
 | E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
 

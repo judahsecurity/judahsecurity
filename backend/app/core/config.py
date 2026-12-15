@@ -322,6 +322,18 @@ class Settings(BaseSettings):
     # new tools and writes a partial report, like the iteration cap.
     AGENT_RUN_TOKEN_BUDGET: int = 0
     AGENT_RUN_COST_BUDGET_USD: float = 0.0
+    # Run control (docs/parity/n6-run-control.md).
+    # Optional wall-clock deadline per run (0 = none). Checked at turn
+    # boundaries; the run then wraps up like a budget wrap-up (E68).
+    AGENT_RUN_MAX_SECONDS: int = 0
+    # Total seconds operators may add to one run's deadline (E68).
+    AGENT_RUN_MAX_EXTENSION_SECONDS: int = 7200
+    # Attempts one operator rerun grants a blocked/exhausted work item (E65, max 3).
+    AGENT_RERUN_ATTEMPTS: int = 1
+    # Longest delay (not_before) a work item may be given (E66).
+    AGENT_MAX_WORK_DELAY_SECONDS: int = 3600
+    # Orchestrator chat: a conversation that drives runs through operator tools (E63).
+    AGENT_MAIN_AGENT: bool = False
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
     # loop stops picking new tools and wraps up with a partial report. Keep below
     # AGENT_REQUEST_TIMEOUT_SECONDS so the graceful path wins over the hard cutoff.

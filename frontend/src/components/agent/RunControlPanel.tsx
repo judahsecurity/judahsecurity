@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/store/auth";
 import { NoiseTab, ScopeRequestsTab } from "@/components/agent/NetworkControlTabs";
+import { RunWorkSection } from "@/components/agent/RunWorkSection";
 import {
   api,
   AgentDeepenableFinding,
@@ -107,6 +108,7 @@ export function RunControlPanel({ sessionId, runActive, onTakeOverBrowser }: {
           <TabsContent value="specialists">
             <SpecialistsTab sessionId={sessionId} view={view} onChange={refresh} onError={fail}
               onTakeOverBrowser={onTakeOverBrowser} />
+            <RunWorkSection sessionId={sessionId} runActive={runActive} readOnly={readOnly} />
           </TabsContent>
           <TabsContent value="constraints">
             <ConstraintsTab sessionId={sessionId} rows={view?.constraints ?? []} onChange={refresh} onError={fail} />

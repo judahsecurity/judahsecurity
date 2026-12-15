@@ -29,6 +29,25 @@ NODE_BLOCKED = "blocked"
 NODE_RETRY = "retry"
 
 _TERMINAL = {NODE_PROVEN, NODE_KILLED}
+
+
+def _clock() -> float:
+    """Wall clock used for leases and delays (tests replace it)."""
+    return time.time()
+
+
+def is_delayed(node: "TaskNode", now: Optional[float] = None) -> bool:
+    """True while a delayed node's due time is still in the future."""
+    due = float(getattr(node, "not_before", 0.0) or 0.0)
+    if due <= 0:
+        return False
+    return due > (_clock() if now is None else float(now))
+
+
+def _iso(ts: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 _OPEN_HYP = {"open", "in_progress"}
 _COVERAGE_SPECIALISTS = {"coverage"}
 _COVERAGE_METHOD_IDS = {"coverage_known_vulns"}
@@ -67,6 +86,11 @@ class TaskNode:
     recovery_required: bool = False
     # Set once a weak negative has been sent back for its one re-check.
     rechecked: bool = False
+    # Delayed work (E66): epoch seconds before which the node is not claimable.
+    # 0 = claimable now. The node keeps its status; only claiming checks it.
+    not_before: float = 0.0
+    # Operator reruns granted to this node (E65, run_work.py).
+    reruns: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -114,6 +138,7 @@ class PenetrationTaskGraph:
             "killed": [],
             "pending": [],
         }
+        now = _clock()
         for n in self.nodes.values():
             waiting_on = [
                 self.nodes[dep_id].title
@@ -136,6 +161,8 @@ class PenetrationTaskGraph:
                 "lease_id": n.lease_id,
                 "lease_deadline": n.lease_deadline,
                 "recovery_required": n.recovery_required,
+                "not_before": float(n.not_before or 0.0),
+                "waiting_until": _iso(n.not_before) if is_delayed(n, now) else "",
                 "blocked_reason": n.blocked_reason or (
                     "Waiting for prerequisite: " + ", ".join(waiting_on[:3])
                     if n.status == NODE_BLOCKED and waiting_on else ""
@@ -320,13 +347,21 @@ def ready_wave(
     *,
     max_specialists: int = 6,
     include_app_mapper: bool = False,
+    now: Optional[float] = None,
 ) -> List[str]:
-    """Specialist names whose ready nodes can run in this swarm wave."""
+    """Specialist names whose ready nodes can run in this swarm wave.
+
+    Delayed nodes (``not_before`` in the future) are filtered out before the
+    wave is cut, so a delayed high-priority node never takes a slot from
+    ordinary ready work.
+    """
+    current = _clock() if now is None else float(now)
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     ready_nodes = [
         n
         for n in graph.nodes.values()
         if n.status == NODE_READY and n.specialist not in _JUDGE_ROLES
+        and not is_delayed(n, current)
     ]
     ready_nodes.sort(key=lambda n: (pri.get(n.priority, 9), n.attempts, n.title))
 
@@ -357,7 +392,7 @@ def claim_task_leases(
     now: Optional[float] = None,
 ) -> Dict[str, TaskLease]:
     """Lease one ready hypothesis per specialist for the next executor wave."""
-    current = time.time() if now is None else float(now)
+    current = _clock() if now is None else float(now)
     wanted = list(dict.fromkeys(str(name) for name in specialists if name))
     pri = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     leases: Dict[str, TaskLease] = {}
@@ -369,6 +404,7 @@ def claim_task_leases(
             and node.status == NODE_READY
             and not node.recovery_required
             and not node.lease_id
+            and not is_delayed(node, current)
         ]
         candidates.sort(
             key=lambda node: (
@@ -439,7 +475,7 @@ def claim_next(
     This function does not await, so under asyncio a check-and-lease cannot be
     interleaved with another worker's claim. Callers on threads must hold a lock.
     """
-    current = time.time() if now is None else float(now)
+    current = _clock() if now is None else float(now)
     busy = {str(name) for name in busy_specialists if name}
     busy |= {
         node.specialist for node in graph.nodes.values()
@@ -453,6 +489,7 @@ def claim_next(
         and node.specialist not in busy
         and not node.recovery_required
         and not node.lease_id
+        and not is_delayed(node, current)
     ]
     if not candidates:
         return None
@@ -500,7 +537,7 @@ def recover_interrupted_leases(
     now: Optional[float] = None,
 ) -> List[str]:
     """Quarantine expired work; an unknown side effect must not be replayed."""
-    current = time.time() if now is None else float(now)
+    current = _clock() if now is None else float(now)
     recovered: List[str] = []
     for node in graph.nodes.values():
         if (
@@ -791,9 +828,11 @@ def wave_changes(
 def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -> str:
     """Compact PTG view for Joshua — summaries only, no scan dumps."""
     snap = graph.snapshot()
+    delayed = [r for r in snap.get("ready") or [] if r.get("waiting_until")]
+    snap["ready"] = [r for r in snap.get("ready") or [] if not r.get("waiting_until")]
     lines = [
         "PENETRATION TASK GRAPH (schedule this; do not hunt it yourself):",
-        f"  ready={len(snap['ready'])} running={len(snap['running'])} "
+        f"  ready={len(snap['ready'])} waiting={len(delayed)} running={len(snap['running'])} "
         f"blocked={len(snap['blocked'])} retry={len(snap['retry'])} "
         f"proven={len(snap['proven'])} killed={len(snap['killed'])}",
     ]
@@ -810,6 +849,13 @@ def format_graph_for_scheduler(graph: PenetrationTaskGraph, *, limit: int = 8) -
             )
             if row.get("recovery_required"):
                 lines.append(f"      recovery: {row.get('blocked_reason')}")
+    if delayed:
+        lines.append("  waiting (delayed, not claimable yet; other work proceeds):")
+        for row in sorted(delayed, key=lambda r: r.get("not_before") or 0)[:limit]:
+            lines.append(
+                f"    - [{row['priority']}] {row['specialist']} id={row['id']} "
+                f"waiting until {row['waiting_until']} | {row['title']}"
+            )
     proven = snap.get("proven") or []
     killed = snap.get("killed") or []
     if proven:
