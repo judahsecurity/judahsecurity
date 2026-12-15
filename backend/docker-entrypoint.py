@@ -64,6 +64,9 @@ def main() -> None:
             or "/app/data/interactsh"
         ),
     }
+    anchor_file = (os.environ.get("AUDIT_CHAIN_ANCHOR_FILE") or "").strip()
+    if anchor_file:
+        writable_directories.add(Path(anchor_file).parent)
     for directory in writable_directories:
         try:
             directory.mkdir(parents=True, exist_ok=True)
