@@ -753,6 +753,16 @@ class AgentOrchestrator:
             return None
         return deadline - time.monotonic()
 
+    @staticmethod
+    def _run_deadline_reason(state: AgentState) -> Optional[str]:
+        """Completion reason once the run's wall-clock deadline passed (E68)."""
+        try:
+            from app.services.agent.run_work import deadline_reason
+
+            return deadline_reason(state.get("session_id"))
+        except Exception:
+            return None
+
     def _turn_budget_exceeded(self) -> bool:
         """True once the turn wall-clock budget has been spent."""
         remaining = self._turn_time_remaining()
@@ -1852,6 +1862,45 @@ class AgentOrchestrator:
                                          "message": deepen_note[:400], "count": len(deepened)})
         except Exception:
             logger.exception("operator deepen drain failed")
+
+        # Operator work control (E65/E66, run_work.py): reruns and delays of
+        # task-graph items, queued by the API (G1-routed) and applied here,
+        # the run's single writer point. Then publish the work read model.
+        try:
+            from app.services.agent import run_work
+
+            work_brain, work_results = run_work.apply_commands(
+                session_id, state.get("engagement_brain"), manager=self.tool_manager)
+            if work_results:
+                if work_brain is not None:
+                    state = {**state, "engagement_brain": work_brain}
+                    inbox_brain_update = work_brain
+                    if self.tool_manager is not None:
+                        self.tool_manager._engagement_brain = work_brain
+                    if org_id and session_id:
+                        from app.services.agent.run_snapshot import save_run_snapshot
+
+                        await asyncio.to_thread(save_run_snapshot, org_id, session_id, state)
+                work_note = run_work.commands_note(work_results)
+                operator_steers.append(work_note)
+                inbox_trace.append(
+                    ExecutionStep(
+                        iteration=iteration,
+                        phase=phase,
+                        thought="Operator changed queued work items (rerun / delay)",
+                        reasoning="Operator work control is applied before planning",
+                        tool_name="operator_work_control",
+                        tool_args={"count": len(work_results)},
+                        tool_output=work_note[:4000],
+                        success=any(r.get("ok") for r in work_results),
+                    ).model_dump()
+                )
+                await self._emit_status({"type": "work_control", "message": work_note[:400],
+                                         "results": work_results[:20]})
+            run_work.publish(session_id, org_id, state.get("engagement_brain"),
+                             manager=self.tool_manager)
+        except Exception:
+            logger.exception("operator work control failed")
 
         # Operator-captured logged-in traffic (capture extension / HAR upload).
         try:
@@ -4492,6 +4541,8 @@ class AgentOrchestrator:
                 "gathered so far. Ask a follow-up to continue where this left off."
             )
         if not completion_reason:
+            completion_reason = self._run_deadline_reason(state)
+        if not completion_reason:
             completion_reason = self._spend_budget_reason(state)
         if not completion_reason and state.get("current_iteration", 0) >= state.get("max_iterations", 15):
             completion_reason = "Iteration budget reached; reporting partial coverage"
@@ -4765,7 +4816,7 @@ class AgentOrchestrator:
         from app.services.agent.run_control import is_stop_requested
         if is_stop_requested(state.get("session_id")):
             return "generate_response"
-        if self._turn_budget_exceeded():
+        if self._turn_budget_exceeded() or self._run_deadline_reason(state):
             return "generate_response"
         if self._spend_budget_reason(state):
             return "generate_response"
@@ -4800,7 +4851,7 @@ class AgentOrchestrator:
             return "generate_response"
         if state.get("task_complete"):
             return "generate_response"
-        if self._turn_budget_exceeded():
+        if self._turn_budget_exceeded() or self._run_deadline_reason(state):
             return "generate_response"
         if self._spend_budget_reason(state):
             return "generate_response"
@@ -4972,6 +5023,7 @@ class AgentOrchestrator:
         assessment_mode: Optional[str] = None,
         turn_budget_seconds: Optional[float] = None,
         source_dir: Optional[str] = None,
+        run_max_seconds: Optional[float] = None,
     ) -> InvokeResponse:
         """Main entry point for agent invocation.
         
@@ -5087,6 +5139,10 @@ class AgentOrchestrator:
 
             _max_iterations_var.set(max_iterations)
             self._start_turn_deadline(turn_budget_seconds)
+            # Optional run wall-clock deadline (E68, run_work.py): explicit
+            # per run/template, else AGENT_RUN_MAX_SECONDS; unset = none.
+            from app.services.agent import run_work as _run_work
+            _run_work.arm_deadline(session_id, organization_id, run_max_seconds)
             set_autonomous_mode(mode in ("agent", "pilot"))
             logger.info(f"[{user_id}/{session_id}] Invoking with: {question[:100]}... (mode={mode}, max_iter={max_iterations or 'default'}, depth={current_assessment_depth.get().name})")
             if price_limit_usd is not None:
@@ -5235,6 +5291,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_work as _run_work
+            _run_work.clear_deadline(session_id)
+            _run_work.forget(session_id)
             if status_callback:
                 self.clear_status_callback()
     

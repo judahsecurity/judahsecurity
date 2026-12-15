@@ -47,6 +47,7 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import agent_run_work as agent_run_work_router
 from app.api.routes import agent_target_gate as agent_target_gate_router
 from app.api.routes import agent_waf as agent_waf_router
 from app.api.routes import agent_skill_library as agent_skill_library_router
@@ -284,6 +285,7 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_run_work_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_target_gate_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_waf_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skill_library_router.router, prefix=settings.API_PREFIX)

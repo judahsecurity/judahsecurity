@@ -187,6 +187,8 @@ class AgentQueryRequest(BaseModel):
     # framed context blocks for the agent (agent_workspace.chat_context_block).
     attachments: Optional[list[str]] = Field(default=None, max_length=10)
     mentions: Optional[list[dict]] = Field(default=None, max_length=10)
+    # Run wall-clock deadline in seconds (E68); unset uses AGENT_RUN_MAX_SECONDS.
+    run_max_seconds: Optional[int] = Field(default=None, ge=60, le=86400)
 
     @field_validator("question")
     @classmethod
@@ -849,6 +851,7 @@ async def query_agent(
     user_id = current_user.id
     load_session_id = request.load_session_id
     price_limit_usd = request.price_limit_usd
+    run_max_seconds = request.run_max_seconds
     assessment_mode = request.assessment_mode
     todos = initial_todos
 
@@ -873,6 +876,7 @@ async def query_agent(
                     pilot_config=pilot_config,
                     assessment_mode=assessment_mode,
                     source_dir=source_dir,
+                    run_max_seconds=run_max_seconds,
                 )
             )
             register_run(session_id, invoke_task, org_id)

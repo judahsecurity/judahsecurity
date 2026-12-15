@@ -61,6 +61,7 @@ _lock = threading.Lock()
 # Modules that register callbacks at import time.
 _REGISTRANTS = (
     "app.services.agent.run_control",
+    "app.services.agent.run_work",
     "app.services.agent.interception_store",
     "app.services.agent.mutation_leases",
     "app.services.agent.request_budget",

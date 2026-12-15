@@ -14865,6 +14865,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         completed_coverage_count: int = 0,
         goal_id: str = "",
         reopen_reason: str = "",
+        not_before: str = "",
+        defer_hypothesis_ids: Optional[List[str]] = None,
     ) -> str:
         """Scatter-gather: spawn N parallel specialist sub-agents on the same mission.
 
@@ -14888,6 +14890,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             goal_id: Run goal this wave serves (``G1``...), when run goals are on.
             reopen_reason: What changed, when this wave re-opens work on a
                 constant-response route (required there in strict gate mode).
+            not_before: Delay work: an RFC 3339 time with timezone, or seconds
+                from now (``"+600"``). Applies to ``defer_hypothesis_ids`` only;
+                those items are not claimed before then, the rest of the wave
+                proceeds. Bounded by AGENT_MAX_WORK_DELAY_SECONDS.
+            defer_hypothesis_ids: Task-graph ids (hypothesis ids) to delay.
         """
         from app.services.agent.constant_gate import reopen_reason_var
 
@@ -14984,6 +14991,28 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 chosen = None
 
         graph = sync_graph_from_brain(brain)
+        deferred_note: Dict[str, Any] = {}
+        if not_before or defer_hypothesis_ids:
+            # Delayed work (E66): mark the named items, then select as usual.
+            from app.services.agent.run_work import parse_not_before
+
+            ids = [str(i) for i in (defer_hypothesis_ids or []) if str(i).strip()]
+            if not ids:
+                return "Error: not_before needs defer_hypothesis_ids (the task-graph ids to delay)."
+            try:
+                due = parse_not_before(not_before) if not_before else 0.0
+            except ValueError as exc:
+                return f"Error: {exc}"
+            unknown = [i for i in ids if i not in graph.nodes]
+            if unknown:
+                return f"Error: unknown task-graph ids: {', '.join(unknown[:8])}"
+            for i in ids:
+                if graph.nodes[i].status not in ("proven", "killed", "running"):
+                    graph.nodes[i].not_before = due
+            persist_graph(brain, graph)
+            from app.services.agent.run_work import _iso as _due_iso
+
+            deferred_note = {"deferred": ids, "not_before": _due_iso(due) if due else ""}
         self._engagement_brain = brain.to_dict()
 
         def _checkpoint_task_graph() -> None:
@@ -15212,9 +15241,14 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     "selection_source": "no_ready_hypothesis",
                     "task_graph": graph.snapshot(),
                     "task_graph_prompt": format_graph_for_scheduler(graph),
+                    **deferred_note,
                     "message": (
                         "No hypothesis can be leased. Resolve dependencies or "
                         "reconcile interrupted execution before dispatch."
+                        + (" Some work is delayed: it is waiting until its due time "
+                           "(see the waiting rows) and is not finished."
+                           if any(n.not_before and n.status == "ready"
+                                  for n in graph.nodes.values()) else "")
                     ),
                 },
                 indent=2,

@@ -894,6 +894,51 @@ export interface AgentCredentialSecret {
   headers?: Record<string, string>;
 }
 
+/** A fireteam work item (task-graph node) of a run (N6, E65/E66). */
+export interface AgentRunWorkItem {
+  id: string;
+  title: string;
+  specialist: string;
+  priority: string;
+  status: string;
+  state: 'blocked' | 'exhausted' | 'waiting_dependency' | 'delayed' | 'ready' | 'running' | 'retry'
+    | 'proven' | 'killed' | 'pending';
+  attempts: number;
+  max_attempts: number;
+  reruns: number;
+  blocked_reason: string;
+  last_failure: string;
+  recovery_required: boolean;
+  not_before: number;
+  waiting_until: string;
+  rerunnable: boolean;
+  not_rerunnable_reason: string;
+}
+
+/** Run wall-clock deadline (N6, E68). */
+export interface AgentRunDeadline {
+  started_at: string;
+  deadline_at: string;
+  deadline_unix: number;
+  base_seconds: number;
+  extended_seconds: number;
+  max_extension_seconds: number;
+  remaining_seconds: number;
+  expired: boolean;
+}
+
+export interface AgentRunWorkView {
+  session_id: string;
+  live: boolean;
+  running: boolean;
+  source: 'local' | 'shared' | 'snapshot';
+  items: AgentRunWorkItem[];
+  counts: Record<string, number>;
+  budget: { bounded: boolean; admits: boolean; reason: string };
+  deadline: AgentRunDeadline | null;
+  pending_commands: number;
+}
+
 export interface AgentRunControlView {
   session_id: string;
   run_in_progress: boolean;
@@ -6225,6 +6270,36 @@ class ApiClient {
     const response = await this.client.post(
       `/agent/sessions/${sessionId}/specialists/${specialistId}/kill`, { reason });
     return response.data as { killed: boolean; tool_inflight: boolean };
+  }
+
+  async getAgentRunWork(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/work`);
+    return response.data as AgentRunWorkView;
+  }
+
+  async rerunAgentWorkItem(sessionId: string, itemId: string,
+    body: { acknowledge_reconciliation?: boolean; allowance?: number; revive?: boolean } = {}) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/work/${encodeURIComponent(itemId)}/rerun`, body);
+    return response.data as { ok: boolean; applied: 'next_turn' | 'snapshot'; revived?: boolean };
+  }
+
+  async rerunBlockedAgentWork(sessionId: string,
+    body: { acknowledge_reconciliation?: boolean; revive?: boolean } = {}) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/work/rerun-blocked`, body);
+    return response.data as { ok: boolean; count: number; skipped: { id: string; reason: string }[];
+      applied?: string; revived?: boolean };
+  }
+
+  async scheduleAgentWorkItem(sessionId: string, itemId: string, notBefore: string | number | null) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/work/${encodeURIComponent(itemId)}/schedule`, { not_before: notBefore });
+    return response.data as { ok: boolean; not_before: string; applied: string };
+  }
+
+  async extendAgentRun(sessionId: string, seconds: number) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/extend`, { seconds });
+    return response.data as AgentRunDeadline & { ok: boolean; added_seconds: number };
   }
 
   async answerAgentSpecialist(sessionId: string, specialistId: string, questionId: string, answer: string) {
