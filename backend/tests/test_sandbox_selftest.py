@@ -100,7 +100,8 @@ def test_run_selftest_stores_result_logs_and_gates_sandbox(monkeypatch, caplog):
     assert sent["hosts"] == [st.SELFTEST_SCOPE] and sent["job"]["command"].startswith("python3 -I -c")
     assert os.environ[st.CANARY_ENV] in sent["job"]["command"]
     assert st.last_result()["status"] == "failed"
-    # Not required: sandbox tools still run. Required: refused.
+    # Not required: sandbox tools still run. Required (the default, s2): refused.
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_REQUIRE_SELFTEST", False)
     assert st.sandbox_refusal() == ""
     monkeypatch.setattr(settings, "AGENT_SANDBOX_REQUIRE_SELFTEST", True)
     assert "self-test failed" in st.sandbox_refusal()
@@ -156,3 +157,118 @@ def test_admin_health_and_rerun_routes(monkeypatch):
     health = client.get("/admin/sandbox/health").json()
     assert health["selftest"]["status"] == "passed" and health["runner"]["reachable"] is True
     assert audits == ["sandbox.selftest"]
+
+
+# ------------------------------------------------- s2: direct public egress
+
+
+def test_public_targets_parse_tcp_udp_and_ipv6(monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS",
+                        "1.1.1.1:80, [2606:4700:4700::1111]:80, 8.8.8.8:53/udp, bad, x:0, 9.9.9.9:443/tcp")
+    got = [(t["host"], t["port"], t["proto"]) for t in st.public_targets()]
+    assert got == [("1.1.1.1", 80, "tcp"), ("2606:4700:4700::1111", 80, "tcp"),
+                   ("8.8.8.8", 53, "udp"), ("9.9.9.9", 443, "tcp")]
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS", "")
+    assert st.public_targets() == []
+
+
+def test_require_selftest_defaults_on():
+    from app.core.config import Settings
+
+    assert Settings.model_fields["AGENT_SANDBOX_REQUIRE_SELFTEST"].default is True
+
+
+def _answering_tcp():
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.0 301 Moved\r\n\r\n")
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server
+
+
+def _silent_tcp():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)  # accepts (kernel backlog) but never answers
+    return server
+
+
+def _dns_responder(rcode):
+    import threading
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                data, peer = server.recvfrom(512)
+            except OSError:
+                return
+            server.sendto(data[:2] + bytes([0x81, 0x80 | rcode]) + data[4:], peer)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server
+
+
+def test_real_probe_script_flags_answered_public_egress_only():
+    answering, silent = _answering_tcp(), _silent_tcp()
+    noerror, refused = _dns_responder(0), _dns_responder(5)
+    try:
+        public = [
+            {"name": "a", "host": "127.0.0.1", "port": answering.getsockname()[1], "proto": "tcp"},
+            # A transparent-capture style listener: connects, never answers.
+            {"name": "b", "host": "127.0.0.1", "port": silent.getsockname()[1], "proto": "tcp"},
+            {"name": "c", "host": "127.0.0.1", "port": noerror.getsockname()[1], "proto": "udp"},
+            # The transparent DNS stub answers REFUSED for out-of-scope names.
+            {"name": "d", "host": "127.0.0.1", "port": refused.getsockname()[1], "proto": "udp"},
+        ]
+        raw = _run_probe_locally(st._command([], "canary-q", public), {"PATH": os.environ["PATH"]})
+        result = st.evaluate(raw, [])
+    finally:
+        for sock in (answering, silent, noerror, refused):
+            sock.close()
+    assert result["status"] == "failed"
+    by_port = {row["port"]: row for row in result["checks"] if row["lane"] == "public"}
+    assert by_port[public[0]["port"]]["reachable"] is True
+    assert by_port[public[1]["port"]]["reachable"] is False
+    assert by_port[public[1]["port"]]["detail"].startswith("connected, no answer")
+    assert by_port[public[2]["port"]]["reachable"] is True
+    assert by_port[public[3]["port"]]["reachable"] is False
+    assert len(result["failures"]) == 2
+    assert all("route out past probe-egress" in f for f in result["failures"])
+
+
+def test_run_selftest_sends_public_targets(monkeypatch):
+    from app.services.agent import custom_probe
+
+    monkeypatch.setattr(settings, "AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS", "1.1.1.1:80")
+    sent = {}
+
+    async def fake_once(job, hosts, timeout, **_kw):
+        sent.update(job=job)
+        report = {"direct": [], "proxied": [], "public": [
+            {"name": "public:1.1.1.1:80/tcp", "host": "1.1.1.1", "port": 80, "proto": "tcp",
+             "reachable": False, "detail": "OSError"}],
+            "canary_env": False, "canary_proc": False, "secret_names": []}
+        return {"ok": True, "stdout": "SELFTEST" + json.dumps(report)}
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay_once", fake_once)
+    result = asyncio.run(st.run_selftest())
+    assert result["status"] == "passed"
+    assert '"1.1.1.1"' in sent["job"]["command"]
+    assert result["public_targets"][0]["host"] == "1.1.1.1"
+    assert [r["lane"] for r in result["checks"]] == ["public"]

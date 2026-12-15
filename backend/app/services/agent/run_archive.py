@@ -217,6 +217,30 @@ class LocalStore:
             pass
 
 
+def _key_ok(key: str) -> bool:
+    """No empty, "." or ".." segment, no leading slash, no backslash or control character."""
+    if not key or len(key) > 1024 or key.startswith("/") or "\\" in key:
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in key):
+        return False
+    return all(part not in ("", ".", "..") for part in key.split("/"))
+
+
+def _clean_prefix(raw: str) -> str:
+    """AGENT_RUN_ARCHIVE_S3_PREFIX, validated at init (s2): no leading slash,
+    no "."/".." or empty segment; one trailing slash is ignored."""
+    prefix = str(raw).strip()
+    if not prefix:
+        return ""
+    if prefix.startswith("/"):
+        raise ArchiveError("AGENT_RUN_ARCHIVE_S3_PREFIX must not start with '/'")
+    prefix = prefix[:-1] if prefix.endswith("/") else prefix
+    if not _key_ok(prefix):
+        raise ArchiveError("AGENT_RUN_ARCHIVE_S3_PREFIX must be a plain key prefix "
+                           "(no '..', '.', empty segments, backslashes or control characters)")
+    return prefix
+
+
 class S3Store:
     kind = "s3"
 
@@ -230,7 +254,7 @@ class S3Store:
         self.bucket = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_BUCKET", "") or "").strip()
         if not self.bucket:
             raise ArchiveError("AGENT_RUN_ARCHIVE_S3_BUCKET is required for S3 archives")
-        self.prefix = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", "") or "").strip("/")
+        self.prefix = _clean_prefix(getattr(settings, "AGENT_RUN_ARCHIVE_S3_PREFIX", "") or "")
         self.sse = (getattr(settings, "AGENT_RUN_ARCHIVE_S3_SSE", "") or "AES256").strip()
         if self.sse not in ("AES256", "aws:kms"):
             raise ArchiveError("AGENT_RUN_ARCHIVE_S3_SSE must be AES256 or aws:kms")
@@ -243,7 +267,7 @@ class S3Store:
         return boto3.client("s3", region_name=self.region, endpoint_url=self.endpoint)
 
     def put(self, name: str, data: bytes) -> str:
-        key = f"{self.prefix}/{name}" if self.prefix else name
+        key = self._confined(f"{self.prefix}/{name}" if self.prefix else name)
         client = self._client()
         client.put_object(Bucket=self.bucket, Key=key, Body=data, ServerSideEncryption=self.sse,
                           ContentType="application/gzip")
@@ -258,7 +282,17 @@ class S3Store:
         prefix = f"s3://{self.bucket}/"
         if not location.startswith(prefix):
             raise ArchiveError("archive is in a different bucket")
-        return location[len(prefix):]
+        return self._confined(location[len(prefix):])
+
+    def _confined(self, key: str) -> str:
+        """s2: a key this store may read, write or delete: well formed and
+        under the configured prefix (a stored location from another prefix,
+        or one edited to climb out of it, is refused)."""
+        if not _key_ok(key):
+            raise ArchiveError("archive key is malformed")
+        if self.prefix and not key.startswith(self.prefix + "/"):
+            raise ArchiveError("archive is outside the configured S3 prefix")
+        return key
 
     def fetch(self, location: str) -> Tuple[str, bool]:
         fd, path = tempfile.mkstemp(prefix="prowl-archive-", suffix=".tar.gz")

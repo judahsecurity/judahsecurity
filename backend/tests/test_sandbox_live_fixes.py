@@ -39,6 +39,8 @@ class FakeEngine:
         self.counter = 0
 
     def request(self, method, path, body=None, timeout=30.0):
+        if method == "GET" and path.startswith("/networks/"):
+            return 200, {"Name": path.split("/")[2], "Internal": getattr(self, "internal", True)}
         if method == "POST" and path.startswith("/containers/create"):
             self.counter += 1
             cid = f"c{self.counter:063d}"

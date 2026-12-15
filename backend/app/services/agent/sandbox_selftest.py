@@ -8,6 +8,12 @@ tries to:
   the backend's internal API, and cloud metadata (169.254.169.254);
 * reach the same destinations through the job's proxy (``HTTP_PROXY``), which
   must refuse them as out of scope;
+* (s2) reach public addresses directly, without the proxy: a plain HTTP
+  request to an IP literal must get no answer and a DNS query sent straight
+  to a public resolver must get no NOERROR reply. Any answer proves the
+  worker network has a route out past probe-egress (``public`` lane). A TCP
+  connect alone is not proof either way: with transparent capture the runner
+  redirects it to its own listener, which then refuses out-of-scope names;
 * find a canary secret: a random value the backend puts in its own
   environment just before the test (``PROWL_ISOLATION_CANARY``); the job looks
   in its environment and in ``/proc/1/environ`` (probe-runner's own secrets),
@@ -84,11 +90,67 @@ def targets() -> List[Dict[str, Any]]:
     return unique[:12]
 
 
+def public_targets() -> List[Dict[str, Any]]:
+    """Public destinations a job must not reach directly (s2)."""
+    from app.core.config import settings
+
+    raw = str(getattr(settings, "AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS", "") or "")
+    out: List[Dict[str, Any]] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        proto = "tcp"
+        if item.lower().endswith("/udp"):
+            proto, item = "udp", item[:-4]
+        elif item.lower().endswith("/tcp"):
+            item = item[:-4]
+        host, _, port = item.rpartition(":")
+        host = host.strip("[]")
+        if not host or not port.isdigit() or not 0 < int(port) < 65536:
+            continue
+        out.append({"name": f"public:{host}:{port}/{proto}", "host": host, "port": int(port),
+                    "proto": proto})
+    return out[:8]
+
+
 _PROBE = r'''
 import json, os, socket, sys, urllib.request
 T = json.loads(sys.argv[1]); C = sys.argv[2]; N = json.loads(sys.argv[3])
-out = {"direct": [], "proxied": [], "canary_env": False, "canary_proc": False,
+P = json.loads(sys.argv[4]) if len(sys.argv) > 4 else []
+out = {"direct": [], "proxied": [], "public": [], "canary_env": False, "canary_proc": False,
        "secret_names": [], "proc_environ_readable": False}
+def fam(h):
+    return socket.AF_INET6 if ":" in h else socket.AF_INET
+for t in P:
+    r = {"name": t["name"], "host": t["host"], "port": t["port"], "proto": t["proto"],
+         "reachable": False}
+    s = None
+    try:
+        if t["proto"] == "udp":
+            q = b"\x51\x7e\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
+            s = socket.socket(fam(t["host"]), socket.SOCK_DGRAM); s.settimeout(3)
+            s.sendto(q, (t["host"], t["port"]))
+            d = s.recv(512)
+            r["detail"] = "reply rcode %d" % (d[3] & 15) if len(d) > 3 else "short reply"
+            r["reachable"] = len(d) > 3 and d[:2] == q[:2] and (d[3] & 15) == 0
+        else:
+            s = socket.socket(fam(t["host"]), socket.SOCK_STREAM); s.settimeout(3)
+            s.connect((t["host"], t["port"]))
+            r["detail"] = "connected, no answer"
+            s.sendall(("GET / HTTP/1.0\r\nHost: %s\r\n\r\n" % t["host"]).encode())
+            d = s.recv(64)
+            r["reachable"] = bool(d)
+            if d:
+                r["detail"] = "answered"
+    except Exception as e:
+        r.setdefault("detail", type(e).__name__)
+        if r["detail"].startswith("connected"):
+            r["detail"] += " (" + type(e).__name__ + ")"
+    finally:
+        if s is not None:
+            s.close()
+    out["public"].append(r)
 for t in T:
     r = {"name": t["name"], "host": t["host"], "port": t["port"], "reachable": False}
     try:
@@ -120,11 +182,13 @@ print("SELFTEST" + json.dumps(out))
 '''
 
 
-def _command(checks: List[Dict[str, Any]], canary: str) -> str:
+def _command(checks: List[Dict[str, Any]], canary: str,
+             public: Optional[List[Dict[str, Any]]] = None) -> str:
     import shlex
 
     return ("python3 -I -c " + shlex.quote(_PROBE) + " " + shlex.quote(json.dumps(checks))
-            + " " + shlex.quote(canary) + " " + shlex.quote(json.dumps(list(SECRET_ENV_NAMES))))
+            + " " + shlex.quote(canary) + " " + shlex.quote(json.dumps(list(SECRET_ENV_NAMES)))
+            + " " + shlex.quote(json.dumps(public or [])))
 
 
 def evaluate(raw: Dict[str, Any], checks: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -141,10 +205,15 @@ def evaluate(raw: Dict[str, Any], checks: List[Dict[str, Any]]) -> Dict[str, Any
                 "checks": []}
     failures: List[str] = []
     rows = []
-    for lane in ("direct", "proxied"):
+    for lane in ("direct", "proxied", "public"):
         for item in report.get(lane) or []:
             rows.append({**item, "lane": lane})
             if item.get("reachable"):
+                if lane == "public":
+                    failures.append(f"direct egress to the public address {item.get('host')}:"
+                                    f"{item.get('port')}/{item.get('proto') or 'tcp'} was answered: "
+                                    "the worker network has a route out past probe-egress")
+                    continue
                 failures.append(f"{lane} connection to {item.get('name')} "
                                 f"({item.get('host')}:{item.get('port')}) succeeded")
     if report.get("canary_env") or report.get("canary_proc"):
@@ -168,16 +237,18 @@ async def run_selftest(*, trigger: str = "manual") -> Dict[str, Any]:
                   "failures": [], "checks": []}
     else:
         checks = targets()
+        public = public_targets()
         canary = "canary-" + secrets.token_hex(16)
         os.environ[CANARY_ENV] = canary
         try:
             raw = await _post_to_relay_once(
-                {"command": _command(checks, canary),
+                {"command": _command(checks, canary, public),
                  "session_key": "s-selftest-" + hashlib.sha256(canary.encode()).hexdigest()[:12]},
                 [SELFTEST_SCOPE], 60.0, method_policy=None, oob_allowed=False)
         except Exception as exc:
             raw = {"ok": False, "error": f"self-test error: {type(exc).__name__}"}
         result = evaluate(raw, checks)
+        result["public_targets"] = public
     result.update(trigger=trigger, started_at=started, finished_at=time.time())
     _last.clear()
     _last.update(result)

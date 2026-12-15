@@ -268,6 +268,11 @@ def test_orchestrator_refuses_foreign_session_and_missing_org(monkeypatch, facto
     cleared = []
     monkeypatch.setattr("app.services.agent.run_control.clear_stop", lambda sid: cleared.append(sid))
 
+    async def not_halted(_org):
+        return ""  # no emergency-stop table here; unreadable state fails closed (s2)
+
+    monkeypatch.setattr(orch_module, "_emergency_stop_refusal", not_halted)
+
     async def scenario():
         out = await orch.invoke(question="q", user_id="20", organization_id=ORG_B,
                                 session_id="sess-a")

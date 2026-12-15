@@ -8,6 +8,8 @@
 #                        minimal: Python-only runner (probe scripts and shell
 #                        builtins; CI and the live container tests)
 #   PROBE_WITH_IPTABLES=1  iptables for transparent capture (PROBE_TRANSPARENT=1)
+#   PROBE_WITH_FRIDA     1 (default): hash-pinned frida + frida-tools in the
+#                        full toolbox (requirements-frida.txt); 0 leaves them out
 ARG PYTHON_IMAGE=python:3.11-slim
 FROM ${PYTHON_IMAGE} AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -43,6 +45,16 @@ RUN if [ "$PROBE_TOOLBOX" = "full" ]; then \
          "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${FFUF_ARCH}.tar.gz" \
       && tar -xzf /tmp/ffuf.tgz -C /usr/local/bin ffuf \
       && rm -f /tmp/ffuf.tgz; fi
+# s2: Frida client tools (frida, frida-ps, frida-trace, ...), every package
+# hash-pinned. They reach a device's frida-server only through the ADB broker:
+# `adb forward tcp:27042 tcp:27042` (the sandbox adb client) + `frida -H
+# 127.0.0.1:27042`, with 27042 in the endpoint's forward_ports.
+ARG PROBE_WITH_FRIDA=1
+COPY probe_sandbox/requirements-frida.txt /tmp/requirements-frida.txt
+RUN if [ "$PROBE_TOOLBOX" = "full" ] && [ "$PROBE_WITH_FRIDA" = "1" ]; then \
+      pip install --no-cache-dir --require-hashes --only-binary :all: \
+        -r /tmp/requirements-frida.txt; fi \
+    && rm -f /tmp/requirements-frida.txt
 COPY wordlists/ /opt/wordlists/
 # Headless Chromium for sandbox_browser jobs. Browsers live outside any job's
 # HOME so every unprivileged workspace uid can run them.

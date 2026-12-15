@@ -337,8 +337,31 @@ def exchange_detail(store: Optional[EvidenceStore], evidence_id: str, *,
         "signing_errors": list(payload.get("signing_errors") or []),
         "websocket": _websocket_view(payload.get("websocket")),
         "tcp": _tcp_view(payload.get("tcp"), store, evidence_id),
-        "sse_events": _sse_events(_dict(response.get("headers")), resp_text),
+        "udp": _udp_view(payload.get("udp")),
+        "sse_events": _stream_events(response.get("stream"))
+        or _sse_events(_dict(response.get("headers")), resp_text),
+        "stream": _stream_view(response.get("stream")),
     }
+
+
+def _stream_events(value: Any) -> Optional[List[Dict[str, Any]]]:
+    """s2: events the relay recorded one by one while streaming (with timing)."""
+    if not isinstance(value, dict) or not isinstance(value.get("events"), list):
+        return None
+    keep = ("event", "data", "id", "retry", "t_ms", "at", "size", "truncated")
+    events = [{k: e[k] for k in keep if k in e} for e in value["events"] if isinstance(e, dict)]
+    return events[:MAX_SSE_EVENTS] or None
+
+
+def _stream_view(value: Any) -> Optional[Dict[str, Any]]:
+    """s2: how a streamed response ended (mode, end reason, sizes)."""
+    if not isinstance(value, dict):
+        return None
+    out = {k: value.get(k) for k in ("mode", "end_reason", "bytes_down", "duration_s",
+                                     "body_truncated")}
+    out["events"] = len(value.get("events") or []) if isinstance(value.get("events"), list) else 0
+    out["events_dropped"] = int(value.get("events_dropped") or 0)
+    return out
 
 
 _WS_STATS = ("end_reason", "close_code", "opened_at", "closed_at", "duration_s", "bytes_up",
@@ -371,6 +394,17 @@ def _tcp_view(value: Any, store: Any, evidence_id: str) -> Optional[Dict[str, An
                           "up_truncated": bool(capture.get("up_truncated")),
                           "down_truncated": bool(capture.get("down_truncated")),
                           "available": stored}
+    return out
+
+
+def _udp_view(value: Any) -> Optional[Dict[str, Any]]:
+    """s2 (T12): a SOCKS UDP flow with its (redacted, capped) datagram previews."""
+    if not isinstance(value, dict):
+        return None
+    out = {k: value.get(k) for k in ("host", "port", "ip", "datagrams_up", "datagrams_down",
+                                     "bytes_up", "bytes_down", "first_at", "last_at",
+                                     "previews_dropped", "tool")}
+    out["datagrams"] = [d for d in (value.get("datagrams") or []) if isinstance(d, dict)][:200]
     return out
 
 
@@ -509,8 +543,8 @@ def har_document(store: Optional[EvidenceStore], *, limit: int = MAX_HAR_ENTRIES
         page = store.index().browse(limit=limit, oldest_first=True, **clean)
         total = page["total"]
         for row in page["items"]:
-            if row.get("method") == "TCP":
-                continue  # f7: raw TCP streams are not HTTP; HAR has no place for them
+            if row.get("method") in ("TCP", "UDP"):
+                continue  # f7/s2: raw TCP streams and UDP flows are not HTTP; HAR has no place for them
             try:
                 entries.append(har_entry(exchange_detail(store, row["evidence_id"],
                                                          max_body=MAX_BODY_CHARS)))

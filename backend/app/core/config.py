@@ -883,10 +883,18 @@ class Settings(BaseSettings):
     # canary secret; every attempt must fail. Result: GET /admin/sandbox/health.
     AGENT_SANDBOX_SELFTEST_ON_STARTUP: bool = True
     # Refuse sandbox tools while the latest self-test result is "failed".
-    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = False
+    # s2: default on. It only refuses on a proven isolation failure ("failed"),
+    # never while the test has not run or the runner is unreachable.
+    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = True
     AGENT_SANDBOX_SELFTEST_BACKEND_URL: str = "http://backend:8000"
     # Extra host:port pairs the runner must not reach (comma separated).
     AGENT_SANDBOX_SELFTEST_EXTRA_TARGETS: str = ""
+    # s2: public addresses a job must not reach directly (no proxy): proof the
+    # worker network has no route out. "host:port" = TCP (a plain HTTP request
+    # must get no answer), "host:port/udp" = a DNS query that must get no
+    # NOERROR answer. IP literals only (no DNS needed). Empty disables.
+    AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS: str = (
+        "1.1.1.1:80,8.8.8.8:443,[2606:4700:4700::1111]:80,1.1.1.1:53/udp,8.8.8.8:53/udp")
     # Sandbox results and the planner prompt carry a compact note of refused
     # egress (and hosts approved since, to retry). Additive.
     AGENT_EGRESS_DENIAL_NOTES: bool = True
@@ -894,10 +902,19 @@ class Settings(BaseSettings):
     # (scope, never-list, method policy and request ceiling still apply) and
     # record their frames as traffic. False: the relay strips Upgrade as before.
     AGENT_SANDBOX_WEBSOCKET: bool = True
+    # s2 (T14): let probe-egress stream text/event-stream and chunked or
+    # length-less responses to sandbox tools as they arrive (tee'd to the
+    # recorder with caps, one record per SSE event; idle/lifetime limits like
+    # the WebSocket tunnel). False: the relay buffers every response whole.
+    AGENT_SANDBOX_HTTP_STREAMING: bool = True
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.
     AGENT_TCP_CAPTURE_MAX_BYTES: int = 256 * 1024
+    # s2 (T12): most an org may set for the per-datagram preview kept for
+    # SOCKS UDP traffic (capture stays off until the org sets
+    # udp_capture_bytes in its traffic settings).
+    AGENT_UDP_CAPTURE_MAX_BYTES: int = 4096
     # Egress-guard export (GET /admin/sandbox/egress-guard): keep private
     # addresses of in-scope hosts in the allowlist (lab targets).
     AGENT_EGRESS_GUARD_ALLOW_PRIVATE: bool = False

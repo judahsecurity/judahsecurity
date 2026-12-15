@@ -141,7 +141,7 @@ def _halted(organization_id: int) -> bool:
 
         return bool(is_halted(int(organization_id)))
     except Exception:
-        return False
+        return True  # s2: unknown emergency-stop state holds the queue
 
 
 def running_sessions(db: Any, organization_id: Optional[int] = None,

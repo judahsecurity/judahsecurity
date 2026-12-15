@@ -20,6 +20,14 @@ probe-egress (``probe_sandbox/egress.py``) returns, with each job result:
   rest is on, pruned with the record by the traffic retention). Without a
   persistent evidence directory the bytes stay inline in the record.
 
+* ``udp.flows`` (s2, T12): when the organization set a UDP capture size
+  (``agent_traffic_settings.udp_capture_bytes``; off by default), the relay
+  keeps a capped, redacted preview of every datagram it relayed for the
+  job's SOCKS UDP association, grouped per destination. Each flow is stored
+  as an ``http_exchange`` record with method ``UDP``, URL
+  ``udp://host:port`` and ``source="socks_udp"`` (counts and the previews,
+  which the evidence store redacts again like every record).
+
 The raw base64 never reaches the model: the result keeps evidence ids only.
 
 Idea from ARTEX's stream recording (traffic/stream.go) and SOCKS capture;
@@ -37,6 +45,8 @@ logger = logging.getLogger(__name__)
 MAX_SOCKETS = 20
 MAX_FRAMES = 500
 MAX_CAPTURED_STREAMS = 200
+MAX_UDP_FLOWS = 100
+MAX_UDP_DATAGRAMS = 50
 TCP_BLOB_CONTENT_TYPE = "application/x-prowl-tcp-capture"
 
 
@@ -45,6 +55,8 @@ def job_fields(organization_id: Any) -> Dict[str, Any]:
     from app.core.config import settings
 
     out: Dict[str, Any] = {"websocket": bool(getattr(settings, "AGENT_SANDBOX_WEBSOCKET", True))}
+    if not getattr(settings, "AGENT_SANDBOX_HTTP_STREAMING", True):
+        out["http_streaming"] = False  # s2: the relay streams unless told not to
     capture = 0
     if organization_id:
         try:
@@ -55,6 +67,16 @@ def job_fields(organization_id: Any) -> Dict[str, Any]:
             capture = 0
     if capture > 0:
         out["tcp_capture"] = capture
+    udp = 0
+    if organization_id:
+        try:
+            from app.services.agent.traffic_shaping_store import org_udp_capture
+
+            udp = int(org_udp_capture(organization_id))
+        except Exception:
+            udp = 0
+    if udp > 0:
+        out["udp_capture"] = udp
     return out
 
 
@@ -183,6 +205,65 @@ def record_tcp_stream(store: Any, stream: Dict[str, Any], capture: Dict[str, Any
     return evidence_id
 
 
+def _datagrams(value: Any) -> List[Dict[str, Any]]:
+    out = []
+    for item in (value or [])[:MAX_UDP_DATAGRAMS]:
+        if not isinstance(item, dict):
+            continue
+        row: Dict[str, Any] = {"dir": "out" if item.get("dir") == "out" else "in"}
+        for key in ("bytes", "at"):
+            if isinstance(item.get(key), (int, float)):
+                row[key] = item[key]
+        row["truncated"] = bool(item.get("truncated"))
+        if isinstance(item.get("text"), str):
+            row["text"] = item["text"][:65535]
+        elif isinstance(item.get("hex"), str):
+            row["hex"] = item["hex"][:131070]
+        if item.get("redacted"):
+            row["redacted"] = True
+        if isinstance(item.get("dns"), dict):
+            row["dns"] = {k: item["dns"][k] for k in ("qname", "qtype", "rcode", "answers")
+                          if k in item["dns"]}
+        out.append(row)
+    return out
+
+
+def record_udp_flow(store: Any, flow: Dict[str, Any], *, tool: str = "sandbox") -> Optional[str]:
+    """Store one captured SOCKS UDP flow (datagram previews) as evidence (s2, T12)."""
+    host = str(flow.get("host") or "")[:255]
+    try:
+        port = int(flow.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if not host or not 0 < port < 65536:
+        return None
+
+    def _int(name: str) -> int:
+        try:
+            return int(flow.get(name) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    datagrams = _datagrams(flow.get("datagrams"))
+    first_out = next((d for d in datagrams if d["dir"] == "out"), {})
+    first_in = next((d for d in datagrams if d["dir"] == "in"), {})
+    url = f"udp://{host}:{port}"
+    payload = {
+        "request": {"method": "UDP", "url": url, "headers": {},
+                    "body": _preview_text(first_out), "body_len": _int("bytes_up")},
+        "response": {"status": None, "url": url, "headers": {},
+                     "body": _preview_text(first_in), "length": _int("bytes_down")},
+        "source": "socks_udp",
+        "udp": {"host": host, "port": port, "ip": str(flow.get("ip") or "")[:64],
+                "datagrams_up": _int("datagrams_up"), "datagrams_down": _int("datagrams_down"),
+                "bytes_up": _int("bytes_up"), "bytes_down": _int("bytes_down"),
+                "first_at": flow.get("first_at"), "last_at": flow.get("last_at"),
+                "previews_dropped": _int("previews_dropped"), "tool": tool,
+                "datagrams": datagrams},
+    }
+    return store.record("http_exchange", payload, target=url, test_type="socks_udp", success=True)
+
+
 def record_sandbox_streams(manager: Any, result: Dict[str, Any], *, tool: str = "sandbox") -> None:
     """Record a sandbox result's WebSockets and TCP captures; never raises.
 
@@ -197,7 +278,10 @@ def record_sandbox_streams(manager: Any, result: Dict[str, Any], *, tool: str = 
     for stream in streams:
         if isinstance(stream, dict) and isinstance(stream.get("capture"), dict):
             captures.append((stream, stream.pop("capture")))
-    if not sockets and not captures:
+    udp = result.get("udp") if isinstance(result.get("udp"), dict) else {}
+    flows = udp.pop("flows", None) if udp else None
+    flows = [f for f in flows if isinstance(f, dict)] if isinstance(flows, list) else []
+    if not sockets and not captures and not flows:
         return
     try:
         from app.services.agent.evidence_store import evidence_store
@@ -230,6 +314,21 @@ def record_sandbox_streams(manager: Any, result: Dict[str, Any], *, tool: str = 
             continue
         if evidence_id:
             stream["evidence_id"] = evidence_id
+    # s2: the previews stay in the evidence; the model sees flow ids and counts.
+    udp_index = []
+    for flow in flows[:MAX_UDP_FLOWS]:
+        try:
+            evidence_id = record_udp_flow(store, flow, tool=tool)
+        except Exception:
+            logger.debug("udp flow record failed", exc_info=True)
+            continue
+        if evidence_id:
+            udp_index.append({"evidence_id": evidence_id,
+                              "url": f"udp://{flow.get('host')}:{flow.get('port')}",
+                              "datagrams_up": flow.get("datagrams_up"),
+                              "datagrams_down": flow.get("datagrams_down")})
+    if udp_index:
+        udp["captured_flows"] = udp_index
 
 
 def capture_slice(store: Any, evidence_id: str, direction: str) -> bytes:
@@ -250,4 +349,4 @@ def capture_slice(store: Any, evidence_id: str, direction: str) -> bytes:
 
 
 __all__ = ["capture_slice", "job_fields", "record_sandbox_streams", "record_tcp_stream",
-           "record_websocket"]
+           "record_udp_flow", "record_websocket"]

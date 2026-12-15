@@ -143,6 +143,9 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
     kill_switch.reset_cache()
     # Unknown: returns False immediately and schedules a refresh.
     assert kill_switch.org_halted_cached(11) is False
+    # The refresh just scheduled shares the single StaticPool connection; its
+    # close() rolls back, which could undo the insert below if they overlap.
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
     db = db_factory.factory()
     db.add(AgentEmergencyStop(organization_id=12, engaged=True, reason="x", last_effect={}))
     db.commit()
@@ -237,3 +240,93 @@ def test_stop_route_reports_what_it_stopped(monkeypatch):
     assert out["cancelled"] is True and out["stopped"]["tool_executions"] == 2
     assert agent_routes._stop_cleanups == {}
     assert settings.AGENT_EGRESS_DENIAL_NOTES is True
+
+
+# ---------------------------------------------------------- s2: fail closed
+
+
+def _broken_db(monkeypatch):
+    def boom():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(kill_switch, "_session", boom)
+
+
+def test_unreadable_state_without_cache_blocks_new_runs_and_jobs(db_factory, monkeypatch):
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
+    kill_switch.reset_cache()
+    _broken_db(monkeypatch)
+    current = kill_switch.state(21)
+    assert current == {"halted": True, "reason": "", "known": False}
+    assert kill_switch.is_halted(21) is True
+    assert kill_switch.refusal_for_org(21) == kill_switch.UNKNOWN_REFUSAL
+    assert "could not be verified" in kill_switch.UNKNOWN_REFUSAL
+    # No organization: nothing to check, nothing blocked.
+    assert kill_switch.refusal_for_org(None) == ""
+
+
+def test_unreadable_state_uses_a_recent_cached_read_only(db_factory, monkeypatch):
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
+    kill_switch.reset_cache()
+    assert kill_switch.refusal_for_org(22) == ""  # a successful read caches "clear"
+    _broken_db(monkeypatch)
+    assert kill_switch.refusal_for_org(22) == ""  # recent read still decides
+    with kill_switch._cache_lock:
+        halted, reason, _ = kill_switch._cache[22]
+        kill_switch._cache[22] = (halted, reason, -1e9)  # make it ancient
+    assert kill_switch.refusal_for_org(22) == kill_switch.UNKNOWN_REFUSAL
+
+
+def test_cached_path_reports_unknown_as_asked_and_never_blocks(db_factory, monkeypatch):
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
+    kill_switch.reset_cache()
+    _broken_db(monkeypatch)
+    import time as _time
+
+    started = _time.monotonic()
+    assert kill_switch.org_halted_cached(23) is False  # running loops keep going
+    assert kill_switch.org_halted_cached(23, unknown=True) is True  # gates for new work
+    assert _time.monotonic() - started < 1.0
+    kill_switch._executor().submit(lambda: None).result(timeout=5)
+    # The failed refresh cached nothing.
+    assert kill_switch.org_halted_cached(23, unknown=True) is True
+
+
+@pytest.mark.asyncio
+async def test_gates_fail_closed_when_the_check_itself_raises(db_factory, monkeypatch):
+    from app.services.agent import custom_probe, orchestrator, run_queue
+    from app.services.agent.tools import current_organization_id
+
+    def explode(_org):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(kill_switch, "refusal_for_org", explode)
+    monkeypatch.setattr(kill_switch, "is_halted", explode)
+    assert await orchestrator._emergency_stop_refusal(5) == kill_switch.UNKNOWN_REFUSAL
+    assert run_queue._halted(5) is True
+
+    async def boom(*_a, **_k):
+        raise AssertionError("relay must not be called")
+
+    monkeypatch.setattr(custom_probe, "_post_to_relay_once", boom)
+    token = current_organization_id.set(5)
+    try:
+        out = await custom_probe._post_to_relay({"command": "id"}, ["example.com"], 10)
+    finally:
+        current_organization_id.reset(token)
+    assert out["ok"] is False and out["error"] == "emergency_stop"
+    assert "could not be verified" in out["detail"]
+
+
+def test_unknown_state_maps_to_503_and_run_work_names_it(db_factory, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.routes import agent_run_work
+    from app.api.routes.agent import _handle_agent_error
+
+    with pytest.raises(HTTPException) as info:
+        _handle_agent_error(kill_switch.UNKNOWN_REFUSAL)
+    assert info.value.status_code == 503
+    kill_switch.reset_cache()
+    _broken_db(monkeypatch)
+    assert "could not be verified" in agent_run_work._halted(31)

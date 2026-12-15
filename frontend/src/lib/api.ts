@@ -2417,7 +2417,18 @@ export interface AgentTrafficDetail {
   signing_errors?: { hook: number; version: number; error: string }[];
   websocket?: AgentWebSocketView | null;
   tcp?: AgentTcpStreamView | null;
-  sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
+  udp?: AgentUdpFlowView | null;
+  sse_events?: { event?: string; data?: string; id?: string; retry?: string; t_ms?: number; truncated?: boolean }[] | null;
+  /** s2: a response the sandbox relay streamed (SSE, chunked or length-less). */
+  stream?: {
+    mode?: string;
+    end_reason?: string;
+    bytes_down?: number;
+    duration_s?: number;
+    body_truncated?: boolean;
+    events: number;
+    events_dropped: number;
+  } | null;
 }
 
 export interface AgentWebSocketFrame {
@@ -2462,6 +2473,33 @@ export interface AgentTcpStreamView {
     down_truncated: boolean;
     available: boolean;
   };
+}
+
+/** s2 (T12): a SOCKS UDP flow with capped, redacted datagram previews. */
+export interface AgentUdpDatagram {
+  dir: 'out' | 'in';
+  bytes?: number;
+  at?: number;
+  truncated?: boolean;
+  text?: string;
+  hex?: string;
+  redacted?: boolean;
+  dns?: { qname?: string; qtype?: number | string; rcode?: number; answers?: number };
+}
+
+export interface AgentUdpFlowView {
+  host: string;
+  port: number;
+  ip?: string;
+  datagrams_up: number;
+  datagrams_down: number;
+  bytes_up: number;
+  bytes_down: number;
+  first_at?: number | null;
+  last_at?: number | null;
+  previews_dropped?: number;
+  tool?: string;
+  datagrams: AgentUdpDatagram[];
 }
 
 export interface AgentTcpCapturePreview {
@@ -2626,6 +2664,9 @@ export interface AgentTrafficSettings {
   tcp_capture_bytes?: number | null;
   effective_tcp_capture_bytes?: number;
   tcp_capture_max?: number;
+  udp_capture_bytes?: number | null;
+  effective_udp_capture_bytes?: number;
+  udp_capture_max?: number;
   full_body_max_limit?: number;
 }
 

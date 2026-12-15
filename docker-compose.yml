@@ -158,7 +158,7 @@ services:
       # Sandbox hardening (docs/parity/p12-sandbox.md): isolation self-test at
       # startup; refuse sandbox tools when it fails (opt in).
       - AGENT_SANDBOX_SELFTEST_ON_STARTUP=${AGENT_SANDBOX_SELFTEST_ON_STARTUP:-true}
-      - AGENT_SANDBOX_REQUIRE_SELFTEST=${AGENT_SANDBOX_REQUIRE_SELFTEST:-false}
+      - AGENT_SANDBOX_REQUIRE_SELFTEST=${AGENT_SANDBOX_REQUIRE_SELFTEST:-true}
       - AGENT_MCP_CONTAINERS=${AGENT_MCP_CONTAINERS:-false}
       - AGENT_ALLOW_WRITES=${AGENT_ALLOW_WRITES:-true}
       - AGENT_ALLOW_OOB_CALLBACKS=${AGENT_ALLOW_OOB_CALLBACKS:-false}

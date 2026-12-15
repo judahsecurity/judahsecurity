@@ -15,6 +15,7 @@ import re
 import time
 import hmac
 import json
+import errno
 import os
 import resource
 import shutil
@@ -87,6 +88,9 @@ def _sibling(name: str):
 TRANSPARENT = os.environ.get("PROBE_TRANSPARENT", "") == "1"
 _transparent_active = False
 _uid_jobs: dict = {}  # uid -> {"socks_host", "socks_port", "socks_token"}
+# s2: job uids whose reap failed (process scan error): kept reserved in
+# _uid_jobs until a later scan proves them free. uid -> reason.
+_quarantined: dict = {}
 _uid_lock = threading.Lock()
 
 
@@ -132,8 +136,19 @@ def _claim_uid(socks_url: str, uid=None):
         return uid  # a workspace uid: nothing to route, nothing to allocate
     import random as _random
 
-    busy = _uids_in_use() if uid is None else set()
+    try:
+        busy = _uids_in_use() if uid is None else set()
+    except ProcScanError as exc:
+        # s2: an unreadable /proc cannot prove a uid is free.
+        print(f"probe-runner: cannot list job uids in use: {exc}", file=sys.stderr, flush=True)
+        return None
     with _uid_lock:
+        # A quarantined uid that a successful scan shows without processes
+        # is free again (its job has ended: the release already ran).
+        for stale in [q for q in _quarantined if q not in busy and uid is None]:
+            _quarantined.pop(stale, None)
+            if not _uid_jobs.get(stale):
+                _uid_jobs.pop(stale, None)
         if uid is None:
             start = _random.randrange(JOB_UID_RANGE)
             for offset in range(JOB_UID_RANGE):
@@ -163,6 +178,43 @@ def _read(path: str, binary: bool = False):
         return None
 
 
+class ProcScanError(OSError):
+    """/proc could not be read well enough to say which processes are alive."""
+
+
+_GONE_ERRNOS = (errno.ENOENT, errno.ESRCH)
+
+
+def _read_proc(path: str, binary: bool = False):
+    """Read a /proc file for the process scan (s2: fail closed).
+
+    None only when the process is gone (ENOENT / ESRCH: it exited between
+    the listing and the read). Any other error raises ProcScanError: the scan
+    cannot tell whether that process belongs to the job.
+    """
+    try:
+        with open(path, "rb" if binary else "r", errors=None if binary else "replace") as handle:
+            return handle.read()
+    except OSError as exc:
+        if exc.errno in _GONE_ERRNOS:
+            return None
+        raise ProcScanError(exc.errno or 0, f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def _list_proc(proc_root: str) -> list:
+    try:
+        return os.listdir(proc_root)
+    except OSError as exc:
+        raise ProcScanError(exc.errno or 0, f"cannot list {proc_root}: {exc.strerror or exc}") from exc
+
+
+def _status_uids(fields: dict, name: str) -> list:
+    uids = (fields.get("Uid") or "").split()
+    if not fields.get("State") or len(uids) < 3 or not all(u.isdigit() for u in uids):
+        raise ProcScanError(0, f"incomplete process status for pid {name}")
+    return uids
+
+
 def _status_fields(text: str) -> dict:
     fields = {}
     for line in (text or "").splitlines():
@@ -174,17 +226,16 @@ def _status_fields(text: str) -> dict:
 def _uids_in_use(proc_root: str = "/proc") -> set:
     """Real uids of live (non-zombie) processes, JOB_UID range only."""
     used = set()
-    try:
-        names = os.listdir(proc_root)
-    except OSError:
-        return used
-    for name in names:
+    for name in _list_proc(proc_root):
         if not name.isdigit():
             continue
-        fields = _status_fields(_read(os.path.join(proc_root, name, "status")) or "")
+        status = _read_proc(os.path.join(proc_root, name, "status"))
+        if status is None:
+            continue
+        fields = _status_fields(status)
         if fields.get("State", "").startswith(("Z", "X")):
             continue
-        for value in (fields.get("Uid") or "").split():
+        for value in _status_uids(fields, name):
             if value.isdigit() and JOB_UID_BASE <= int(value) < JOB_UID_BASE + JOB_UID_RANGE:
                 used.add(int(value))
     return used
@@ -194,31 +245,31 @@ def job_processes(uid=None, env_tag: str = "", *, proc_root: str = "/proc",
                   exclude=()) -> list:
     """Live pids of a job: any of real/effective/saved uid == ``uid``, and,
     with ``env_tag``, PROBE_JOB_TAG=<tag> in the environment. Zombies are
-    skipped (they are already dead; their parent reaps them)."""
+    skipped (they are already dead; their parent reaps them).
+
+    s2: fails closed. Raises ProcScanError when /proc cannot be listed or a
+    process's status (or, for a candidate, its environment) cannot be read
+    for any reason other than the process having exited (ENOENT / ESRCH),
+    instead of reporting "nothing left"."""
     if uid is None and not env_tag:
         return []
     needle = f"PROBE_JOB_TAG={env_tag}".encode() if env_tag else b""
     skip = {int(p) for p in exclude}
     found = []
-    try:
-        names = os.listdir(proc_root)
-    except OSError:
-        return found
-    for name in names:
+    for name in _list_proc(proc_root):
         if not name.isdigit() or int(name) in skip:
             continue
-        status = _read(os.path.join(proc_root, name, "status"))
+        status = _read_proc(os.path.join(proc_root, name, "status"))
         if status is None:
             continue
         fields = _status_fields(status)
         if fields.get("State", "").startswith(("Z", "X")):
             continue
-        if uid is not None:
-            uids = (fields.get("Uid") or "").split()[:3]
-            if str(int(uid)) not in uids:
-                continue
+        uids = _status_uids(fields, name)[:3]
+        if uid is not None and str(int(uid)) not in uids:
+            continue
         if needle:
-            environ = _read(os.path.join(proc_root, name, "environ"), binary=True)
+            environ = _read_proc(os.path.join(proc_root, name, "environ"), binary=True)
             if environ is None or needle not in environ.split(b"\0"):
                 continue
         found.append(int(name))
@@ -256,7 +307,40 @@ def reap(uid=None, env_tag: str = "", *, proc_root: str = "/proc", kill=None,
 
     ``kill`` and ``proc_root`` are injectable for tests. Returns
     ``{"killed": pids signalled, "remaining": pids still alive, "rounds": n}``.
+
+    s2: when the process scan fails (ProcScanError) the reap fails: the
+    result carries ``"error"`` and ``"remaining": -1`` (unknown), and a job
+    uid reaped by uid alone stays reserved (``_quarantine_uid``) so no later
+    job is given a uid that may still own a leftover process.
     """
+    try:
+        return _reap(uid, env_tag, proc_root=proc_root, kill=kill, rounds=rounds,
+                     pause=pause, exclude=exclude)
+    except ProcScanError as exc:
+        print(f"probe-runner: reap failed ({exc}); uid {uid} kept reserved"
+              if uid is not None and not env_tag else f"probe-runner: reap failed ({exc})",
+              file=sys.stderr, flush=True)
+        if uid is not None and not env_tag:
+            _quarantine_uid(int(uid), str(exc))
+        return {"killed": 0, "remaining": -1, "rounds": 0, "error": str(exc)[:300]}
+
+
+def _quarantine_uid(uid: int, why: str) -> None:
+    """Keep ``uid`` reserved (s2): its processes could not be confirmed gone.
+
+    Only job uids are tracked; the reservation lasts until a later reap of
+    the uid succeeds (``_release_uid`` retries it) or the runner restarts.
+    The entry carries no SOCKS credentials, so a transparent-capture
+    leftover cannot use the old job's lane.
+    """
+    if not JOB_UID_BASE <= uid < JOB_UID_BASE + JOB_UID_RANGE:
+        return
+    with _uid_lock:
+        _uid_jobs[uid] = {}
+        _quarantined[uid] = why[:300]
+
+
+def _reap(uid, env_tag, *, proc_root, kill, rounds, pause, exclude) -> dict:
     rounds = rounds or REAP_ROUNDS
     exclude = {os.getpid(), 1, *exclude}
     kill = kill or os.kill
@@ -297,9 +381,18 @@ def _reap_job(uid, tag: str) -> dict:
 
 
 def _release_uid(uid) -> None:
-    if uid is not None:
+    if uid is None:
+        return
+    with _uid_lock:
+        quarantined = uid in _quarantined
+    if quarantined:
+        # s2: released only once a fresh scan proves the uid has no process.
+        if "error" in reap(uid=int(uid), rounds=1, pause=0):
+            return
         with _uid_lock:
-            _uid_jobs.pop(uid, None)
+            _quarantined.pop(uid, None)
+    with _uid_lock:
+        _uid_jobs.pop(uid, None)
 
 
 TRANSPARENT_DNS = os.environ.get("PROBE_TRANSPARENT_DNS", "1") != "0"
@@ -868,8 +961,13 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             leftover_by = {"uid": os.getuid(), "env_tag": job_tag}
         else:
             leftover_by = None
-        reaped = {"killed": 0}
+        reaped = {"killed": 0, "error": ""}
         finished = threading.Event()
+
+        def _count(out: dict) -> None:
+            reaped["killed"] += out["killed"]
+            if out.get("error"):
+                reaped["error"] = out["error"]
 
         def _reap_after_exit() -> None:
             try:
@@ -877,7 +975,7 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
             except Exception:  # noqa: BLE001 - best effort
                 return
             if not finished.wait(0.5):
-                reaped["killed"] += reap(**leftover_by)["killed"]
+                _count(reap(**leftover_by))
 
         watcher = None
         if leftover_by is not None:
@@ -897,19 +995,24 @@ def run_script(script: str, timeout: float, proxy_url: str, ca_pem: str = "",
         finished.set()
         if watcher is not None:
             watcher.join(10)
-            reaped["killed"] += reap(**leftover_by)["killed"]
+            _count(reap(**leftover_by))
         if _forget_proc(job_id):
             return {"ok": False, "cancelled": True, "exit_code": process.returncode,
                     "error": "job cancelled by the kill switch",
                     "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
                     "stderr": stderr.decode("utf-8", "replace")[:2000],
                     "runner_identity": RUNNER_IDENTITY}
+        # s2: leftovers that could not be confirmed gone fail the job.
+        reap_failed = {"reap_error": reaped["error"],
+                       "error": "job finished but its leftover processes could not be "
+                                "confirmed gone: " + reaped["error"]} if reaped["error"] else {}
         return {
-            "ok": process.returncode == 0,
+            "ok": process.returncode == 0 and not reaped["error"],
             "exit_code": process.returncode,
             "stdout": stdout.decode("utf-8", "replace")[:MAX_OUTPUT],
             "stderr": stderr.decode("utf-8", "replace")[:2000],
             "runner_identity": RUNNER_IDENTITY,
+            **reap_failed,
             **({"reaped_processes": reaped["killed"]} if reaped["killed"] else {}),
             **({"workspace": workspace, "workspace_bytes": _dir_bytes(workdir, run_uid),
                 "workspace_snapshot": snapshot_workspace(workdir, run_uid)}
@@ -1019,11 +1122,12 @@ def _spawn_pty_shell(req: dict):
             process.wait(5)
         except subprocess.TimeoutExpired:
             pass
-        killed = 0
+        out: dict = {"killed": 0}
         if own_uid is not None:
-            killed = reap(uid=own_uid)["killed"]
+            out = reap(uid=own_uid)
         elif WORKER_MODE:
-            killed = reap(uid=os.getuid(), env_tag=job_tag)["killed"]
+            out = reap(uid=os.getuid(), env_tag=job_tag)
+        killed = out["killed"]
         state["killed"] = killed
         try:
             os.close(master)
@@ -1031,9 +1135,9 @@ def _spawn_pty_shell(req: dict):
             pass
         _forget_proc(job_id)
         if claimed is not None:
-            _release_uid(claimed)
+            _release_uid(claimed)  # kept reserved if the reap failed (s2)
         _remove(workdir)
-        return {"killed": killed}
+        return {"killed": killed, **({"reap_error": out["error"]} if out.get("error") else {})}
 
     return mod.Spawned(master, process.pid, terminate, process.poll)
 

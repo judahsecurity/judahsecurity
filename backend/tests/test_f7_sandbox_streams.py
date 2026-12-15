@@ -221,3 +221,112 @@ def test_relay_socks_capture_only_when_asked(monkeypatch):
     assert captured["capture"]["up_truncated"] and captured["capture"]["down_truncated"]
     server.shutdown()
     upstream.close()
+
+
+# ------------------------------------------------- s2 (T12): UDP flows
+
+
+def test_job_fields_add_udp_capture_only_when_set(monkeypatch):
+    monkeypatch.setattr("app.services.agent.traffic_shaping_store.org_tcp_capture", lambda org: 0)
+    monkeypatch.setattr("app.services.agent.traffic_shaping_store.org_udp_capture", lambda org: 0)
+    assert "udp_capture" not in sandbox_streams.job_fields(ORG)
+    monkeypatch.setattr("app.services.agent.traffic_shaping_store.org_udp_capture", lambda org: 512)
+    assert sandbox_streams.job_fields(ORG)["udp_capture"] == 512
+
+
+def test_effective_udp_capture_is_off_unless_set(monkeypatch):
+    from app.core.config import settings
+    from app.services.agent import traffic_shaping_store as store
+
+    monkeypatch.setattr(settings, "AGENT_UDP_CAPTURE_MAX_BYTES", 1000)
+    assert store.effective_udp_capture(None) == 0 and store.effective_udp_capture(0) == 0
+    assert store.effective_udp_capture(5000) == 1000
+    monkeypatch.setattr(settings, "AGENT_UDP_CAPTURE_MAX_BYTES", 10 ** 9)
+    assert store.udp_capture_hard_max() == 65535
+
+
+def test_sandbox_udp_flows_are_recorded_and_listable(env):
+    secret = "Bearer " + "k" * 30
+    flow = {"host": "dns.example.com", "port": 53, "ip": "203.0.113.53", "first_at": 1.0,
+            "last_at": 1.5, "datagrams_up": 2, "datagrams_down": 1, "bytes_up": 60,
+            "bytes_down": 80, "previews_dropped": 0,
+            "datagrams": [{"dir": "out", "bytes": 30, "at": 1.0, "truncated": False,
+                           "text": "hello " + secret, "dns": {"qname": "a.example.com", "qtype": 1}},
+                          {"dir": "in", "bytes": 80, "at": 1.1, "truncated": True, "hex": "00ff"},
+                          {"dir": "out", "bytes": 30, "at": 1.5, "truncated": False, "text": "bye"}]}
+    result = {"execution": "isolated", "udp": {"datagrams": 3, "destinations": [], "log": [],
+                                               "flows": [flow, "junk"]}}
+    with tw.session_context(ORG, SID):
+        env.manager._record_sandbox_streams(result)
+        store = evidence_store(env.manager)
+    assert "flows" not in result["udp"] and "hello" not in repr(result)
+    udp_id = result["udp"]["captured_flows"][0]["evidence_id"]
+    rows = tw.list_exchanges(store, method="UDP")["items"]
+    assert [r["evidence_id"] for r in rows] == [udp_id]
+    assert rows[0]["source"] == "socks_udp" and rows[0]["host"] == "dns.example.com"
+    assert [r["evidence_id"] for r in tw.list_exchanges(store, source="socks_udp")["items"]] == [udp_id]
+    detail = tw.exchange_detail(store, udp_id)
+    view = detail["udp"]
+    assert view["datagrams_up"] == 2 and len(view["datagrams"]) == 3
+    assert view["datagrams"][0]["dns"]["qname"] == "a.example.com"
+    assert "k" * 30 not in repr(detail)  # the evidence store redacts again
+    har = tw.har_document(store)
+    assert all(not e["request"]["url"].startswith("udp://") for e in har["log"]["entries"])
+
+
+def test_udp_capture_setting_saves_validates_and_feeds_jobs(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.db.database as database
+    from app.db.database import Base
+    from app.models.agent_traffic_shaping import AgentTrafficSettings, AgentUpstreamProxy
+    from app.services.agent import traffic_shaping_store as store
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[AgentTrafficSettings.__table__, AgentUpstreamProxy.__table__])
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    store.invalidate()
+    with factory() as db:
+        assert store.settings_dict(db, 77)["effective_udp_capture_bytes"] == 0
+        with pytest.raises(ValueError, match="UDP datagram capture"):
+            store.save_settings(db, 77, {"udp_capture_bytes": 10 ** 6}, by="t")
+        db.rollback()
+        out = store.save_settings(db, 77, {"udp_capture_bytes": 1024}, by="t")
+    assert out["udp_capture_bytes"] == 1024 and out["effective_udp_capture_bytes"] == 1024
+    assert out["udp_capture_max"] == 4096
+    assert store.org_udp_capture(77) == 1024
+    with factory() as db:
+        store.save_settings(db, 77, {"udp_capture_bytes": None}, by="t")
+    assert store.org_udp_capture(77) == 0
+    store.invalidate()
+
+
+def test_streamed_sse_exchange_shows_relay_events(env):
+    """s2 (T14): events the relay recorded while streaming, with timing."""
+    exchange = {
+        "request": {"method": "GET", "url": "https://app.example.com/events", "headers": {},
+                    "body": "", "length": 0},
+        "response": {"status": 200, "url": "https://app.example.com/events",
+                     "headers": {"Content-Type": "text/event-stream"}, "body": "data: a\n\n",
+                     "length": 9000,
+                     "stream": {"mode": "sse-chunked", "end_reason": "idle timeout",
+                                "bytes_down": 9000, "duration_s": 61.0, "body_truncated": False,
+                                "events": [{"data": "a", "t_ms": 5, "at": 1.0, "size": 1},
+                                           {"event": "tick", "data": "b", "t_ms": 900, "at": 2.0}],
+                                "events_dropped": 3}},
+    }
+    with tw.session_context(ORG, SID):
+        index = env.manager._record_probe_exchanges([exchange])
+        store = evidence_store(env.manager)
+    detail = tw.exchange_detail(store, index[0]["evidence_id"])
+    assert [e.get("t_ms") for e in detail["sse_events"]] == [5, 900]
+    assert detail["stream"]["end_reason"] == "idle timeout" and detail["stream"]["events"] == 2
+    assert detail["stream"]["events_dropped"] == 3
+    plain = dict(exchange, response={**exchange["response"], "stream": None})
+    with tw.session_context(ORG, SID):
+        other = env.manager._record_probe_exchanges([plain])
+    detail = tw.exchange_detail(store, other[0]["evidence_id"])
+    assert detail["stream"] is None and detail["sse_events"] == [{"data": "a"}]

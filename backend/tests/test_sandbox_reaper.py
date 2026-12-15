@@ -93,6 +93,70 @@ def test_uid_claims_skip_uids_with_live_processes(monkeypatch):
     assert runner._claim_uid("", 61005) == 61005
 
 
+def test_reap_fails_closed_when_proc_cannot_be_listed(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_s2a")
+    uid = runner.JOB_UID_BASE + 7
+    result = runner.reap(uid=uid, proc_root=str(tmp_path / "missing"), kill=lambda *_: None, pause=0)
+    assert result["remaining"] == -1 and "cannot list" in result["error"]
+    assert uid in runner._quarantined and uid in runner._uid_jobs
+    assert runner._uid_jobs[uid] == {}  # reserved, no SOCKS credentials
+    # A worker-mode reap by tag never quarantines the shared worker uid.
+    out = runner.reap(uid=65534, env_tag="t", proc_root=str(tmp_path / "missing"), pause=0)
+    assert "error" in out and 65534 not in runner._quarantined
+
+
+def test_reap_fails_on_unreadable_or_incomplete_status_but_skips_exited(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_s2b")
+    (tmp_path / "400").mkdir()                  # exited between listing and read: ENOENT
+    _fake_proc(tmp_path, 401, 63001)
+    assert runner.job_processes(63001, proc_root=str(tmp_path)) == [401]
+    (tmp_path / "402" / "status").mkdir(parents=True)  # unreadable status (EISDIR)
+    with pytest.raises(runner.ProcScanError, match="cannot read"):
+        runner.job_processes(63001, proc_root=str(tmp_path))
+    import shutil
+    shutil.rmtree(tmp_path / "402")
+    (tmp_path / "403").mkdir()
+    (tmp_path / "403" / "status").write_text("Name:\tx\nState:\tS (sleeping)\n")  # no Uid line
+    result = runner.reap(uid=63001, proc_root=str(tmp_path), kill=lambda *_: None, pause=0)
+    assert result["remaining"] == -1 and "incomplete process status" in result["error"]
+    with pytest.raises(runner.ProcScanError):
+        runner._uids_in_use(str(tmp_path))
+
+
+def test_reap_by_tag_fails_on_unreadable_environ(tmp_path, monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_s2c")
+    _fake_proc(tmp_path, 500, 65534)
+    (tmp_path / "500" / "environ").unlink()
+    (tmp_path / "500" / "environ").mkdir()
+    result = runner.reap(uid=65534, env_tag="aaaa", proc_root=str(tmp_path), pause=0)
+    assert result["remaining"] == -1 and "environ" in result["error"]
+
+
+def test_failed_reap_keeps_the_uid_reserved_until_a_clean_scan(monkeypatch):
+    runner = _load_runner(monkeypatch, alias="probe_runner_reaper_s2d")
+    monkeypatch.setattr(runner, "per_job_uids", lambda: True)
+    uid = runner.JOB_UID_BASE + 11
+    runner._quarantine_uid(uid, "cannot list /proc")
+    replies = [{"killed": 0, "remaining": -1, "rounds": 0, "error": "x"},
+               {"killed": 0, "remaining": 0, "rounds": 1}]
+    monkeypatch.setattr(runner, "reap", lambda **_kw: replies.pop(0))
+    runner._release_uid(uid)
+    assert uid in runner._uid_jobs and uid in runner._quarantined  # scan failed: still held
+    runner._release_uid(uid)
+    assert uid not in runner._uid_jobs and uid not in runner._quarantined
+    # An unreadable /proc at claim time: no uid can be proven free.
+    def broken(proc_root="/proc"):
+        raise runner.ProcScanError(13, "cannot list /proc")
+
+    monkeypatch.setattr(runner, "_uids_in_use", broken)
+    assert runner._claim_uid("") is None
+    # A clean scan without the uid's processes frees a quarantined uid.
+    runner._quarantine_uid(uid, "x")
+    monkeypatch.setattr(runner, "_uids_in_use", lambda proc_root="/proc": set())
+    claimed = runner._claim_uid("")
+    assert claimed is not None and uid not in runner._quarantined
+
+
 _live = pytest.mark.skipif(
     sys.platform != "linux" or os.geteuid() != 0 or not os.path.exists("/bin/sh"),
     reason="needs root on Linux to run jobs as their own uid")

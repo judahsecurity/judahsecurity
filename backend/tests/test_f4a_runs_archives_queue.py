@@ -223,6 +223,9 @@ def test_goal_add_revives_ended_run(fenv, monkeypatch):
         return True
 
     monkeypatch.setattr(agent_run_work, "revive_run", fake_revive)
+    # The emergency-stop table is not in this test database; an unreadable
+    # state fails closed (s2), so report "not halted" explicitly.
+    monkeypatch.setattr(agent_run_work, "_halted", lambda org: "")
     client = _client(fenv, monkeypatch)
     resp = client.post("/agent/sessions/sess-a/goals", json={"title": "Try the export API", "revive": True})
     assert resp.status_code == 201 and resp.json()["revived"] is True

@@ -104,6 +104,9 @@ function EgressAndEvidenceCard({ settings, onSave }: {
   const [tcpKb, setTcpKb] = useState(
     settings.tcp_capture_bytes ? String(Math.round(settings.tcp_capture_bytes / 1024)) : '');
   const tcpMaxKb = Math.round((settings.tcp_capture_max || 0) / 1024);
+  const [udpBytes, setUdpBytes] = useState(
+    settings.udp_capture_bytes ? String(settings.udp_capture_bytes) : '');
+  const udpMax = settings.udp_capture_max || 0;
   const [bodyMib, setBodyMib] = useState(
     settings.full_body_max_bytes != null ? String(settings.full_body_max_bytes / MIB) : '');
   const [purgeHost, setPurgeHost] = useState('');
@@ -118,6 +121,7 @@ function EgressAndEvidenceCard({ settings, onSave }: {
         egress_profile: profile || null,
         full_body_max_bytes: bodyMib.trim() ? Math.round(Number(bodyMib) * MIB) : null,
         tcp_capture_bytes: tcpKb.trim() ? Math.round(Number(tcpKb) * 1024) : null,
+        udp_capture_bytes: udpBytes.trim() ? Math.round(Number(udpBytes)) : null,
       });
     } finally {
       setBusy('');
@@ -189,6 +193,14 @@ function EgressAndEvidenceCard({ settings, onSave }: {
               placeholder="0" /></div>
           <p className="text-xs text-muted-foreground md:col-span-2">
             {t('trafficSettings.tcpCaptureHelp', { max: tcpMaxKb })}
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div className="space-y-1"><Label>{t('trafficSettings.udpCaptureLabel')}</Label>
+            <Input type="number" min={0} max={udpMax} value={udpBytes} onChange={(e) => setUdpBytes(e.target.value)}
+              placeholder="0" /></div>
+          <p className="text-xs text-muted-foreground md:col-span-2">
+            {t('trafficSettings.udpCaptureHelp', { max: udpMax })}
           </p>
         </div>
         <Button onClick={save} disabled={busy !== ''}>{busy === 'save' && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{t('common.save')}</Button>
