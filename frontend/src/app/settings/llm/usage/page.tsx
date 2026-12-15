@@ -441,7 +441,7 @@ export default function LlmUsagePage() {
             <DialogTitle>{tl('common.modelResolution')}</DialogTitle>
             <DialogDescription>
               {resolution?.chain
-                ? tl('settingsLlmUsage.runChainProfiles', { value: resolution.chain.profile_ids.join(' → '), value2: resolution.chain.rotate ? ' (rotating)' : '' })
+                ? (resolution.chain.rotate ? tl('settingsLlmUsage.runChainProfilesRotating', { value: resolution.chain.profile_ids.join(' → ') }) : tl('settingsLlmUsage.runChainProfiles', { value: resolution.chain.profile_ids.join(' → ') }))
                 : tl('settingsLlmUsage.noPerRunChainOrganization')}
             </DialogDescription>
           </DialogHeader>

@@ -4991,7 +4991,7 @@
   "common.noRecords": "No records.",
   "common.callRecord": "Call record",
   "settingsLlmUsage.inOut": "· {input_tokens} in / {output_tokens} out · {cost_usd}",
-  "settingsLlmUsage.runChainProfiles": "Run chain: profiles {value}{value2}",
+  "settingsLlmUsage.runChainProfiles": "Run chain: profiles {value}",
   "settingsLlmUsage.noPerRunChainOrganization": "No per-run chain; organization task routing applies.",
   "common.chain": "Chain",
   "settingsLlmUsage.calledSoFar": "Called so far:",
@@ -5669,5 +5669,6 @@
   "worldMap.highExposureCount": "{count} high-exposure",
   "emergencyStopBanner.engagedByAt": "(by {who} at {when})",
   "emergencyStopBanner.engagedBy": "(by {who})",
-  "emergencyStopBanner.engagedAt": "at {when}"
+  "emergencyStopBanner.engagedAt": "at {when}",
+  "settingsLlmUsage.runChainProfilesRotating": "Run chain: profiles {value} (rotating)"
 }
