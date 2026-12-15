@@ -385,3 +385,23 @@ def test_blind_diff_input_errors(store):
     assert blind_diff(store, [one] * 1, [one] * 1)["ok"] is True
     assert blind_diff(store, [str(i) for i in range(11)], [one])["ok"] is False
     assert blind_diff(store, f"{one}, {one}", one)["ok"] is True
+
+
+# ------------------------------------------------------------ ai_app_security pack
+
+
+def test_ai_app_security_pack_loads_and_is_wired():
+    from app.services.agent.fireteam_service import DEFAULT_SPECIALISTS
+    from app.services.agent.skill_md import list_skill_packs, load_skill_md
+    from app.services.agent.specialist_skills import SPECIALIST_SKILL_PACKS
+
+    assert "ai_app_security" in list_skill_packs()
+    pack = load_skill_md("ai_app_security")
+    assert pack["name"] == "ai_app_security" and len(pack["description"]) > 30
+    body = pack["body"]
+    for topic in ("RAG", "MCP", "Indirect prompt injection", "out-of-band canary",
+                  "A refusal is a result"):
+        assert topic in body, topic
+    assert "ai_surface" in SPECIALIST_SKILL_PACKS["agent_tools"]
+    profile = next(p for p in DEFAULT_SPECIALISTS if p.name == "agent_tools")
+    assert {"ai_surface", "load_skill"} <= set(profile.allowed_tools)

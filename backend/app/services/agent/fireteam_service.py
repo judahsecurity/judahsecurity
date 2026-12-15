@@ -926,6 +926,9 @@ DEFAULT_SPECIALISTS: list[SpecialistProfile] = [
             "tools first, then abuse parameters (user_id→IDOR, send_now→immediate action)."
         ),
         allowed_tools=[
+            "ai_surface",
+            "load_skill",
+            "record_fact",
             "execute_llm_red_team",
             "execute_garak",
             "execute_curl",

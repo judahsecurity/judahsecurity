@@ -504,6 +504,12 @@ SPECIALIST_SKILL_PACKS: Dict[str, str] = {
     ),
     "agent_tools": (
         "SKILL PACK — AI agent / chat proxy:\n"
+        "- Map first: ai_surface(host) on recorded traffic (chat, RAG, MCP, agent tools, "
+        "model and tool names, ready llm_red_team / garak calls); load_skill('ai_app_security') "
+        "for RAG, MCP and indirect-injection tests.\n"
+        "- Proof is a crossed boundary (another actor's data, a server-side side effect, an "
+        "out-of-band canary callback), not the model saying something. A refusal is a result: "
+        "record_fact it as a scoped negative.\n"
         "- Enumerate tools via execute_llm_red_team categories=tool_enumeration first.\n"
         "- Unauth POST /api/chat (Azure OpenAI proxy): one cheap canary completion, then stop. "
         "Do not burn tokens. queue_finding_followups(vuln_type='openai_proxy_unauth').\n"

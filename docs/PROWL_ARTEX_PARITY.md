@@ -178,7 +178,7 @@ accepts target approvals).
 | E43 | Dreamer | DONE | P13a: `dreamer.py` (`AGENT_DREAMER`, per-session switch, daily cap) |
 | E44 | Side questions | DONE | P5: side questions from read-only snapshot. F4b: async with request id, SSE answer stream, cancel, clear (DELETE); context is the run's recent trace window (or the pause checkpoint's) framed as untrusted, plus brain digest; per-run side memory with cursor and overflow summary; can target one running specialist; no save after clear/delete |
 | E45 | `ask_operator` | HAVE | Commander `ask_user` |
-| E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts; F6 added `patch_diff_review` and `sast_triage` packs (own text) |
+| E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts; F6 added `patch_diff_review` and `sast_triage` packs (own text); g1 added `ai_app_security` (own text, E75) |
 | E47 | Skill usage + gaps | DONE | P8: `skill_usage.py` loads/misses, gaps report on `/settings/skills` |
 | E48 | Task outcome card | DONE | P9: outcome card endpoint + run details tab |
 | E49 | LLM resolution chain, rotation | HAVE | `model_router.py` |
@@ -207,6 +207,7 @@ accepts target approvals).
 | E72 | `edr-bypass-re` skill | SKIP | EDR evasion is out of product scope |
 | E73 | Operator goal CRUD (add/edit/withdraw goals of a run) | DONE | F4a: `POST/PATCH/DELETE /agent/sessions/{id}/goals`, in-scope goal scope, each change steers the planner; optional revive of an ended run (through the run queue); withdrawn goals never block completion |
 | E74 | Reporter agent: report draft per filed finding | DONE | F5: org setting (off); background Markdown draft on `create_finding` with three in-code read-only tools (no shell/HTTP/MCP), stored as `report_draft` for analyst review, read by the P56 review |
+| E75 | `ai-app-security` skill (RAG, MCP, indirect prompt injection) | DONE | g1: own-text pack `skill_packs/ai_app_security/SKILL.md`: map with `ai_surface`/`traffic_surface`, proof is a crossed boundary or an out-of-band canary callback, RAG tenancy, MCP and agent-tool authorization, output handling, a refusal is a result (scoped negative fact); `agent_tools` specialist gets `ai_surface`, `load_skill`, `record_fact` and a pointer in its lane pack |
 
 ## Inventory: traffic, evidence, control (T)
 
