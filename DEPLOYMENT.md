@@ -939,6 +939,61 @@ sudo docker exec asm_database pg_dump -U asm_user asm_db > backup_$(date +%Y%m%d
 cat backup.sql | sudo docker exec -i asm_database psql -U asm_user -d asm_db
 ```
 
+### Scheduled backups (`scripts/backup.sh`)
+
+`scripts/backup.sh` (POSIX `sh`) writes one backup set per run into a
+timestamped directory and keeps the newest `BACKUP_KEEP` sets (default 7):
+
+| File | Content |
+|------|---------|
+| `db.dump` | `pg_dump --format=custom` of the app database (restore with `pg_restore`) |
+| `evidence.tar.gz` | `AEGIS_EVIDENCE_DIR`, the agent's redacted evidence, when set |
+| `archives.tar.gz` | `AGENT_RUN_ARCHIVE_DIR` (default `~/.aegis/archives`), local run archives |
+| `workspaces.tar.gz` | `AGENT_WORKSPACE_DIR` (default `/tmp/prowl-workspace`), run workspaces |
+| `SHA256SUMS` | checksums of the files above |
+
+It refuses to run (exit 2) unless a database is configured, in one of three ways:
+
+```bash
+# 1. A libpq/SQLAlchemy URL (the password is passed to pg_dump through
+#    PGPASSWORD, not on its command line, unless it is percent-encoded)
+DATABASE_URL=postgresql://asm_user:...@localhost:5432/asm_db ./scripts/backup.sh
+
+# 2. libpq variables
+PGHOST=localhost PGDATABASE=asm_db PGUSER=asm_user PGPASSWORD=... ./scripts/backup.sh
+
+# 3. pg_dump inside the compose database service (no client on the host)
+BACKUP_PG_DOCKER_SERVICE=db POSTGRES_USER=asm_user POSTGRES_DB=asm_db ./scripts/backup.sh
+```
+
+Options: `--dest DIR` (or `BACKUP_DIR`, default `./backups`), `--keep N`,
+`--no-files` (database only) and `--dry-run`, which prints every step and
+the sets it would rotate out without writing or deleting anything. Run it
+with `--dry-run` first.
+
+The file paths are read on the machine that runs the script: when the
+backend runs in Docker, point `AEGIS_EVIDENCE_DIR`, `AGENT_RUN_ARCHIVE_DIR`
+and `AGENT_WORKSPACE_DIR` at the host side of the volumes that hold them.
+Unset or missing directories are skipped and said so.
+
+A set is written to `<name>.partial` and renamed only when every step
+succeeded; rotation happens only after that, so a failed run never removes a
+good backup. Files are created with `umask 077`: a set contains the database
+and evidence, so store and ship it like the database itself (e.g. sync the
+backup directory to encrypted object storage).
+
+Nightly from cron:
+
+```cron
+17 3 * * * cd /opt/asm-platform && BACKUP_DIR=/var/backups/asm BACKUP_PG_DOCKER_SERVICE=db POSTGRES_USER=asm_user POSTGRES_DB=asm_db AEGIS_EVIDENCE_DIR=/srv/asm/evidence ./scripts/backup.sh >> /var/log/asm-backup.log 2>&1
+```
+
+Restore the database from a set:
+
+```bash
+sudo docker exec -i asm_database pg_restore -U asm_user -d asm_db --clean --if-exists < backups/asm-backup-<stamp>/db.dump
+```
+
 ### Container Shell Access
 
 ```bash
@@ -1076,7 +1131,7 @@ scanner:
 - [ ] **Enable CloudTrail** - For audit logging
 - [ ] **Set up VPC Flow Logs** - For network monitoring
 - [ ] **Regular updates** - `sudo apt update && sudo apt upgrade -y`
-- [ ] **Backup database** - Set up automated backups
+- [ ] **Backup database** - Set up automated backups (`scripts/backup.sh`, see Management Commands)
 - [ ] **Monitor resources** - Set up CloudWatch alarms
 
 ### Agent sandbox (probe-egress / probe-runner)

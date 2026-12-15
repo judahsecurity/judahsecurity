@@ -1373,8 +1373,19 @@ export interface ScopeSentrySyncReport {
   technologies_linked: number;
 }
 
+/** Model list from a provider; `limits` holds per-model token limits it reported. */
+export interface LlmModelList {
+  ok: boolean;
+  models: string[];
+  limits?: Record<string, { context_window?: number; max_output_tokens?: number }>;
+  error?: string;
+  error_class?: string;
+}
+
 export interface BackendLogItem {
   seq: number;
+  /** Database id; only on persisted history rows. */
+  id?: number;
   ts: string;
   level: string;
   levelno: number;
@@ -3269,7 +3280,7 @@ export interface LlmTaskResolution {
 
 export interface LlmSessionResolution {
   session_id: string;
-  chain: { profile_ids: number[]; rotate: boolean } | null;
+  chain: { profile_ids: number[]; rotate: boolean; rotation?: 'priority' | 'round_robin' } | null;
   tasks: LlmTaskResolution[];
   used: { task: string | null; agent: string | null; model: string | null; profile_id: number | null; calls: number; errors: number }[];
 }
@@ -3711,11 +3722,22 @@ class ApiClient {
     return (await this.client.get('/admin/logs/meta')).data;
   }
 
-  /** Live tail of backend logs over server-sent events (superusers). */
+  /**
+   * Live tail of backend logs over server-sent events (superusers).
+   * `lastEventId` resumes after the last record seen (sent as Last-Event-ID);
+   * `onEventId` reports each batch id so a reconnect can resume from it.
+   * `onReady` receives the server's start point; `reset` means the backend
+   * restarted and sequence numbers began again.
+   */
   async streamAdminLogs(
     filters: BackendLogFilters & { since_seq?: number },
     onItems: (items: BackendLogItem[]) => void,
     signal: AbortSignal,
+    options: {
+      lastEventId?: number;
+      onEventId?: (id: number) => void;
+      onReady?: (ready: { seq: number; reset: boolean }) => void;
+    } = {},
   ) {
     const token = await this.ensureFreshToken();
     const params = new URLSearchParams();
@@ -3723,10 +3745,12 @@ class ApiClient {
       if (v !== undefined && v !== '') params.set(k, String(v));
     });
     const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
-    const response = await fetch(`${base}/admin/logs/stream?${params}`, {
-      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      signal,
-    });
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    if (options.lastEventId !== undefined) headers['Last-Event-ID'] = String(options.lastEventId);
+    const response = await fetch(`${base}/admin/logs/stream?${params}`, { headers, signal });
     if (!response.ok || !response.body) throw new Error(`Live tail failed (${response.status})`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -3739,15 +3763,20 @@ class ApiClient {
       while (split >= 0) {
         const block = buffer.slice(0, split);
         buffer = buffer.slice(split + 2);
-        if (block.includes('event: logs')) {
-          const data = block.split('\n').find((line) => line.startsWith('data: '));
-          if (data) {
-            try {
-              onItems((JSON.parse(data.slice(6)) as { items: BackendLogItem[] }).items);
-            } catch {
-              // ignore a malformed event
-            }
+        const lines = block.split('\n');
+        const event = lines.find((line) => line.startsWith('event: '))?.slice(7);
+        const data = lines.find((line) => line.startsWith('data: '))?.slice(6);
+        const id = lines.find((line) => line.startsWith('id: '))?.slice(4);
+        try {
+          if (event === 'logs' && data) {
+            onItems((JSON.parse(data) as { items: BackendLogItem[] }).items);
+            if (id && /^\d+$/.test(id)) options.onEventId?.(Number(id));
+          } else if (event === 'ready' && data) {
+            const ready = JSON.parse(data) as { seq?: number; reset?: boolean };
+            options.onReady?.({ seq: Number(ready.seq) || 0, reset: Boolean(ready.reset) });
           }
+        } catch {
+          // ignore a malformed event
         }
         split = buffer.indexOf('\n\n');
       }
@@ -4426,6 +4455,40 @@ class ApiClient {
   }) {
     const response = await this.client.get('/vulnerabilities/', { params });
     return response.data;
+  }
+
+  /** Server-side export of every finding matching the list filters (org-scoped, capped). */
+  async exportFindings(params: {
+    format: 'csv' | 'json';
+    opes_category?: string;
+    severity?: string;
+    status?: string;
+    detected_by?: string;
+    q?: string;
+    kev?: boolean;
+    exclude_triaged?: boolean;
+    include_out_of_scope?: boolean;
+  }): Promise<{ blob: Blob; filename: string; total: number; truncated: boolean }> {
+    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== '' && v !== false));
+    let response;
+    try {
+      response = await this.client.get('/vulnerabilities/export', { params: clean, responseType: 'blob', timeout: 300000 });
+    } catch (err) {
+      // A blob response hides the JSON error body; parse it for getApiErrorMessage.
+      const res = (err as { response?: { data?: unknown } }).response;
+      if (res && typeof Blob !== 'undefined' && res.data instanceof Blob) {
+        try { res.data = JSON.parse(await res.data.text()); } catch { /* keep the blob */ }
+      }
+      throw err;
+    }
+    const disposition = String(response.headers['content-disposition'] || '');
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return {
+      blob: response.data as Blob,
+      filename: match ? match[1] : `findings.${params.format}`,
+      total: Number(response.headers['x-export-total'] || 0),
+      truncated: response.headers['x-export-truncated'] === 'true',
+    };
   }
 
   async getFindingsSummary(params?: {
@@ -6148,12 +6211,12 @@ class ApiClient {
     return response.data;
   }
 
-  async getLlmProfileModels(id: number): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+  async getLlmProfileModels(id: number): Promise<LlmModelList> {
     const response = await this.client.get(`/llm/profiles/${id}/models`, { timeout: 30000 });
     return response.data;
   }
 
-  async previewLlmModels(data: { provider_format: LlmProviderFormat; base_url?: string; api_key?: string; profile_id?: number }): Promise<{ ok: boolean; models: string[]; error?: string; error_class?: string }> {
+  async previewLlmModels(data: { provider_format: LlmProviderFormat; base_url?: string; api_key?: string; profile_id?: number }): Promise<LlmModelList> {
     const response = await this.client.post('/llm/models/preview', data, { timeout: 30000 });
     return response.data;
   }
@@ -6193,6 +6256,12 @@ class ApiClient {
     return response.data;
   }
 
+  /** P9: delete the org's captured LLM records (all, or older than N days). Admin only. */
+  async purgeLlmRecords(olderThanDays?: number): Promise<{ deleted: number; older_than_days: number | null }> {
+    const params = olderThanDays ? { older_than_days: olderThanDays } : undefined;
+    return (await this.client.delete('/llm/records', { params })).data;
+  }
+
   async getLlmRecords(params: { session_id?: string; limit?: number; offset?: number } = {}): Promise<{ total: number; rows: LlmRecord[] }> {
     const response = await this.client.get('/llm/records', { params });
     return response.data;
@@ -6201,6 +6270,17 @@ class ApiClient {
   async getLlmRecord(id: number): Promise<LlmRecord> {
     const response = await this.client.get(`/llm/records/${id}`);
     return response.data;
+  }
+
+  /** P6: change a run's model chain after launch (empty ids = org routing). */
+  async updateSessionLlmChain(sessionId: string, body: { llm_profile_ids: number[]; llm_rotate?: boolean; llm_rotation?: 'priority' | 'round_robin' }): Promise<{
+    session_id: string;
+    chain: LlmSessionResolution['chain'];
+    previous: LlmSessionResolution['chain'];
+    running: boolean;
+    applies: 'next_model_call' | 'next_run';
+  }> {
+    return (await this.client.put(`/agent/sessions/${encodeURIComponent(sessionId)}/llm`, body)).data;
   }
 
   async getSessionLlmResolution(sessionId: string): Promise<LlmSessionResolution> {
@@ -6605,6 +6685,24 @@ class ApiClient {
     return (await this.client.post(`/agent/sessions/${sessionId}/goals/${goalId}/waive`, { reason })).data;
   }
 
+  /** Per-run Markdown report (outcome, findings with proof, coverage gaps). */
+  async getRunReport(sessionId: string): Promise<string> {
+    try {
+      const response = await this.client.get(`/agent/sessions/${encodeURIComponent(sessionId)}/report`, {
+        responseType: 'text', timeout: 120000,
+      });
+      return response.data as string;
+    } catch (err) {
+      // A text response leaves the JSON error body unparsed; parse it so
+      // getApiErrorMessage can show the server's reason.
+      const res = (err as { response?: { data?: unknown } }).response;
+      if (res && typeof res.data === 'string') {
+        try { res.data = JSON.parse(res.data); } catch { /* keep the text */ }
+      }
+      throw err;
+    }
+  }
+
   async getRunOutcome(sessionId: string): Promise<RunOutcome> {
     return (await this.client.get(`/agent/sessions/${sessionId}/outcome`)).data;
   }
@@ -6637,6 +6735,14 @@ class ApiClient {
 
   async batchDeleteAgentConversations(sessionIds: string[]): Promise<{ deleted: string[]; refused: { session_id: string; reason: string }[] }> {
     return (await this.client.post('/agent/conversations/batch-delete', { session_ids: sessionIds })).data;
+  }
+
+  async batchPauseAgentSessions(sessionIds: string[], reason = ''): Promise<{ paused: { session_id: string; state?: string }[]; refused: { session_id: string; status: number; reason: string }[] }> {
+    return (await this.client.post('/agent/sessions/batch-pause', { session_ids: sessionIds, reason })).data;
+  }
+
+  async batchResumeAgentSessions(sessionIds: string[]): Promise<{ resumed: { session_id: string; resume_mode?: string }[]; refused: { session_id: string; status: number; reason: string }[] }> {
+    return (await this.client.post('/agent/sessions/batch-resume', { session_ids: sessionIds })).data;
   }
 
   async batchStopAgentSessions(sessionIds: string[]): Promise<{ stopped: string[]; not_running: string[]; refused: { session_id: string; reason: string }[] }> {

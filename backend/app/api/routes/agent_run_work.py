@@ -15,6 +15,9 @@ See ``app/services/agent/run_work.py`` and ``docs/parity/n6-run-control.md``.
   ``POST /agent/sessions/{id}/pause`` and ``/resume`` hold and release a
   live run at its next turn boundary (analyst, audited, f4b). A paused run
   whose process ended is rebuilt from its checkpoint on resume.
+* ``POST /agent/sessions/batch-pause`` and ``/batch-resume`` apply the same
+  to up to 100 runs; each run gets the single-run org check, refusals and
+  audit, and the batch itself is audited (g2).
 
 A live run gets the command through its owner process (G1) and applies it at
 its next think turn. A run that has ended is changed in its saved snapshot;
@@ -471,6 +474,71 @@ async def resume_run(session_id: str, request: Request,
     _audit("agent.run.resume", current_user, org_id, session_id, request, mode="rebuilt",
            revived=out.get("revived"))
     return {"ok": True, "session_id": session_id, **out}
+
+
+class BatchPauseRequest(BaseModel):
+    session_ids: List[str] = Field(min_length=1, max_length=100)
+    reason: str = Field(default="", max_length=500)
+
+
+def _caller_org(db: Session, user: User) -> int:
+    from app.api.routes.agent import _resolve_agent_organization_id
+
+    org_id = _resolve_agent_organization_id(user, db)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User must belong to an organization")
+    return int(org_id)
+
+
+async def _batch(db: Session, user: User, request: Request, session_ids: List[str], apply) -> tuple:
+    done: List[Dict[str, Any]] = []
+    refused: List[Dict[str, Any]] = []
+    for sid in dict.fromkeys(s.strip() for s in session_ids):
+        if not sid or len(sid) > 64:
+            refused.append({"session_id": sid[:64], "status": 400, "reason": "invalid session_id"})
+            continue
+        try:
+            out = await apply(sid)
+        except HTTPException as exc:
+            refused.append({"session_id": sid, "status": exc.status_code, "reason": str(exc.detail)})
+            continue
+        done.append({k: out.get(k) for k in ("session_id", "state", "resume_mode") if k in out})
+    return done, refused
+
+
+@router.post("/sessions/batch-pause")
+async def batch_pause_runs(body: BatchPauseRequest, request: Request,
+                           current_user: User = Depends(require_analyst),
+                           db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Pause several runs; each goes through the single-run checks and audit."""
+    _pause_enabled()
+    org_id = _caller_org(db, current_user)
+    reason = PauseRequest(reason=body.reason)
+
+    async def apply(sid: str) -> Dict[str, Any]:
+        return await pause_run(sid, reason, request, current_user=current_user, db=db)
+
+    done, refused = await _batch(db, current_user, request, body.session_ids, apply)
+    _audit("agent.run.batch_pause", current_user, org_id, f"{len(done)} sessions", request,
+           paused=[d["session_id"] for d in done], refused=refused, reason=body.reason[:200])
+    return {"paused": done, "refused": refused}
+
+
+@router.post("/sessions/batch-resume")
+async def batch_resume_runs(body: BatchPauseRequest, request: Request,
+                            current_user: User = Depends(require_analyst),
+                            db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Resume several paused runs (live release or rebuild from checkpoint)."""
+    _pause_enabled()
+    org_id = _caller_org(db, current_user)
+
+    async def apply(sid: str) -> Dict[str, Any]:
+        return await resume_run(sid, request, current_user=current_user, db=db)
+
+    done, refused = await _batch(db, current_user, request, body.session_ids, apply)
+    _audit("agent.run.batch_resume", current_user, org_id, f"{len(done)} sessions", request,
+           resumed=[d["session_id"] for d in done], refused=refused)
+    return {"resumed": done, "refused": refused}
 
 
 class RebuildRefused(ValueError):

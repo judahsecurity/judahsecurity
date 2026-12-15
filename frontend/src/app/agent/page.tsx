@@ -45,6 +45,7 @@ import {
 } from '@/components/agent/ChatComposerExtras';
 import { BrowserPanel } from '@/components/agent/BrowserPanel';
 import { EgressCard } from '@/components/agent/EgressCard';
+import { RunLlmChainCard } from '@/components/agent/RunLlmChainCard';
 import { RunObjectsPanel } from '@/components/agent/RunObjectsPanel';
 import type { RunCategory } from '@/lib/api';
 import { EngineMemoryPanel } from '@/components/agent/EngineMemoryPanel';
@@ -1960,6 +1961,36 @@ function AgentPageContent() {
     }
   };
 
+  const batchPauseSelected = async () => {
+    const ids = Array.from(selectedRuns);
+    if (!ids.length) return;
+    try {
+      const res = await api.batchPauseAgentSessions(ids);
+      toast({
+        title: tl('agent.batchPaused', { count: res.paused.length }),
+        description: res.refused.length ? tl('agent.batchRefused', { count: res.refused.length }) : undefined,
+      });
+      loadConversations();
+    } catch (err) {
+      toast({ variant: 'destructive', title: tl('common.error'), description: getApiErrorMessage(err, tl('agent.batchPauseFailed')) });
+    }
+  };
+
+  const batchResumeSelected = async () => {
+    const ids = Array.from(selectedRuns);
+    if (!ids.length) return;
+    try {
+      const res = await api.batchResumeAgentSessions(ids);
+      toast({
+        title: tl('agent.batchResumed', { count: res.resumed.length }),
+        description: res.refused.length ? tl('agent.batchRefused', { count: res.refused.length }) : undefined,
+      });
+      loadConversations();
+    } catch (err) {
+      toast({ variant: 'destructive', title: tl('common.error'), description: getApiErrorMessage(err, tl('agent.batchResumeFailed')) });
+    }
+  };
+
   const deleteConversation = async (sid: string) => {
     try {
       await api.deleteAgentConversation(sid);
@@ -2296,6 +2327,8 @@ function AgentPageContent() {
               <div className="flex items-center gap-1 px-3 pb-1 text-[11px]">
                 <span className="flex-1 text-muted-foreground">{tl('agent.selected', { size: selectedRuns.size })}</span>
                 <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchStopSelected}>{tl('common.stop')}</Button>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchPauseSelected}>{tl('agent.batchPause')}</Button>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchResumeSelected}>{tl('agent.batchResume')}</Button>
                 <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchDeleteSelected}>{tl('common.delete')}</Button>
                 <BatchRunActions sessionIds={Array.from(selectedRuns)} categories={runCategories} onDone={loadConversations} />
                 <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setSelectedRuns(new Set())}>{tl('common.clear')}</Button>
@@ -3253,6 +3286,7 @@ function AgentPageContent() {
                         <RunControlPanel sessionId={sessionId} runActive={loading}
                           onTakeOverBrowser={() => { setRunPanelTab('browser'); setBrowserTakeOverNonce((n) => n + 1); }} />
                         <EgressCard sessionId={sessionId} runActive={loading} />
+                        <RunLlmChainCard sessionId={sessionId} runActive={loading} />
                         {runPanelTab === 'control' && <EngineMemoryPanel sessionId={sessionId} runActive={loading} />}
                       </>
                     ) : (

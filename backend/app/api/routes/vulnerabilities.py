@@ -5,7 +5,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 from datetime import datetime, timedelta
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_, case, func, or_
@@ -289,6 +289,61 @@ def _effective_opes_category_expr():
     )
 
 
+def _filter_findings(query, *, opes_category=None, severity=None, status=None, asset_id=None,
+                     cve_id=None, detected_by=None, risk_level=None, triage=None,
+                     business_app_id=None):
+    """The findings list filters (shared by the list and the server-side export)."""
+    # OPES score is the primary priority filter when provided
+    if opes_category:
+        query = query.filter(_opes_category_match(opes_category.strip().lower()))
+    elif severity:
+        query = query.filter(Vulnerability.severity == severity)
+    if status:
+        query = query.filter(Vulnerability.status == status)
+    if asset_id:
+        query = query.filter(Vulnerability.asset_id == asset_id)
+    if cve_id:
+        query = query.filter(Vulnerability.cve_id == cve_id)
+    if detected_by:
+        detector = detected_by.strip()
+        query = query.filter(Vulnerability.detected_by.in_(("agent", "PROWL"))
+                             if detector == "agent_family" else Vulnerability.detected_by == detector)
+    if risk_level:
+        query = query.filter(Vulnerability.sev_level == risk_level.strip().lower())
+    if triage:
+        t = triage.strip().lower()
+        if t == "not_evaluated":
+            query = query.filter(Vulnerability.sev_status.is_(None))
+        else:
+            query = query.filter(Vulnerability.sev_status == t)
+    if business_app_id:
+        query = query.filter(
+            or_(
+                Vulnerability.business_app_id == business_app_id,
+                and_(Vulnerability.business_app_id.is_(None), Asset.business_app_id == business_app_id),
+            )
+        )
+    return query
+
+
+def _findings_ordering(sort: Optional[str]):
+    if sort == "risk":
+        return (
+            Vulnerability.sev_score.desc().nullslast(),
+            Vulnerability.oracle_opes_score.desc().nullslast(),
+            Vulnerability.created_at.desc(),
+        )
+    return (
+        case(
+            (Vulnerability.oracle_opes_score.is_(None), 1),
+            else_=0,
+        ),
+        Vulnerability.oracle_opes_score.desc().nullslast(),
+        Vulnerability.severity.desc(),
+        Vulnerability.created_at.desc(),
+    )
+
+
 @router.get("/", response_model=List[VulnerabilityResponse])
 def list_vulnerabilities(
     severity: Optional[Severity] = None,
@@ -344,53 +399,10 @@ def list_vulnerabilities(
     if not include_out_of_scope:
         query = query.filter(Asset.in_scope == True)
 
-    # Apply filters — OPES score is the primary priority filter when provided
-    if opes_category:
-        query = query.filter(_opes_category_match(opes_category.strip().lower()))
-    elif severity:
-        query = query.filter(Vulnerability.severity == severity)
-    if status:
-        query = query.filter(Vulnerability.status == status)
-    if asset_id:
-        query = query.filter(Vulnerability.asset_id == asset_id)
-    if cve_id:
-        query = query.filter(Vulnerability.cve_id == cve_id)
-    if detected_by:
-        detector = detected_by.strip()
-        query = query.filter(Vulnerability.detected_by.in_(("agent", "PROWL"))
-                             if detector == "agent_family" else Vulnerability.detected_by == detector)
-    if risk_level:
-        query = query.filter(Vulnerability.sev_level == risk_level.strip().lower())
-    if triage:
-        t = triage.strip().lower()
-        if t == "not_evaluated":
-            query = query.filter(Vulnerability.sev_status.is_(None))
-        else:
-            query = query.filter(Vulnerability.sev_status == t)
-    if business_app_id:
-        query = query.filter(
-            or_(
-                Vulnerability.business_app_id == business_app_id,
-                and_(Vulnerability.business_app_id.is_(None), Asset.business_app_id == business_app_id),
-            )
-        )
-
-    if sort == "risk":
-        ordering = (
-            Vulnerability.sev_score.desc().nullslast(),
-            Vulnerability.oracle_opes_score.desc().nullslast(),
-            Vulnerability.created_at.desc(),
-        )
-    else:
-        ordering = (
-            case(
-                (Vulnerability.oracle_opes_score.is_(None), 1),
-                else_=0,
-            ),
-            Vulnerability.oracle_opes_score.desc().nullslast(),
-            Vulnerability.severity.desc(),
-            Vulnerability.created_at.desc(),
-        )
+    query = _filter_findings(query, opes_category=opes_category, severity=severity, status=status,
+                             asset_id=asset_id, cve_id=cve_id, detected_by=detected_by,
+                             risk_level=risk_level, triage=triage, business_app_id=business_app_id)
+    ordering = _findings_ordering(sort)
     vulns = (
         query.order_by(*ordering)
         .offset(skip)
@@ -442,6 +454,110 @@ def list_vulnerabilities(
             d["screenshot_id"] = None
         responses.append(d)
     return responses
+
+
+@router.get("/export")
+def export_vulnerabilities(
+    request: Request,
+    format: str = Query("csv", pattern="^(csv|json)$"),
+    severity: Optional[Severity] = None,
+    opes_category: Optional[str] = Query(None, max_length=40),
+    status: Optional[VulnerabilityStatus] = None,
+    asset_id: Optional[int] = None,
+    cve_id: Optional[str] = Query(None, max_length=50),
+    include_out_of_scope: bool = False,
+    detected_by: Optional[str] = Query(None, max_length=100),
+    risk_level: Optional[str] = Query(None, max_length=20),
+    triage: Optional[str] = Query(None, max_length=20),
+    business_app_id: Optional[int] = None,
+    sort: Optional[str] = Query(None, max_length=10),
+    q: Optional[str] = Query(None, max_length=200, description="Text in title, host, template, CVE or description"),
+    kev: bool = Query(False, description="Only findings in the CISA KEV catalogue"),
+    exclude_triaged: bool = Query(False, description="Leave out findings whose triage is done"),
+    limit: Optional[int] = Query(None, ge=1),
+    organization_id: Optional[int] = Query(None, description="Superusers: the organization to export"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Every finding matching the findings-list filters, as streamed CSV or JSON.
+
+    Scoped to one organization: the caller's (superusers may name one). At
+    most ``MAX_EXPORT_ROWS`` rows; ``X-Export-Total`` and ``X-Export-Truncated``
+    say whether the cap cut the result.
+    """
+    from fastapi.responses import StreamingResponse
+
+    from app.db import database
+    from app.services import findings_export, platform_audit
+
+    if current_user.is_superuser and organization_id:
+        org_id = int(organization_id)
+    elif current_user.organization_id:
+        org_id = int(current_user.organization_id)
+    else:
+        raise HTTPException(status_code=400, detail="organization_id is required")
+
+    cap = min(int(limit or findings_export.MAX_EXPORT_ROWS), findings_export.MAX_EXPORT_ROWS)
+    query = db.query(Vulnerability.id, Vulnerability.metadata_).join(Asset).filter(
+        Asset.organization_id == org_id)
+    if not include_out_of_scope:
+        query = query.filter(Asset.in_scope == True)  # noqa: E712
+    query = _filter_findings(query, opes_category=opes_category, severity=severity, status=status,
+                             asset_id=asset_id, cve_id=cve_id, detected_by=detected_by,
+                             risk_level=risk_level, triage=triage, business_app_id=business_app_id)
+    if q and q.strip():
+        needle = f"%{q.strip().lower().replace('%', '').replace('_', '')}%"
+        query = query.filter(or_(func.lower(Vulnerability.title).like(needle),
+                                 func.lower(Asset.value).like(needle),
+                                 func.lower(Vulnerability.template_id).like(needle),
+                                 func.lower(Vulnerability.cve_id).like(needle),
+                                 func.lower(Vulnerability.description).like(needle)))
+    if exclude_triaged:
+        query = query.filter(or_(Vulnerability.sev_status.is_(None), Vulnerability.sev_status != "triaged"))
+    query = query.order_by(*_findings_ordering(sort), Vulnerability.id.desc())
+    if kev:
+        ids = [vid for vid, meta in query.yield_per(1000)
+               if isinstance(meta, dict) and isinstance(meta.get("delphi"), dict) and meta["delphi"].get("kev")]
+        total = len(ids)
+        ids = ids[:cap]
+    else:
+        total = query.count()
+        ids = [vid for (vid,) in query.with_entities(Vulnerability.id).limit(cap).all()]
+    truncated = total > len(ids)
+
+    def load_batch(chunk):
+        with database.SessionLocal() as session:
+            rows = (session.query(Vulnerability).join(Asset)
+                    .options(joinedload(Vulnerability.asset))
+                    .filter(Asset.organization_id == org_id, Vulnerability.id.in_(chunk)).all())
+            session.expunge_all()
+            return rows
+
+    filters = {k: v for k, v in {
+        "severity": _enum_value(severity), "opes_category": opes_category,
+        "status": _enum_value(status), "asset_id": asset_id, "cve_id": cve_id,
+        "include_out_of_scope": include_out_of_scope or None, "detected_by": detected_by,
+        "risk_level": risk_level, "triage": triage, "business_app_id": business_app_id,
+        "q": q, "kev": kev or None, "exclude_triaged": exclude_triaged or None}.items() if v not in (None, "")}
+    platform_audit.record("findings.export", user=current_user, organization_id=org_id,
+                          target=f"{len(ids)} findings", request=request,
+                          detail={"format": format, "rows": len(ids), "total": total,
+                                  "truncated": truncated, "filters": filters})
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    headers = {"Content-Disposition": f'attachment; filename="findings-{stamp}.{format}"',
+               "X-Export-Total": str(total), "X-Export-Truncated": "true" if truncated else "false",
+               "Cache-Control": "no-store"}
+    if format == "json":
+        meta = {"organization_id": org_id, "exported_at": datetime.utcnow().isoformat() + "Z",
+                "total": total, "truncated": truncated, "filters": filters}
+        return StreamingResponse(findings_export.stream_json(load_batch, ids, meta),
+                                 media_type="application/json", headers=headers)
+    return StreamingResponse(findings_export.stream_csv(load_batch, ids),
+                             media_type="text/csv; charset=utf-8", headers=headers)
+
+
+def _enum_value(value):
+    return getattr(value, "value", value)
 
 
 @router.post("/", response_model=VulnerabilityResponse, status_code=status.HTTP_201_CREATED)

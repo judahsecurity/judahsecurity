@@ -10,6 +10,8 @@ archiving need an admin. Every change is audited (``platform_audit``).
   ``PATCH/DELETE /sessions/{id}/goals/{gid}`` (each steers the planner and can
   revive an ended run)
 * outcome card: ``GET /sessions/{id}/outcome``
+* run report (g2): ``GET /sessions/{id}/report`` (Markdown; ``?download=1``
+  for an attachment). 503 when proof or coverage data cannot be read.
 * relations: ``GET /sessions/{id}/relations``
 * retarget: ``POST /sessions/{id}/retarget``
 * conversations: ``PATCH /conversations/{id}`` (title, pin, category),
@@ -307,6 +309,46 @@ async def get_outcome(session_id: str, current_user: User = Depends(require_view
 
     org_id = _session_org(db, current_user, session_id)
     return await asyncio.to_thread(build_outcome, db, org_id, session_id)
+
+
+@router.get("/sessions/{session_id}/report")
+async def get_run_report(session_id: str, request: Request, download: bool = Query(False),
+                         current_user: User = Depends(require_viewer),
+                         db: Session = Depends(get_db)):
+    """Markdown report of one run: outcome, findings with proof, coverage gaps."""
+    from fastapi.responses import Response
+
+    from app.services.agent.run_report import ReportDataError, build_report
+
+    org_id = _session_org(db, current_user, session_id)
+
+    def build() -> Dict[str, Any]:
+        from app.api.routes.agent_engine_memory import _graph_scope
+        from app.services.agent import asset_frontier, run_assets
+
+        try:
+            scope, tested = _graph_scope(org_id, session_id, db)
+            rows = run_assets.list_assets(org_id, session_id, db=db) if run_assets.enabled() else []
+            frontier = asset_frontier.frontier(org_id, session_id, scope_hosts=scope,
+                                               tested_hosts=tested, run_assets=rows, db=db)
+        except Exception as exc:
+            raise ReportDataError("coverage frontier", exc) from exc
+        return build_report(db, org_id, session_id, frontier=frontier)
+
+    try:
+        report = await asyncio.to_thread(build)
+    except ReportDataError as exc:
+        db.rollback()
+        _audit("agent.run.report", current_user, org_id, session_id, request,
+               {"error": str(exc)}, outcome="failed")
+        raise HTTPException(status_code=503, detail=f"Report not generated: {exc}") from None
+    _audit("agent.run.report", current_user, org_id, session_id, request,
+           {"findings": report["findings"], "download": download})
+    headers = {"Cache-Control": "no-store"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{report["filename"]}"'
+    return Response(content=report["markdown"], media_type="text/markdown; charset=utf-8",
+                    headers=headers)
 
 
 @router.get("/sessions/{session_id}/relations")

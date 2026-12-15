@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Archive, CheckCircle2, GitBranch, Loader2, RefreshCw, RotateCcw, ShieldCheck, Target } from "lucide-react";
+import { Archive, CheckCircle2, FileDown, GitBranch, Loader2, RefreshCw, RotateCcw, ShieldCheck, Target } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import {
-  api, RetargetIdentityMapping, RetargetIdentityOption, RunArchive, RunGoal, RunOutcome, RunRelation,
+  api, getApiErrorMessage, RetargetIdentityMapping, RetargetIdentityOption, RunArchive, RunGoal, RunOutcome, RunRelation,
 } from "@/lib/api";
 import { WafCorroborationCard } from "@/components/agent/WafCorroborationCard";
 import { useI18n, tr } from '@/i18n';
@@ -198,6 +198,25 @@ export function RunObjectsPanel({
     ...(relations?.children ?? []).map((r) => ({ ...r, direction: "child" as const })),
   ];
 
+  const downloadReport = async () => {
+    setBusy("report");
+    try {
+      const markdown = await api.getRunReport(sessionId);
+      const url = window.URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `run-report-${sessionId.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 64)}.md`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err) {
+      toast({ variant: "destructive", title: t('runReport.failed'), description: getApiErrorMessage(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-3">
       <Card>
@@ -205,9 +224,16 @@ export function RunObjectsPanel({
           <CardTitle className="flex items-center gap-2 text-sm">
             <CheckCircle2 className="h-4 w-4" /> {t('common.outcome')}
           </CardTitle>
-          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label={t('common.refreshOutcome')}>
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={downloadReport}
+              disabled={busy === "report"} title={t('runReport.hint')}>
+              {busy === "report" ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <FileDown className="mr-1 h-3.5 w-3.5" />}
+              {t('runReport.button')}
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={refresh} aria-label={t('common.refreshOutcome')}>
+              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 pb-4 text-xs">
           {!outcome ? (

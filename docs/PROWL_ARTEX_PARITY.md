@@ -290,15 +290,15 @@ accepts target approvals).
 
 | # | ARTEX feature | Status | Prowl today / gap |
 |---|---|---|---|
-| P1 | LLM profiles (stored, priced, named) | DONE | P6: `llm_profiles` (encrypted keys, prices, limits); F6: per-profile `rate_per_second`/`rate_per_minute` (shared via G1 Redis, else per process; bounded wait then failover) and `thinking_budget_tokens` (Anthropic) / `reasoning_effort` (OpenAI) |
-| P2 | Custom OpenAI-compatible base URL + model list | DONE | P6: custom base URL with SSRF guard, model list |
+| P1 | LLM profiles (stored, priced, named) | DONE | P6: `llm_profiles` (encrypted keys, prices, limits); F6: per-profile `rate_per_second`/`rate_per_minute` (shared via G1 Redis, else per process; bounded wait then failover) and `thinking_budget_tokens` (Anthropic) / `reasoning_effort` (OpenAI). g2: profile dialog picks a preset model (own catalog) before credentials, pre-fills context window/max output and the official base URL; cache, rate limits, reasoning, session headers and extra_body in a collapsible "Advanced settings" |
+| P2 | Custom OpenAI-compatible base URL + model list | DONE | P6: custom base URL with SSRF guard, model list. g2: model list keeps per-model limits the provider reports (`context_window`/`context_length`/`max_input_tokens`, `max_output_tokens`/`max_completion_tokens`/`max_tokens`, OpenRouter `top_provider`) and returns them as `limits`; empty limit fields fill from them |
 | P3 | Bedrock gateway | DONE | P13b: SigV4 Converse via botocore; no STS chain or streaming |
 | P4 | Ollama | HAVE | — |
 | P5 | LLM connection test | DONE | P6: one-completion connection test |
-| P6 | Per-run model chain UI | DONE | P6: chain + rotate in launch dialog, resolution endpoint |
+| P6 | Per-run model chain UI | DONE | P6: chain + rotate in launch dialog, resolution endpoint. g2: `PUT /agent/sessions/{id}/llm` changes a run's chain after launch (analyst, org-scoped, launch validation incl. posture gate, audited); a running run uses it from its next model call (chain revision in the resolved-model cache, owner process told over G1); Model chain card in the run Control tab |
 | P7 | Quota/fail-streak escalation, reset | DONE | P6: error classifier, fail-streak trip, admin reset |
 | P8 | Pool health view, retry policy | DONE | P6: `/llm/health`, org retry policy |
-| P9 | LLM call records | DONE | P6: opt-in `llm_records` (redacted, capped) |
+| P9 | LLM call records | DONE | P6: opt-in `llm_records` (redacted, capped). g2: `DELETE /llm/records` purges the org's records, optionally older than N days (admin, audited; usage rows kept); button with confirmation on the usage page |
 | P10 | Usage table + rollups with cache | DONE | P6: `llm_usage` per call + usage dashboard |
 | P11 | Per-profile prices | DONE | P6: profile prices feed cost |
 | P12 | Context telemetry | DONE | P6: per-section byte telemetry |
@@ -325,7 +325,7 @@ accepts target approvals).
 | P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset. F5: `agent_definitions` per org (built-in roles + custom specialists dispatched by key: prompt, description, tools, turns, run time, web search, shell, LLM profile, skills/MCP, enabled), version history with diff and restore, Settings > Agents |
 | P34 | Event triggers | DONE | P9: event triggers with cooldown, created disabled |
 | P35 | Task templates | DONE | P9: run templates in the launch dialog |
-| P36 | Task categories, batch control | DONE | P9: categories + batch control. F4a: batch set category and batch archive by run ids from the sidebar batch bar; bulk `report_state` on findings. F4b: real pause/resume (`POST /agent/sessions/{id}/pause`, `/resume`): turn-boundary hold, checkpoint, clocks stop, rebuild from checkpoint, `paused_timeout` (`docs/parity/f4b-pause-resume.md`) |
+| P36 | Task categories, batch control | DONE | P9: categories + batch control. F4a: batch set category and batch archive by run ids from the sidebar batch bar; bulk `report_state` on findings. F4b: real pause/resume (`POST /agent/sessions/{id}/pause`, `/resume`): turn-boundary hold, checkpoint, clocks stop, rebuild from checkpoint, `paused_timeout` (`docs/parity/f4b-pause-resume.md`). g2: `POST /agent/sessions/batch-pause` and `/batch-resume` (each run through the single-run org check, refusals and audit; batch audited) and Pause/Resume in the sidebar batch bar |
 | P37 | Task relations | DONE | P9: parent/child run relations |
 | P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving. F4a: safe restore (409 while live, merge on refill), delete + batch delete with legal `hold`, per-org retention (`retention_days`, off) in the scheduled pass; see `docs/parity/f4a-runs-archives-queue.md` |
 | P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |
@@ -335,7 +335,7 @@ accepts target approvals).
 | P43 | Web search backends | DONE | P11: Brave/Tavily, org-scoped keys; F6: keyless DuckDuckGo HTML backend, chosen per org, through the org proxy |
 | P44 | Auth, setup token, login limits | HAVE | S1: session revocation: per-user `token_version` in access/refresh tokens (bumped on password change, admin reset, deactivation, `POST /auth/logout-all`); logout revokes its own login session (`sid`); inactive and must-change-password users refused on every route (`docs/parity/s1-tenancy-auth.md`) |
 | P45 | RBAC | HAVE | Ahead (multi-tenant, custom roles) |
-| P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE |
+| P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE. g2: the `/admin/logs` page was missing (root `.gitignore` `logs/` swallowed the route; re-included): stored/in-memory history, level and source filters, live SSE tail resuming with Last-Event-ID and de-duplicating replayed lines; a cursor ahead of the buffer (restart) replays it with `reset` (`docs/parity/g2-platform-gaps.md`) |
 | P47 | Update check | DONE | P13b: opt-in GitHub release check |
 | P48 | Command history / tool stats | DONE | P13b: `/agent/analytics` tool stats + command history |
 | P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
@@ -360,6 +360,10 @@ accepts target approvals).
 | P68 | Asset block/allow rules; agent asset inserts scope-checked | DONE | F6: org- and run-level rules (domain suffix, exact host, CIDR, safe regex), applied in `add_asset`, scan ingest, Android ingest and bbot import, fail closed, audited admin UI; `add_asset` outside the run's scope needs confirmation, out-of-scope hosts become facts; `docs/parity/f6-assets-oob-integrations.md` |
 | P69 | User-created chat assistants | DONE | F5: `AGENT_CUSTOM_ASSISTANTS` (off): analyst-owned assistants with own prompt, read-only tools/skills from an admin allowlist, chats separate from runs; `start_run` only by admin grant and for analysts; audited |
 | P70 | Workspace file write (operator and agent) | DONE | f7: `PUT /agent/sessions/{id}/workspace/file` (analyst; uploads/ and artifacts/) and `workspace_write_file` (artifacts/ only): no-follow, exclusive create, hard-link refusal, optional sha256 precondition, `AGENT_WORKSPACE_WRITE_MAX_BYTES` cap, audited |
+| P71 | Per-run report | DONE | g2: `GET /agent/sessions/{id}/report` (viewer, org-scoped; `?download=1`): Markdown of the outcome, findings with proof fields (verification, PoE, proof packet, evidence hash/indicator checks, retests) and coverage frontier/open cells/gaps; 503 instead of a partial report when proof or coverage data cannot be read; Report button on the run Outcome card |
+| P72 | Server-side findings export | DONE | g2: `GET /vulnerabilities/export?format=csv\|json` with the list filters plus search, KEV and needs-triage; one organization, streamed in batches, capped at 50,000 rows (`X-Export-Truncated`), formula cells quoted, audited; findings page Export uses it |
+| P73 | Backup tooling | DONE | g2: `scripts/backup.sh` (POSIX sh): rotating `pg_dump` sets plus evidence, run-archive and workspace tarballs, checksums, refuses without DB config, `--dry-run`; documented in `DEPLOYMENT.md` |
+| P74 | Finding ids in the findings list | DONE | g2: `#id` beside each title, click to copy; `#id` in the search matches it |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in

@@ -505,10 +505,12 @@ def test_connection_test_and_model_list_routes(client, monkeypatch):
 
     def fake_get(url, headers, timeout=15.0):
         seen["url"], seen["auth"] = url, headers.get("Authorization")
-        return {"data": [{"id": "gpt-b"}, {"id": "gpt-a"}]}
+        return {"data": [{"id": "gpt-b", "context_window": 128000, "max_output_tokens": 16384},
+                         {"id": "gpt-a"}]}
     monkeypatch.setattr(llm_profiles, "_http_get_json", fake_get)
     models = client.get(f"/llm/profiles/{created['id']}/models").json()
-    assert models == {"ok": True, "models": ["gpt-a", "gpt-b"]}
+    assert models == {"ok": True, "models": ["gpt-a", "gpt-b"],
+                      "limits": {"gpt-b": {"context_window": 128000, "max_output_tokens": 16384}}}
     assert seen["url"] == "https://api.openai.com/v1/models" and seen["auth"] == "Bearer sk-123456789"
 
 
@@ -578,6 +580,37 @@ def test_records_routes(client, maker):
     with maker() as db:
         foreign = db.query(LLMRecord).filter_by(call_id="c2").one().id
     assert client.get(f"/llm/records/{foreign}").status_code == 404
+
+
+def test_records_purge_is_org_scoped_age_filtered_and_audited(client, maker, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.api.routes import llm as routes
+    from app.models.llm_profile import LLMRecord, LLMUsage
+
+    audits = []
+    monkeypatch.setattr(routes.platform_audit, "record", lambda action, **k: audits.append((action, k)))
+    old = datetime.utcnow() - timedelta(days=40)
+    with maker() as db:
+        db.add_all([LLMRecord(call_id="old1", organization_id=1, ts=old),
+                    LLMRecord(call_id="new1", organization_id=1),
+                    LLMRecord(call_id="old2", organization_id=2, ts=old),
+                    LLMUsage(call_id="old1", organization_id=1, model="m")])
+        db.commit()
+    assert client.delete("/llm/records", params={"older_than_days": 0}).status_code == 422
+    r = client.delete("/llm/records", params={"older_than_days": 30})
+    assert r.status_code == 200 and r.json() == {"deleted": 1, "older_than_days": 30}
+    with maker() as db:
+        left = sorted(c for (c,) in db.query(LLMRecord.call_id).all())
+        assert left == ["new1", "old2"]
+        assert db.query(LLMUsage).count() == 1  # usage (cost) rows are kept
+    action, detail = audits[-1]
+    assert action == "llm.records.purge" and detail["organization_id"] == 1
+    assert detail["detail"]["deleted"] == 1 and detail["detail"]["older_than_days"] == 30
+    r = client.delete("/llm/records")
+    assert r.json()["deleted"] == 1
+    with maker() as db:
+        assert [c for (c,) in db.query(LLMRecord.call_id).all()] == ["old2"]  # other org untouched
 
 
 def test_launch_chain_validation(maker):

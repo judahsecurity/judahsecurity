@@ -82,16 +82,26 @@ async def stream_logs(
     since_seq: Optional[int] = Query(None, ge=0),
     _user: User = Depends(get_current_superuser),
 ):
-    """Server-sent events: ``event: logs`` with new records as they arrive."""
+    """Server-sent events: ``event: logs`` with new records as they arrive.
+
+    Each batch carries ``id: <last seq>`` so a client that reconnects with
+    ``Last-Event-ID`` resumes after the last record it saw. A cursor ahead of
+    the buffer means the backend restarted (sequence numbers start again), so
+    the stream replays the new buffer and says ``reset`` in its ready event.
+    """
     handler = _handler()
-    last_event = request.headers.get("last-event-id", "")
+    last_event = request.headers.get("last-event-id", "").strip()
     if since_seq is None:
         since_seq = int(last_event) if last_event.isdigit() else handler.seq
+    reset = int(since_seq) > handler.seq
+    if reset:
+        since_seq = 0
 
     async def events():
         position = int(since_seq)
         started = beat = time.monotonic()
-        yield f"retry: 3000\nevent: ready\ndata: {json.dumps({'seq': position})}\n\n"
+        ready = {"seq": position, "reset": reset}
+        yield f"retry: 3000\nevent: ready\ndata: {json.dumps(ready)}\n\n"
         while time.monotonic() - started < STREAM_MAX_SECONDS:
             if await request.is_disconnected():
                 break

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_active_user, require_admin, require_viewer
+from app.api.deps import get_current_active_user, require_admin, require_analyst, require_viewer
 from app.db.database import get_db
 from app.models.llm_profile import LLMProfile, LLMRecord, LLMUsage
 from app.models.user import User
@@ -26,7 +26,7 @@ from app.services.agent.llm_profiles import (
     PROVIDER_FORMATS,
     BaseUrlRejected,
     extra_body_supported,
-    list_models,
+    list_models_detailed,
     run_connection_test,
     validate_extra_body,
     validate_extra_headers,
@@ -445,7 +445,10 @@ def _models_or_error(profile) -> dict:
     from app.services.agent.llm_errors import classify_llm_error
 
     try:
-        return {"ok": True, "models": list_models(profile)[:500]}
+        ids, limits = list_models_detailed(profile)
+        ids = ids[:500]
+        kept = {m: limits[m] for m in ids if m in limits}
+        return {"ok": True, "models": ids, "limits": kept}
     except BaseUrlRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -766,6 +769,34 @@ def list_records(
     return {"total": total, "rows": [r.to_public(bodies=False) for r in rows]}
 
 
+@router.delete("/llm/records")
+def purge_records(
+    request: Request,
+    older_than_days: Optional[int] = Query(None, ge=1, le=3650),
+    organization_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Delete the organization's captured LLM request/response records (P9).
+
+    With ``older_than_days`` only records captured before that many days ago
+    go; without it, all of them. Usage rows (tokens, cost) are kept.
+    """
+    org = _org(current_user, organization_id)
+    q = db.query(LLMRecord).filter(LLMRecord.organization_id == org)
+    cutoff = None
+    if older_than_days:
+        cutoff = datetime.utcnow() - timedelta(days=older_than_days)
+        q = q.filter(LLMRecord.ts < cutoff)
+    deleted = q.delete(synchronize_session=False)
+    db.commit()
+    platform_audit.record("llm.records.purge", user=current_user, organization_id=org,
+                          target=f"{deleted} records", request=request,
+                          detail={"deleted": deleted, "older_than_days": older_than_days,
+                                  "cutoff": cutoff.isoformat() + "Z" if cutoff else None})
+    return {"deleted": int(deleted), "older_than_days": older_than_days}
+
+
 @router.get("/llm/records/{record_id}")
 def get_record(
     record_id: int,
@@ -784,6 +815,70 @@ def get_record(
 
 
 # ── Per-run resolution ────────────────────────────────────────────────────
+
+class SessionChainUpdate(BaseModel):
+    # Empty list: drop the run's own chain (back to the org's task routing).
+    llm_profile_ids: list[int] = Field(default_factory=list, max_length=32)
+    llm_rotate: bool = False
+    llm_rotation: Optional[Literal["priority", "round_robin"]] = None
+
+
+@router.put("/agent/sessions/{session_id}/llm")
+def update_session_llm_chain(
+    session_id: str,
+    body: SessionChainUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_analyst),
+):
+    """Change a run's model chain after launch (P6).
+
+    Same validation as launch (enabled profiles of the caller's org, the
+    posture gate for autonomous runs). A running run uses the new chain from
+    its next model call: the owner process is told directly (G1) and its
+    resolved-model cache is keyed by the chain revision.
+    """
+    from app.api.routes.agent import (
+        _require_session_org, _store_llm_chain, _validated_llm_chain,
+    )
+    from app.models.agent_conversation import AgentConversation
+    from app.services.agent.llm_chain import propagate_chain_change, set_session_chain
+    from app.services.agent.run_control import has_running_task
+
+    if not session_id or len(session_id) > 64:
+        raise HTTPException(status_code=400, detail="invalid session_id")
+    org = _require_session_org(db, current_user, session_id)
+    conv = db.query(AgentConversation).filter(
+        AgentConversation.session_id == session_id,
+        AgentConversation.organization_id == org).first()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if getattr(conv, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail="the run is archived")
+    try:
+        chain = _validated_llm_chain(db, org, body.llm_profile_ids, body.llm_rotate,
+                                     body.llm_rotation,
+                                     autonomous=(conv.mode or "") in ("agent", "pilot"))
+    except ValueError as exc:
+        platform_audit.record("llm.session_chain.update", user=current_user, organization_id=org,
+                              target=session_id, request=request, outcome="denied",
+                              detail={"reason": str(exc)[:300],
+                                      "profile_ids": body.llm_profile_ids[:32]})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    previous = conv.llm_chain if isinstance(conv.llm_chain, dict) else None
+    if chain is None:
+        set_session_chain(db, session_id, None)
+    else:
+        _store_llm_chain(session_id, chain)
+    delivery = propagate_chain_change(session_id, chain)
+    running = has_running_task(session_id) or delivery == "owner"
+    platform_audit.record("llm.session_chain.update", user=current_user, organization_id=org,
+                          target=session_id, request=request,
+                          detail={"previous": previous, "chain": chain, "running": running,
+                                  "delivery": delivery})
+    return {"session_id": session_id, "chain": chain, "previous": previous, "running": running,
+            "applies": "next_model_call" if running else "next_run", "delivery": delivery}
+
 
 @router.get("/agent/sessions/{session_id}/llm/resolution")
 def session_llm_resolution(
