@@ -35,6 +35,8 @@ class FakeEngine:
         self.counter = 0
 
     def request(self, method, path, body=None, timeout=30.0):
+        if method == "GET" and path.startswith("/networks/"):
+            return 200, {"Name": path.split("/")[2], "Internal": getattr(self, "internal", True)}
         self.calls.append((method, path, body))
         if method == "POST" and path.startswith("/containers/create"):
             self.counter += 1
@@ -339,3 +341,39 @@ def test_transparent_uid_claims_are_unique(monkeypatch):
     assert a != b and runner._uid_jobs[a]["socks_token"] == "t1"
     runner._release_uid(a)
     assert a not in runner._uid_jobs
+
+
+# ------------------------------------------------ s2: internal worker network
+
+
+def test_workers_refuse_a_network_that_is_not_internal():
+    engine = FakeEngine()
+    engine.internal = False
+    containers = backend.SessionContainers(engine, _settings(), http_post=lambda *a: {},
+                                           http_ready=lambda b: True)
+    with pytest.raises(backend.DockerError, match="not internal: true"):
+        containers.ensure("s-bbbbbbbb")
+    assert engine.containers == {}
+    assert not any(m == "POST" and p.startswith("/containers/create") for m, p, _ in engine.calls)
+
+
+def test_network_refusal_covers_missing_errors_and_internal():
+    class Engine:
+        def __init__(self, reply):
+            self.reply, self.paths = reply, []
+
+        def request(self, method, path, body=None, timeout=30.0):
+            self.paths.append(path)
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+    assert backend.network_refusal(Engine((200, {"Internal": True})), "prowl_probe_net") == ""
+    missing = Engine((404, {"message": "network not found"}))
+    assert "does not exist" in backend.network_refusal(missing, "a/b")
+    assert missing.paths == ["/networks/a%2Fb"]
+    assert "HTTP 500" in backend.network_refusal(Engine((500, {"message": "boom"})), "n")
+    assert "cannot inspect" in backend.network_refusal(Engine(OSError("down")), "n")
+    assert "not internal" in backend.network_refusal(Engine((200, {"Internal": False})), "n")
+    assert "not internal" in backend.network_refusal(Engine((200, {})), "n")
+    assert "empty" in backend.network_refusal(Engine((200, {"Internal": True})), "")

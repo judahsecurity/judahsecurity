@@ -81,6 +81,40 @@ class DockerError(RuntimeError):
     pass
 
 
+# -- s2: the worker network must be internal ------------------------------------
+
+
+def network_refusal(engine: Any, name: str) -> str:
+    """"" when workers may attach to network ``name``, else why not.
+
+    Workers rely on the network having no route out (its single exit is
+    probe-egress). A non-internal bridge would give every job a direct path
+    to the internet past scope, the never-list and the recorder, so the
+    dispatcher inspects the network and refuses anything but
+    ``Internal: true``. A missing network or an inspect error also refuses.
+    """
+    from urllib.parse import quote
+
+    name = str(name or "").strip()
+    if not name:
+        return "PROBE_DOCKER_NETWORK is empty"
+    try:
+        status, data = engine.request("GET", f"/networks/{quote(name, safe='')}")
+    except Exception as exc:  # engine unreachable
+        return f"cannot inspect network {name}: {type(exc).__name__}"
+    if status == 404:
+        return (f"network {name} (PROBE_DOCKER_NETWORK) does not exist; create it with "
+                "internal: true (see docker-compose.sandbox-docker.yml)")
+    if status >= 300 or not isinstance(data, dict):
+        message = data.get("message") if isinstance(data, dict) else data
+        return f"cannot inspect network {name}: HTTP {status} {str(message)[:200]}"
+    if data.get("Internal") is not True:
+        return (f"network {name} (PROBE_DOCKER_NETWORK) is not internal: true; refusing to "
+                "start sandbox workers on a network with a route out (recreate it with "
+                "internal: true so probe-egress stays the only exit)")
+    return ""
+
+
 # -- f1: MCP image allowlist ---------------------------------------------------
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -539,10 +573,14 @@ class SessionContainers:
             raise DockerError("PROBE_WORKER_IMAGE (or PROBE_IMAGE_REF) is not set")
         token = secrets.token_urlsafe(24)
         name = f"prowl-sbx-{session_key}"[:63]
+        spec = worker_spec(self.settings, session_key, token)
+        # s2: never attach a worker to a network with a route out.
+        why = network_refusal(self.engine, self.settings.network)
+        if why:
+            raise DockerError(why)
         # A leftover with the same name (crash) is removed first.
         self.engine.request("DELETE", f"/containers/{name}?force=1")
-        status, data = self.engine.request("POST", f"/containers/create?name={name}",
-                                           worker_spec(self.settings, session_key, token))
+        status, data = self.engine.request("POST", f"/containers/create?name={name}", spec)
         data = self._check(status, data, "create worker")
         container_id = data["Id"]
         try:

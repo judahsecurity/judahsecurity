@@ -1087,10 +1087,18 @@ only route out is `probe-egress`'s scope-checking proxy. Hardening options
 
 - **Isolation self-test** runs at backend startup (`AGENT_SANDBOX_SELFTEST_ON_STARTUP=true`):
   a sandbox job must fail to reach the database, Redis, the backend API and
-  169.254.169.254, and must not see a canary secret. A failure is logged at CRITICAL
-  (`SANDBOX ISOLATION SELF-TEST FAILED`) and shown on **Settings → Sandbox safety**
-  (`GET /api/v1/admin/sandbox/health`). Set `AGENT_SANDBOX_REQUIRE_SELFTEST=true` to refuse
-  sandbox tools while it is failing.
+  169.254.169.254, must get no answer from public addresses contacted directly
+  (`AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS`), and must not see a canary secret. A failure
+  is logged at CRITICAL (`SANDBOX ISOLATION SELF-TEST FAILED`) and shown on
+  **Settings → Sandbox safety** (`GET /api/v1/admin/sandbox/health`).
+  `AGENT_SANDBOX_REQUIRE_SELFTEST` (default `true`) refuses sandbox tools while it is
+  failing; a self-test that has not run or could not reach the runner refuses nothing.
+- **Docker worker network**: with `PROBE_SANDBOX_BACKEND=docker` the dispatcher inspects
+  `PROBE_DOCKER_NETWORK` before every worker and refuses to start one unless the network
+  exists with `internal: true`.
+- **Emergency stop fails closed**: if the stop state cannot be read from the database
+  (and no successful read from the last 60 s is cached), new runs and sandbox jobs are
+  refused until it can be checked.
 - **Emergency stop**: Settings → Sandbox safety → *Stop everything* (admin) stops every
   running session and sandbox job of the organization and blocks new ones until cleared;
   every page shows a red banner meanwhile. Audited as `agent.emergency_stop.*`.

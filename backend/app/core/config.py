@@ -874,10 +874,18 @@ class Settings(BaseSettings):
     # canary secret; every attempt must fail. Result: GET /admin/sandbox/health.
     AGENT_SANDBOX_SELFTEST_ON_STARTUP: bool = True
     # Refuse sandbox tools while the latest self-test result is "failed".
-    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = False
+    # s2: default on. It only refuses on a proven isolation failure ("failed"),
+    # never while the test has not run or the runner is unreachable.
+    AGENT_SANDBOX_REQUIRE_SELFTEST: bool = True
     AGENT_SANDBOX_SELFTEST_BACKEND_URL: str = "http://backend:8000"
     # Extra host:port pairs the runner must not reach (comma separated).
     AGENT_SANDBOX_SELFTEST_EXTRA_TARGETS: str = ""
+    # s2: public addresses a job must not reach directly (no proxy): proof the
+    # worker network has no route out. "host:port" = TCP (a plain HTTP request
+    # must get no answer), "host:port/udp" = a DNS query that must get no
+    # NOERROR answer. IP literals only (no DNS needed). Empty disables.
+    AGENT_SANDBOX_SELFTEST_PUBLIC_TARGETS: str = (
+        "1.1.1.1:80,8.8.8.8:443,[2606:4700:4700::1111]:80,1.1.1.1:53/udp,8.8.8.8:53/udp")
     # Sandbox results and the planner prompt carry a compact note of refused
     # egress (and hosts approved since, to retry). Additive.
     AGENT_EGRESS_DENIAL_NOTES: bool = True
