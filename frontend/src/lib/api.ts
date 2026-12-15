@@ -1375,6 +1375,8 @@ export interface ScopeSentrySyncReport {
 
 export interface BackendLogItem {
   seq: number;
+  /** Database id; only on persisted history rows. */
+  id?: number;
   ts: string;
   level: string;
   levelno: number;
@@ -3660,11 +3662,22 @@ class ApiClient {
     return (await this.client.get('/admin/logs/meta')).data;
   }
 
-  /** Live tail of backend logs over server-sent events (superusers). */
+  /**
+   * Live tail of backend logs over server-sent events (superusers).
+   * `lastEventId` resumes after the last record seen (sent as Last-Event-ID);
+   * `onEventId` reports each batch id so a reconnect can resume from it.
+   * `onReady` receives the server's start point; `reset` means the backend
+   * restarted and sequence numbers began again.
+   */
   async streamAdminLogs(
     filters: BackendLogFilters & { since_seq?: number },
     onItems: (items: BackendLogItem[]) => void,
     signal: AbortSignal,
+    options: {
+      lastEventId?: number;
+      onEventId?: (id: number) => void;
+      onReady?: (ready: { seq: number; reset: boolean }) => void;
+    } = {},
   ) {
     const token = await this.ensureFreshToken();
     const params = new URLSearchParams();
@@ -3672,10 +3685,12 @@ class ApiClient {
       if (v !== undefined && v !== '') params.set(k, String(v));
     });
     const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
-    const response = await fetch(`${base}/admin/logs/stream?${params}`, {
-      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      signal,
-    });
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    if (options.lastEventId !== undefined) headers['Last-Event-ID'] = String(options.lastEventId);
+    const response = await fetch(`${base}/admin/logs/stream?${params}`, { headers, signal });
     if (!response.ok || !response.body) throw new Error(`Live tail failed (${response.status})`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -3688,15 +3703,20 @@ class ApiClient {
       while (split >= 0) {
         const block = buffer.slice(0, split);
         buffer = buffer.slice(split + 2);
-        if (block.includes('event: logs')) {
-          const data = block.split('\n').find((line) => line.startsWith('data: '));
-          if (data) {
-            try {
-              onItems((JSON.parse(data.slice(6)) as { items: BackendLogItem[] }).items);
-            } catch {
-              // ignore a malformed event
-            }
+        const lines = block.split('\n');
+        const event = lines.find((line) => line.startsWith('event: '))?.slice(7);
+        const data = lines.find((line) => line.startsWith('data: '))?.slice(6);
+        const id = lines.find((line) => line.startsWith('id: '))?.slice(4);
+        try {
+          if (event === 'logs' && data) {
+            onItems((JSON.parse(data) as { items: BackendLogItem[] }).items);
+            if (id && /^\d+$/.test(id)) options.onEventId?.(Number(id));
+          } else if (event === 'ready' && data) {
+            const ready = JSON.parse(data) as { seq?: number; reset?: boolean };
+            options.onReady?.({ seq: Number(ready.seq) || 0, reset: Boolean(ready.reset) });
           }
+        } catch {
+          // ignore a malformed event
         }
         split = buffer.indexOf('\n\n');
       }

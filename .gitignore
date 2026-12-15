@@ -48,6 +48,8 @@ env/
 # Logs
 *.log
 logs/
+# ...but not the backend-logs page route.
+!frontend/src/app/admin/logs/
 
 # Database
 *.db

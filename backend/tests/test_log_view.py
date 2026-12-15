@@ -143,3 +143,32 @@ def test_stream_sends_new_records(monkeypatch, handler):
 def test_disabled_view_returns_404(monkeypatch):
     client = _app(monkeypatch, None, SimpleNamespace(id=1, organization_id=None, is_superuser=True))
     assert client.get("/admin/logs").status_code == 404
+
+
+def _stream_text(monkeypatch, h, **kwargs):
+    from app.api.routes import admin_logs
+
+    monkeypatch.setattr(admin_logs, "STREAM_MAX_SECONDS", 0.3)
+    monkeypatch.setattr(admin_logs, "STREAM_POLL_SECONDS", 0.05)
+    client = _app(monkeypatch, h, SimpleNamespace(id=1, organization_id=None, is_superuser=True))
+    with client.stream("GET", "/admin/logs/stream", **kwargs) as resp:
+        return "".join(resp.iter_text())
+
+
+def test_stream_resumes_from_last_event_id(monkeypatch, handler):
+    h, log = handler
+    log.info("first")
+    log.info("second")
+    first_seq = h.query()["items"][0]["seq"]
+    text = _stream_text(monkeypatch, h, headers={"Last-Event-ID": str(first_seq)})
+    assert '"second"' in text and '"first"' not in text
+    assert f"id: {first_seq + 1}" in text
+    assert '"reset": false' in text
+
+
+def test_stream_replays_buffer_after_backend_restart(monkeypatch, handler):
+    h, log = handler
+    log.info("after restart")
+    # A cursor from before a restart is ahead of the new buffer.
+    text = _stream_text(monkeypatch, h, headers={"Last-Event-ID": str(h.seq + 500)})
+    assert '"reset": true' in text and '"after restart"' in text
