@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { api, type SessionArtifact } from "@/lib/api";
 
-type Kind = "har" | "apk" | "binary";
+type Kind = "har" | "apk" | "binary" | "proto";
 
 const KINDS: { kind: Kind; label: string; accept: string; tool: string; hint: string }[] = [
   { kind: "har", label: "HAR", accept: ".har,application/json", tool: "import_har",
@@ -14,6 +14,9 @@ const KINDS: { kind: Kind; label: string; accept: string; tool: string; hint: st
     hint: "manifest, deep links, endpoints and embedded keys" },
   { kind: "binary", label: "Binary", accept: "", tool: "analyze_binary_ghidra",
     hint: "native code review (needs the Ghidra runner)" },
+  { kind: "proto", label: "gRPC descriptors", accept: ".pb,.protoset,.desc,.binpb,.proto,.zip",
+    tool: "grpc_list_services",
+    hint: "FileDescriptorSet (protoc --include_imports --descriptor_set_out=x.pb), .proto or a ZIP of .proto files, for gRPC services without reflection" },
 ];
 
 const toolFor = (kind: Kind) => KINDS.find((k) => k.kind === kind)?.tool ?? "";
@@ -26,7 +29,7 @@ function size(bytes: number) {
 
 /**
  * Files the operator hands Prowl for offline analysis (HAR, APK, native
- * binary), plus an export of the run's recorded traffic as a HAR. The agent
+ * binary) or gRPC descriptors for services without reflection, plus an export of the run's recorded traffic as a HAR. The agent
  * only ever sees an artifact_id; files stay with this organization and
  * conversation.
  */
@@ -109,7 +112,8 @@ export function SessionArtifactsPanel({ sessionId }: { sessionId: string }) {
       </CardHeader>
       <CardContent className="space-y-3 text-xs">
         <p className="text-muted-foreground">
-          Give Prowl a HAR, an Android APK or a native binary to analyze offline. Only hosts inside
+          Give Prowl a HAR, an Android APK or a native binary to analyze offline, or gRPC descriptors
+          (FileDescriptorSet or .proto files) for services without reflection. Only hosts inside
           this assessment&apos;s scope become test targets; the rest is reported as intel.
         </p>
         <div className="flex flex-wrap gap-2">

@@ -269,8 +269,8 @@ agent refers to them only by `artifact_id` (`list_session_artifacts`). Tool code
 
 ## Protocol testing: GraphQL, WebSocket and gRPC
 
-`backend/app/services/agent/graphql_assessment.py`, `websocket_assessment.py` and
-`grpc_assessment.py` add protocol-aware agent tools (catalog, phases, planner docs
+`backend/app/services/agent/graphql_assessment.py`, `graphql_subscriptions.py`,
+`websocket_assessment.py` and `grpc_assessment.py` add protocol-aware agent tools (catalog, phases, planner docs
 and specialist grants in `protocol_common.py`; mixed into `ASMToolsManager` through
 `protocol_assessment.py`). Every request follows the same controls as the HTTP
 probes:
@@ -279,38 +279,56 @@ probes:
   `wss://` -> `https://`, gRPC targets as `http(s)://host:port`). State-changing sends
   follow the operator write rules (`assert_method_allowed`): GraphQL mutations and
   array batches need POST, WebSocket message sends count as POST on the socket path
-  (a handshake with passive receive is a GET), and every gRPC call, reflection
-  included, is a POST. GraphQL queries fall back to GET (`?query=`, with
+  (a handshake with passive receive is a GET; GraphQL subscriptions always send
+  `connection_init` and `subscribe`, so they need POST), and every gRPC call,
+  reflection and streams included, is a POST. GraphQL queries fall back to GET (`?query=`, with
   `Apollo-Require-Preflight`) when POST is not allowed.
 - **Metering and proxy**: GraphQL and gRPC-Web go through `_http_exchange` (budget
   hooks, `assessment_httpx_options()`, egress governor). WebSocket handshakes and
-  messages and native gRPC calls take one request-budget unit and one governor slot
-  each (`protocol_common.metered`); they use `AEGIS_ASSESSMENT_PROXY_URL` and the
+  messages (GraphQL subscription frames included: `connection_init`, `subscribe`,
+  `pong`, `complete`/`stop`) and native gRPC calls take one request-budget unit and
+  one governor slot each (`protocol_common.metered`); each further request message
+  on a gRPC client/bidi stream takes one more budget unit; they use `AEGIS_ASSESSMENT_PROXY_URL` and the
   assessment CA bundle (`websockets` `proxy=`/`ssl=`, gRPC `grpc.http_proxy` and
   root certificates) and never the process proxy environment.
 - **Evidence**: each exchange is an `http_exchange` record with a `protocol` field
-  (WebSocket: handshake status, headers, sent and received frames; native gRPC:
-  `POST /pkg.Service/Method`, JSON request/response, `status` = HTTP equivalent of the
-  gRPC code with `grpc_status` kept). Comparison tools add a `scoped_protocol_proof`
+  (WebSocket: handshake status, headers, sent and received frames; GraphQL
+  subscriptions: `protocol: graphql_subscription`, negotiated sub-protocol, sent frames
+  with connection_init credentials redacted, events and the stop reason; native gRPC:
+  `POST /pkg.Service/Method`, JSON request/response (lists for streams), call type,
+  message counts, `status` = HTTP equivalent of the gRPC code with `grpc_status` kept). Comparison tools add a `scoped_protocol_proof`
   record whose `proof_confirmed` the verifier gate (`EvidenceStore.validate`) accepts
   like the other scoped proofs. Tool outputs are fenced by the content shield.
 
 | Tool | What it does |
 | --- | --- |
 | `graphql_introspect` | Introspection; when disabled, bounded field-suggestion probing ("Did you mean", selection-set and required-argument errors, 12 requests max) recovers root fields, object types and arguments. |
-| `graphql_operations` | Schema-aware query/mutation documents with typed variable templates; ID-bearing operations first. No traffic. |
+| `graphql_operations` | Schema-aware query/mutation/subscription documents with typed variable templates; ID-bearing operations first; subscription rows name `graphql_subscribe`. No traffic. |
 | `graphql_request` | One operation as an identity. |
 | `graphql_authz_compare` | Same query or mutation as the owner, other identities and anonymous. Reads: proof when a non-owner receives the owner's distinctive values (supplied variables, envelope fields and values anonymous also sees are excluded). Mutations: proof only through `readback={query, marker}`: the marker is absent from the owner's readback before, present after another identity's mutation. |
 | `graphql_idor_probe` | Swaps an ID variable (or JSON pointer) through up to 10 values; with `owner_identity` each value is read as the owner first and compared. |
 | `graphql_injection_probe` | Baseline plus 8 payloads in one string variable: SQL error families and boolean differentials are leads; a computed product of fresh random factors (`{{a*b}}`, `${a*b}`) is proof. |
+| `graphql_subscribe` | One subscription over WebSocket as an identity. Offers `graphql-transport-ws` and legacy `subscriptions-transport-ws` (`graphql-ws`) and follows the server's choice (`protocol=` forces one): `connection_init`/`connection_ack`, `subscribe`/`next`/`error`/`complete` with `ping` answered by `pong` (legacy: `start`/`data`/`stop`, `ka` ignored, `connection_terminate`). An identity's `Authorization` header is also sent in `connection_init` (redacted in evidence); `connection_params` takes non-credential extras. Caps: `max_messages` <= 50 events, `max_seconds` <= 30, 10 pongs, 2 MiB received. `field=` builds the document from the stored schema. |
+| `graphql_subscription_authz_compare` | Subscribes as the owner, other identities and anonymous concurrently; once all are acknowledged an optional `trigger` operation (query or mutation over HTTP through `graphql_request`'s path, as the owner by default) makes the server publish. Events are compared like reads (subscription variables and anonymous-visible values excluded); `graphql_authz_compare` hands subscription documents to it. |
 | `graphql_abuse_probe` | One request each: array batching (<=25), alias amplification (<=100), depth along a schema cycle (<=10). Hardening observations, never `proof_confirmed`. |
 | `websocket_session` | Connects with an identity's cookies/headers and same-origin `Origin`, captures the handshake, sends messages, collects replies; returns a `capture_id`. |
 | `websocket_replay` | Replays a capture, optionally as another identity, with `message`/`replace`/`set` (JSON pointer) mutations, and diffs the replies. |
 | `websocket_authz_compare` | Same messages per identity on separate connections; greeting banners are excluded from the comparison. |
 | `websocket_origin_check` | CSWSH: own origin, foreign origin and anonymous. `proof_confirmed` needs a cookie-authenticated verified identity, an accepted foreign-origin handshake that returns that identity's data, and a `SameSite=None` session cookie. |
-| `grpc_list_services` | Server reflection (`grpc.reflection.v1`, then `v1alpha`), dependency resolution, services/methods with JSON request templates. `transport=auto` tries native gRPC, then gRPC-Web. |
-| `grpc_invoke` | Unary call with a JSON-mapped message (`protobuf` `json_format`); streaming methods are refused. |
-| `grpc_authz_compare` | Same unary call per identity, compared like the GraphQL reads. |
+| `grpc_list_services` | Server reflection (`grpc.reflection.v1`, then `v1alpha`), dependency resolution, services/methods (with `call_type`) and JSON request templates. `transport=auto` tries native gRPC, then gRPC-Web. With `descriptor_artifact_id` the descriptors come from an operator-uploaded `proto` artifact and no traffic is sent. |
+| `grpc_invoke` | One call with JSON-mapped messages (`protobuf` `json_format`). Unary and server-streaming take `message`; client-streaming and bidi take `messages` (<= 25, native gRPC only). Stream responses are collected up to `max_responses` (<= 50) within `max_seconds` (<= 30) and 4 MiB, then the call is cancelled (`truncated`, `stop_reason`). gRPC-Web carries unary and server-streaming calls (all frames of the response body). |
+| `grpc_authz_compare` | Same call per identity (unary or streaming; all collected stream messages are compared), compared like the GraphQL reads. |
+
+gRPC without reflection: the operator uploads a `proto` session artifact (Agent page,
+"Files for Prowl", or `POST /agent/sessions/{id}/artifacts` with `kind=proto`): a
+compiled FileDescriptorSet (`protoc --include_imports --descriptor_set_out=x.pb
+api.proto`; `.pb`, `.protoset`, `.desc`, `.binpb`), a `.proto` file, or a ZIP of
+either (<= 200 members, 16 MiB expanded, path traversal skipped). FileDescriptorSets
+need only `protobuf`. `.proto` source is compiled with `grpc_tools.protoc` when the
+optional `grpcio-tools` package is importable (it is not a dependency); otherwise the
+tool returns an error asking for a FileDescriptorSet. `grpc_list_services` /
+`grpc_invoke` / `grpc_authz_compare` take `descriptor_artifact_id`; the descriptors
+are then reused for that target in the session.
 
 Grants: `graphql_api` gets all of them; `api_authz`, `auth_logic` and
 `business_logic` the request and comparison tools (`auth_logic` also the CSWSH
@@ -329,11 +347,17 @@ gRPC uses the gRPC-Web transport (`application/grpc-web-text`, needs only
 only the WebSocket tools fail. A `grpcurl` fallback was not added because its
 traffic could not be metered or proxied like the native path.
 
-Limits: GraphQL subscriptions are not driven over `graphql-transport-ws` (use
-`websocket_session` with the protocol's messages); gRPC client/server streaming,
-binary `application/grpc-web+proto`, and services without reflection (no `.proto`
-import yet) are not covered; WebSocket frames are JSON or text (binary is recorded
-base64) with no Socket.IO/STOMP framing helpers beyond `socketio_idor.py`.
+Limits: GraphQL subscriptions run one subscription per connection (no multiplexing
+of several operations) and only over WebSocket (no SSE / `multipart/mixed`
+incremental delivery); a mutation compare across a subscription needs the server to
+publish after the `trigger`, and events published before every connection is
+acknowledged are missed. gRPC client-streaming and bidi run only on native gRPC
+(gRPC-Web cannot stream requests), bidi requests are sent up front (no
+response-driven interleaving), and gRPC-Web is `application/grpc-web-text` only
+(binary `application/grpc-web+proto` is not covered). Raw `.proto` uploads need the
+optional `grpcio-tools`; without it upload a FileDescriptorSet. WebSocket frames are
+JSON or text (binary is recorded base64) with no Socket.IO/STOMP framing helpers
+beyond `socketio_idor.py`.
 
 ## Validation and remaining slices
 
@@ -352,8 +376,8 @@ pytest harness/tests
 ```
 
 Remaining work is explicit: AST-based and computed webpack-chunk discovery;
-GraphQL subscriptions, gRPC streaming and reflection-less `.proto` import, and
-WebSocket sub-protocol framing (see Protocol testing above); SOAP mutation proofs;
+multiplexed GraphQL subscriptions and SSE delivery, binary gRPC-Web, and WebSocket
+sub-protocol framing (see the Protocol testing Limits above); SOAP mutation proofs;
 business-workflow strategies; preconfigured provider validation adapters; durable
 workflow-plan restoration and a frontend matrix view. REST JSON now supports captured
 read, string, numeric, boolean and deletion proofs. Persistent snapshots retain the
