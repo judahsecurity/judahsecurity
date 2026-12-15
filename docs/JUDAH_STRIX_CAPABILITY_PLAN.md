@@ -62,6 +62,7 @@ The existing [source-aware workflow](SOURCE_AWARE_PROWL.md), [assessment capabil
 ### 2. Ship the defensive pipeline path
 
 - Add the advisory PR workflow around `backend/scripts/prowl_pr.py`; publish SARIF and JSON leads. Do not label a static lead as a verified vulnerability.
+- Package that workflow as a reusable customer runner or CLI with per-tenant repository configuration. A workflow in Judah's own repository is only a dogfood check.
 - Attach each lead to repository, commit, file, line, rule, severity, and suggested live route. Dedupe repeated leads across commits.
 - Let operators select a trusted staging deployment for follow-up. Handoff includes an approved source snapshot digest and exact target scope.
 
