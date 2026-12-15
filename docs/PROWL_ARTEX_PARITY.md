@@ -221,8 +221,8 @@ accepts target approvals).
 | T6 | Capture extension → ingest | HAVE | Stronger (HMAC, encrypted queue) |
 | T7 | DevTools send-request panel | HAVE | Prowl extra |
 | T8 | Traffic replay from UI | DONE | P2: analyst replay through scope/RoE + assessment transport |
-| T9 | Rewrite rules | DONE | P11: `rewrite_rules.py`, `rewritten_by` provenance + traffic filter |
-| T10 | Tamper hooks | DONE | P11: declarative signing DSL (HMAC/JWT/nonce), versions, dry run; no script VM |
+| T9 | Rewrite rules | DONE | P11: `rewrite_rules.py`, `rewritten_by` provenance + traffic filter; f8: the full rule set (both phases, every action) also applies to sandboxed tools' HTTP in the egress relay (plain, CONNECT/TLS-intercepted, WebSocket upgrade request), same evaluator (`traffic_rules_core.py`, byte copy + drift test), scope/never-list/method policy re-checked on the rewritten request, bounded regex, relay exchanges carry `rewritten_by` + trace (`AGENT_SANDBOX_TRAFFIC_RULES`, on) |
+| T10 | Tamper hooks | DONE | P11: declarative signing DSL (HMAC/JWT/nonce), versions, dry run; no script VM; f8: hooks also sign sandboxed tools' requests in the egress relay (secrets sealed to the relay token and job, dropped at job end, never logged; signature headers recorded as `[redacted]`; `signed_by` on relay exchanges; fail-closed refuses the request); dry run says whether the sandbox applies a rule/hook |
 | T11 | SOCKS5 inbound | DONE | P12: per-connection byte counts + capped first bytes; f7: optional raw TCP capture per stream (org `tcp_capture_bytes`, off unless set; ceiling `AGENT_TCP_CAPTURE_MAX_BYTES`), stored as a sealed evidence blob and listed as a `TCP` traffic row with up/down preview and download |
 | T12 | SOCKS5 UDP | DONE | P12: scope-checked UDP ASSOCIATE (`PROBE_SOCKS_UDP`) |
 | T13 | Transparent proxy | DONE | P14a: verified live; iptables REDIRECT + DNS resolver (`PROBE_TRANSPARENT`, `PROBE_DNS_RESOLVER`); no IPv6/DNS-over-TCP |
