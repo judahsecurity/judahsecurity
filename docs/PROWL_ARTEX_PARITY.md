@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream). ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -17,8 +17,8 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 |---|---|---|---|---|---|---|
 | Agent engine | 75 | 14 | 59 | 0 | 0 | 2 |
 | Traffic, evidence, control | 72 | 12 | 60 | 0 | 0 | 0 |
-| Platform, integrations | 70 | 9 | 61 | 0 | 0 | 0 |
-| **Total** | **217** | **35** | **180** | **0** | **0** | **2** |
+| Platform, integrations | 74 | 9 | 65 | 0 | 0 | 0 |
+| **Total** | **221** | **35** | **184** | **0** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
