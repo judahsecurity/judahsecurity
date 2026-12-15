@@ -649,5 +649,7 @@
   "runAssets.source.scope": "scope",
   "runAssets.source.agentAdded": "added by agent",
   "runAssets.source.touched": "traffic",
-  "runAssets.source.operator": "operator"
+  "runAssets.source.operator": "operator",
+  "trafficShaping.sandbox.applies": "Sandboxed tools' traffic: applied by the sandbox egress relay too",
+  "trafficShaping.sandbox.notApplied": "Sandboxed tools' traffic: not applied"
 }

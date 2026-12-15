@@ -279,7 +279,7 @@ async def open_shell(*, hosts: List[str], name: str = "", method_policy: Optiona
         from app.services.agent import traffic_shaping
 
         await traffic_shaping.prime()
-        shaping = traffic_shaping.sandbox_spec(hosts)
+        shaping = traffic_shaping.sandbox_spec(hosts, job_id=shell_id)
         if shaping:
             payload["shaping"] = shaping
     except Exception:
@@ -463,6 +463,9 @@ class SandboxPtyTools:
         from app.services.agent.sandbox_streams import record_sandbox_streams
 
         record_sandbox_streams(self, result, tool="shell")
+        from app.services.agent.traffic_shaping import note_sandbox_result
+
+        note_sandbox_result(result)
         if result.get("exchanges"):
             result["exchanges"] = self._record_probe_exchanges(result["exchanges"])
             result["hint"] = ("HTTP this shell sent is recorded under exchanges[].evidence_id; "

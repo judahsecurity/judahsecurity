@@ -13,12 +13,13 @@ FROM ${PYTHON_IMAGE} AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY probe_sandbox/egress.py probe_sandbox/runner.py probe_sandbox/container_backend.py \
+     probe_sandbox/safe_regex.py probe_sandbox/traffic_rules_core.py \
      probe_sandbox/mcp_bridge.py probe_sandbox/transparent.py probe_sandbox/kube_backend.py \
      probe_sandbox/adb_proto.py probe_sandbox/adb_shim.py probe_sandbox/never_list.py /app/
 
 # --- probe-egress: holds the interception CA key; no tools ---------------
 FROM base AS egress
-RUN pip install --no-cache-dir cryptography==51.0.0 \
+RUN pip install --no-cache-dir cryptography==51.0.0 regex==2026.12.2 \
     && useradd --system --no-create-home --uid 10001 egress
 CMD ["python", "-I", "/app/egress.py"]
 

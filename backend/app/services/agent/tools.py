@@ -8720,6 +8720,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             rewritten = exchange.get("rewritten_by")
             if isinstance(rewritten, list) and rewritten:
                 payload["rewritten_by"] = [r for r in rewritten if isinstance(r, (int, str))][:50]
+            # f8: the relay applies the org's rules and signing hooks too.
+            from app.services.agent.traffic_shaping import sandbox_provenance
+
+            payload.update(sandbox_provenance(exchange))
             status = response.get("status") or 0
             evidence_id = store.record(
                 "http_exchange", payload, target=url, test_type="custom_probe",

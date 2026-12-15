@@ -7,6 +7,8 @@ All routes are under ``/api/v1/agent`` and scoped to the caller's organization.
 * Signing hooks (T10): ``GET/POST /signing-hooks``, ``GET/PUT/DELETE
   /signing-hooks/{id}``, ``POST /signing-hooks/{id}/rollback``,
   ``POST /signing-hooks/preview`` (dry run; analyst).
+  f8: the rule test and the hook preview say (``sandbox``) whether the
+  sandbox egress relay applies the rule or hook to sandboxed tools' traffic.
 * Settings (T15, T46, P43, P49): ``GET/PUT /traffic-settings`` (admin to change).
 * Proxy pool (P49): ``GET/POST /proxies``, ``PUT/DELETE /proxies/{id}``,
   ``POST /proxies/{id}/check`` (admin).
@@ -180,8 +182,12 @@ def test_rule(payload: RuleTest, current_user: User = Depends(require_analyst)):
     message = _sample(payload.sample, response=clean["phase"] == "response")
     trace: list = []
     shaped, applied = apply_rules([rule], message, clean["phase"], trace=trace)
+    from app.services.agent.traffic_shaping import sandbox_rule_reach
+
+    # f8: whether the sandbox egress relay would apply this rule as well.
     return {"matched": rule.matches(message), "applied": bool(applied),
-            "before": _message_out(message), "after": _message_out(shaped), "trace": trace}
+            "before": _message_out(message), "after": _message_out(shaped), "trace": trace,
+            "sandbox": sandbox_rule_reach(clean)}
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +328,10 @@ def preview_hook(payload: HookPreview, current_user: User = Depends(require_anal
     for value in secrets.values():  # belt and braces: never echo a secret
         if value and len(value) >= 4:
             trace = _scrub(trace, value)
-    return {"ok": True, "request": _message_out(signed), "trace": trace}
+    from app.services.agent.traffic_shaping import sandbox_hook_reach
+
+    return {"ok": True, "request": _message_out(signed), "trace": trace,
+            "sandbox": sandbox_hook_reach()}
 
 
 def _scrub(value: Any, secret: str) -> Any:
@@ -607,6 +616,7 @@ def noise_status(session_id: str, current_user: User = Depends(require_viewer),
     from app.api.routes.agent import _require_session_org
     from app.services.agent.egress_governor import snapshot
     from app.services.agent.traffic_shaping import enabled as shaping_enabled
+    from app.services.agent.traffic_shaping import sandbox_rules_enabled
 
     org = _require_session_org(db, current_user, session_id)
     data = snapshot(org, session_id)
@@ -622,6 +632,7 @@ def noise_status(session_id: str, current_user: User = Depends(require_viewer),
         "signing_hooks": len(policy.hooks) if policy else None,
         "identification_user_agent": policy.user_agent if policy else None,
         "upstream_proxy": policy.upstream_proxy_label if policy else None,
+        "sandbox_rules": sandbox_rules_enabled(),
     }
     data["session_id"] = session_id
     return data

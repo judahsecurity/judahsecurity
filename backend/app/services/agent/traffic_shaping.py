@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 
 from app.services.agent import traffic_shaping_store as store
 from app.services.agent.rewrite_rules import Message, apply_rules
-from app.services.agent.signing_hooks import SigningError, SigningRefused, run_steps
+from app.services.agent.signing_hooks import SigningRefused, run_hooks  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -155,19 +155,9 @@ def shape_request(policy, message: Message, **run_kwargs: Any) -> tuple[Message,
                                    trace=provenance["rewrite_trace"], url_guard=in_scope)
     provenance["rewritten_by"] = list(applied)
     message, provenance["identified"] = identify(policy, message)
-    for hook in sorted(policy.hooks, key=lambda h: (h.priority, h.id)):
-        try:
-            if not hook.matches(message):
-                continue
-            message, _trace = run_steps(hook.spec, hook.secrets, message, **run_kwargs)
-            provenance["signed_by"].append({"hook": hook.id, "version": hook.version})
-        except (SigningError, Exception) as exc:
-            if hook.fail_mode == "closed":
-                raise SigningRefused(
-                    f"signing hook {hook.name!r} (v{hook.version}) failed and is fail-closed: "
-                    f"{exc}; the request was not sent") from exc
-            provenance.setdefault("signing_errors", []).append(
-                {"hook": hook.id, "version": hook.version, "error": str(exc)[:200]})
+    message, provenance["signed_by"], errors = run_hooks(policy.hooks, message, **run_kwargs)
+    if errors:
+        provenance["signing_errors"] = errors
     return message, provenance
 
 
@@ -551,12 +541,64 @@ def cli_args_with_identity(tool: str, args: str, identity: Optional[dict] = None
     return args + " " + " ".join(shlex.quote(part) for part in extra)
 
 
-def sandbox_spec(allowed_hosts: list) -> Optional[dict]:
-    """Header-level shaping for the probe sandbox's egress proxy (cached policy).
+def sandbox_rules_enabled() -> bool:
+    """f8: the full rule set and the signing hooks travel to the sandbox relay."""
+    try:
+        from app.core.config import settings
 
-    Only request rules made of header actions, and the identification
-    headers, travel to the sandbox; body and query rewrites, response rules
-    and signing hooks stay in the backend transport.
+        return enabled() and bool(getattr(settings, "AGENT_SANDBOX_TRAFFIC_RULES", True))
+    except Exception:
+        return False
+
+
+def sandbox_rule_reach(rule: Any) -> dict:
+    """Whether a rewrite rule (a validated dict or a ``CompiledRule``) applies
+    to sandboxed tools' traffic too, and why not when it does not."""
+    if not enabled():
+        return {"applies": False, "reason": "traffic shaping is off (AGENT_TRAFFIC_SHAPING)"}
+    if sandbox_rules_enabled():
+        return {"applies": True, "reason": "the sandbox egress relay applies every rule"}
+    phase = rule.get("phase") if isinstance(rule, dict) else rule.phase
+    match = (rule.get("match") if isinstance(rule, dict) else rule.match) or {}
+    actions = (rule.get("actions") if isinstance(rule, dict) else rule.actions) or []
+    if phase != "request" or any(a.get("type") not in ("set_header", "remove_header")
+                                 for a in actions):
+        return {"applies": False, "reason": "AGENT_SANDBOX_TRAFFIC_RULES is off: only "
+                "header-only request rules reach the sandbox"}
+    if match.get("headers") or match.get("body_regex"):
+        return {"applies": False, "reason": "AGENT_SANDBOX_TRAFFIC_RULES is off: the sandbox "
+                "matches host, path and method only"}
+    return {"applies": True, "reason": "a header-only request rule"}
+
+
+def sandbox_hook_reach() -> dict:
+    if not enabled():
+        return {"applies": False, "reason": "traffic shaping is off (AGENT_TRAFFIC_SHAPING)"}
+    if sandbox_rules_enabled():
+        return {"applies": True, "reason": "the sandbox egress relay runs the signing hooks"}
+    return {"applies": False, "reason": "AGENT_SANDBOX_TRAFFIC_RULES is off: signing hooks "
+            "apply to the backend transport only"}
+
+
+def _relay_token() -> str:
+    try:
+        from app.core.config import settings
+
+        return str(getattr(settings, "AGENT_PROBE_RUNNER_TOKEN", "") or "")
+    except Exception:
+        return ""
+
+
+def sandbox_spec(allowed_hosts: list, job_id: str = "") -> Optional[dict]:
+    """Shaping for the probe sandbox's egress relay (cached policy).
+
+    f8 (``AGENT_SANDBOX_TRAFFIC_RULES``, the default): the organization's and
+    session's enabled rewrite rules (both phases, every action) and signing
+    hooks in the versioned ``traffic_rules_core`` wire format, size-capped;
+    hook secrets and sensitive rule values sealed to the relay's token and
+    ``job_id``. The relay re-validates the set and applies it after its own
+    scope, never-list and method checks. Off: only request rules made of
+    header actions, and the identification headers (pre-f8 behaviour).
     """
     if not enabled():
         return None
@@ -564,6 +606,26 @@ def sandbox_spec(allowed_hosts: list) -> Optional[dict]:
     policy = store.peek_policy(org, session) if org not in (None, "") else None
     if policy is None or policy.empty:
         return None
+    identification = {"user_agent": policy.user_agent, "header_name": policy.header_name,
+                      "header_value": policy.header_value,
+                      "default_user_agents": sorted(LEGACY_AGENT_USER_AGENTS
+                                                    | {default_user_agent().lower()})}
+    if sandbox_rules_enabled() and job_id:
+        from app.services.agent.rewrite_rules import fingerprint_key
+        from app.services.agent.traffic_rules_core import WireTooLarge, build_wire
+
+        if policy.rules or policy.hooks:
+            try:
+                wire = build_wire(policy.rules, policy.hooks, token=_relay_token(), job_id=job_id,
+                                  fingerprint_key=fingerprint_key())
+                return {**wire, **identification}
+            except WireTooLarge as exc:
+                logger.warning("Sandbox rule set not sent (organization %s): %s", org, exc)
+            except Exception:
+                logger.warning("Sandbox rule set not sent (organization %s)", org, exc_info=True)
+        if not (policy.user_agent or policy.header_name):
+            return None
+        return {"version": 2, "rules": [], "hooks": [], **identification}
     rules = []
     for rule in policy.rules:
         if rule.phase != "request" or any(a["type"] not in ("set_header", "remove_header")
@@ -573,7 +635,49 @@ def sandbox_spec(allowed_hosts: list) -> Optional[dict]:
             continue  # the egress relay matches host/path/method only
         rules.append({"id": rule.id, "priority": rule.priority, "match": rule.match,
                       "actions": rule.actions})
-    spec = {"rules": rules, "user_agent": policy.user_agent,
-            "header_name": policy.header_name, "header_value": policy.header_value,
-            "default_user_agents": sorted(LEGACY_AGENT_USER_AGENTS | {default_user_agent().lower()})}
+    spec = {"rules": rules, **identification}
     return spec if (rules or policy.user_agent or policy.header_name) else None
+
+
+def sandbox_provenance(exchange: dict) -> dict:
+    """f8: ``signed_by`` / ``signing_errors`` / ``rewrite_trace`` of an
+    exchange the sandbox relay recorded, cleaned for the evidence record (the
+    relay already redacted signatures and scrubbed secret values); counts the
+    relay's rule hits in the rules' stats like the backend transport's."""
+    from app.services.agent.rewrite_rules import record_hit
+
+    out: dict = {}
+    signed = exchange.get("signed_by")
+    if isinstance(signed, list):
+        out["signed_by"] = [{"hook": s.get("hook"), "version": s.get("version")}
+                            for s in signed[:20] if isinstance(s, dict)
+                            and isinstance(s.get("hook"), (int, str))]
+    errors = exchange.get("signing_errors")
+    if isinstance(errors, list):
+        out["signing_errors"] = [{"hook": e.get("hook"), "version": e.get("version"),
+                                  "error": str(e.get("error") or "")[:200]}
+                                 for e in errors[:20] if isinstance(e, dict)]
+    trace = exchange.get("rewrite_trace")
+    if isinstance(trace, list):
+        out["rewrite_trace"] = [t for t in trace[:100] if isinstance(t, dict)]
+    for rule_id in exchange.get("rewritten_by") or []:
+        if isinstance(rule_id, int):
+            record_hit(rule_id)
+    return {k: v for k, v in out.items() if v}
+
+
+def note_sandbox_result(result: Any) -> None:
+    """f8: rule errors the relay hit (timeouts, refused rewrites) become the
+    rules' last error, as backend-transport errors do. Pops the relay's
+    shaping summary off the result (operator detail, not model input)."""
+    if not isinstance(result, dict):
+        return
+    result.pop("shaping", None)
+    errors = result.pop("shaping_errors", None)
+    if not isinstance(errors, list):
+        return
+    from app.services.agent.rewrite_rules import record_error
+
+    for item in errors[:50]:
+        if isinstance(item, dict) and isinstance(item.get("rule"), int):
+            record_error(item["rule"], "sandbox: " + str(item.get("error") or "")[:280])
