@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 47 | 1 | 3 | 1 |
-| Traffic, evidence, control | 65 | 15 | 48 | 0 | 2 | 0 |
-| Platform, integrations | 66 | 11 | 53 | 0 | 2 | 0 |
-| **Total** | **201** | **44** | **148** | **1** | **7** | **1** |
+| Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
+| Platform, integrations | 66 | 11 | 53 | 1 | 1 | 0 |
+| **Total** | **201** | **44** | **150** | **2** | **4** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -244,8 +244,8 @@ accepts target approvals).
 | T54 | Kubernetes deployment (Helm chart, NetworkPolicies, admission policy) | DONE | P15: `deploy/helm/prowl`, value profiles, `check.sh`, k3s e2e |
 | T55 | Kubernetes sandbox backend (pod per session) | DONE | P15: `kube_backend.py`, verified live on k3s; MCP via attach |
 | T56 | App scope kind + mobile app asset type | DONE | N2: `AssetType.APP` (bundle_id/app_name/platform); value never parses as a host, grants no egress |
-| T57 | Controlled ADB device access (broker, protocol filter) | MISSING | Large; only for mobile pentest deployments |
-| T58 | KVM passthrough for workers (emulators) | MISSING | Small; depends on T57 |
+| T57 | Controlled ADB device access (broker, protocol filter) | DONE | N7 (`AGENT_ADB_ACCESS`, off): admin endpoint registry (audited; loopback only as a lab endpoint), ADB smart-socket + transport protocol broker in probe-egress on the SOCKS path, every device command gated and pinned per job, allow_adb/deny_adb in the egress ledger. Tested with fake adb server/device; not run against a real device or the real adb binary |
+| T58 | KVM passthrough for workers (emulators) | DONE | N7: `PROBE_WORKER_KVM`/`_GID` map /dev/kvm (+ group) into docker workers (refused without the device) and kube Pods (device-plugin resource or CharDevice hostPath); Helm `sandbox.worker.kvm` with guard rails |
 | T59 | Gate on target-supplied code (clone/install/deserialize asks the operator) | DONE | n3: built-in person-only class in the gate (clone/fetch, installs, npx, curl\|sh, running downloads, loaders, images, archive extraction), session ledger of downloads, org trusted list, `third_party_code_review` pack. See `docs/parity/n3-untrusted-code-gate.md` |
 | T60 | Approved-target pins: list and revoke | DONE | N1: `/agent/scope-pins` + revoke (analyst, audited); refused on the next call, broadcast via coordination |
 | T61 | Target-gate exemptions + posture | DONE | N5: audited per-org exemptions with history and refusal rules, posture endpoint, Settings > Traffic card |
@@ -309,7 +309,7 @@ accepts target approvals).
 | P49 | Proxy pool | DONE | P11 + P14b: proxy pool for assessment egress, web search and LLM providers (not Gemini/Ollama) |
 | P50 | Shared browser | DONE | P10: see T42 |
 | P51 | Turbo mode | DONE | P1 |
-| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | MISSING | P42 Ghidra covers native binaries; design note in `docs/parity/n2-android-surface.md` |
+| P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | PARTIAL | N7: jadx MCP sidecar (`deploy/mcp-rea`, "rea" P22 profile, `re_decompile`) plus pure-Python `re_archive` (APK/JAR/AAR/DEX/class) and `re_sourcemap` (JS); facts cite evidence ids. Sidecar image not built or run here (no image pulls/downloads allowed), only its server against a fake jadx; no IPA or WASM |
 | P53 | Asset query DSL | DONE | N1: `asset_dsl.py` (bound params, limits, error positions), `?dsl=` on assets + export, saved views, UI input |
 | P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md` |
 | P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |
