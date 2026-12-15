@@ -10,6 +10,8 @@ switch need an analyst and are audited.
   ``GET /specialist-traces/{trace_id}``: persisted worker traces.
 * ``GET /frontier``; ``GET/POST /coverage-waivers``,
   ``DELETE /coverage-waivers/{id}``: untested in-scope assets and waivers.
+* ``GET/POST /run-assets``, ``DELETE /run-assets/{id}``: the per-run asset
+  set (f7, E17); attach and detach need an analyst and are audited.
 * ``GET/PUT /dreamer``: the per-session Dreamer switch.
 * ``GET /agent/lessons/usage``: lesson usage, shadow vs inject (org-wide).
 """
@@ -25,7 +27,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db, require_analyst, require_viewer
 from app.models.user import User
 from app.services.agent import (
-    asset_frontier, capability_ledger, dreamer, exploration_graph, fact_store, specialist_traces,
+    asset_frontier, capability_ledger, dreamer, exploration_graph, fact_store, run_assets,
+    specialist_traces,
 )
 
 router = APIRouter(prefix="/agent", tags=["agent-engine-memory"])
@@ -191,10 +194,79 @@ def session_frontier(session_id: str, scope: str = Query("", max_length=2000),
     org_id = _session_org(db, current_user, session_id)
     graph_scope, tested = _graph_scope(org_id, session_id, db)
     hosts = {h for h in (asset_frontier.host_of(x) for x in scope.split(",")) if h} or graph_scope
+    run_rows = []
+    if run_assets.enabled():
+        try:
+            run_rows = run_assets.list_assets(org_id, session_id, db=db)
+        except Exception:
+            db.rollback()
     result = asset_frontier.frontier(org_id, session_id, scope_hosts=hosts, tested_hosts=tested,
-                                     db=db)
+                                     run_assets=run_rows, db=db)
     result["scope_hosts"] = sorted(hosts)
     return result
+
+
+# --------------------------------------------------------------------------
+# per-run asset set (f7, E17)
+# --------------------------------------------------------------------------
+
+
+@router.get("/sessions/{session_id}/run-assets")
+def list_run_assets(session_id: str, include_detached: bool = Query(True),
+                    current_user: User = Depends(require_viewer), db: Session = Depends(get_db)):
+    """The run's asset set. Refreshes scope and traffic hosts first (flag on)."""
+    org_id = _session_org(db, current_user, session_id)
+    if run_assets.enabled():
+        from app.services.agent.traffic_workbench import session_store
+
+        graph_scope, _ = _graph_scope(org_id, session_id, db)
+        try:
+            store = session_store(org_id, session_id)
+        except Exception:
+            store = None
+        run_assets.sync(org_id, session_id, scope_hosts=graph_scope,
+                        touched=run_assets.touched_hosts(store), db=db)
+    rows = run_assets.list_assets(org_id, session_id, include_detached=include_detached, db=db)
+    return {"enabled": run_assets.enabled(), "assets": rows,
+            "active": sum(1 for r in rows if not r["detached"])}
+
+
+class RunAssetIn(BaseModel):
+    value: str = Field("", max_length=500)
+    asset_id: Optional[int] = Field(None, ge=1)
+    summary: str = Field("", max_length=500)
+
+
+@router.post("/sessions/{session_id}/run-assets", status_code=201)
+def attach_run_asset(session_id: str, body: RunAssetIn,
+                     current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    org_id = _session_org(db, current_user, session_id)
+    if not body.asset_id and not body.value.strip():
+        raise HTTPException(status_code=422, detail="give value or asset_id")
+    try:
+        row = run_assets.attach(org_id, session_id, value=body.value.strip(),
+                                asset_id=body.asset_id, summary=body.summary,
+                                attached_by=_actor(current_user), db=db)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="asset not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    _audit(current_user, "agent.run_asset_attached", org_id, f"host:{row['host']}",
+           {"session_id": session_id, "run_asset_id": row["id"], "asset_id": row["asset_id"]})
+    return row
+
+
+@router.delete("/sessions/{session_id}/run-assets/{run_asset_id}")
+def detach_run_asset(session_id: str, run_asset_id: int,
+                     current_user: User = Depends(require_analyst), db: Session = Depends(get_db)):
+    org_id = _session_org(db, current_user, session_id)
+    row = run_assets.detach(org_id, session_id, run_asset_id, detached_by=_actor(current_user),
+                            db=db)
+    if row is None:
+        raise HTTPException(status_code=404, detail="run asset not found")
+    _audit(current_user, "agent.run_asset_detached", org_id, f"host:{row['host']}",
+           {"session_id": session_id, "run_asset_id": run_asset_id})
+    return row
 
 
 class WaiverIn(BaseModel):

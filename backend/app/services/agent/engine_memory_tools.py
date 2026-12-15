@@ -518,7 +518,9 @@ class EngineMemoryTools:
                       "waived": [{k: w[k] for k in ("asset_id", "value", "reason")}
                                  for w in result["waived"]][:20],
                       "untested": result["untested"][:limit],
-                      "note": "Waivers are set by an operator only."})
+                      "note": ("Waivers are set by an operator only. Entries without an "
+                               "asset_id come from this run's asset set (scope, add_asset, "
+                               "traffic or operator) and are not in the inventory.")})
 
     # ------------------------------------------------------------- knowledge
 

@@ -945,9 +945,25 @@ export interface AgentCoverageFrontier {
   total: number;
   tested: number;
   waived: Array<{ asset_id: number; value: string; host?: string; waiver_id: number; reason: string }>;
-  untested: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
-  tested_assets: Array<{ asset_id: number; value: string; host?: string; type?: string }>;
+  untested: Array<{ asset_id: number | null; value: string; host?: string; type?: string; run_source?: string }>;
+  tested_assets: Array<{ asset_id: number | null; value: string; host?: string; type?: string; run_source?: string }>;
   scope_hosts: string[];
+}
+
+export interface AgentRunAsset {
+  id: number;
+  host: string;
+  value: string;
+  asset_id: number | null;
+  source: 'scope' | 'agent_added' | 'touched' | 'operator' | string;
+  summary: string;
+  touch_count: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  attached_by: string;
+  detached: boolean;
+  detached_at: string | null;
+  detached_by: string;
 }
 
 export interface AgentDreamerState {
@@ -6904,6 +6920,21 @@ class ApiClient {
   async getAgentCoverageFrontier(sessionId: string, scope?: string[]) {
     const response = await this.client.get(`/agent/sessions/${sessionId}/frontier`, { params: scope?.length ? { scope: scope.join(',') } : undefined });
     return response.data as AgentCoverageFrontier;
+  }
+
+  async getAgentRunAssets(sessionId: string, includeDetached = true) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/run-assets`, { params: { include_detached: includeDetached } });
+    return response.data as { enabled: boolean; active: number; assets: AgentRunAsset[] };
+  }
+
+  async attachAgentRunAsset(sessionId: string, body: { value?: string; asset_id?: number; summary?: string }) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/run-assets`, body);
+    return response.data as AgentRunAsset;
+  }
+
+  async detachAgentRunAsset(sessionId: string, runAssetId: number) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/run-assets/${runAssetId}`);
+    return response.data as AgentRunAsset;
   }
 
   async getAgentCoverageWaivers(sessionId: string) {

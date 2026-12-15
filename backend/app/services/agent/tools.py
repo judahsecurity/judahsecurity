@@ -6026,6 +6026,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 .first()
             )
             if existing:
+                if session_id:
+                    from app.services.agent.run_assets import note_agent_added
+
+                    note_agent_added(int(org_id), session_id, existing.value,
+                                     summary="add_asset: already in the inventory")
                 return (
                     f"Asset already exists: id={existing.id}, value={existing.value}, "
                     f"type={existing.asset_type.value if existing.asset_type else 'N/A'}. "
@@ -6064,6 +6069,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             db.add(new_asset)
             db.commit()
             db.refresh(new_asset)
+            if session_id:
+                from app.services.agent.run_assets import note_agent_added
+
+                note_agent_added(int(org_id), session_id, new_asset.value,
+                                 summary=f"add_asset: {verdict.get('reason') or ''}")
             enrichment = ""
             try:
                 from app.services.agent.asset_enrichment import enqueue

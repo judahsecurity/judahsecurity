@@ -986,6 +986,10 @@ class Settings(BaseSettings):
     # (PUT /agent/sessions/{id}/workspace/file) and the agent's
     # workspace_write_file. Every write is audited.
     AGENT_WORKSPACE_WRITE_MAX_BYTES: int = 1024 * 1024
+    # f7 (E17): keep a per-run asset set (scope hosts, add_asset hosts,
+    # hosts with recorded traffic, operator attach/detach) and widen
+    # list_untested_assets inside a run to it. Additive: on by default.
+    AGENT_RUN_ASSET_SET: bool = True
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

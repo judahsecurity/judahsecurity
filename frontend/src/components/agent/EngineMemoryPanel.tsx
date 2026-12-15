@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Brain, Loader2, RefreshCw, Search, ShieldOff, Trash2 } from "lucide-react";
+import { Brain, Link2Off, Loader2, Plus, RefreshCw, Search, ShieldOff, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { useT } from "@/i18n";
 import {
   api,
   AgentCapabilityEntry,
@@ -19,6 +20,7 @@ import {
   AgentEngineGraph,
   AgentGraphNodeDetail,
   AgentPlanningWait,
+  AgentRunAsset,
   AgentSpecialistRun,
   AgentSpecialistTrace,
 } from "@/lib/api";
@@ -128,6 +130,9 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
   const [waivers, setWaivers] = useState<AgentCoverageWaiver[]>([]);
   const [waiverReason, setWaiverReason] = useState<Record<number, string>>({});
   const [dreamer, setDreamer] = useState<AgentDreamerState | null>(null);
+  const [runSet, setRunSet] = useState<{ enabled: boolean; active: number; assets: AgentRunAsset[] } | null>(null);
+  const [attachValue, setAttachValue] = useState("");
+  const t = useT();
 
   const fail = useCallback(
     (err: unknown) => toast({ title: "Engine memory", description: errorText(err), variant: "destructive" }),
@@ -145,8 +150,9 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
       api.getAgentCoverageFrontier(sessionId),
       api.getAgentCoverageWaivers(sessionId),
       api.getAgentDreamer(sessionId),
+      api.getAgentRunAssets(sessionId),
     ]);
-    const [g, f, c, w, r, fr, wv, d] = settled;
+    const [g, f, c, w, r, fr, wv, d, ra] = settled;
     if (g.status === "fulfilled") setGraph(g.value);
     if (f.status === "fulfilled") setFacts(f.value.facts);
     if (c.status === "fulfilled") setCaps(c.value);
@@ -155,6 +161,7 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
     if (fr.status === "fulfilled") setFrontier(fr.value);
     if (wv.status === "fulfilled") setWaivers(wv.value.waivers);
     if (d.status === "fulfilled") setDreamer(d.value);
+    if (ra.status === "fulfilled") setRunSet(ra.value);
     setLoading(false);
   }, [sessionId]);
 
@@ -213,6 +220,39 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
     }
   };
 
+  const attachRunAsset = async () => {
+    const value = attachValue.trim();
+    if (!value) return;
+    try {
+      await api.attachAgentRunAsset(sessionId, { value });
+      setAttachValue("");
+      toast({ title: t("runAssets.attached"), description: t("runAssets.audited") });
+      refresh();
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const detachRunAsset = async (id: number) => {
+    try {
+      await api.detachAgentRunAsset(sessionId, id);
+      toast({ title: t("runAssets.detached"), description: t("runAssets.audited") });
+      refresh();
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const sourceLabel = (source: string) => {
+    switch (source) {
+      case "scope": return t("runAssets.source.scope");
+      case "agent_added": return t("runAssets.source.agentAdded");
+      case "touched": return t("runAssets.source.touched");
+      case "operator": return t("runAssets.source.operator");
+      default: return source;
+    }
+  };
+
   const toggleDreamer = async (value: boolean) => {
     try {
       setDreamer(await api.setAgentDreamer(sessionId, value));
@@ -249,6 +289,9 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
             <TabsTrigger value="ledger" className="text-xs">Ledger</TabsTrigger>
             <TabsTrigger value="traces" className="text-xs">Traces</TabsTrigger>
             <TabsTrigger value="coverage" className="text-xs">Coverage</TabsTrigger>
+            <TabsTrigger value="run-assets" className="text-xs">
+              {t("runAssets.tab")} {runSet?.active ? `(${runSet.active})` : ""}
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="graph" className="space-y-2">
@@ -383,17 +426,27 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
                 {frontier.tested}/{frontier.total} in-scope assets tested · {frontier.waived.length} waived · {frontier.untested.length} untested
               </p>
             )}
-            {(frontier?.untested || []).map((a) => (
-              <div key={a.asset_id} className="flex items-center gap-1 rounded-md border p-2 text-xs">
-                <span className="min-w-0 flex-1 truncate">{a.value}</span>
-                <Input value={waiverReason[a.asset_id] || ""} placeholder="Why skip it"
-                  onChange={(e) => setWaiverReason((prev) => ({ ...prev, [a.asset_id]: e.target.value }))}
-                  className="h-7 w-40 text-xs" />
-                <Button size="sm" variant="outline" className="h-7" onClick={() => waive(a.asset_id)} aria-label={`Waive ${a.value}`}>
-                  <ShieldOff className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ))}
+            {(frontier?.untested || []).map((a) => {
+              const assetId = a.asset_id;
+              return (
+                <div key={assetId ?? `run:${a.host || a.value}`} className="flex items-center gap-1 rounded-md border p-2 text-xs">
+                  <span className="min-w-0 flex-1 truncate">{a.value}</span>
+                  {a.run_source && <Badge variant="outline" className="text-[10px]">{sourceLabel(a.run_source)}</Badge>}
+                  {assetId != null ? (
+                    <>
+                      <Input value={waiverReason[assetId] || ""} placeholder="Why skip it"
+                        onChange={(e) => setWaiverReason((prev) => ({ ...prev, [assetId]: e.target.value }))}
+                        className="h-7 w-40 text-xs" />
+                      <Button size="sm" variant="outline" className="h-7" onClick={() => waive(assetId)} aria-label={`Waive ${a.value}`}>
+                        <ShieldOff className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
+                  ) : (
+                    <span className="text-[10px] text-muted-foreground">{t("runAssets.notInInventory")}</span>
+                  )}
+                </div>
+              );
+            })}
             {waivers.length > 0 && <p className="pt-1 text-xs font-medium">Waivers</p>}
             {waivers.map((w) => (
               <div key={w.id} className="flex items-center gap-1 rounded-md border p-2 text-xs">
@@ -404,6 +457,58 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
                 <Button size="sm" variant="ghost" className="h-7" onClick={() => revoke(w.id)} aria-label="Revoke waiver">
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
+              </div>
+            ))}
+          </TabsContent>
+
+          <TabsContent value="run-assets" className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              {runSet && !runSet.enabled ? t("runAssets.disabled") : t("runAssets.description")}
+            </p>
+            <div className="flex items-center gap-1">
+              <Input value={attachValue} placeholder={t("runAssets.attachPlaceholder")}
+                onChange={(e) => setAttachValue(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") attachRunAsset(); }}
+                className="h-7 text-xs" />
+              <Button size="sm" variant="outline" className="h-7" onClick={attachRunAsset} disabled={!attachValue.trim()}
+                aria-label={t("runAssets.attach")}>
+                <Plus className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            {runSet && runSet.assets.length === 0 && (
+              <p className="text-xs text-muted-foreground">{t("runAssets.empty")}</p>
+            )}
+            {(runSet?.assets || []).map((a) => (
+              <div key={a.id} className={`flex items-center gap-1 rounded-md border p-2 text-xs ${a.detached ? "opacity-60" : ""}`}>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate">
+                    {a.host}{" "}
+                    <Badge variant="outline" className="text-[10px]">{sourceLabel(a.source)}</Badge>
+                    {a.asset_id != null && <Badge variant="secondary" className="ml-1 text-[10px]">#{a.asset_id}</Badge>}
+                    {a.detached && <Badge variant="destructive" className="ml-1 text-[10px]">{t("runAssets.detachedBadge")}</Badge>}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {t("runAssets.touches", { count: a.touch_count })} · {when(a.last_seen)}
+                    {a.summary ? ` · ${a.summary}` : ""}
+                  </p>
+                </div>
+                {a.detached ? (
+                  <Button size="sm" variant="ghost" className="h-7" onClick={async () => {
+                    try {
+                      await api.attachAgentRunAsset(sessionId, { value: a.value });
+                      refresh();
+                    } catch (err) {
+                      fail(err);
+                    }
+                  }} aria-label={t("runAssets.reattach")}>
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="ghost" className="h-7" onClick={() => detachRunAsset(a.id)}
+                    aria-label={t("runAssets.detach")}>
+                    <Link2Off className="h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
             ))}
           </TabsContent>
