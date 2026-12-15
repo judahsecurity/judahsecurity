@@ -934,6 +934,41 @@ DAVID_PG_TEST_URL=postgresql://postgres@localhost:55432/david_test pytest tests/
 Claiming is a compare-and-swap on `(state, unclaim_token)` taken from a
 plain-value snapshot, so it is safe across threads and processes.
 
+## Hybrid worker: Prowl's detectors in David's own worker
+
+David's generic worker (the ARTEX-style loop) now carries Prowl's typed
+detectors, so it no longer has to go through the dispatch path to use them.
+
+* **Coverage cells** (`david/cells.py`). Prowl maps the target into cells: one
+  exact input, endpoint or script per test type. Its `*_assigned` probes only
+  run on a leased cell. The worker lists open cells on its scope
+  (`probe_cells`), leases one (`claim_probe_cell`, at most 3 at a time,
+  15-minute leases) and passes the returned `coverage_cell_id` and
+  `coverage_lease_id` to the probe the cell names. A probe call with a pair the
+  intent did not claim is refused before it runs. `release_probe_cell` returns
+  a cell; every claim is returned when the worker ends, and Prowl's lease
+  expiry covers a crash. Cells are shared with the dispatch path; lease IDs keep
+  the two off the same cell.
+* **Probes by test type**: sqli/xss → `scoped_input_probe_assigned`,
+  `scoped_input_sweep_assigned`; dom_xss, stored_xss, xxe, csrf,
+  race_condition, cors → their own assigned probe; ssti, command_injection,
+  path_traversal → `scoped_injection_probe_assigned`; crlf, open_redirect →
+  `scoped_response_probe_assigned`; JavaScript cells → `scan_assigned_js`,
+  `scan_assigned_js_dependency`, `scoped_client_probe_assigned`. Claiming a
+  cell shows that class's proof bar.
+* **Other detectors**: `scan_js_sinks`, `scan_js_urls_for_secrets`,
+  `scan_js_urls_for_vulns`, `lookup_component_vulns`,
+  `fingerprint_passive_stack`, `plan_intruder_mutations`, `run_intruder_batch`,
+  `mutate_list`, `scoped_jwt_key_url_probe`, `test_saml_sso`,
+  `probe_registry_anonymous`, `search_knowledge_base`.
+* **Safety**: cell probes carry no URL, so the mutation guard reads the host
+  from the cell. State-changing probes (CSRF, race, stored XSS, intruder) still
+  need a read-only baseline and the per-host lease; an unknown cell is refused.
+  The platform's confirmation gate and scope checks apply as before.
+
+A probe's `proof_confirmed` is a strong lead. The worker replays the exchange so
+the finding cites its own recorded traffic (the bound-traffic proof bar).
+
 ## Notifications
 
 David's events go out through the platform's notification channels
@@ -1091,6 +1126,7 @@ backend/app/services/agent/david/
   scope.py        scope growth to discovered subdomains; worker CLI scope check
   browser.py      the run's persistent browser, human-check handoff, operator takeover
   notify.py       needs-input and unpublished verified-finding notifications
+  cells.py        hybrid worker: lease Prowl coverage cells for the assigned probes
   memory.py       trace search, task brief, planner todo, cold-graph digests
   lessons.py      cross-run, evidence-gated lessons (off/shadow/inject)
   engine.py       the planner/worker loop

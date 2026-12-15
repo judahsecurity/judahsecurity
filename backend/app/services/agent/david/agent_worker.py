@@ -103,6 +103,37 @@ WORKER_TOOLS = (
     # Passive subdomain discovery under the in-scope domain (feeds scope growth).
     "execute_subfinder",
     "execute_dnsx",
+    # Judah layer, hybrid worker: Prowl's typed detectors. The *_assigned
+    # probes run on a Prowl coverage cell this intent leased (see cells.py);
+    # the rest take a URL or a captured request.
+    "probe_cells",
+    "claim_probe_cell",
+    "release_probe_cell",
+    "scoped_input_probe_assigned",
+    "scoped_input_sweep_assigned",
+    "scoped_dom_xss_assigned",
+    "scoped_stored_xss_assigned",
+    "scoped_xml_entity_assigned",
+    "scoped_injection_probe_assigned",
+    "scoped_response_probe_assigned",
+    "scoped_cors_probe_assigned",
+    "scoped_csrf_assigned",
+    "scoped_race_assigned",
+    "scoped_client_probe_assigned",
+    "scan_assigned_js",
+    "scan_assigned_js_dependency",
+    "scan_js_sinks",
+    "scan_js_urls_for_secrets",
+    "scan_js_urls_for_vulns",
+    "lookup_component_vulns",
+    "fingerprint_passive_stack",
+    "plan_intruder_mutations",
+    "run_intruder_batch",
+    "mutate_list",
+    "scoped_jwt_key_url_probe",
+    "test_saml_sso",
+    "probe_registry_anonymous",
+    "search_knowledge_base",
 )
 MAX_CALLS_PER_TURN = 3
 # An observed fact's quote must be at least this long: a short token such as
@@ -165,6 +196,14 @@ Rules:
   its own activity id ("Recorded exchanges"). Cite those ids, not the shell
   call, as traffic. Command-line scanners may name only in-scope hosts; ask
   for a discovered subdomain to be added (report it as a fact) instead.
+- Prowl has mapped the target into coverage cells: one exact input, endpoint
+  or script per test type. When your task names a class Prowl probes (sqli,
+  xss, ssti, command injection, traversal, xxe, cors, crlf, open redirect,
+  csrf, race, JavaScript review), list cells with probe_cells, claim one with
+  claim_probe_cell and run the probe it names with the returned cell and lease
+  IDs: those probes enforce the class's proof bar. A probe result with
+  proof_confirmed is a strong lead; replay the exchange with
+  replay_http_request so the finding cites your own recorded traffic.
 - Bind your evidence with roles: baseline = the normal request it is
   compared with, proof = the exchange that shows the bug, verification = an
   extra exchange confirming it, supporting = context. Quotes must come from
@@ -243,7 +282,13 @@ def _tool_docs(names: List[str]) -> str:
     except Exception:
         docs = {}
     lines: List[str] = []
+    from app.services.agent.david import cells
+
     for n in names:
+        if n in cells.NATIVE_TOOLS:
+            if n == cells.CELL_LIST_TOOL or cells.CELL_LIST_TOOL not in names:
+                lines.append(cells.TOOL_DOCS)
+            continue
         if n == "browser":
             from app.services.agent.david.browser import TOOL_DOC
 
@@ -321,6 +366,16 @@ async def _call_tool(r: _Run, tool: str, args: Dict[str, Any], allowed: List[str
 
     if tool == br.BROWSER_TOOL:
         return await _call_browser(r, args)
+    from app.services.agent.david import cells
+
+    if tool in cells.NATIVE_TOOLS:
+        return _call_cells(r, tool, args)
+    if tool in cells.CELL_TOOLS:
+        why = cells.held_lease(_claims(r), args)
+        if why:
+            row = act.record(r.db, r.run_id, r.intent.id, tool, args, {"success": False, "output": why})
+            r.report.tool_calls.append({"tool": tool, "activity_id": row.id, "ok": False})
+            return f"[{row.id}] {tool} ok=False\nRefused: {why}"
     from app.services.agent.david import scope
 
     refusal = scope.kit_refusal(tool, args, _live_scope(r))
@@ -452,6 +507,73 @@ async def _call_browser(r: _Run, args: Dict[str, Any]) -> str:
                 "Use ask_operator to say what is needed; the operator solves it in the live browser and you "
                 "continue on the same page with the same session.")
     return out
+
+
+def _claims(r: _Run) -> Dict[str, Any]:
+    node = gs.get_node(r.db, r.run_id, r.intent.id)
+    return dict(((node.payload if node is not None else None) or {}).get("probe_claims") or {})
+
+
+def _call_cells(r: _Run, tool: str, args: Dict[str, Any]) -> str:
+    """probe_cells / claim_probe_cell / release_probe_cell (David-native)."""
+    from app.services.agent.david import cells
+
+    claims = _claims(r)
+    try:
+        if tool == cells.CELL_LIST_TOOL:
+            out: Dict[str, Any] = cells.list_cells(
+                r.tools_manager, _live_scope(r), test_type=str(args.get("test_type") or ""),
+                host=str(args.get("host") or ""))
+            ok = True
+        elif tool == cells.CELL_CLAIM_TOOL:
+            cell_id = str(args.get("cell_id") or args.get("coverage_cell_id") or "")
+            lease, why = cells.claim(r.tools_manager, cell_id, cells.OWNER_PREFIX + r.intent.id,
+                                     _live_scope(r), len(claims))
+            ok = not why
+            out = lease if ok else {"error": why}
+            if ok:
+                claims[cell_id] = {"lease_id": lease["coverage_lease_id"], "test_type": lease["test_type"],
+                                   "url": lease["url"]}
+                gs.patch_payload(r.db, r.run_id, r.intent.id, {"probe_claims": claims})
+        else:
+            cell_id = str(args.get("cell_id") or args.get("coverage_cell_id") or "")
+            held = claims.pop(cell_id, None)
+            ok = bool(held) and cells.release(
+                r.tools_manager, cell_id, held["lease_id"], verdict=str(args.get("verdict") or "inconclusive"),
+                reason=str(args.get("reason") or ""))
+            out = {"released": cell_id} if ok else {"error": f"you do not hold cell {cell_id!r}"}
+            if held:
+                gs.patch_payload(r.db, r.run_id, r.intent.id, {"probe_claims": claims})
+    except Exception as exc:
+        logger.warning("david: %s failed", tool, exc_info=True)
+        r.db.rollback()
+        ok, out = False, {"error": f"{type(exc).__name__}"}
+    text = json.dumps(out, default=str)[:6000]
+    row = act.record(r.db, r.run_id, r.intent.id, tool, args, {"success": ok, "output": text})
+    r.report.tool_calls.append({"tool": tool, "activity_id": row.id, "ok": ok})
+    from app.services.agent.content_shield import frame_untrusted
+
+    # Cell paths and parameter names come from the target.
+    return f"[{row.id}] {tool} ok={ok}\n" + frame_untrusted(text)
+
+
+def release_claims(tools_manager: Any, db: Session, run_id: str, intent_id: str, verdict: str) -> int:
+    """Return every cell this intent still holds (end of the worker)."""
+    from app.services.agent.david import cells
+
+    node = gs.get_node(db, run_id, intent_id)
+    claims = dict(((node.payload if node is not None else None) or {}).get("probe_claims") or {})
+    released = 0
+    for cell_id, held in claims.items():
+        try:
+            released += int(cells.release(tools_manager, cell_id, str(held.get("lease_id") or ""),
+                                          verdict="proven" if verdict == S.Verdict.PROVEN.value else "inconclusive",
+                                          reason="returned when the David worker finished"))
+        except Exception:
+            logger.warning("david: releasing cell %s failed", cell_id, exc_info=True)
+    if claims and node is not None:
+        gs.patch_payload(db, run_id, intent_id, {"probe_claims": {}})
+    return released
 
 
 def _live_scope(r: _Run) -> List[str]:
@@ -1003,6 +1125,12 @@ async def run_generic_intent(
     allowed = [t for t in allowed if t != br.BROWSER_TOOL]
     if br.BROWSER_TOOL in cfg.tools and br.enabled():
         allowed.append(br.BROWSER_TOOL)
+    from app.services.agent.david import cells
+
+    # The cell tools are David-native: present whenever the probes they feed are.
+    allowed = [t for t in allowed if t not in cells.NATIVE_TOOLS]
+    if any(t in cells.CELL_TOOLS for t in allowed):
+        allowed += [t for t in cells.NATIVE_TOOLS if t in cfg.tools]
     payload: Dict[str, Any] = dict(intent.payload or {})
     r.transcript = [dict(m) for m in payload.get("transcript") or []]
     if payload.get("operator_answer"):
@@ -1070,5 +1198,9 @@ async def run_generic_intent(
     live_browser = br.get(run_id)
     if live_browser is not None:
         live_browser.agent_done(intent.id)
+    try:
+        release_claims(tools_manager, db, run_id, intent.id, r.report.verdict)
+    except Exception:
+        db.rollback()
     _save(r)
     return r.report

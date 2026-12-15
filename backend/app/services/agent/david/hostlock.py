@@ -151,6 +151,7 @@ class MutationGuard:
         self._db_factory = db_factory
         self._run_id = run_id
         self._execute = execute
+        self._tools_manager: Any = None
 
     @classmethod
     def install(cls, tools_manager: Any, db_factory: Callable[[], Session], run_id: str) -> Optional["MutationGuard"]:
@@ -163,6 +164,7 @@ class MutationGuard:
             existing._run_id = run_id
             return existing
         guard = cls(db_factory, run_id, tools_manager.execute)
+        guard._tools_manager = tools_manager
         tools_manager.execute = guard.execute
         tools_manager._david_mutation_guard = guard
         return guard
@@ -172,7 +174,16 @@ class MutationGuard:
         if not activity.is_mutating(tool, args):
             return ""
         intent_id, _ = current_intent.get()
-        host = activity.host_of(activity.target_url(args))
+        url = activity.target_url(args)
+        if not url and args.get("coverage_cell_id"):
+            # Cell probes carry no URL: the cell names the host.
+            from app.services.agent.david import cells
+
+            cell = cells.find_cell(getattr(self, "_tools_manager", None), str(args["coverage_cell_id"]))
+            url = cells.cell_url(getattr(self, "_tools_manager", None), cell) if cell else ""
+            if not url:
+                return "Refused: the coverage cell is unknown, so its host cannot be checked."
+        host = activity.host_of(url)
         if not host:
             return ""
         db = self._db_factory()
