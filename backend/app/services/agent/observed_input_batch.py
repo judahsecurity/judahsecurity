@@ -246,8 +246,8 @@ async def run_observed_input_batch(
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
     migrate_coverage_cells(brain)
     manager._engagement_brain = brain.to_dict()
-    from app.services.agent.orchestrator import _turn_deadline_var
-    turn_deadline = _turn_deadline_var.get(None)
+    from app.services.agent.orchestrator import turn_deadline_value
+    turn_deadline = turn_deadline_value()
     if (turn_deadline is not None and
             turn_deadline - time.monotonic() <= FIRST_PASS_START_MARGIN_SECONDS):
         return {

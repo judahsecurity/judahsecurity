@@ -101,6 +101,19 @@ _status_callback_var: ContextVar[StatusCallback] = ContextVar('_status_callback_
 _turn_deadline_var: ContextVar[Optional[float]] = ContextVar('_turn_deadline_var', default=None)
 
 
+def turn_deadline_value() -> Optional[float]:
+    """The armed turn deadline (monotonic), moved out by time spent paused (f4b)."""
+    deadline = _turn_deadline_var.get(None)
+    if deadline is None:
+        return None
+    try:
+        from app.services.agent.run_pause import turn_shift
+
+        return deadline + turn_shift()
+    except Exception:
+        return deadline
+
+
 class DateTimeEncoder(json.JSONEncoder):
     """JSON encoder that handles datetime objects."""
     def default(self, obj):
@@ -733,6 +746,25 @@ class AgentOrchestrator:
         else:
             _turn_deadline_var.set(None)
 
+    async def _pause_checkpoint(self, state: AgentState) -> Dict[str, Any]:
+        """Save the run snapshot and describe the commander's state (f4b pause)."""
+        org_id, session_id = state.get("organization_id"), state.get("session_id")
+        if org_id and session_id:
+            from app.services.agent.run_snapshot import save_run_snapshot
+
+            await asyncio.to_thread(save_run_snapshot, org_id, session_id, state)
+        from app.services.agent import run_trace_window
+
+        run_trace_window.publish(session_id, org_id, state.get("execution_trace") or [])
+        usage = state.get("token_usage") or {}
+        return {
+            "iteration": int(state.get("current_iteration") or 0),
+            "phase": state.get("current_phase"),
+            "token_usage": {k: usage.get(k) for k in ("total_tokens", "cost_usd") if k in usage},
+            "snapshot_saved": bool(org_id and session_id),
+            "trace": run_trace_window.local_window(session_id)[-12:],
+        }
+
     def _sync_app_graph(self, organization_id: Any, session_id: Any, *, force: bool = True) -> None:
         """Save the application graph (map, test results, live traffic) for the host."""
         try:
@@ -748,7 +780,7 @@ class AgentOrchestrator:
 
     def _turn_time_remaining(self) -> Optional[float]:
         """Seconds left in the turn budget, or None when no budget is armed."""
-        deadline = _turn_deadline_var.get(None)
+        deadline = turn_deadline_value()
         if deadline is None:
             return None
         return deadline - time.monotonic()
@@ -1682,12 +1714,20 @@ class AgentOrchestrator:
         )
 
         session_id = state.get("session_id")
+        # Operator pause (f4b, run_pause.py): hold here, at the turn boundary,
+        # after saving a checkpoint; a stop or pause timeout ends the run below.
+        from app.services.agent import run_pause as _run_pause
+
+        if _run_pause.is_paused(session_id):
+            await _run_pause.hold(session_id, actor=_run_pause.COMMANDER,
+                                  checkpoint=lambda: self._pause_checkpoint(state))
         if is_stop_requested(session_id):
+            reason = _run_pause.stop_reason(session_id) or "Stopped by operator"
             return {
                 "task_complete": True,
-                "completion_reason": "Stopped by operator",
+                "completion_reason": reason,
                 "messages": [AIMessage(content=(
-                    "Stopped by operator. No further LLM or tool calls will run."
+                    f"{reason}. No further LLM or tool calls will run."
                 ))],
             }
 
@@ -1899,6 +1939,9 @@ class AgentOrchestrator:
                                          "results": work_results[:20]})
             run_work.publish(session_id, org_id, state.get("engagement_brain"),
                              manager=self.tool_manager)
+            from app.services.agent import run_trace_window
+
+            run_trace_window.publish(session_id, org_id, state.get("execution_trace") or [])
         except Exception:
             logger.exception("operator work control failed")
 
@@ -3122,14 +3165,21 @@ class AgentOrchestrator:
                           target=target, phase=phase, detail=reason)
 
         from app.services.agent.run_control import is_stop_requested
+        from app.services.agent import run_pause as _run_pause
+
+        if _run_pause.is_paused(session_id):
+            # Paused between choosing and running a tool (f4b): no new tool call.
+            await _run_pause.hold(session_id, actor=_run_pause.COMMANDER,
+                                  checkpoint=lambda: self._pause_checkpoint(state))
         if is_stop_requested(session_id):
-            step_data["tool_output"] = "Stopped by operator."
+            reason = _run_pause.stop_reason(session_id) or "Stopped by operator"
+            step_data["tool_output"] = f"{reason}."
             step_data["success"] = False
             return {
                 "_current_step": step_data,
                 "task_complete": True,
-                "completion_reason": "Stopped by operator",
-                "messages": [AIMessage(content="Stopped by operator. Tool execution skipped.")],
+                "completion_reason": reason,
+                "messages": [AIMessage(content=f"{reason}. Tool execution skipped.")],
             }
 
         if not tool_name:
@@ -5106,6 +5156,8 @@ class AgentOrchestrator:
         budget_token = None
         register_run(session_id, this_task, organization_id)
         try:
+            from app.services.agent import run_pause as _run_pause_begin
+            await asyncio.to_thread(_run_pause_begin.begin_run, session_id, organization_id)
             pilot_policy = None
             if mode == "pilot":
                 try:
@@ -5162,6 +5214,8 @@ class AgentOrchestrator:
 
             _max_iterations_var.set(max_iterations)
             self._start_turn_deadline(turn_budget_seconds)
+            from app.services.agent import run_pause as _run_pause
+            _run_pause.arm_turn(session_id)
             # Optional run wall-clock deadline (E68, run_work.py): explicit
             # per run/template, else AGENT_RUN_MAX_SECONDS; unset = none.
             from app.services.agent import run_work as _run_work
@@ -5283,11 +5337,13 @@ class AgentOrchestrator:
         except asyncio.CancelledError:
             from app.services.agent.run_control import is_stop_requested
             stopped = is_stop_requested(session_id)
+            from app.services.agent.run_pause import stop_reason as _pause_stop_reason
+            stopped_why = _pause_stop_reason(session_id) or "Stopped by operator"
             logger.info("[%s/%s] %s", user_id, session_id,
-                        "Stopped by operator" if stopped else "External deadline cancelled run")
+                        stopped_why if stopped else "External deadline cancelled run")
             self._sync_app_graph(organization_id, session_id)
             finish_run(run_id, "cancelled" if stopped else "timeout",
-                       "Stopped by operator" if stopped else "External deadline cancelled run")
+                       stopped_why if stopped else "External deadline cancelled run")
             evograph.record_chain_end(
                 session_id=session_id, status="cancelled" if stopped else "timeout",
                 outcome="Stopped by operator" if stopped else "External deadline cancelled run",
@@ -5314,6 +5370,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             from app.services.agent import run_work as _run_work
             _run_work.clear_deadline(session_id)
             _run_work.forget(session_id)
@@ -5381,6 +5440,8 @@ class AgentOrchestrator:
         if refused:
             return InvokeResponse(error=refused)
         self._start_turn_deadline()
+        from app.services.agent import run_pause as _run_pause
+        _run_pause.arm_turn(session_id)
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
         clear_stop(session_id)
@@ -5450,6 +5511,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             if status_callback:
                 self.clear_status_callback()
     
@@ -5472,6 +5536,8 @@ class AgentOrchestrator:
         if refused:
             return InvokeResponse(error=refused)
         self._start_turn_deadline()
+        from app.services.agent import run_pause as _run_pause
+        _run_pause.arm_turn(session_id)
         from app.services.agent.run_control import clear_stop, register_run, unregister_run
         from app.services.agent.action_ledger import active_run_id, finish_run, partial_report, start_run
         clear_stop(session_id)
@@ -5547,6 +5613,9 @@ class AgentOrchestrator:
             await _cancel_background_executions(run_id)
             active_run_id.reset(run_token)
             unregister_run(session_id, this_task)
+            from app.services.agent import run_pause as _run_pause
+            from app.services.agent.run_control import is_stop_requested as _stopped_now
+            _run_pause.end_run(session_id, stopped=_stopped_now(session_id))
             if status_callback:
                 self.clear_status_callback()
     

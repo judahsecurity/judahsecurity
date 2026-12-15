@@ -333,6 +333,11 @@ class Settings(BaseSettings):
     AGENT_RERUN_ATTEMPTS: int = 1
     # Longest delay (not_before) a work item may be given (E66).
     AGENT_MAX_WORK_DELAY_SECONDS: int = 3600
+    # Pause / resume (docs/parity/f4b-pause-resume.md). Only acts when an
+    # operator pauses a run; the turn-boundary gates are no-ops otherwise.
+    AGENT_RUN_PAUSE_ENABLED: bool = True
+    # A run paused longer than this is stopped with reason ``paused_timeout``.
+    AGENT_RUN_PAUSE_MAX_SECONDS: int = 86400
     # Orchestrator chat: a conversation that drives runs through operator tools (E63).
     AGENT_MAIN_AGENT: bool = False
     # Internal wall-clock budget for one agent turn's ReAct loop. Once exceeded the
@@ -712,6 +717,10 @@ class Settings(BaseSettings):
     # Side questions about a running session, answered by the recon-task
     # model from a read-only snapshot (never written into the run).
     AGENT_SIDE_QUESTIONS: bool = True
+    # Async side questions (f4b): answers running at once per process, and the
+    # wall clock one answer (summaries included) may take.
+    AGENT_SIDE_QUESTION_MAX_CONCURRENT: int = 4
+    AGENT_SIDE_QUESTION_TIMEOUT_SECONDS: int = 120
     # Closing a hypothesis needs a close_reason; reopening a closed one (or
     # adding a close variant) needs new_evidence and a reopen_reason.
     AGENT_HYPOTHESIS_REOPEN_GATE: bool = False
@@ -892,6 +901,10 @@ class Settings(BaseSettings):
     # allowlisted chats. Off by default: it is a remote control surface.
     CHAT_BRIDGE_ENABLED: bool = False
     CHAT_BRIDGE_POLL_TIMEOUT_SECONDS: int = 25
+    # f4b: free text that reads as a question is answered through side
+    # questions (read-only) instead of being sent to the run as a steer.
+    # /ask and /steer force either path.
+    CHAT_BRIDGE_ANSWER_QUESTIONS: bool = True
     # MCP server exposing the platform (mcp_platform_server.py) at
     # /api/v1/mcp/platform. Additive: requires an agent API key that carries
     # the mcp:read (and, to start runs, mcp:run) scope.

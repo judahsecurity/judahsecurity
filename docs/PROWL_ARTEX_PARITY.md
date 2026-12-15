@@ -169,7 +169,7 @@ accepts target approvals).
 | E41 | Evidence snapshots, replay retests | HAVE | Deliberate replay-only divergence |
 | E42 | RSI lessons | DONE | P13a: retest caution lessons, `lesson_usage`, specialist injection (flagged) |
 | E43 | Dreamer | DONE | P13a: `dreamer.py` (`AGENT_DREAMER`, per-session switch, daily cap) |
-| E44 | Side questions | DONE | P5: side questions from read-only snapshot |
+| E44 | Side questions | DONE | P5: side questions from read-only snapshot. F4b: async with request id, SSE answer stream, cancel, clear (DELETE); context is the run's recent trace window (or the pause checkpoint's) framed as untrusted, plus brain digest; per-run side memory with cursor and overflow summary; can target one running specialist; no save after clear/delete |
 | E45 | `ask_operator` | HAVE | Commander `ask_user` |
 | E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts |
 | E47 | Skill usage + gaps | DONE | P8: `skill_usage.py` loads/misses, gaps report on `/settings/skills` |
@@ -188,7 +188,7 @@ accepts target approvals).
 | E60 | APK static surface extractor (`android_surface.v1`) | DONE | N2: pure-Python AXML/ARSC/manifest/deep-link/NSC/host/secret extractor, zip-bomb caps; tool `android_surface` |
 | E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated |
 | E62 | Coverage entry vector + `requires_device` cells | DONE | N2: web/android_static/device vectors; device cells don't block completion |
-| E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | DONE | N6: orchestrator chat (`AGENT_MAIN_AGENT`, off): start/list/status/stop/steer runs, trace search, LLM profile names, disabled tool/skill/MCP drafts for admin approval; role+org checked, audited per call. Pause = stop |
+| E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | DONE | N6: orchestrator chat (`AGENT_MAIN_AGENT`, off): start/list/status/stop/steer runs, trace search, LLM profile names, disabled tool/skill/MCP drafts for admin approval; role+org checked, audited per call. F4b: `pause_run`/`resume_run` hold and continue a run (real pause) |
 | E64 | Interactive PTY shell sessions in the sandbox | DONE | N5: `shell_open/send/read/close/list` on a pty under a per-job uid, every line through the interception gate (`AGENT_SANDBOX_PTY`, off) |
 | E65 | Re-run blocked/exhausted work items | DONE | N1 scheduled work; N6: live fireteam work items (task graph) as a G1 read model, rerun / rerun-blocked inside the live budget, revives an ended run. Hunt-engine intents stay planner-owned |
 | E66 | Delayed intents (`not_before`) | DONE | N6: `not_before` on task-graph items (dispatch arg + operator API), filtered before the wave cut, planner sees "waiting until", bounded by `AGENT_MAX_WORK_DELAY_SECONDS` |
@@ -286,8 +286,8 @@ accepts target approvals).
 | P11 | Per-profile prices | DONE | P6: profile prices feed cost |
 | P12 | Context telemetry | DONE | P6: per-section byte telemetry |
 | P13 | Cache affinity (OpenAI keys, sticky) | DONE | P6: OpenAI `prompt_cache_key`, sticky header |
-| P14 | Inbound chat bridge | DONE | P7: Telegram chat bridge (flag `CHAT_BRIDGE_ENABLED`); Slack inbound not built |
-| P15 | Remote approvals from chat | DONE | P7: one-time-nonce approval buttons |
+| P14 | Inbound chat bridge | DONE | P7: Telegram chat bridge (flag `CHAT_BRIDGE_ENABLED`); Slack inbound not built. F4b: real `/pause` `/resume`; questions (heuristic or `/ask`) answered via side questions, filtered; `/steer` forces a steer |
+| P15 | Remote approvals from chat | DONE | P7: one-time-nonce approval buttons. F4b: pending approvals and questions stay pending while a run is paused |
 | P16 | Chat excerpt filter | DONE | P7: outbound filter |
 | P17 | Notification channels | DONE | P7: slack/teams/discord/webhook/email/telegram channels |
 | P18 | Notification filters, delivery log, retry | DONE | P7: filters, delivery log, retry |
@@ -308,7 +308,7 @@ accepts target approvals).
 | P33 | Agents / prompt editor | DONE | P8: per-role prompt overrides, preview, reset |
 | P34 | Event triggers | DONE | P9: event triggers with cooldown, created disabled |
 | P35 | Task templates | DONE | P9: run templates in the launch dialog |
-| P36 | Task categories, batch control | DONE | P9: categories + batch control |
+| P36 | Task categories, batch control | DONE | P9: categories + batch control. F4b: real pause/resume (`POST /agent/sessions/{id}/pause`, `/resume`): turn-boundary hold, checkpoint, clocks stop, rebuild from checkpoint, `paused_timeout` (`docs/parity/f4b-pause-resume.md`) |
 | P37 | Task relations | DONE | P9: parent/child run relations |
 | P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving |
 | P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |

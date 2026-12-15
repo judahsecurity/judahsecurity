@@ -111,6 +111,13 @@ def request_stop(session_id: str, *, route: bool = True) -> bool:
     return False
 
 
+def mark_stopped(session_id: str) -> None:
+    """Set the stop flag without cancelling the task: the loop ends at its next
+    checkpoint (f4b: a pause that timed out)."""
+    if session_id:
+        _stop_requested.add(session_id)
+
+
 def is_stop_requested(session_id: Optional[str]) -> bool:
     if not session_id:
         return False

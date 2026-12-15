@@ -873,11 +873,43 @@ export interface AgentDeepenableFinding {
 
 export interface AgentSideQuestion {
   id: number;
+  request_id?: string;
   question: string;
   answer: string;
-  status: 'answered' | 'failed';
+  status: 'queued' | 'running' | 'answered' | 'failed' | 'cancelled' | 'interrupted';
   model: string;
+  target?: string;
+  seq?: number;
+  snapshot?: Record<string, unknown>;
   created_at: string | null;
+  updated_at?: string | null;
+}
+
+/** f4b: a page of side questions (newest first) and the side-conversation memory. */
+export interface AgentSideQuestionPage {
+  items: AgentSideQuestion[];
+  next_cursor: number;
+  current: AgentSideQuestion | null;
+  memory: { summary: string; cursor: number; generation: number };
+}
+
+/** f4b: operator pause of a run. */
+export interface AgentRunPauseView {
+  session_id: string;
+  state: 'none' | 'pausing' | 'paused' | 'resumed' | 'stopped' | 'timed_out';
+  paused: boolean;
+  paused_by?: string;
+  reason?: string;
+  paused_at?: string | null;
+  max_until?: string | null;
+  held?: string[];
+  checkpoint_at?: string | null;
+  deadline_remaining_seconds?: number | null;
+  resume_mode?: string;
+  ended_reason?: string;
+  running?: boolean;
+  enabled?: boolean;
+  source?: string;
 }
 
 export interface AgentSessionCredential {
@@ -987,7 +1019,8 @@ export interface AgentRunControlView {
   pending_questions: (AgentSpecialistQuestion & { specialist_id: string; specialist: string })[];
   constraints: AgentOperatorConstraint[];
   deepen_requests: AgentDeepenRequest[];
-  flags: { constraints: boolean; specialist_ask_operator: boolean; side_questions: boolean; hypothesis_reopen_gate: boolean };
+  flags: { constraints: boolean; specialist_ask_operator: boolean; side_questions: boolean; hypothesis_reopen_gate: boolean; run_pause?: boolean };
+  pause?: AgentRunPauseView;
 }
 
 export interface AssetImportResult {
@@ -6400,14 +6433,87 @@ class ApiClient {
     return response.data as AgentDeepenRequest & { run_in_progress: boolean };
   }
 
-  async getAgentSideQuestions(sessionId: string) {
-    const response = await this.client.get(`/agent/sessions/${sessionId}/side-questions`);
-    return response.data as { items: AgentSideQuestion[] };
+  async getAgentSideQuestions(sessionId: string, before?: number) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/side-questions`, {
+      params: before ? { before } : undefined,
+    });
+    return response.data as AgentSideQuestionPage;
   }
 
-  async askAgentSideQuestion(sessionId: string, question: string) {
-    const response = await this.client.post(`/agent/sessions/${sessionId}/side-questions`, { question });
+  /** f4b: submit (202) and follow the answer with streamAgentSideQuestion. */
+  async askAgentSideQuestion(sessionId: string, question: string,
+    opts: { specialist?: string; client_request_id?: string } = {}) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/side-questions`, {
+      question, ...opts,
+    });
     return response.data as AgentSideQuestion;
+  }
+
+  async cancelAgentSideQuestion(sessionId: string, requestId: string) {
+    const response = await this.client.post(
+      `/agent/sessions/${sessionId}/side-questions/${requestId}/cancel`);
+    return response.data as AgentSideQuestion;
+  }
+
+  async clearAgentSideQuestions(sessionId: string) {
+    const response = await this.client.delete(`/agent/sessions/${sessionId}/side-questions`);
+    return response.data as { cleared: number };
+  }
+
+  /**
+   * f4b: the cumulative answer over server-sent events (fetch, so the bearer
+   * token is sent). Resolves at a terminal state, a clear, or on abort.
+   */
+  async streamAgentSideQuestion(sessionId: string, requestId: string,
+    onSnapshot: (row: AgentSideQuestion | null) => void, signal: AbortSignal) {
+    const token = await this.ensureFreshToken();
+    const base = typeof window !== 'undefined' ? '/api/v1' : `${API_URL}/api/v1`;
+    const response = await fetch(
+      `${base}/agent/sessions/${sessionId}/side-questions/${requestId}/events`, {
+        headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        signal,
+      });
+    if (!response.ok || !response.body) throw new Error(`Answer stream failed (${response.status})`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf('\n\n');
+      while (split >= 0) {
+        const block = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        if (block.includes('event: cleared')) onSnapshot(null);
+        if (block.includes('event: snapshot')) {
+          const data = block.split('\n').find((line) => line.startsWith('data: '));
+          if (data) {
+            try {
+              onSnapshot(JSON.parse(data.slice(6)) as AgentSideQuestion);
+            } catch {
+              // ignore a malformed event
+            }
+          }
+        }
+        split = buffer.indexOf('\n\n');
+      }
+    }
+  }
+
+  async getAgentRunPause(sessionId: string) {
+    const response = await this.client.get(`/agent/sessions/${sessionId}/pause`);
+    return response.data as AgentRunPauseView;
+  }
+
+  async pauseAgentRun(sessionId: string, reason = '') {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/pause`, { reason });
+    return response.data as AgentRunPauseView & { ok: boolean };
+  }
+
+  async resumeAgentRun(sessionId: string) {
+    const response = await this.client.post(`/agent/sessions/${sessionId}/resume`);
+    return response.data as { ok: boolean; state: string; resume_mode: 'live' | 'rebuilt'; revived?: boolean };
   }
 
   async getAgentSessionCredentials(sessionId: string) {

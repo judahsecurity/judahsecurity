@@ -57,7 +57,14 @@ class AgentDeepenRequest(Base):
 
 
 class AgentSideQuestion(Base):
-    """``status``: answered | failed."""
+    """``status``: queued | running | answered | failed | cancelled | interrupted.
+
+    f4b: ``request_id`` is the public handle of an async request (SSE stream,
+    cancel); ``client_request_id`` makes a submit idempotent; ``seq`` grows
+    with every stored change of the cumulative answer; ``target`` names the
+    specialist asked about (empty: the run); ``generation`` is the side
+    conversation's generation at submit (a clear makes the row stale).
+    """
 
     __tablename__ = "agent_side_questions"
 
@@ -71,6 +78,12 @@ class AgentSideQuestion(Base):
     model = Column(String(200), nullable=True)
     snapshot_meta = Column(JSON, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    request_id = Column(String(40), nullable=True, index=True)
+    client_request_id = Column(String(64), nullable=True)
+    target = Column(String(120), nullable=True)
+    seq = Column(Integer, nullable=False, default=0)
+    generation = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, nullable=True)
 
 
 class AgentSessionCredential(Base):
