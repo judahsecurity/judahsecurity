@@ -4240,6 +4240,15 @@ class ApiClient {
     return response.data as Blob;
   }
 
+  /** f7: create or replace a text file (uploads or artifacts/); analyst; audited. */
+  async writeWorkspaceFile(sessionId: string, path: string, content: string,
+    opts: { overwrite?: boolean; expected_sha256?: string } = {}) {
+    const response = await this.client.put(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, {
+      path, content, ...opts,
+    });
+    return response.data as { path: string; size: number; sha256: string; created: boolean; preview: WorkspaceEntry['preview'] };
+  }
+
   async deleteWorkspaceFile(sessionId: string, path: string): Promise<void> {
     await this.client.delete(`/agent/sessions/${encodeURIComponent(sessionId)}/workspace/file`, { params: { path } });
   }

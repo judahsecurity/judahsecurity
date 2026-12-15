@@ -982,6 +982,10 @@ class Settings(BaseSettings):
     # (session_workspace.py). Per-file cap: AGENT_WORKSPACE_MAX_FILE_BYTES.
     AGENT_WORKSPACE_ENABLED: bool = True
     AGENT_WORKSPACE_MAX_SESSION_BYTES: int = 1024 * 1024 * 1024
+    # f7: largest text file one write may store, for the operator write API
+    # (PUT /agent/sessions/{id}/workspace/file) and the agent's
+    # workspace_write_file. Every write is audited.
+    AGENT_WORKSPACE_WRITE_MAX_BYTES: int = 1024 * 1024
     AGENT_TOOL_GUARD_ENABLED: bool = True
     AGENT_TOOL_GUARD_DEFAULT_RULES: bool = True
     AGENT_TOOL_GUARD_RULES: str = ""

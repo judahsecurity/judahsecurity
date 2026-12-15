@@ -8857,13 +8857,19 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         rel = str(path or "").strip().lstrip("/")
         if not rel.startswith("artifacts/"):
             rel = f"artifacts/{rel}"
-        data = str(content or "").encode("utf-8")
-        if len(data) > 1024 * 1024:
-            return json.dumps({"success": False, "error": "content exceeds 1 MB"})
         try:
-            saved = await asyncio.to_thread(session_workspace.write_file, org_id, session_id, rel, data)
+            saved = await asyncio.to_thread(session_workspace.write_text, org_id, session_id, rel,
+                                            str(content or ""), writer="agent")
         except session_workspace.WorkspaceError as exc:
             return json.dumps({"success": False, "error": str(exc)})
+        # f7: agent writes are audited like operator writes.
+        from app.services.platform_audit import record as _audit
+
+        await asyncio.to_thread(_audit, "agent.workspace.write", organization_id=org_id,
+                                target=session_id, actor="agent",
+                                detail={"path": saved.get("path"), "size": saved.get("size"),
+                                        "sha256": saved.get("sha256"),
+                                        "created": saved.get("created"), "actor": "agent"})
         origin = str(origin or "").strip()
         if origin:
             # n3 (T59): the session ledger the confirmation gate reads.

@@ -620,5 +620,16 @@
   "orgTraffic.openFailed": "Could not open the exchange",
   "orgTraffic.detailRun": "Recorded in run {run}",
   "orgTraffic.response": "Response {status} ({length} bytes)",
-  "orgTraffic.openRun": "Open the run"
+  "orgTraffic.openRun": "Open the run",
+  "workspace.newFile": "New text file",
+  "workspace.edit": "Edit",
+  "workspace.path": "Path",
+  "workspace.content": "Content",
+  "workspace.writeHint": "Top-level names and artifacts/ can be written; sandbox/ and scripts/ are kept as the tools wrote them. Text only, size-capped, audited.",
+  "workspace.cancel": "Cancel",
+  "workspace.save": "Save",
+  "workspace.saved": "Saved",
+  "workspace.savedDetail": "{path} ({size} bytes)",
+  "workspace.saveFailed": "Could not save the file",
+  "workspace.analystRequired": "Analyst access required"
 }

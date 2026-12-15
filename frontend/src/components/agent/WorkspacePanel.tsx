@@ -1,9 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Download, FileText, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, FilePlus, FileText, Loader2, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { useT } from '@/i18n';
 import {
   api, getApiErrorMessage, type WorkspaceEntry, type WorkspaceListing, type WorkspacePreview,
 } from '@/lib/api';
@@ -27,9 +30,15 @@ function prettyJson(text: string): string {
   }
 }
 
+// f7: sections a person may write (sandbox/ and scripts/ stay machine-written).
+const WRITABLE = new Set(['uploads', 'artifacts']);
+
 /** Files of one session's workspace: uploads, scripts, sandbox files, artifacts (P28). */
 export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; refreshKey?: string }) {
+  const t = useT();
   const { toast } = useToast();
+  const [editor, setEditor] = useState<{ path: string; text: string; isNew: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [listing, setListing] = useState<WorkspaceListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<WorkspacePreview | null>(null);
@@ -85,6 +94,23 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
     }
   };
 
+  const save = async () => {
+    if (!editor) return;
+    setSaving(true);
+    try {
+      const out = await api.writeWorkspaceFile(sessionId, editor.path.trim(), editor.text,
+        { overwrite: !editor.isNew });
+      toast({ title: t('workspace.saved'), description: t('workspace.savedDetail', { path: out.path, size: out.size }) });
+      setEditor(null);
+      await load();
+      setSelected(await api.previewWorkspaceFile(sessionId, out.path));
+    } catch (error) {
+      toast({ title: t('workspace.saveFailed'), description: getApiErrorMessage(error, t('workspace.analystRequired')), variant: 'destructive' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const groups = (listing?.files || []).reduce<Record<string, WorkspaceEntry[]>>((acc, file) => {
     (acc[file.section] = acc[file.section] || []).push(file);
     return acc;
@@ -97,10 +123,31 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
           {listing ? `${listing.files.length} file(s), ${formatBytes(listing.total_bytes)} of ${formatBytes(listing.max_session_bytes)}` : 'Loading…'}
           {listing?.truncated && ' (list truncated)'}
         </p>
-        <Button size="sm" variant="ghost" onClick={load} disabled={loading} title="Refresh">
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="ghost" title={t('workspace.newFile')}
+            onClick={() => setEditor({ path: 'artifacts/notes.md', text: '', isNew: true })}>
+            <FilePlus className="h-4 w-4" />
+          </Button>
+          <Button size="sm" variant="ghost" onClick={load} disabled={loading} title="Refresh">
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+          </Button>
+        </div>
       </div>
+      {editor && (
+        <div className="space-y-2 rounded border p-2">
+          <Input className="h-8 font-mono text-xs" value={editor.path} disabled={!editor.isNew}
+            onChange={(e) => setEditor({ ...editor, path: e.target.value })} aria-label={t('workspace.path')} />
+          <Textarea className="min-h-[160px] font-mono text-xs" value={editor.text}
+            onChange={(e) => setEditor({ ...editor, text: e.target.value })} aria-label={t('workspace.content')} />
+          <p className="text-[11px] text-muted-foreground">{t('workspace.writeHint')}</p>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setEditor(null)} disabled={saving}>{t('workspace.cancel')}</Button>
+            <Button size="sm" onClick={save} disabled={saving || !editor.path.trim()}>
+              {saving && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{t('workspace.save')}
+            </Button>
+          </div>
+        </div>
+      )}
       {listing && listing.files.length === 0 && (
         <p className="text-sm text-muted-foreground">
           Nothing here yet. Uploads, scripts the agent runs in the sandbox, files its sandbox tasks write and files it
@@ -129,6 +176,13 @@ export function WorkspacePanel({ sessionId, refreshKey }: { sessionId: string; r
             <span className="font-mono text-xs truncate">{selected.path}</span>
             <Badge variant="outline">{selected.preview}</Badge>
             {selected.truncated && <Badge variant="secondary">preview truncated</Badge>}
+            {!selected.binary && selected.text !== null && !selected.truncated
+              && WRITABLE.has(selected.path.includes('/') ? selected.path.split('/')[0] : 'uploads') && (
+              <Button size="sm" variant="ghost" className="ml-auto h-6 px-2 text-xs"
+                onClick={() => setEditor({ path: selected.path, text: selected.text ?? '', isNew: false })}>
+                <Pencil className="mr-1 h-3 w-3" />{t('workspace.edit')}
+              </Button>
+            )}
           </div>
           {selected.binary || selected.text === null ? (
             <p className="text-xs text-muted-foreground">Binary file ({formatBytes(selected.size)}). Download it to view.</p>
