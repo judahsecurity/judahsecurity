@@ -17,8 +17,8 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 |---|---|---|---|---|---|---|
 | Agent engine | 70 | 18 | 47 | 1 | 3 | 1 |
 | Traffic, evidence, control | 65 | 15 | 48 | 0 | 2 | 0 |
-| Platform, integrations | 66 | 11 | 53 | 0 | 2 | 0 |
-| **Total** | **201** | **44** | **148** | **1** | **7** | **1** |
+| Platform, integrations | 66 | 11 | 53 | 1 | 1 | 0 |
+| **Total** | **201** | **44** | **148** | **2** | **6** | **1** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -314,7 +314,7 @@ accepts target approvals).
 | P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md` |
 | P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |
 | P56 | Pre-submission bounty report review | DONE | N4: `POST /vulnerabilities/{id}/report-review` with falsification battery; no auto-submission |
-| P57 | UI localisation | MISSING | English only |
+| P57 | UI localisation | PARTIAL | N8: typed i18n framework (en source + es, fr, de, pt-BR, ja, zh-CN machine-drafted), switcher, Intl formatting, catalogue lint; app shell, login, dashboard, settings index and shared UI converted. Remaining pages (assets, findings, inventory, agent/Prowl, scans, discovery, integrations, organizations, users/roles/audit body, settings sub-pages, dashboard child cards, etc.) still English: see `docs/parity/n8-i18n.md` |
 | P58 | DingTalk / Feishu / WeCom channels | DONE | N4: three channel types with DingTalk HMAC-SHA256 and Feishu signed-timestamp signing, net_guard-checked, secrets encrypted |
 | P59 | Notification rate limit + digest mode | DONE | D3: per-channel N-per-window limit, hourly/daily digests, held/digested delivery log |
 | P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |

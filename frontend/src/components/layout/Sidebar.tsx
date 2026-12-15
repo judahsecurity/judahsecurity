@@ -38,59 +38,74 @@ import {
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/store/auth';
 import { useState } from 'react';
+import { useI18n, type MessageKey } from '@/i18n';
+import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher';
 
-const navigationGroups = [
+interface NavItem {
+  label: MessageKey;
+  href: string;
+  icon: typeof Users;
+  superuserOnly?: boolean;
+}
+
+interface NavGroup {
+  label: MessageKey;
+  items: NavItem[];
+}
+
+const navigationGroups: NavGroup[] = [
   {
-    name: 'Overview',
+    label: 'nav.group.overview',
     items: [
-      { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-      { name: 'Organizations', href: '/organizations', icon: Building2 },
-      { name: 'Assets', href: '/assets', icon: Globe },
-      { name: 'Inventory', href: '/inventory', icon: ServerCrash },
-      { name: 'Graph', href: '/graph', icon: GitBranch },
+      { label: 'nav.dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { label: 'nav.organizations', href: '/organizations', icon: Building2 },
+      { label: 'nav.assets', href: '/assets', icon: Globe },
+      { label: 'nav.inventory', href: '/inventory', icon: ServerCrash },
+      { label: 'nav.graph', href: '/graph', icon: GitBranch },
     ],
   },
   {
-    name: 'Exposure',
+    label: 'nav.group.exposure',
     items: [
-      { name: 'Findings', href: '/findings', icon: Shield },
-      { name: 'Attacks', href: '/attacks', icon: GitFork },
-      { name: 'Vulnerability Intel', href: '/vulnerability-intel', icon: Radio },
-      { name: 'Detection Coverage', href: '/nuclei-templates', icon: FileCode },
-      { name: 'Detection Patterns', href: '/detection-patterns', icon: ShieldOff },
-      { name: 'Exceptions', href: '/exceptions', icon: FileText },
-      { name: 'Remediation', href: '/remediation', icon: Wrench },
+      { label: 'nav.findings', href: '/findings', icon: Shield },
+      { label: 'nav.attacks', href: '/attacks', icon: GitFork },
+      { label: 'nav.vulnerabilityIntel', href: '/vulnerability-intel', icon: Radio },
+      { label: 'nav.detectionCoverage', href: '/nuclei-templates', icon: FileCode },
+      { label: 'nav.detectionPatterns', href: '/detection-patterns', icon: ShieldOff },
+      { label: 'nav.exceptions', href: '/exceptions', icon: FileText },
+      { label: 'nav.remediation', href: '/remediation', icon: Wrench },
     ],
   },
   {
-    name: 'Operations',
+    label: 'nav.group.operations',
     items: [
-      { name: 'Screenshots', href: '/screenshots', icon: Camera },
-      { name: 'Scans', href: '/scans', icon: ScanLine },
-      { name: 'Loom', href: '/workflows', icon: Workflow },
-      { name: 'Schedules', href: '/schedules', icon: CalendarClock },
-      { name: 'Ports', href: '/ports', icon: Network },
-      { name: 'Discovery', href: '/discovery', icon: Search },
-      { name: 'Agents', href: '/agent', icon: MessageSquare },
-      { name: 'Tool Analytics', href: '/agent/analytics', icon: Activity },
-      { name: 'Pentest', href: '/pentest', icon: Crosshair },
-      { name: 'Integrations', href: '/integrations', icon: Plug },
+      { label: 'nav.screenshots', href: '/screenshots', icon: Camera },
+      { label: 'nav.scans', href: '/scans', icon: ScanLine },
+      { label: 'nav.loom', href: '/workflows', icon: Workflow },
+      { label: 'nav.schedules', href: '/schedules', icon: CalendarClock },
+      { label: 'nav.ports', href: '/ports', icon: Network },
+      { label: 'nav.discovery', href: '/discovery', icon: Search },
+      { label: 'nav.agents', href: '/agent', icon: MessageSquare },
+      { label: 'nav.toolAnalytics', href: '/agent/analytics', icon: Activity },
+      { label: 'nav.pentest', href: '/pentest', icon: Crosshair },
+      { label: 'nav.integrations', href: '/integrations', icon: Plug },
     ],
   },
 ];
 
-const adminNavigation: { name: string; href: string; icon: typeof Users; superuserOnly?: boolean }[] = [
-  { name: 'Users', href: '/users', icon: Users },
-  { name: 'Roles', href: '/roles', icon: KeyRound },
-  { name: 'Audit Log', href: '/audit', icon: ScrollText },
-  { name: 'Backend Logs', href: '/admin/logs', icon: Terminal, superuserOnly: true },
-  { name: 'Settings', href: '/settings', icon: Settings },
+const adminNavigation: NavItem[] = [
+  { label: 'nav.users', href: '/users', icon: Users },
+  { label: 'nav.roles', href: '/roles', icon: KeyRound },
+  { label: 'nav.auditLog', href: '/audit', icon: ScrollText },
+  { label: 'nav.backendLogs', href: '/admin/logs', icon: Terminal, superuserOnly: true },
+  { label: 'nav.settings', href: '/settings', icon: Settings },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
   const { user, logout } = useAuth();
   const [collapsed, setCollapsed] = useState(false);
+  const { t } = useI18n();
 
   return (
     <div
@@ -107,7 +122,7 @@ export function Sidebar() {
             <div className="w-9 h-9 rounded-lg overflow-hidden ring-1 ring-primary/40 shadow-[0_0_14px_hsl(213,100%,62%,0.35)]">
               <img
                 src="/favicon.png"
-                alt="Judah Security"
+                alt={t('app.brand')}
                 className="w-full h-full object-cover"
               />
             </div>
@@ -121,7 +136,7 @@ export function Sidebar() {
                 JUDAH SECURITY
               </span>
               <span className="text-[9px] text-primary/60 tracking-[0.2em] uppercase leading-tight">
-                ASM Platform
+                {t('app.platform')}
               </span>
             </div>
           )}
@@ -131,6 +146,8 @@ export function Sidebar() {
           variant="ghost"
           size="icon"
           onClick={() => setCollapsed(!collapsed)}
+          aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
+          title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
           className="ml-auto shrink-0 h-8 w-8"
         >
           {collapsed ? (
@@ -144,10 +161,10 @@ export function Sidebar() {
       {/* Navigation */}
       <nav className="flex-1 px-2 py-4 overflow-y-auto">
         {navigationGroups.map((group, groupIndex) => (
-          <div key={group.name} className={cn(groupIndex > 0 && 'mt-5')}>
+          <div key={group.label} className={cn(groupIndex > 0 && 'mt-5')}>
             {!collapsed ? (
               <p className="mb-1.5 px-3 text-[9px] font-semibold uppercase tracking-[0.2em] text-muted-foreground/65">
-                {group.name}
+                {t(group.label)}
               </p>
             ) : groupIndex > 0 ? (
               <div className="mx-3 mb-3 border-t border-border" />
@@ -159,7 +176,7 @@ export function Sidebar() {
                   || (item.href === '/agent' && (pathname === '/prowl' || pathname === '/oracle'));
                 return (
                   <Link
-                    key={item.name}
+                    key={item.href}
                     href={item.href}
                     className={cn(
                       'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150',
@@ -167,10 +184,10 @@ export function Sidebar() {
                         ? 'bg-primary/15 text-primary border border-primary/25 shadow-[0_0_12px_hsl(213,100%,62%,0.12)]'
                         : 'text-foreground/90 hover:bg-muted/80 hover:text-foreground border border-transparent'
                     )}
-                    title={collapsed ? item.name : undefined}
+                    title={collapsed ? t(item.label) : undefined}
                   >
                     <item.icon className={cn('h-5 w-5 shrink-0', isActive ? 'text-primary drop-shadow-[0_0_6px_hsl(213,100%,62%,0.8)]' : 'text-primary/40')} />
-                    {!collapsed && <span>{item.name}</span>}
+                    {!collapsed && <span>{t(item.label)}</span>}
                   </Link>
                 );
               })}
@@ -183,7 +200,7 @@ export function Sidebar() {
             <div className={cn('pt-4 pb-2', !collapsed && 'px-3')}>
               {!collapsed && (
                 <span className="text-xs font-semibold uppercase text-primary/50 tracking-widest">
-                  Admin
+                  {t('nav.group.admin')}
                 </span>
               )}
               {collapsed && <div className="border-t border-border" />}
@@ -192,7 +209,7 @@ export function Sidebar() {
               const isActive = pathname === item.href;
               return (
                 <Link
-                  key={item.name}
+                  key={item.href}
                   href={item.href}
                   className={cn(
                     'flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150',
@@ -202,7 +219,7 @@ export function Sidebar() {
                   )}
                 >
                   <item.icon className={cn('h-5 w-5 shrink-0', isActive ? 'text-primary drop-shadow-[0_0_6px_hsl(213,100%,62%,0.8)]' : 'text-primary/40')} />
-                  {!collapsed && <span>{item.name}</span>}
+                  {!collapsed && <span>{t(item.label)}</span>}
                 </Link>
               );
             })}
@@ -212,6 +229,7 @@ export function Sidebar() {
 
       {/* User section */}
       <div className="border-t border-border p-4">
+        {!collapsed && <LanguageSwitcher compact className="-ml-2 mb-2" />}
         {!collapsed ? (
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
@@ -223,12 +241,12 @@ export function Sidebar() {
               <p className="text-sm font-medium truncate">{user?.full_name || user?.email}</p>
               <p className="text-xs text-primary/60 capitalize">{user?.role}</p>
             </div>
-            <Button variant="ghost" size="icon" onClick={() => logout()}>
+            <Button variant="ghost" size="icon" onClick={() => logout()} aria-label={t('shell.signOut')} title={t('shell.signOut')}>
               <LogOut className="h-4 w-4" />
             </Button>
           </div>
         ) : (
-          <Button variant="ghost" size="icon" onClick={() => logout()} className="w-full">
+          <Button variant="ghost" size="icon" onClick={() => logout()} className="w-full" aria-label={t('shell.signOut')} title={t('shell.signOut')}>
             <LogOut className="h-4 w-4" />
           </Button>
         )}

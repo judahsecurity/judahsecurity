@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Download, Loader2, RefreshCw } from 'lucide-react';
+import { TablePagination } from '@/components/ui/table-pagination';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent } from '@/components/ui/card';
@@ -146,10 +147,7 @@ export default function AuditPage() {
             </Table>
           </CardContent>
         </Card>
-        <div className="flex gap-2 justify-end">
-          <Button variant="outline" disabled={offset === 0 || loading} onClick={() => load(Math.max(0, offset - PAGE))}>Previous</Button>
-          <Button variant="outline" disabled={offset + PAGE >= total || loading} onClick={() => load(offset + PAGE)}>Next</Button>
-        </div>
+        <TablePagination offset={offset} pageSize={PAGE} total={total} disabled={loading} onOffsetChange={load} />
       </div>
     </MainLayout>
   );

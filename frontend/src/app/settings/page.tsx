@@ -42,6 +42,14 @@ import { NotificationEventsCard } from '@/components/settings/NotificationEvents
 import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard';
 import { InterceptionRulesCard } from '@/components/settings/InterceptionRulesCard';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, type MessageKey } from '@/i18n';
+import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher';
+
+const API_GROUPS: { value: string; label: MessageKey }[] = [
+  { value: 'AI / LLM', label: 'settings.apiKeys.group.ai' },
+  { value: 'Vulnerability Intelligence', label: 'settings.apiKeys.group.vulnIntel' },
+  { value: 'Asset Discovery', label: 'settings.apiKeys.group.discovery' },
+];
 
 interface ApiConfig {
   id: number;
@@ -239,6 +247,7 @@ export default function SettingsPage() {
   const [ccSettingsLoaded, setCcSettingsLoaded] = useState(false);
   
   const { toast } = useToast();
+  const { t, formatNumber, formatDateTime } = useI18n();
 
   const fetchData = async () => {
     setLoading(true);
@@ -298,13 +307,13 @@ export default function SettingsPage() {
       const data = await api.refreshDelphi();
       setDelphiStatus(data);
       toast({
-        title: 'Delphi feeds refreshed',
-        description: `KEV: ${data.kev_entries.toLocaleString()} · EPSS: ${data.epss_entries.toLocaleString()}`,
+        title: t('settings.delphi.refreshed'),
+        description: `KEV: ${formatNumber(data.kev_entries)} · EPSS: ${formatNumber(data.epss_entries)}`,
       });
     } catch (error: any) {
       toast({
-        title: 'Refresh failed',
-        description: error?.response?.data?.detail || 'Could not refresh KEV / EPSS feeds',
+        title: t('settings.delphi.refreshFailed'),
+        description: error?.response?.data?.detail || t('settings.delphi.refreshFailedDetail'),
         variant: 'destructive',
       });
     } finally {
@@ -319,13 +328,17 @@ export default function SettingsPage() {
       const data = await api.batchEnrichDelphi();
       setDelphiBatchResult(data);
       toast({
-        title: 'Batch enrichment complete',
-        description: `${data.kev_hits} KEV hits, ${data.epss_hits} EPSS scored across ${data.total} CVEs`,
+        title: t('settings.delphi.batchDone'),
+        description: t('settings.delphi.batchDoneDetail', {
+          kev: formatNumber(data.kev_hits),
+          epss: formatNumber(data.epss_hits),
+          total: formatNumber(data.total),
+        }),
       });
     } catch (error: any) {
       toast({
-        title: 'Batch enrichment failed',
-        description: error?.response?.data?.detail || 'Could not enrich findings',
+        title: t('settings.delphi.batchFailed'),
+        description: error?.response?.data?.detail || t('settings.delphi.batchFailedDetail'),
         variant: 'destructive',
       });
     } finally {
@@ -358,11 +371,11 @@ export default function SettingsPage() {
         timeout: parseInt(ccTimeout),
         use_keyword_search: ccKeywordSearch,
       });
-      toast({ title: 'Saved', description: 'CommonCrawl settings updated' });
+      toast({ title: t('common.saved'), description: t('settings.commonCrawl.saved') });
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error?.response?.data?.detail || 'Failed to save CommonCrawl settings',
+        title: t('common.error'),
+        description: error?.response?.data?.detail || t('settings.commonCrawl.saveFailed'),
         variant: 'destructive',
       });
     } finally {
@@ -390,8 +403,8 @@ export default function SettingsPage() {
     const key = apiKeys[serviceName];
     if (!key || !selectedOrg) {
       toast({
-        title: 'Error',
-        description: 'Please enter an API key',
+        title: t('common.error'),
+        description: t('settings.apiKeys.enterKey'),
         variant: 'destructive',
       });
       return;
@@ -425,8 +438,8 @@ export default function SettingsPage() {
       await api.saveApiConfig(parseInt(selectedOrg), payload);
       
       toast({
-        title: 'Success',
-        description: `${serviceName} API key saved successfully`,
+        title: t('common.success'),
+        description: t('settings.apiKeys.saved', { service: API_SERVICES.find((s) => s.name === serviceName)?.label ?? serviceName }),
       });
       
       setApiKeys({ ...apiKeys, [serviceName]: '' });
@@ -435,8 +448,8 @@ export default function SettingsPage() {
       fetchApiConfigs(parseInt(selectedOrg));
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to save API key',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('settings.apiKeys.saveFailed'),
         variant: 'destructive',
       });
     } finally {
@@ -450,15 +463,15 @@ export default function SettingsPage() {
     try {
       const result = await api.testApiConfig(parseInt(selectedOrg), serviceName);
       toast({
-        title: result.success ? 'Connection successful' : 'Connection failed',
+        title: result.success ? t('settings.apiKeys.testOk') : t('settings.apiKeys.testFailed'),
         description: result.message,
         variant: result.success ? 'default' : 'destructive',
       });
       fetchApiConfigs(parseInt(selectedOrg));
     } catch (error: any) {
       toast({
-        title: 'Connection failed',
-        description: error?.response?.data?.detail || 'Could not validate the API key',
+        title: t('settings.apiKeys.testFailed'),
+        description: error?.response?.data?.detail || t('settings.apiKeys.testError'),
         variant: 'destructive',
       });
     } finally {
@@ -513,15 +526,15 @@ export default function SettingsPage() {
       }
       
       toast({
-        title: 'Success',
-        description: 'Discovery settings saved successfully',
+        title: t('common.success'),
+        description: t('settings.discovery.saved'),
       });
       
       fetchApiConfigs(parseInt(selectedOrg));
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to save discovery settings',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('settings.discovery.saveFailed'),
         variant: 'destructive',
       });
     } finally {
@@ -531,26 +544,41 @@ export default function SettingsPage() {
 
   return (
     <MainLayout>
-      <Header title="Settings" subtitle="Configure API keys and platform settings" />
+      <Header title={t('settings.title')} subtitle={t('settings.subtitle')} />
 
       <div className="p-6 space-y-6">
+        {/* Interface language (stored in this browser) */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Globe className="h-5 w-5" />
+              {t('settings.language.title')}
+            </CardTitle>
+            <CardDescription>{t('language.description')}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Label className="mb-2 block">{t('language.label')}</Label>
+            <LanguageSwitcher />
+          </CardContent>
+        </Card>
+
         {/* Organization Selector */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Settings className="h-5 w-5" />
-              Organization Settings
+              {t('settings.org.title')}
             </CardTitle>
             <CardDescription>
-              API keys and discovery settings are configured per organization
+              {t('settings.org.description')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="w-64">
-              <Label>Select Organization</Label>
+              <Label>{t('settings.org.select')}</Label>
               <Select value={selectedOrg} onValueChange={setSelectedOrg}>
                 <SelectTrigger>
-                  <SelectValue placeholder="Select organization" />
+                  <SelectValue placeholder={t('settings.org.select')} />
                 </SelectTrigger>
                 <SelectContent>
                   {organizations.map((org) => (
@@ -569,22 +597,21 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="h-5 w-5" />
-              LLM profiles, health and usage
+              {t('settings.llm.title')}
             </CardTitle>
             <CardDescription>
-              Named model endpoints (any OpenAI-compatible URL, Ollama/vLLM, Bedrock gateway) with
-              prices, connection tests, pool health, retry policy and per-call usage.
+              {t('settings.llm.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex gap-2">
             <Button asChild variant="outline">
-              <a href="/settings/llm">Manage LLM profiles</a>
+              <a href="/settings/llm">{t('settings.llm.manage')}</a>
             </Button>
             <Button asChild variant="outline">
-              <a href="/settings/llm/usage">LLM usage</a>
+              <a href="/settings/llm/usage">{t('settings.llm.usage')}</a>
             </Button>
             <Button asChild variant="outline">
-              <a href="/settings/traffic">Traffic and network</a>
+              <a href="/settings/traffic">{t('settings.llm.traffic')}</a>
             </Button>
           </CardContent>
         </Card>
@@ -594,22 +621,21 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="h-5 w-5" />
-              Agent skills, tools and prompts
+              {t('settings.agent.title')}
             </CardTitle>
             <CardDescription>
-              Organization SKILL.md skills and the skill gaps report, custom tools and the per-tool
-              confirmation policy, and per-role prompt overrides.
+              {t('settings.agent.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex gap-2">
             <Button asChild variant="outline">
-              <a href="/settings/skills">Skills</a>
+              <a href="/settings/skills">{t('settings.agent.skills')}</a>
             </Button>
             <Button asChild variant="outline">
-              <a href="/settings/tools">Tools</a>
+              <a href="/settings/tools">{t('settings.agent.tools')}</a>
             </Button>
             <Button asChild variant="outline">
-              <a href="/settings/prompts">Prompts</a>
+              <a href="/settings/prompts">{t('settings.agent.prompts')}</a>
             </Button>
           </CardContent>
         </Card>
@@ -619,16 +645,15 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="h-5 w-5" />
-              Sandbox safety
+              {t('settings.sandbox.title')}
             </CardTitle>
             <CardDescription>
-              Organization emergency stop, probe-runner isolation self-test, host egress-guard export and
-              task-scoped MCP container profiles.
+              {t('settings.sandbox.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex gap-2">
             <Button asChild variant="outline">
-              <a href="/settings/sandbox">Open sandbox safety</a>
+              <a href="/settings/sandbox">{t('settings.sandbox.open')}</a>
             </Button>
           </CardContent>
         </Card>
@@ -638,10 +663,10 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Building2 className="h-5 w-5" />
-              Default Discovery Settings
+              {t('settings.discovery.title')}
             </CardTitle>
             <CardDescription>
-              These are saved as defaults for your organization. You can override them per-discovery in the Discovery page&apos;s Advanced Options.
+              {t('settings.discovery.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -649,14 +674,14 @@ export default function SettingsPage() {
             <div className="space-y-3">
               <Label className="flex items-center gap-2">
                 <Building2 className="h-4 w-4" />
-                Organization Names (for WhoisXML IP Range Discovery)
+                {t('settings.discovery.orgNames')}
               </Label>
               <p className="text-sm text-muted-foreground">
-                Enter company/organization names to discover IP ranges and CIDRs they own
+                {t('settings.discovery.orgNamesHint')}
               </p>
               <div className="flex gap-2">
                 <Input
-                  placeholder="e.g., Rockwell Automation"
+                  placeholder={t('settings.discovery.orgNamesPlaceholder')}
                   value={newOrgName}
                   onChange={(e) => setNewOrgName(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && addOrgName()}
@@ -675,7 +700,7 @@ export default function SettingsPage() {
                   </Badge>
                 ))}
                 {orgNames.length === 0 && (
-                  <span className="text-sm text-muted-foreground">No organization names configured</span>
+                  <span className="text-sm text-muted-foreground">{t('settings.discovery.orgNamesEmpty')}</span>
                 )}
               </div>
             </div>
@@ -684,14 +709,14 @@ export default function SettingsPage() {
             <div className="space-y-3">
               <Label className="flex items-center gap-2">
                 <Mail className="h-4 w-4" />
-                Registration Emails (for Whoxy Reverse WHOIS)
+                {t('settings.discovery.regEmails')}
               </Label>
               <p className="text-sm text-muted-foreground">
-                Enter email addresses used to register domains to discover all domains registered with those emails
+                {t('settings.discovery.regEmailsHint')}
               </p>
               <div className="flex gap-2">
                 <Input
-                  placeholder="e.g., domains@yourcompany.com"
+                  placeholder={t('settings.discovery.regEmailsPlaceholder')}
                   value={newRegEmail}
                   onChange={(e) => setNewRegEmail(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && addRegEmail()}
@@ -710,7 +735,7 @@ export default function SettingsPage() {
                   </Badge>
                 ))}
                 {regEmails.length === 0 && (
-                  <span className="text-sm text-muted-foreground">No registration emails configured</span>
+                  <span className="text-sm text-muted-foreground">{t('settings.discovery.regEmailsEmpty')}</span>
                 )}
               </div>
             </div>
@@ -724,17 +749,17 @@ export default function SettingsPage() {
                 {saving === 'discovery' ? (
                   <>
                     <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Saving...
+                    {t('common.saving')}
                   </>
                 ) : (
                   <>
                     <CheckCircle className="h-4 w-4 mr-2" />
-                    Save Discovery Settings
+                    {t('settings.discovery.save')}
                   </>
                 )}
               </Button>
               <p className="text-xs text-muted-foreground mt-2">
-                Save organization names and registration emails to use as defaults in Discovery
+                {t('settings.discovery.saveHint')}
               </p>
             </div>
           </CardContent>
@@ -745,20 +770,20 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Key className="h-5 w-5" />
-              API Keys
+              {t('settings.apiKeys.title')}
             </CardTitle>
             <CardDescription>
-              Configure API keys for AI models, vulnerability intelligence, and asset discovery. Keys are encrypted at rest and scoped per organization.
+              {t('settings.apiKeys.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {['AI / LLM', 'Vulnerability Intelligence', 'Asset Discovery'].map((group) => {
+            {API_GROUPS.map(({ value: group, label: groupLabel }) => {
               const groupServices = API_SERVICES.filter((s: any) => (s.group || 'Asset Discovery') === group);
               return (
                 <div key={group} className="space-y-4">
                   <div className="flex items-center gap-2">
                     <div className="h-px flex-1 bg-border" />
-                    <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-2">{group}</span>
+                    <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-2">{t(groupLabel)}</span>
                     <div className="h-px flex-1 bg-border" />
                   </div>
                   {groupServices.map((service: any) => {
@@ -772,17 +797,17 @@ export default function SettingsPage() {
                         {config?.is_valid && (
                           <Badge variant="default" className="bg-green-600">
                             <CheckCircle className="h-3 w-3 mr-1" />
-                            Configured
+                            {t('settings.apiKeys.configured')}
                           </Badge>
                         )}
                         {config && !config.is_valid && (
                           <Badge variant="destructive">
                             <AlertCircle className="h-3 w-3 mr-1" />
-                            Invalid
+                            {t('settings.apiKeys.invalid')}
                           </Badge>
                         )}
                         <Badge variant={service.free ? 'secondary' : 'outline'}>
-                          {service.free ? 'Free Tier Available' : 'Paid'}
+                          {service.free ? t('settings.apiKeys.freeTier') : t('settings.apiKeys.paid')}
                         </Badge>
                       </div>
                       <p className="text-sm text-muted-foreground mt-1">{service.description}</p>
@@ -792,16 +817,16 @@ export default function SettingsPage() {
                         rel="noopener noreferrer"
                         className="text-xs text-primary hover:underline"
                       >
-                        Get API Key →
+                        {t('settings.apiKeys.getKey')}
                       </a>
                     </div>
                   </div>
                   
                   {config?.api_key_masked && (
                     <div className="text-sm text-muted-foreground">
-                      Current key: <code className="bg-muted px-1 rounded">{config.api_key_masked}</code>
+                      {t('settings.apiKeys.currentKey')} <code className="bg-muted px-1 rounded">{config.api_key_masked}</code>
                       {config.usage_count > 0 && (
-                        <span className="ml-2">• Used {config.usage_count} times</span>
+                        <span className="ml-2">• {t('settings.apiKeys.usedTimes', { count: formatNumber(config.usage_count) })}</span>
                       )}
                     </div>
                   )}
@@ -810,7 +835,7 @@ export default function SettingsPage() {
                     <div className="flex gap-2">
                       <Input
                         type="password"
-                        placeholder={config ? 'Enter new API key to update...' : 'Enter API key...'}
+                        placeholder={config ? t('settings.apiKeys.newKeyPlaceholder') : t('settings.apiKeys.keyPlaceholder')}
                         value={apiKeys[service.name] || ''}
                         onChange={(e) => setApiKeys({ ...apiKeys, [service.name]: e.target.value })}
                         className="flex-1"
@@ -822,7 +847,7 @@ export default function SettingsPage() {
                         {saving === service.name ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : (
-                          'Save'
+                          t('common.save')
                         )}
                       </Button>
                       {service.name === 'ipinfo' && config && (
@@ -834,7 +859,7 @@ export default function SettingsPage() {
                           {testing === service.name ? (
                             <Loader2 className="h-4 w-4 animate-spin" />
                           ) : (
-                            'Test'
+                            t('common.test')
                           )}
                         </Button>
                       )}
@@ -843,7 +868,7 @@ export default function SettingsPage() {
                     {service.hasUser && (
                       <div className="flex gap-2">
                         <Input
-                          placeholder="API Username (optional)"
+                          placeholder={t('settings.apiKeys.userPlaceholder')}
                           value={apiUsers[service.name] || ''}
                           onChange={(e) => setApiUsers({ ...apiUsers, [service.name]: e.target.value })}
                           className="flex-1"
@@ -854,7 +879,7 @@ export default function SettingsPage() {
                       <div className="flex gap-2">
                         <Input
                           type="password"
-                          placeholder="API HMAC secret"
+                          placeholder={t('settings.apiKeys.secretPlaceholder')}
                           value={apiSecrets[service.name] || ''}
                           onChange={(e) => setApiSecrets({ ...apiSecrets, [service.name]: e.target.value })}
                           className="flex-1"
@@ -876,27 +901,27 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Globe className="h-5 w-5" />
-              Free Discovery Sources (No API Key Required)
+              {t('settings.freeSources.title')}
             </CardTitle>
-            <CardDescription>These sources are automatically used during discovery</CardDescription>
+            <CardDescription>{t('settings.freeSources.description')}</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-3 bg-muted rounded-lg">
                 <p className="font-medium">🔐 Certificate Transparency</p>
-                <p className="text-xs text-muted-foreground">crt.sh - SSL/TLS certificate logs</p>
+                <p className="text-xs text-muted-foreground">{t('settings.freeSources.ct')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
                 <p className="font-medium">📜 Wayback Machine</p>
-                <p className="text-xs text-muted-foreground">Historical URLs and subdomains</p>
+                <p className="text-xs text-muted-foreground">{t('settings.freeSources.wayback')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
                 <p className="font-medium">🌐 RapidDNS</p>
-                <p className="text-xs text-muted-foreground">DNS enumeration</p>
+                <p className="text-xs text-muted-foreground">{t('settings.freeSources.rapiddns')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
                 <p className="font-medium">☁️ Microsoft 365</p>
-                <p className="text-xs text-muted-foreground">Federated domain discovery</p>
+                <p className="text-xs text-muted-foreground">{t('settings.freeSources.m365')}</p>
               </div>
             </div>
           </CardContent>
@@ -907,7 +932,7 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Search className="h-5 w-5" />
-              CommonCrawl Subdomain Enumeration
+              {t('settings.commonCrawl.title')}
             </CardTitle>
             <CardDescription>
               Controls how far back into CommonCrawl&apos;s petabyte-scale web archive we search for
@@ -918,14 +943,14 @@ export default function SettingsPage() {
           <CardContent className="space-y-6">
             {!ccSettingsLoaded ? (
               <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
-                <Loader2 className="h-4 w-4 animate-spin" /> Loading settings…
+                <Loader2 className="h-4 w-4 animate-spin" /> {t('settings.commonCrawl.loading')}
               </div>
             ) : (
               <>
                 {/* Enable / disable */}
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="font-medium">Enable CommonCrawl enumeration</p>
+                    <p className="font-medium">{t('settings.commonCrawl.enable')}</p>
                     <p className="text-sm text-muted-foreground">
                       Automatically query the CommonCrawl CDX API when an organization is seeded
                     </p>
@@ -1069,12 +1094,12 @@ export default function SettingsPage() {
                     {saving === 'commoncrawl' ? (
                       <>
                         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                        Saving…
+                        {t('common.saving')}
                       </>
                     ) : (
                       <>
                         <CheckCircle className="h-4 w-4 mr-2" />
-                        Save CommonCrawl Settings
+                        {t('settings.commonCrawl.save')}
                       </>
                     )}
                   </Button>
@@ -1104,17 +1129,16 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-purple-400" />
-              Delphi Enrichment
+              {t('settings.delphi.title')}
             </CardTitle>
             <CardDescription>
-              CISA KEV (Known Exploited Vulnerabilities) + FIRST EPSS (Exploit Prediction Scoring System).
-              Both feeds are public — no API keys required. New CVE findings are auto-enriched at ingestion.
+              {t('settings.delphi.description')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {delphiLoading ? (
               <div className="flex items-center justify-center py-6 text-muted-foreground">
-                <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading Delphi status…
+                <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t('settings.delphi.loading')}
               </div>
             ) : delphiStatus ? (
               <>
@@ -1124,7 +1148,7 @@ export default function SettingsPage() {
                       <Flame className="h-4 w-4 text-red-400" />
                       <span className="text-sm text-muted-foreground">CISA KEV</span>
                     </div>
-                    <p className="text-2xl font-bold">{(delphiStatus.kev_entries || 0).toLocaleString()}</p>
+                    <p className="text-2xl font-bold">{formatNumber(delphiStatus.kev_entries || 0)}</p>
                     <p className="text-xs text-muted-foreground">
                       {delphiStatus.kev_catalog_version
                         ? `v${delphiStatus.kev_catalog_version}`
@@ -1138,7 +1162,7 @@ export default function SettingsPage() {
                       <TrendingUp className="h-4 w-4 text-purple-400" />
                       <span className="text-sm text-muted-foreground">FIRST EPSS</span>
                     </div>
-                    <p className="text-2xl font-bold">{(delphiStatus.epss_entries || 0).toLocaleString()}</p>
+                    <p className="text-2xl font-bold">{formatNumber(delphiStatus.epss_entries || 0)}</p>
                     <p className="text-xs text-muted-foreground">
                       {delphiStatus.epss_score_date ? `Scored ${delphiStatus.epss_score_date}` : 'CVEs scored'}
                     </p>
@@ -1146,27 +1170,27 @@ export default function SettingsPage() {
                   <div className="p-3 rounded-lg bg-muted/50">
                     <div className="flex items-center gap-2 mb-1">
                       <RefreshCw className="h-4 w-4 text-cyan-400" />
-                      <span className="text-sm text-muted-foreground">Refresh window</span>
+                      <span className="text-sm text-muted-foreground">{t('settings.delphi.refreshWindow')}</span>
                     </div>
                     <p className="text-2xl font-bold">{delphiStatus.refresh_hours}h</p>
-                    <p className="text-xs text-muted-foreground">Auto-refetch interval</p>
+                    <p className="text-xs text-muted-foreground">{t('settings.delphi.refetchInterval')}</p>
                   </div>
                   <div className="p-3 rounded-lg bg-muted/50">
                     <div className="flex items-center gap-2 mb-1">
                       <CheckCircle
                         className={`h-4 w-4 ${delphiStatus.enabled ? 'text-green-400' : 'text-muted-foreground'}`}
                       />
-                      <span className="text-sm text-muted-foreground">Status</span>
+                      <span className="text-sm text-muted-foreground">{t('common.status')}</span>
                     </div>
                     <Badge
                       variant={delphiStatus.enabled ? 'default' : 'secondary'}
                       className={delphiStatus.enabled ? 'bg-green-600' : ''}
                     >
-                      {delphiStatus.enabled ? 'Enabled' : 'Disabled'}
+                      {delphiStatus.enabled ? t('common.enabled') : t('common.disabled')}
                     </Badge>
                     {delphiStatus.last_loaded && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        Loaded {new Date(delphiStatus.last_loaded).toLocaleString()}
+                        {t('settings.delphi.loaded', { when: formatDateTime(delphiStatus.last_loaded) })}
                       </p>
                     )}
                   </div>
@@ -1179,7 +1203,7 @@ export default function SettingsPage() {
                     ) : (
                       <RefreshCw className="h-4 w-4 mr-2" />
                     )}
-                    Refresh KEV + EPSS now
+                    {t('settings.delphi.refreshNow')}
                   </Button>
                   <Button onClick={handleDelphiBatchEnrich} disabled={delphiBatchRunning}>
                     {delphiBatchRunning ? (
@@ -1187,7 +1211,7 @@ export default function SettingsPage() {
                     ) : (
                       <Sparkles className="h-4 w-4 mr-2" />
                     )}
-                    Re-enrich all findings
+                    {t('settings.delphi.reenrich')}
                   </Button>
                   {delphiBatchResult && (
                     <span className="text-xs text-muted-foreground ml-auto">
@@ -1201,7 +1225,7 @@ export default function SettingsPage() {
             ) : (
               <div className="flex items-center gap-2 text-muted-foreground text-sm py-2">
                 <AlertCircle className="h-4 w-4" />
-                Could not load Delphi status. Check the backend logs.
+                {t('settings.delphi.loadFailed')}
               </div>
             )}
           </CardContent>
@@ -1212,30 +1236,30 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5" />
-              Scan Settings
+              {t('settings.scan.title')}
             </CardTitle>
-            <CardDescription>Configure default scan parameters</CardDescription>
+            <CardDescription>{t('settings.scan.description')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Default Severity Filter</Label>
+                <Label>{t('settings.scan.severityFilter')}</Label>
                 <div className="flex gap-2">
-                  <Badge variant="critical">Critical</Badge>
-                  <Badge variant="high">High</Badge>
+                  <Badge variant="critical">{t('severity.critical')}</Badge>
+                  <Badge variant="high">{t('severity.high')}</Badge>
                 </div>
               </div>
               <div className="space-y-2">
-                <Label>Scan Rate Limit</Label>
+                <Label>{t('settings.scan.rateLimit')}</Label>
                 <Input type="number" placeholder="150" defaultValue={150} />
-                <p className="text-xs text-muted-foreground">Requests per second</p>
+                <p className="text-xs text-muted-foreground">{t('settings.scan.rateLimitUnit')}</p>
               </div>
             </div>
             <div className="flex items-center justify-between">
               <div>
-                <p className="font-medium">Auto-update Nuclei Templates</p>
+                <p className="font-medium">{t('settings.scan.autoUpdate')}</p>
                 <p className="text-sm text-muted-foreground">
-                  Automatically update templates before each scan
+                  {t('settings.scan.autoUpdateHint')}
                 </p>
               </div>
               <Switch defaultChecked />
@@ -1248,25 +1272,25 @@ export default function SettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Database className="h-5 w-5" />
-              System Information
+              {t('settings.system.title')}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div>
-                <p className="text-sm text-muted-foreground">Version</p>
+                <p className="text-sm text-muted-foreground">{t('settings.system.version')}</p>
                 <p className="font-medium">1.0.0</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Nuclei Version</p>
+                <p className="text-sm text-muted-foreground">{t('settings.system.nucleiVersion')}</p>
                 <p className="font-medium">v3.x</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Templates</p>
+                <p className="text-sm text-muted-foreground">{t('settings.system.templates')}</p>
                 <p className="font-medium">8000+</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Database</p>
+                <p className="text-sm text-muted-foreground">{t('settings.system.database')}</p>
                 <p className="font-medium">PostgreSQL 15</p>
               </div>
             </div>

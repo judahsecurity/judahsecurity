@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { UpdateBanner } from './UpdateBanner';
 import { useAuth } from '@/store/auth';
+import { useT } from '@/i18n';
 import { EmergencyStopBanner } from '@/components/sandbox/EmergencyStopBanner';
 
 interface MainLayoutProps {
@@ -14,6 +15,7 @@ interface MainLayoutProps {
 export function MainLayout({ children }: MainLayoutProps) {
   const router = useRouter();
   const { isAuthenticated, isLoading, checkAuth, user } = useAuth();
+  const t = useT();
 
   useEffect(() => {
     checkAuth();
@@ -32,7 +34,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       <div className="flex items-center justify-center h-screen bg-background">
         <div className="flex flex-col items-center gap-4">
           <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-          <p className="text-muted-foreground">Loading...</p>
+          <p className="text-muted-foreground">{t('shell.loading')}</p>
         </div>
       </div>
     );

@@ -10,6 +10,8 @@ import { useAuth } from '@/store/auth';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api';
 import { Turnstile } from '@/components/auth/Turnstile';
+import { useT } from '@/i18n';
+import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -24,6 +26,7 @@ export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
   const { toast } = useToast();
+  const t = useT();
 
   useEffect(() => {
     api
@@ -42,8 +45,8 @@ export default function LoginPage() {
     e.preventDefault();
     if (captcha.enabled && !captchaToken) {
       toast({
-        title: 'Verification required',
-        description: 'Please complete the CAPTCHA challenge.',
+        title: t('login.captchaRequired'),
+        description: t('login.captchaRequiredDetail'),
         variant: 'destructive',
       });
       return;
@@ -53,19 +56,19 @@ export default function LoginPage() {
       await login(email, password, captchaToken ?? undefined);
       const currentUser = useAuth.getState().user;
       if (currentUser?.must_change_password) {
-        toast({ title: 'Password change required', description: 'Please set a new password to continue.' });
+        toast({ title: t('login.passwordChangeRequired'), description: t('login.passwordChangeRequiredDetail') });
         router.push('/change-password');
         return;
       }
-      toast({ title: 'Welcome back!', description: 'Successfully logged in.' });
+      toast({ title: t('login.welcome'), description: t('login.welcomeDetail') });
       router.push('/dashboard');
     } catch (error: any) {
       const { getApiErrorMessage } = await import('@/lib/api');
       // A CAPTCHA token is single-use; force a fresh challenge after any failure.
       setCaptchaToken(null);
       toast({
-        title: 'Login failed',
-        description: getApiErrorMessage(error, 'Invalid credentials'),
+        title: t('login.failed'),
+        description: getApiErrorMessage(error, t('login.invalidCredentials')),
         variant: 'destructive',
       });
     } finally {
@@ -95,23 +98,23 @@ export default function LoginPage() {
         <div className="relative z-10 flex flex-col items-center gap-8 px-16">
           <img
             src="/logo.png"
-            alt="Judah Security"
+            alt={t('app.brand')}
             className="w-[360px] drop-shadow-[0_0_60px_hsl(213,100%,62%,0.35)]"
           />
 
           {/* Divider */}
           <div className="flex items-center gap-4 w-full max-w-xs">
             <div className="flex-1 h-px bg-primary/20" />
-            <span className="text-[10px] tracking-[0.35em] text-primary/50 uppercase">Platform</span>
+            <span className="text-[10px] tracking-[0.35em] text-primary/50 uppercase">{t('login.platform')}</span>
             <div className="flex-1 h-px bg-primary/20" />
           </div>
 
           {/* Feature pills */}
           <div className="flex flex-col gap-3 w-full max-w-xs">
             {[
-              { icon: Globe,  label: 'Attack Surface Discovery' },
-              { icon: Scan,   label: 'Continuous Vulnerability Scanning' },
-              { icon: Shield, label: 'Threat Exposure Scoring' },
+              { icon: Globe,  label: t('login.feature.discovery') },
+              { icon: Scan,   label: t('login.feature.scanning') },
+              { icon: Shield, label: t('login.feature.scoring') },
             ].map(({ icon: Icon, label }) => (
               <div key={label} className="flex items-center gap-3 px-4 py-2.5 rounded-lg border border-primary/15 bg-primary/5">
                 <Icon className="h-4 w-4 text-primary shrink-0" />
@@ -123,7 +126,7 @@ export default function LoginPage() {
 
         {/* Footer */}
         <div className="absolute bottom-8 text-[10px] tracking-[0.3em] text-muted-foreground/40 uppercase">
-          Judah Security &mdash; Cyber Security Advisory &amp; Services
+          {t('login.advisory')}
         </div>
       </div>
 
@@ -134,29 +137,33 @@ export default function LoginPage() {
         <div className="absolute top-0 right-0 w-96 h-96 bg-primary/5 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute bottom-0 left-0 w-64 h-64 bg-primary/5 rounded-full blur-3xl pointer-events-none" />
 
+        <div className="absolute top-4 right-4 z-20">
+          <LanguageSwitcher compact />
+        </div>
+
         <div className="w-full max-w-sm relative z-10 space-y-8">
 
           {/* Mobile logo (shown only below lg breakpoint) */}
           <div className="flex justify-center lg:hidden">
-            <img src="/logo.png" alt="Judah Security" className="w-52 rounded-2xl" />
+            <img src="/logo.png" alt={t('app.brand')} className="w-52 rounded-2xl" />
           </div>
 
           {/* Heading */}
           <div className="space-y-1">
-            <h1 className="text-3xl font-bold tracking-tight">Welcome back</h1>
+            <h1 className="text-3xl font-bold tracking-tight">{t('login.title')}</h1>
             <p className="text-sm text-muted-foreground">
-              Sign in to your Attack Surface Management account
+              {t('login.subtitle')}
             </p>
           </div>
 
           {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-2">
-              <Label htmlFor="email">Username</Label>
+              <Label htmlFor="email">{t('login.username')}</Label>
               <Input
                 id="email"
                 type="text"
-                placeholder="username"
+                placeholder={t('login.usernamePlaceholder')}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -166,7 +173,7 @@ export default function LoginPage() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
+              <Label htmlFor="password">{t('login.password')}</Label>
               <div className="relative">
                 <Input
                   id="password"
@@ -181,6 +188,7 @@ export default function LoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -206,17 +214,17 @@ export default function LoginPage() {
               {isLoading ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Signing in...
+                  {t('login.signingIn')}
                 </>
               ) : (
-                'Sign In'
+                t('login.signIn')
               )}
             </Button>
           </form>
 
           {/* Footer */}
           <p className="text-center text-[11px] text-muted-foreground/50 tracking-wider uppercase">
-            Judah Security &mdash; ASM Platform
+            {t('login.footer')}
           </p>
         </div>
       </div>
