@@ -143,6 +143,7 @@ def delete_endpoint(endpoint_id: int, request: Request, organization_id: Optiona
     detail = {"name": row.name, "host": row.host, "port": row.port}
     db.delete(row)
     db.commit()
+    adb_access._device_gate_changed(org)
     _audit("agent.adb_endpoint.delete", current_user, org, f"adb_endpoint:{endpoint_id}", detail, request)
 
 

@@ -4236,7 +4236,11 @@ def record_surface_coverage(
     return {**rec, "coverage_cell": cell}
 
 
-def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[str, Any]:
+def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None,
+                      device_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Coverage accounting. ``device_state`` (``device_gate``) says whether a
+    device is configured for the run; by default it is read for the run in
+    context (cached, never a DB call on the event loop)."""
     if isinstance(brain, dict) or brain is None:
         brain = engagement_brain_from_dict(brain)
     # Seeding ends with migrate_coverage_cells over this same denominator, and
@@ -4283,10 +4287,23 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
         for row in (brain.proof_escalations or [])
         if isinstance(row, dict) and row.get("status") in ("pending", "verifying")
     ]
-    # Device-only cells (E62) are tracked but never block static completion.
+    # Device-only cells (E62) block completion only when a device is
+    # configured for the run (g1, device_gate) and the app is not waived.
     static_open = [cell for cell in open_cells if not cell_requires_device(cell)]
+    device_open = [cell for cell in open_cells if cell_requires_device(cell)]
+    if device_state is None and device_open:
+        from app.services.agent import device_gate
+
+        device_state = device_gate.current_state()
+    device_state = device_state or {}
+    if device_open and device_state.get("device"):
+        from app.services.agent.device_gate import blocks as _device_blocks
+
+        device_blocking = [cell for cell in device_open if _device_blocks(cell, device_state)]
+    else:
+        device_blocking = []
     vectors = coverage_vector_summary(cells)
-    ready = len(static_open) == 0 and len(pending_proofs) == 0
+    ready = len(static_open) == 0 and len(device_blocking) == 0 and len(pending_proofs) == 0
     return {
         "denominator": denom_n,
         "finding": len(buckets["finding"]),
@@ -4301,6 +4318,11 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
         "open_cell_count": len(open_cells),
         "static_open_cell_count": len(static_open),
         "device_open_cell_count": len(open_cells) - len(static_open),
+        "device_configured": bool(device_state.get("device")),
+        "device_blocking_open_cell_count": len(device_blocking),
+        "device_waived_open_cell_count": (len(device_open) - len(device_blocking)
+                                          if device_state.get("device") else 0),
+        "blocking_open_cell_count": len(static_open) + len(device_blocking),
         "coverage_by_vector": vectors["by_vector"],
         "open_cells": open_cells[:50],
         "coverage_cells": cells[:100],
@@ -4316,6 +4338,8 @@ def coverage_progress(brain: EngagementBrain | Dict[str, Any] | None) -> Dict[st
             f"skipped={len(buckets['skipped'])} untested={len(untested)}); "
             f"cells {len(cells) - len(open_cells)}/{len(cells)} complete"
             + (f"; device-only open={len(open_cells) - len(static_open)}"
+               + (f" (blocking: a device is configured; {len(device_blocking)} not waived)"
+                  if device_state.get("device") else " (not blocking: no device configured)")
                if len(open_cells) != len(static_open) else "")
         ),
     }

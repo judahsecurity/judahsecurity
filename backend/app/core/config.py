@@ -710,6 +710,11 @@ class Settings(BaseSettings):
     # exec command through the interception gate). Needs isolated sandbox
     # mode. Off: a new device-control surface (docs/parity/n7-android-device.md).
     AGENT_ADB_ACCESS: bool = False
+    # g1 (E62): with ADB access on and an enabled endpoint for the org, open
+    # requires_device coverage cells block completion unless an operator
+    # waived the app asset (coverage waiver on android:<package>). Changes
+    # nothing while ADB access is off (the default) or no endpoint exists.
+    AGENT_DEVICE_AWARE_COVERAGE: bool = True
     # n7 (P52): pure-Python reverse-engineering tools (re_archive,
     # re_sourcemap) on session workspace files. Read-only, additive.
     AGENT_RE_TOOLS: bool = True

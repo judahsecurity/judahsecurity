@@ -84,3 +84,83 @@ def test_seed_review_cells_per_class():
     assert ("webview", "device") in kinds and ("webview", "android_static") not in kinds
     assert ("weak_crypto", "android_static") in kinds
     assert not any(t == "native_code" for t, _v in kinds)
+
+
+# ------------------------------------------------------------ device gating
+
+
+def _device_cells_brain():
+    from app.services.agent.coverage_cells import seed_android_coverage_cells
+    from app.services.android.surface import extract_surface
+
+    brain = _brain()
+    seed_android_coverage_cells(brain, extract_surface(_signal_apk()))
+    for cell in brain.coverage_cells:
+        if not cell.get("requires_device"):
+            cell["status"] = "tested_clean"
+    return brain
+
+
+def test_device_cells_block_only_with_a_device_and_respect_waivers():
+    from app.services.agent.engagement_brain import coverage_progress
+
+    brain = _device_cells_brain()
+    host = brain.coverage_cells[0]["host"]
+    off = coverage_progress(brain, device_state={"device": False})
+    assert off["device_open_cell_count"] > 0 and off["blocking_open_cell_count"] == 0
+    assert off["device_configured"] is False
+    assert "not blocking" in off["summary"]
+    on = coverage_progress(brain, device_state={"device": True, "waived_hosts": frozenset()})
+    assert on["ready_to_complete_coverage"] is False
+    assert on["device_blocking_open_cell_count"] == on["device_open_cell_count"] > 0
+    assert on["blocking_open_cell_count"] == on["device_blocking_open_cell_count"]
+    waived = coverage_progress(brain, device_state={"device": True,
+                                                    "waived_hosts": frozenset({host})})
+    assert waived["device_blocking_open_cell_count"] == 0
+    assert waived["device_waived_open_cell_count"] == on["device_open_cell_count"]
+
+
+def test_device_gate_state_needs_adb_access_and_an_enabled_endpoint(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.models  # noqa: F401
+    from app.db.database import Base
+    from app.models.agent_adb import AgentAdbEndpoint
+    from app.models.agent_engine_memory import AgentCoverageWaiver
+    from app.models.asset import Asset, AssetType
+    from app.models.organization import Organization
+    from app.services.agent import adb_access, device_gate, engine_store
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[Organization.__table__, Asset.__table__,
+                                             AgentAdbEndpoint.__table__,
+                                             AgentCoverageWaiver.__table__])
+    make = sessionmaker(bind=engine)
+    monkeypatch.setattr("app.db.database.SessionLocal", make)
+    monkeypatch.setattr(engine_store, "_session", make)
+    device_gate.invalidate()
+    db = make()
+    db.add(Organization(id=7, name="Acme"))
+    db.add(Asset(id=5, organization_id=7, name="shop", value="android:com.example.shop",
+                 asset_type=AssetType.APP))
+    db.commit()
+    monkeypatch.setattr(adb_access, "enabled", lambda: False)
+    assert device_gate.load_state(7, "s1")["device"] is False
+    monkeypatch.setattr(adb_access, "enabled", lambda: True)
+    assert device_gate.load_state(7, "s1")["device"] is False  # no endpoint yet
+    db.add(AgentAdbEndpoint(organization_id=7, name="lab", host="10.0.0.9", port=5037,
+                            mode="server", enabled=True))
+    db.commit()
+    state = device_gate.state_for(7, "s1")
+    assert state["device"] is True and state["waived_hosts"] == frozenset()
+    from app.services.agent.asset_frontier import add_waiver
+
+    add_waiver(7, asset_id=5, reason="no device build of this app", session_id="s1")
+    assert device_gate.state_for(7, "s1")["waived_hosts"] == frozenset({"android:com.example.shop"})
+    monkeypatch.setattr("app.core.config.settings.AGENT_DEVICE_AWARE_COVERAGE", False)
+    assert device_gate.state_for(7, "s1")["device"] is False
+    device_gate.invalidate()
+    db.close()

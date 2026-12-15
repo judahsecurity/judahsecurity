@@ -13351,6 +13351,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
 
     async def get_methodology_progress(self) -> str:
         """Return the observation→methodology assessment checklist and readiness gates."""
+        # g1: load the device gate off the loop so readiness sees a configured device.
+        from app.services.agent import device_gate as _device_gate
+
+        _, _gate_org = get_tenant_context()
+        if _gate_org and (getattr(self, "_engagement_brain", None) or {}).get("coverage_cells"):
+            await _device_gate.prime(_gate_org, current_session_id.get() or "")
         from app.services.agent.engagement_brain import (
             engagement_brain_from_dict,
             methodology_progress,

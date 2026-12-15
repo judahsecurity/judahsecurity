@@ -211,6 +211,7 @@ def create_endpoint(db, organization_id: int, fields: Dict[str, Any], *, allow_i
     db.add(row)
     db.commit()
     db.refresh(row)
+    _device_gate_changed(organization_id)
     return row
 
 
@@ -229,7 +230,18 @@ def update_endpoint(db, row, fields: Dict[str, Any], *, allow_install: bool, ena
     row.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(row)
+    _device_gate_changed(row.organization_id)
     return row
+
+
+def _device_gate_changed(organization_id: Any) -> None:
+    """Endpoints decide whether device coverage cells block completion (g1)."""
+    try:
+        from app.services.agent import device_gate
+
+        device_gate.invalidate(organization_id)
+    except Exception:
+        pass
 
 
 def find_for_org(organization_id: Optional[int], ref: Any) -> Optional[Dict[str, Any]]:

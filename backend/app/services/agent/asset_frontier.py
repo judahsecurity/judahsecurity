@@ -123,6 +123,7 @@ def add_waiver(organization_id: int, *, asset_id: int, reason: str, session_id: 
         s.add(row)
         s.commit()
         s.refresh(row)
+        _device_gate_changed(organization_id)
         return waiver_to_dict(row)
 
 
@@ -139,7 +140,18 @@ def revoke_waiver(organization_id: int, waiver_id: int, *, revoked_by: str = "",
             row.revoked_by = clip(revoked_by, 200) or None
             s.commit()
             s.refresh(row)
+            _device_gate_changed(organization_id)
         return waiver_to_dict(row)
+
+
+def _device_gate_changed(organization_id: Any) -> None:
+    """A waiver can release an app's device cells (g1 device_gate)."""
+    try:
+        from app.services.agent import device_gate
+
+        device_gate.invalidate(organization_id)
+    except Exception:
+        pass
 
 
 def tested_from_graph(organization_id: int, session_id: str, db: Any = None) -> Set[int]:

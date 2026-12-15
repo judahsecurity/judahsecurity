@@ -120,7 +120,9 @@ class ScopedAssessmentTools:
                        and not (row.get("finding_id") if isinstance(row, dict) else row.finding_id)]
         complete = bool(brain.threat_model and coverage["denominator"]
                         and coverage["untested_count"] == 0
-                        and coverage.get("static_open_cell_count", coverage["open_cell_count"]) == 0
+                        and coverage.get("blocking_open_cell_count",
+                                     coverage.get("static_open_cell_count",
+                                                  coverage["open_cell_count"])) == 0
                         and coverage["pending_proof_escalation_count"] == 0
                         and not pending and not unpublished)
         self._engagement_brain = brain.to_dict()
