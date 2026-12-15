@@ -2445,7 +2445,7 @@ export interface RunGoal {
   id: string;
   title: string;
   verify: string;
-  status: 'open' | 'proven' | 'waived';
+  status: 'open' | 'proven' | 'waived' | 'withdrawn';
   source: string;
   evidence_ids: string[];
   finding_ids: number[];
@@ -2574,6 +2574,8 @@ export interface RunArchive {
   created_at: string | null;
   verified_at: string | null;
   restored_at: string | null;
+  /** f4a: legal hold; a held archive cannot be deleted or purged. */
+  hold?: boolean;
 }
 
 export interface RunArchiveSchedule {
@@ -2583,11 +2585,64 @@ export interface RunArchiveSchedule {
   trim: boolean;
   interval_hours: number;
   max_per_pass: number;
+  /** f4a: delete archives older than N days (0 = keep forever). */
+  retention_days?: number;
   next_run_at: string | null;
   last_run_at: string | null;
-  last_result: { archived?: number; skipped?: number; failed?: number; error?: string } | null;
+  last_result: { archived?: number; skipped?: number; failed?: number; error?: string; purged?: number } | null;
   running: boolean;
   worker_enabled: boolean;
+}
+
+/** f4a: run concurrency cap and launch queue. */
+export interface RunQueueEntry {
+  id: number;
+  session_id: string;
+  user_id: number | null;
+  kind: string;
+  status: 'queued' | 'admitted' | 'started' | 'cancelled' | 'expired' | 'failed';
+  reason: string | null;
+  position: number | null;
+  mode: string | null;
+  objective_preview: string;
+  enqueued_at: string | null;
+  admitted_at: string | null;
+  finished_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface RunQueueState {
+  organization_id: number;
+  max_running_runs: number;
+  global_cap: number;
+  running: number;
+  running_sessions: string[];
+  halted: boolean;
+  queued: RunQueueEntry[];
+  recent: RunQueueEntry[];
+}
+
+export interface RunQueueSettings {
+  organization_id: number;
+  max_running_runs: number;
+  global_cap: number;
+  worker_enabled: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface RunGoalChange extends RunGoal {
+  steer_queued: boolean;
+  live: boolean;
+  revived: boolean | 'queued';
+}
+
+export interface RunGoalInput {
+  title?: string;
+  verify?: string;
+  scope?: { hosts?: string[]; urls?: string[]; asset_ids?: number[] };
+  clear_scope?: boolean;
+  revive?: boolean;
 }
 
 export interface RunArchiveSigningKey {
@@ -3995,6 +4050,9 @@ class ApiClient {
     status?: string;
     assigned_to?: string;
     remediation_deadline?: string;
+    /** f4a: disclosure/bounty state for every selected finding. */
+    report_state?: string;
+    report_note?: string;
   }) {
     const response = await this.client.post('/vulnerabilities/bulk-update', data);
     return response.data;
@@ -6060,7 +6118,7 @@ class ApiClient {
     return (await this.client.post(`/agent/archives/${id}/restore`, {}, { timeout: 300000 })).data;
   }
 
-  async batchArchiveRuns(body: { older_than_days: number; trim?: boolean; limit?: number }) {
+  async batchArchiveRuns(body: { older_than_days?: number; session_ids?: string[]; trim?: boolean; limit?: number }) {
     return (await this.client.post('/agent/archives/batch', body, { timeout: 600000 })).data as {
       archived: RunArchive[]; skipped: { session_id: string; reason: string }[]; failed: { session_id: string; error: string }[];
     };
@@ -6071,8 +6129,64 @@ class ApiClient {
   }
 
   async updateRunArchiveSchedule(body: Partial<Pick<RunArchiveSchedule,
-    'enabled' | 'older_than_days' | 'trim' | 'interval_hours' | 'max_per_pass'>>): Promise<RunArchiveSchedule> {
+    'enabled' | 'older_than_days' | 'trim' | 'interval_hours' | 'max_per_pass' | 'retention_days'>>): Promise<RunArchiveSchedule> {
     return (await this.client.put('/agent/archives/schedule', body)).data;
+  }
+
+  // f4a: archive get / hold / delete
+  async getRunArchive(id: number): Promise<RunArchive & { manifest_files: { path: string; size: number }[] }> {
+    return (await this.client.get(`/agent/archives/${id}`)).data;
+  }
+
+  async setRunArchiveHold(id: number, hold: boolean): Promise<RunArchive> {
+    return (await this.client.patch(`/agent/archives/${id}`, { hold })).data;
+  }
+
+  async deleteRunArchive(id: number): Promise<{ id: number; session_id: string; sha256: string }> {
+    return (await this.client.delete(`/agent/archives/${id}`)).data;
+  }
+
+  async batchDeleteRunArchives(archiveIds: number[]): Promise<{
+    deleted: { id: number; session_id: string; sha256: string }[]; refused: { id: number; reason: string }[];
+  }> {
+    return (await this.client.post('/agent/archives/batch-delete', { archive_ids: archiveIds })).data;
+  }
+
+  // f4a: operator goal CRUD
+  async addRunGoal(sessionId: string, body: RunGoalInput & { title: string }): Promise<RunGoalChange> {
+    return (await this.client.post(`/agent/sessions/${sessionId}/goals`, body)).data;
+  }
+
+  async updateRunGoal(sessionId: string, goalId: string, body: RunGoalInput): Promise<RunGoalChange> {
+    return (await this.client.patch(`/agent/sessions/${sessionId}/goals/${goalId}`, body)).data;
+  }
+
+  async withdrawRunGoal(sessionId: string, goalId: string, reason = '', revive = false): Promise<RunGoalChange> {
+    return (await this.client.delete(`/agent/sessions/${sessionId}/goals/${goalId}`, { params: { reason, revive } })).data;
+  }
+
+  // f4a: run concurrency queue
+  async getRunQueue(): Promise<RunQueueState> {
+    return (await this.client.get('/agent/run-queue')).data;
+  }
+
+  async cancelQueuedRun(entryId: number): Promise<RunQueueEntry> {
+    return (await this.client.delete(`/agent/run-queue/${entryId}`)).data;
+  }
+
+  async getRunQueueSettings(): Promise<RunQueueSettings> {
+    return (await this.client.get('/agent/run-queue/settings')).data;
+  }
+
+  async updateRunQueueSettings(maxRunningRuns: number): Promise<RunQueueSettings> {
+    return (await this.client.put('/agent/run-queue/settings', { max_running_runs: maxRunningRuns })).data;
+  }
+
+  // f4a: set or clear the category of several runs
+  async batchSetRunCategory(sessionIds: string[], categoryId: number | null): Promise<{
+    updated: string[]; refused: { session_id: string; reason: string }[]; category_id: number | null;
+  }> {
+    return (await this.client.post('/agent/conversations/batch-category', { session_ids: sessionIds, category_id: categoryId })).data;
   }
 
   async getRunArchiveSigningKey(): Promise<RunArchiveSigningKey> {

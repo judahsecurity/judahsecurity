@@ -391,6 +391,8 @@ class AgentResponse(BaseModel):
     # REST /query returns immediately and runs the hunt in the background so
     # nginx/ALB cannot 504 the browser. Poll GET /conversations/{session_id}.
     running: bool = False
+    # f4a: set when the launch waits in the run queue (concurrency cap).
+    queue: Optional[dict] = None
 
 
 class ConversationSummary(BaseModel):
@@ -525,6 +527,38 @@ def _after_launch(org_id: int, session_id: str, request: "AgentQueryRequest", qu
 # =============================================================================
 # HELPERS
 # =============================================================================
+
+async def _queue_launch(org_id: int, session_id: str, user_id: int, kind: str,
+                        payload: dict) -> Optional[dict]:
+    """f4a: None when the run may start now, else the queue entry (position)."""
+    from app.services.agent import run_queue
+
+    try:
+        decision = await asyncio.to_thread(run_queue.admit_launch, org_id, session_id, user_id,
+                                           kind=run_queue.current_kind(kind), payload=payload)
+    except run_queue.QueueRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception:
+        # The queue is a scheduler, not a gate: if its tables cannot be read
+        # the launch proceeds as before the queue existed.
+        logger.warning("run queue admission failed; starting session %s directly", session_id,
+                       exc_info=True)
+        return None
+    return decision if decision.get("status") == "queued" else None
+
+
+async def _refuse_if_queued(session_id: str) -> None:
+    from app.services.agent import run_queue
+
+    try:
+        queued = await asyncio.to_thread(run_queue.is_queued, session_id)
+    except Exception:
+        logger.debug("run queue lookup failed", exc_info=True)
+        return
+    if queued:
+        raise HTTPException(status_code=409,
+                            detail="This run is already queued; cancel it in the run queue first")
+
 
 def _resolve_agent_organization_id(current_user: User, db: Session):
     """Resolve organization_id for agent: user's org, or first org for superusers without org."""
@@ -793,6 +827,7 @@ async def query_agent(
         request, run_template = _launch_gate_and_template(db, org_id, session_id, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _refuse_if_queued(session_id)
 
     question = request.question
     initial_todos = None
@@ -913,6 +948,20 @@ async def query_agent(
             None, session_id, user_id, org_id, "agent", result.answer or "", result, mode=mode
         )
 
+    queued = await _queue_launch(org_id, session_id, user_id, "http", {
+        "question": question, "initial_todos": todos, "mode": mode,
+        "load_session_id": load_session_id, "price_limit_usd": price_limit_usd,
+        "assessment_policy": assessment_policy, "pilot_config": pilot_config,
+        "assessment_mode": assessment_mode, "source_dir": source_dir,
+        "run_max_seconds": run_max_seconds})
+    if queued is not None:
+        return AgentResponse(
+            answer="", session_id=session_id, current_phase="queued", iteration_count=0,
+            task_complete=False, todo_list=todos or [],
+            execution_trace_summary=(f"Run queued (position {queued['position']}): the "
+                                     "organization is at its running-run limit. It starts when "
+                                     "a slot frees."),
+            running=False, queue=queued)
     asyncio.create_task(_run_rest_query())
     return AgentResponse(
         answer="",
@@ -2294,6 +2343,23 @@ async def agent_websocket(websocket: WebSocket, session_id: str):
                         logger.error(f"WS agent query error for session {session_id}: {e}")
                         await ws_manager.send_message(session_id, {"type": "error", "message": f"Agent error: {e}"})
 
+                try:
+                    ws_queued = await _queue_launch(org_id, session_id, user_id, "ws", {
+                        "question": question, "initial_todos": initial_todos, "mode": mode,
+                        "load_session_id": load_session_id, "price_limit_usd": price_limit_usd,
+                        "assessment_policy": assessment_policy, "pilot_config": pilot_config,
+                        "assessment_mode": assessment_mode})
+                except HTTPException as exc:
+                    await websocket.send_json({"type": "error", "message": exc.detail})
+                    continue
+                if ws_queued is not None:
+                    await websocket.send_json({
+                        "type": "queued", "position": ws_queued["position"],
+                        "queue_id": ws_queued["id"],
+                        "message": (f"Run queued (position {ws_queued['position']}): the "
+                                    "organization is at its running-run limit."),
+                    })
+                    continue
                 spawn_run(_run_query())
             
             elif msg_type == "approval":

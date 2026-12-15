@@ -152,13 +152,14 @@ def list_run_work(session_id: str, current_user: User = Depends(require_viewer),
 _reviving: set = set()
 
 
-async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> bool:
+async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> Any:
     """Start a continuation run on an ended session so re-queued work runs.
 
     Same path as a REST launch (background invoke, conversation saved). The
     run restores its brain from the snapshot the rerun just changed. Returns
     False when the session cannot be revived (pilot, runtime unavailable, or
-    a run already started)."""
+    a run already started), ``"queued"`` when the run waits in the run queue
+    (f4a concurrency cap)."""
     from app.api.routes import agent as agent_routes
     from app.services.agent.run_control import has_running_task, register_run
 
@@ -166,10 +167,18 @@ async def revive_run(session_id: str, org_id: int, conv: Any, note: str) -> bool
         return False
     if session_id in _reviving or has_running_task(session_id):
         return False
-    _reviving.add(session_id)
     user_id, mode = conv.user_id, conv.mode or "assist"
+    # f4a: a revive takes a run slot like any launch; past the cap it queues.
+    try:
+        queued = await agent_routes._queue_launch(org_id, session_id, user_id, "revive",
+                                                  {"question": note, "mode": mode})
+    except HTTPException:
+        return False
     await asyncio.to_thread(agent_routes._save_conversation, None, session_id, user_id, org_id,
                             "user", note, mode=mode)
+    if queued is not None:
+        return "queued"  # type: ignore[return-value]
+    _reviving.add(session_id)
 
     async def _run() -> None:
         try:

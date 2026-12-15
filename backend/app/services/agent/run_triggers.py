@@ -617,6 +617,9 @@ async def _launch(db, fire, trigger, start_run, AgentQueryRequest, User, UserRol
     fire.status = "started"
     fire.session_id = getattr(response, "session_id", None)
     fire.started_at = datetime.utcnow()
+    queued = getattr(response, "queue", None)
+    if isinstance(queued, dict):  # f4a: the org is at its running-run cap
+        fire.reason = f"queued at position {queued.get('position')} (run queue entry {queued.get('id')})"
 
 
 def wake() -> None:

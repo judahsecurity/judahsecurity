@@ -66,6 +66,7 @@ import {
 import Link from 'next/link';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { BulkReportStateMenu } from '@/components/findings/BulkReportStateMenu';
 import { formatDate, downloadCSV, cn } from '@/lib/utils';
 import { RemediationPanel } from '@/components/remediation/RemediationPanel';
 import { type AgentDetection } from '@/components/findings/DemonstratedChain';
@@ -2304,6 +2305,8 @@ export default function FindingsPage() {
                   <Download className="h-4 w-4 mr-1" />
                   Evidence ZIP
                 </Button>
+                <BulkReportStateMenu findingIds={Array.from(selectedFindingIds)} disabled={bulkUpdating}
+                  onDone={() => setSelectedFindingIds(new Set())} />
                 <Button 
                   variant="outline" 
                   size="sm" 
