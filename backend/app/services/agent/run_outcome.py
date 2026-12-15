@@ -135,6 +135,7 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
             wall_seconds += max(0.0, (end - run.started_at).total_seconds())
     tool_counts: Counter = Counter()
     failed = 0
+    planner_failures = 0
     specialists: set = set()
     if run_ids:
         for tool, event, count in (db.query(AgentActionReceipt.tool_name, AgentActionReceipt.event,
@@ -146,6 +147,13 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
                 tool_counts[tool] += int(count)
             if event == "failed":
                 failed += int(count)
+        # f3: hunt planner rounds that failed after retries (stop_reason
+        # planner_failed), so a failed planner is not read as "nothing left".
+        planner_failures = int(db.query(func.count(AgentActionReceipt.id)).filter(
+            AgentActionReceipt.run_id.in_(run_ids),
+            AgentActionReceipt.tool_name == "run_hunt_engine",
+            AgentActionReceipt.event == "failed",
+            AgentActionReceipt.detail.like("planner_failed%")).scalar() or 0)
         for (name,) in (db.query(AgentHypothesisCoverage.specialist)
                         .filter(AgentHypothesisCoverage.run_id.in_(run_ids)).distinct().all()):
             if name:
@@ -187,6 +195,7 @@ def build_outcome(db: Any, organization_id: int, session_id: str) -> Dict[str, A
         "tool_calls": {"total": sum(tool_counts.values()), "failed": failed,
                        "top": [{"tool": t, "count": c} for t, c in tool_counts.most_common(12)]},
         "specialists": sorted(specialists),
+        "planner_failures": planner_failures,
         "cost_per_confirmed_finding_usd": round(cost / confirmed, 4) if confirmed else None,
         "goals": goals,
         "skill_misses": _skill_misses(db, organization_id, session_id),

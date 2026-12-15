@@ -43,9 +43,77 @@ from pydantic import ConfigDict, Field, SecretStr
 
 
 class BedrockGatewayError(RuntimeError):
-    def __init__(self, status_code: int, message: str):
+    """A gateway failure. The message carries only the HTTP status, an error
+    class name and a code-chosen category, never text from the response body
+    (a gateway or proxy can echo prompts, keys or target data there)."""
+
+    def __init__(self, status_code: int, message: str, error_class: str = ""):
         super().__init__(f"Bedrock gateway HTTP {status_code}: {message}")
         self.status_code = status_code
+        self.error_class = error_class
+
+
+_ERROR_CLASS = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
+# Category phrases are fixed strings llm_errors.classify_llm_error knows; the
+# body is only searched for them, never copied.
+_BODY_CATEGORIES = (
+    (("input is too long", "too many tokens", "context window", "maximum context length",
+      "prompt is too long"), "context_length_exceeded"),
+    (("quota", "out of credits", "resource_exhausted"), "insufficient_quota"),
+    (("billing", "payment required"), "billing"),
+    (("security token", "unauthorized", "invalid api key", "not authorized",
+      "accessdenied", "access denied"), "unauthorized"),
+    (("throttl", "too many requests", "rate limit", "rate exceeded"), "rate_limit"),
+    (("overloaded", "capacity", "service unavailable", "temporarily unavailable"), "overloaded"),
+    (("timed out", "timeout"), "timeout"),
+)
+
+
+def _error_class(resp: Any) -> str:
+    """The provider's error type name (``ThrottlingException``), if it is one."""
+    candidates = []
+    try:
+        candidates.append(str(resp.headers.get("x-amzn-ErrorType") or ""))
+    except Exception:
+        pass
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        for key in ("__type", "type", "code"):
+            if data.get(key):
+                candidates.append(str(data[key]))
+        err = data.get("error")
+        if isinstance(err, dict):
+            for key in ("type", "code"):
+                if err.get(key):
+                    candidates.append(str(err[key]))
+    for raw in candidates:
+        name = raw.split(":", 1)[0].split("#")[-1].strip()
+        if _ERROR_CLASS.match(name):
+            return name
+    return ""
+
+
+def _body_category(resp: Any) -> str:
+    try:
+        text = str(resp.text or "")[:20000].lower()
+    except Exception:
+        return ""
+    for markers, category in _BODY_CATEGORIES:
+        if any(m in text for m in markers):
+            return category
+    return ""
+
+
+def gateway_error(resp: Any) -> BedrockGatewayError:
+    """Status, error class and category only; the body text is not kept."""
+    status = int(getattr(resp, "status_code", 0) or 0)
+    error_class = _error_class(resp)
+    category = _body_category(resp)
+    detail = ", ".join(x for x in (error_class or "error", category) if x)
+    return BedrockGatewayError(status, detail, error_class)
 
 
 class AwsCredentials(NamedTuple):
@@ -298,11 +366,7 @@ class BedrockGatewayChatModel(BaseChatModel):
     @staticmethod
     def _parse(resp: Any) -> ChatResult:
         if resp.status_code >= 400:
-            try:
-                detail = resp.json().get("message") or resp.text
-            except Exception:
-                detail = resp.text
-            raise BedrockGatewayError(resp.status_code, str(detail)[:300])
+            raise gateway_error(resp)
         message = from_converse_response(resp.json())
         return ChatResult(generations=[ChatGeneration(message=message)])
 
@@ -329,6 +393,6 @@ class BedrockGatewayChatModel(BaseChatModel):
         return self._parse(resp)
 
 
-__all__ = ["BedrockGatewayChatModel", "BedrockGatewayError", "to_converse_messages",
+__all__ = ["BedrockGatewayChatModel", "BedrockGatewayError", "gateway_error", "to_converse_messages",
            "to_tool_config", "from_converse_response", "AwsCredentials",
            "parse_aws_credentials", "region_from_url", "sigv4_headers"]

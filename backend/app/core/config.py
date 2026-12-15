@@ -288,8 +288,9 @@ class Settings(BaseSettings):
     # P16: fireteam_dispatch refuses a specialist whose specialist + target +
     # goal (hypothesis ids / coverage cell) duplicates one still running in the
     # same session, naming the running one, and gives back the leases the
-    # refused member claimed. Off by default (changes which members run).
-    AGENT_DISPATCH_INFLIGHT_DEDUP: bool = False
+    # refused member claimed. On by default since f3 (duplicate work wastes
+    # budget and races on the same target).
+    AGENT_DISPATCH_INFLIGHT_DEDUP: bool = True
     # Start one attack wave on recon-seeded hypotheses (archive parameters, JS
     # endpoints, fingerprinted products) while the queued Interceptor browser
     # walk is still running, instead of waiting for the walk to finish. Later
@@ -479,6 +480,17 @@ class Settings(BaseSettings):
     # UNTRUSTED_DATA markers, not only when the regex injection scan fires.
     # Marker text inside the data is neutralised so it cannot close the frame.
     AGENT_UNTRUSTED_BOUNDARY: bool = True
+    # f3 (docs/parity/f3-injection-hardening.md).
+    # Constant-response gate mode: off | shadow | enforce. Shadow (default)
+    # detects and records gates and warns the planner but never refuses or
+    # blocks; AGENT_CONSTANT_RESPONSE_GATE=true still means enforce.
+    AGENT_CONSTANT_GATE_MODE: str = "shadow"
+    # E18 discovery gate: refuse "route space exhausted" / "no more routes" /
+    # coverage-complete fact claims until the run did real discovery.
+    AGENT_DISCOVERY_GATE: bool = True
+    # E28 task brief in each specialist's opening message (goals, teammates,
+    # open hypotheses, newest facts/findings), framed as data and capped.
+    AGENT_TASK_BRIEF: bool = True
     # Deterministic duplicate check in create_finding (finding_fingerprint.py):
     # class + host + endpoint/parameter. An open match or a reviewer's
     # false_positive/accepted match is not filed again; a resolved match is

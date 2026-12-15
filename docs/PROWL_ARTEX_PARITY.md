@@ -15,10 +15,10 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 70 | 18 | 51 | 0 | 0 | 1 |
+| Agent engine | 72 | 16 | 54 | 0 | 0 | 2 |
 | Traffic, evidence, control | 65 | 15 | 50 | 0 | 0 | 0 |
 | Platform, integrations | 66 | 11 | 54 | 1 | 0 | 0 |
-| **Total** | **201** | **44** | **155** | **1** | **0** | **1** |
+| **Total** | **203** | **42** | **158** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -47,6 +47,11 @@ Kubernetes backend on k3s (P15).
 A security review of the parity work (`docs/parity/sec1-review-fixes.md`) fixed nine
 findings, including a viewer-writable settings route and allow rules that could
 auto-approve never-auto tools.
+
+An injection-hardening pass (`docs/parity/f3-injection-hardening.md`) closed
+audit gaps in E34 (only an allowlist of tools was framed, JSON never), E13
+(unchecked `observed`/`operator_input` facts), E22, E18 (was SKIP), E28, E32
+(now shadow by default) and E46, and added two SKIP rows (E71, E72).
 
 Several DONE rows have narrower behaviour than ARTEX's; see the "left out"
 section of each `docs/parity/*.md`.
@@ -133,28 +138,28 @@ accepts target approvals).
 | E10 | Deepen finding (operator queues follow-up) | DONE | P5: deepen finding → critical cards |
 | E11 | Dual graph with fact/hint nodes | DONE | P13a: `exploration_graph.py` node/edge store, `graph_overview`/`get_node` |
 | E12 | Finding ↔ several tested assets | DONE | P13a: several asset anchors per finding/fact (`tested_asset_ids`) |
-| E13 | Facts with provenance and observation scope | DONE | P13a: `record_fact` with source enum and observation scope |
+| E13 | Facts with provenance and observation scope | DONE | P13a: `record_fact` with source enum and observation scope. F3: observed `tool_output`/`target_response` facts must cite this session's evidence and quote it, else stored as inferred; `operator_input` refused unless it quotes the operator; hunt negatives need observed provenance |
 | E14 | Hypothesis close reason / reopen gate | DONE | P5: close reason, reopen gate (flag) |
 | E15 | Capability ledger | DONE | P13a: `capability_ledger.py`; refusal with `AGENT_CAPABILITY_STRICT` |
 | E16 | Coverage ledger | HAVE | `coverage_cells.py` |
 | E17 | Coverage frontier across assets + waiver | DONE | P13a: `list_untested_assets` + audited coverage waivers |
-| E18 | Discovery gate | SKIP | Completion gate already covers it |
+| E18 | Discovery gate | DONE | F3: `discovery_gate.py`: "route space exhausted" / "no more routes" / coverage-complete claims refused (record_fact), dropped (specialist reports) or inferred (hunt) until the run has a 50+ entry wordlist run or crawl + param discovery + method probe + JS/docs review (`AGENT_DISCOVERY_GATE`, on) |
 | E19 | Hierarchical budgets + admission | DONE | P4: `run_budget.py` clamp + admission (flag `AGENT_HIERARCHICAL_BUDGET`) |
 | E20 | Task clock and settle sequence | DONE | P4: final-round reserve; no wall-clock task clock |
 | E21 | Wrap-up prompts | HAVE | Fireteam wrap-up turns |
-| E22 | Cold-graph digest compaction | DONE | P13a: digest compaction + `expand_digest` (`AGENT_DIGEST_COMPACTION`) |
+| E22 | Cold-graph digest compaction | DONE | P13a: digest compaction + `expand_digest` (`AGENT_DIGEST_COMPACTION`, off). F3: code-owned data rule in the digest prompt, each step framed, digest reply shielded (injected reply falls back to the deterministic brief) and framed for the planner |
 | E23 | Context-window refusal guard | DONE | P4: `context_guard.py` (on) |
 | E24 | Context-size telemetry | DONE | P6: see P12 |
 | E25 | Prompt-cache prefix split, deferred tools | HAVE | `prompt_cache.py`, `describe_tools` |
 | E26 | Tool RAG | DONE | P13a: BM25 tool-doc projection (`AGENT_TOOL_RAG`); all tools still callable |
 | E27 | Worker projection | HAVE | Lead packets, brain slice |
-| E28 | Task brief (who holds what) | DONE | P4: lease holders block in specialist context |
+| E28 | Task brief (who holds what) | DONE | P4: lease holders. F3: `task_brief.py` adds goals, running teammates and their directive goals, open hypotheses, newest facts/findings to every specialist's opening, framed and capped, independent of the lease flag (`AGENT_TASK_BRIEF`, on) |
 | E29 | Per-host mutation leases | DONE | P4: per-host mutation leases at tool level (flag `AGENT_MUTATION_LEASES`) |
 | E30 | Worker trace tools (persisted) | DONE | P13a: persisted specialist traces + search/get/list tools |
 | E31 | Planning continuations / waits | DONE | P13a: `record_planning_wait` + open checkpoints in planner block |
-| E32 | Constant-response gate | DONE | P4: `constant_gate.py` (flag `AGENT_CONSTANT_RESPONSE_GATE`) |
+| E32 | Constant-response gate | DONE | P4/D2: `constant_gate.py`. F3: `AGENT_CONSTANT_GATE_MODE` defaults to `shadow` (gates recorded and shown as warnings, never refused); `enforce` (or `AGENT_CONSTANT_RESPONSE_GATE`) refuses |
 | E33 | Fail-loop / poll-loop guards | HAVE | `loop_guard.py` |
-| E34 | Untrusted boundary | HAVE | `content_shield.frame_untrusted` |
+| E34 | Untrusted boundary | DONE | F3: every tool result framed with a nonce (denylist of internal-state tools, JSON included); code-owned untrusted-data rule appended to commander, specialist, hunt planner and digest prompts; planner facts and worker missions framed. The frame is advisory |
 | E35 | Finding fingerprint | HAVE | `finding_fingerprint.py` |
 | E36 | Semantic duplicate triage | DONE | P4: `duplicate_triage.py` (flag `AGENT_FINDING_TRIAGE`) |
 | E37 | Adversarial gate | HAVE | `AGENT_SELF_CHALLENGE` |
@@ -166,7 +171,7 @@ accepts target approvals).
 | E43 | Dreamer | DONE | P13a: `dreamer.py` (`AGENT_DREAMER`, per-session switch, daily cap) |
 | E44 | Side questions | DONE | P5: side questions from read-only snapshot |
 | E45 | `ask_operator` | HAVE | Commander `ask_user` |
-| E46 | Skills (SKILL.md) | HAVE | `skill_md.py`, packs |
+| E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts |
 | E47 | Skill usage + gaps | DONE | P8: `skill_usage.py` loads/misses, gaps report on `/settings/skills` |
 | E48 | Task outcome card | DONE | P9: outcome card endpoint + run details tab |
 | E49 | LLM resolution chain, rotation | HAVE | `model_router.py` |
@@ -191,6 +196,8 @@ accepts target approvals).
 | E68 | Task deadline extension | DONE | N6: run deadline (`AGENT_RUN_MAX_SECONDS`, per run/template) with wrap-up at turn boundaries; `POST /agent/sessions/{id}/extend`, capped total |
 | E69 | White-box code audit | HAVE | `services/pentest/source_analysis.py` |
 | E70 | API recon / API security skills | HAVE | js_recon, jsluice, katana, rest_inventory; api_test, idor, jwt packs |
+| E71 | Experimental `noa` context compression | SKIP | Experimental upstream; Prowl uses digest compaction (E22) |
+| E72 | `edr-bypass-re` skill | SKIP | EDR evasion is out of product scope |
 
 ## Inventory: traffic, evidence, control (T)
 

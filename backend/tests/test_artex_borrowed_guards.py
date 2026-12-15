@@ -105,12 +105,16 @@ def test_forged_markers_are_neutralised():
     assert neutralize_markers(neutralize_markers("UNTRUSTED_DATA_X")) == neutralize_markers("UNTRUSTED_DATA_X")
 
 
-def test_json_and_non_target_output_are_left_alone(monkeypatch):
+def test_json_is_framed_and_internal_state_is_left_alone(monkeypatch):
+    # f3 (E34): JSON from a target tool is framed too (it was left bare);
+    # internal readers get the JSON back with unframe().
     body = json.dumps({"status": 200, "body": "fine"})
-    assert shield_tool_output("execute_curl", body)[0] == body
+    framed = shield_tool_output("execute_curl", body)[0]
+    assert is_framed(framed) and content_shield.unframe(framed) == body
     assert shield_tool_output("get_coverage", "plain")[0] == "plain"
     monkeypatch.setattr(settings, "AGENT_UNTRUSTED_BOUNDARY", False)
     assert shield_tool_output("execute_curl", "plain")[0] == "plain"
+    assert shield_tool_output("query_assets", "plain")[0] == "plain"
 
 
 def test_detected_injection_keeps_header_and_gets_nonce():

@@ -224,9 +224,10 @@ def commander_extras(organization_id: Optional[int]) -> Tuple[str, Optional[Dict
     except Exception:
         pass
     try:
-        from app.services.agent.org_skills import org_index_for_prompt
+        # Skill index (E46, f3): names and one-line descriptions, capped.
+        from app.services.agent.skill_index import skill_index_block
 
-        index = org_index_for_prompt(organization_id, "commander")
+        index = skill_index_block(organization_id, "commander")
         if index:
             parts.append(index)
     except Exception:

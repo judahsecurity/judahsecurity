@@ -631,6 +631,12 @@ def _in_worker_thread(func):
 
     return wrapper
 
+def _discovery_refusal(manager: Any, text: str) -> str:
+    from app.services.agent.discovery_gate import refusal_for_claim
+
+    return refusal_for_claim(manager, text)
+
+
 class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemoryTools,
                       AndroidSurfaceTools, SandboxPtyTools, DeviceReTools):
     """Manager for ASM platform tools accessible by the AI agent."""
@@ -13813,6 +13819,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             # The hard cancel sits past the worker's soft deadline, so its
             # wrap-up turn (facts, progress) finishes first.
             worker_timeout=worker_seconds + 60,
+            # E18 (f3): a "no more routes" negative needs real discovery.
+            discovery_refusal=lambda text: _discovery_refusal(self, text),
         )
         meter = live_hunt.run_spend_meter(self)
         spend_before = float(meter.get("usd") or 0)
@@ -13834,6 +13842,17 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             live_hunt.hunt_spend_meter.reset(meter_token)
         summary["spend_usd"] = round(float(meter.get("usd") or 0) - spend_before, 4)
         summary["run_spend_usd"] = round(float(meter.get("usd") or 0), 4)
+        if summary.get("stop_reason") == "planner_failed":
+            # f3: a failed planner is a failure, not a quiet "idle"; the run
+            # ledger receipt surfaces it in the outcome card.
+            from app.services.agent.action_ledger import active_run_id, append_action_async
+
+            last = (summary.get("planner_failures") or [{}])[-1]
+            await append_action_async(
+                active_run_id.get(), os.urandom(16).hex(), "failed", "run_hunt_engine",
+                target=active_target,
+                detail=(f"planner_failed: {last.get('error')} input={last.get('fingerprint')} "
+                        f"failures={len(summary.get('planner_failures') or [])}")[:300])
         brain_after = getattr(self, "_engagement_brain", None)
         if isinstance(brain_after, dict):
             from datetime import datetime
@@ -13850,8 +13869,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             brain_after["hunt_memory"] = engine.memory()
         # Workers submitted candidates into the live brain; hand it back so the
         # orchestrator persists it and the verifier verdicts reach the UI panel.
-        return {"success": True, "output": format_summary(summary), "hunt": summary,
-                "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+        out = {"success": True, "output": format_summary(summary), "hunt": summary,
+               "engagement_brain": getattr(self, "_engagement_brain", None) or {}}
+        if summary.get("stop_reason") == "planner_failed":
+            out["warning"] = "hunt_planner_failed"
+        return out
 
     def _cheap_llm(self):
         """Resolve a specialist/verifier LLM the same provider-aware way the main

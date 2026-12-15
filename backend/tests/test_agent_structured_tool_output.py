@@ -105,7 +105,12 @@ async def test_port_probe_result_reaches_trace_and_status_as_text(monkeypatch):
 
     output = result["_current_step"]["tool_output"]
     assert isinstance(output, str)
-    assert json.loads(output) == observation
+    # f3 (E34): every non-internal tool output is framed as untrusted data;
+    # internal readers unframe it before parsing.
+    from app.services.agent.content_shield import is_framed, unframe
+
+    assert is_framed(output)
+    assert json.loads(unframe(output)) == observation
     completion = [call.args[0] for call in orchestrator._emit_status.await_args_list
                   if call.args[0].get("type") == "tool_complete"]
     assert completion and completion[-1]["success"] is True

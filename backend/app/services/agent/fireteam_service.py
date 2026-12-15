@@ -1531,7 +1531,9 @@ INSTRUCTIONS:
 SPECIALIST_FACTS_GUIDANCE = (
     "\n\nrecord_fact: record a conclusion as you reach it, with its source "
     "(target_response | tool_output | third_party_intel | inference) and observation_scope "
-    "{host, path, method, actor, status_code}. A negative is only true for the scope you tested."
+    "{host, path, method, actor, status_code}. A negative is only true for the scope you tested. "
+    "For target_response / tool_output, cite the evidence_ids and copy a line from that "
+    "evidence into quote, or the fact is stored as inferred."
 )
 
 
@@ -1828,7 +1830,9 @@ async def _run_specialist(profile: SpecialistProfile, *args: Any, **kwargs: Any)
         _mcp_registry.current_specialist.reset(token)
     await _record_specialist_memory(profile, report, kwargs.get("directive") or
                                     (args[4] if len(args) > 4 else None),
-                                    args[1] if len(args) > 1 else kwargs.get("targets"))
+                                    args[1] if len(args) > 1 else kwargs.get("targets"),
+                                    tools_manager=kwargs.get("tools_manager")
+                                    or (args[3] if len(args) > 3 else None))
     return report
 
 
@@ -1903,7 +1907,8 @@ async def _capability_refusal(profile: SpecialistProfile, *args: Any, **kwargs: 
 
 
 async def _record_specialist_memory(profile: SpecialistProfile, report: "SpecialistReport",
-                                    directive: Any, targets: Any) -> None:
+                                    directive: Any, targets: Any, *,
+                                    tools_manager: Any = None) -> None:
     org_id, session_id = _memory_ids()
     if not org_id or not session_id or report is None:
         return
@@ -1929,8 +1934,18 @@ async def _record_specialist_memory(profile: SpecialistProfile, report: "Special
             org_id, session_id, run_key=report.run_key, specialist=profile.name,
             mission=report.mission, verdict=report.verdict or report.stop_reason or "done",
             summary=report.summary, hypothesis_ids=report.hypothesis_ids, target=target)
-        refs = fact_store.ingest_specialist_facts(org_id, session_id, profile.name, report.facts,
-                                                  intent_ref=dispatch_ref, evidence_ids=evidence)
+        # f3: observed facts must cite this session's evidence and quote it
+        # (E13); route-exhaustion claims need a discovery artifact (E18).
+        from app.services.agent.discovery_gate import refusal_for_claim
+        from app.services.agent.engine_memory_tools import evidence_lookup_for
+
+        lookup = evidence_lookup_for(tools_manager, org_id, session_id) \
+            if tools_manager is not None else None
+        refs = fact_store.ingest_specialist_facts(
+            org_id, session_id, profile.name, report.facts, intent_ref=dispatch_ref,
+            evidence_ids=evidence, evidence_lookup=lookup,
+            claim_refusal=(lambda text: refusal_for_claim(tools_manager, text))
+            if tools_manager is not None else None)
         for ref in refs:
             exploration_graph.link_refs(org_id, session_id, dispatch_ref, ref, "yields")
 
@@ -2378,16 +2393,48 @@ async def _run_specialist_body(
         lessons_text = ""
     if lessons_text:
         sys_prompt = f"{sys_prompt}\n\n{lessons_text}"
+    # Skill index (E46, f3): names and one-line descriptions of the org skills
+    # this specialist may load, so it knows they exist before it needs one.
+    if "load_skill" in allowed_tools and org_id:
+        try:
+            from app.services.agent.skill_index import skill_index_block
+
+            skill_index = await asyncio.to_thread(skill_index_block, org_id, profile.name)
+        except Exception:
+            logger.debug("specialist skill index skipped", exc_info=True)
+            skill_index = ""
+        if skill_index:
+            sys_prompt = f"{sys_prompt}\n\n{skill_index}"
+    # Code-owned untrusted-data rule (E34, f3): last, after every editable
+    # part, so a role override or skill text cannot drop it.
+    from app.services.agent.content_shield import with_untrusted_rule
+
+    sys_prompt = with_untrusted_rule(sys_prompt)
 
     messages: list = [SystemMessage(content=sys_prompt)]
     opening = _specialist_opening(tools_manager, profile.name)
-    if leases_on:
-        # Task brief: who holds which host's mutation lease right now.
+    # Task brief (E28, f3): goals, teammates and their directives, open
+    # hypotheses, newest facts and findings, lease holders. Independent of the
+    # lease flag; framed as untrusted data and capped.
+    from app.services.agent import task_brief as _task_brief
+
+    brief_text = ""
+    if _task_brief.enabled() and pilot is None:
+        try:
+            own_handle = specialist_control.current_handle.get()
+            brief_text = await asyncio.to_thread(
+                _task_brief.build_task_brief, tools_manager, org_id,
+                str(constraint_session or ""), specialist=profile.name,
+                handle_id=str(getattr(own_handle, "id", "") or ""))
+        except Exception:
+            logger.debug("specialist task brief skipped", exc_info=True)
+            brief_text = ""
+    elif leases_on:
         from app.services.agent.mutation_leases import format_lease_brief
 
-        lease_brief = format_lease_brief(exclude_holder=profile.name)
-        if lease_brief:
-            opening = lease_brief + "\n\n" + opening
+        brief_text = format_lease_brief(exclude_holder=profile.name)
+    if brief_text:
+        opening = brief_text + "\n\n" + opening
     messages.append(HumanMessage(content=opening))
 
     iteration = 0
@@ -2869,6 +2916,10 @@ async def _safe_invoke(
         result = await tools_manager.execute(tool_name, args or {})
         success = bool(result.get("success"))
         summary = _stringify_tool_result(result)
+        # E18 (f3): note what discovery this call did, before the shield.
+        from app.services.agent.discovery_gate import observe_tool_call
+
+        observe_tool_call(tools_manager, tool_name, args, success, summary)
         if result.get("evidence_ids"):
             summary = json.dumps({"evidence_ids": result["evidence_ids"]}) + "\n" + summary
         import re
