@@ -6386,5 +6386,14 @@
   "runLlmChain.saved": "Model chain updated",
   "runLlmChain.appliesNextCall": "The running run uses it from its next model call.",
   "runLlmChain.appliesNextRun": "It applies when the run continues.",
-  "runLlmChain.saveFailed": "Could not change the model chain"
+  "runLlmChain.saveFailed": "Could not change the model chain",
+  "llmRecordsPurge.button": "Purge records",
+  "llmRecordsPurge.title": "Purge captured LLM records",
+  "llmRecordsPurge.description": "Deletes this organization's stored request and response bodies. Token and cost usage is kept. This cannot be undone.",
+  "llmRecordsPurge.which": "Records to delete",
+  "llmRecordsPurge.all": "All records",
+  "llmRecordsPurge.olderThan": "Older than {days} days",
+  "llmRecordsPurge.confirm": "Delete records",
+  "llmRecordsPurge.done": "Deleted {count} records",
+  "llmRecordsPurge.failed": "Could not purge records"
 }

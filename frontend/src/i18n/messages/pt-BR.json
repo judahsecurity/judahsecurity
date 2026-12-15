@@ -6386,5 +6386,14 @@
   "runLlmChain.saved": "Cadeia de modelos atualizada",
   "runLlmChain.appliesNextCall": "A execução em andamento a usará a partir da próxima chamada de modelo.",
   "runLlmChain.appliesNextRun": "Ela vale quando a execução continuar.",
-  "runLlmChain.saveFailed": "Não foi possível alterar a cadeia de modelos"
+  "runLlmChain.saveFailed": "Não foi possível alterar a cadeia de modelos",
+  "llmRecordsPurge.button": "Limpar registros",
+  "llmRecordsPurge.title": "Limpar os registros de LLM capturados",
+  "llmRecordsPurge.description": "Exclui os corpos de requisição e resposta armazenados desta organização. O uso de tokens e o custo são mantidos. Não é possível desfazer.",
+  "llmRecordsPurge.which": "Registros a excluir",
+  "llmRecordsPurge.all": "Todos os registros",
+  "llmRecordsPurge.olderThan": "Com mais de {days} dias",
+  "llmRecordsPurge.confirm": "Excluir registros",
+  "llmRecordsPurge.done": "{count} registros excluídos",
+  "llmRecordsPurge.failed": "Não foi possível limpar os registros"
 }

@@ -769,6 +769,34 @@ def list_records(
     return {"total": total, "rows": [r.to_public(bodies=False) for r in rows]}
 
 
+@router.delete("/llm/records")
+def purge_records(
+    request: Request,
+    older_than_days: Optional[int] = Query(None, ge=1, le=3650),
+    organization_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Delete the organization's captured LLM request/response records (P9).
+
+    With ``older_than_days`` only records captured before that many days ago
+    go; without it, all of them. Usage rows (tokens, cost) are kept.
+    """
+    org = _org(current_user, organization_id)
+    q = db.query(LLMRecord).filter(LLMRecord.organization_id == org)
+    cutoff = None
+    if older_than_days:
+        cutoff = datetime.utcnow() - timedelta(days=older_than_days)
+        q = q.filter(LLMRecord.ts < cutoff)
+    deleted = q.delete(synchronize_session=False)
+    db.commit()
+    platform_audit.record("llm.records.purge", user=current_user, organization_id=org,
+                          target=f"{deleted} records", request=request,
+                          detail={"deleted": deleted, "older_than_days": older_than_days,
+                                  "cutoff": cutoff.isoformat() + "Z" if cutoff else None})
+    return {"deleted": int(deleted), "older_than_days": older_than_days}
+
+
 @router.get("/llm/records/{record_id}")
 def get_record(
     record_id: int,

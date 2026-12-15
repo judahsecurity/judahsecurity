@@ -1,14 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { BarChart3, FileText, Loader2, RefreshCw, Route } from 'lucide-react';
+import { BarChart3, FileText, Loader2, RefreshCw, Route, Trash2 } from 'lucide-react';
 
 import { MainLayout } from '@/components/layout/MainLayout';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -71,6 +71,9 @@ export default function LlmUsagePage() {
   const [loading, setLoading] = useState(true);
   const [record, setRecord] = useState<LlmRecord | null>(null);
   const [resolution, setResolution] = useState<LlmSessionResolution | null>(null);
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgeAge, setPurgeAge] = useState('all');
+  const [purging, setPurging] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -110,6 +113,20 @@ export default function LlmUsagePage() {
       setRecord(await api.getLlmRecord(id));
     } catch (err) {
       toast({ variant: 'destructive', title: tl('settingsLlmUsage.couldNotLoadRecord'), description: getApiErrorMessage(err) });
+    }
+  };
+
+  const purgeRecords = async () => {
+    setPurging(true);
+    try {
+      const res = await api.purgeLlmRecords(purgeAge === 'all' ? undefined : Number(purgeAge));
+      toast({ title: tl('llmRecordsPurge.done', { count: res.deleted }) });
+      setPurgeOpen(false);
+      load();
+    } catch (err) {
+      toast({ variant: 'destructive', title: tl('llmRecordsPurge.failed'), description: getApiErrorMessage(err) });
+    } finally {
+      setPurging(false);
     }
   };
 
@@ -369,10 +386,19 @@ export default function LlmUsagePage() {
           <TabsContent value="records">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" />{tl('common.callRecords')}</CardTitle>
-                <CardDescription>
-                  {tl('settingsLlmUsage.redactedRequestResponseBodiesWritten')}
-                </CardDescription>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" />{tl('common.callRecords')}</CardTitle>
+                    <CardDescription>
+                      {tl('settingsLlmUsage.redactedRequestResponseBodiesWritten')}
+                    </CardDescription>
+                  </div>
+                  {!recordsError && (
+                    <Button variant="outline" size="sm" onClick={() => { setPurgeAge('all'); setPurgeOpen(true); }}>
+                      <Trash2 className="mr-2 h-4 w-4" /> {tl('llmRecordsPurge.button')}
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent>
                 {recordsError ? (
@@ -432,6 +458,31 @@ export default function LlmUsagePage() {
               <pre className="max-h-72 overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap">{record?.response_body}</pre>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={purgeOpen} onOpenChange={(o) => !purging && setPurgeOpen(o)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{tl('llmRecordsPurge.title')}</DialogTitle>
+            <DialogDescription>{tl('llmRecordsPurge.description')}</DialogDescription>
+          </DialogHeader>
+          <Select value={purgeAge} onValueChange={setPurgeAge}>
+            <SelectTrigger aria-label={tl('llmRecordsPurge.which')}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{tl('llmRecordsPurge.all')}</SelectItem>
+              {['7', '30', '90'].map((d) => (
+                <SelectItem key={d} value={d}>{tl('llmRecordsPurge.olderThan', { days: d })}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPurgeOpen(false)} disabled={purging}>{tl('common.cancel')}</Button>
+            <Button variant="destructive" onClick={purgeRecords} disabled={purging}>
+              {purging && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {tl('llmRecordsPurge.confirm')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

@@ -6166,6 +6166,12 @@ class ApiClient {
     return response.data;
   }
 
+  /** P9: delete the org's captured LLM records (all, or older than N days). Admin only. */
+  async purgeLlmRecords(olderThanDays?: number): Promise<{ deleted: number; older_than_days: number | null }> {
+    const params = olderThanDays ? { older_than_days: olderThanDays } : undefined;
+    return (await this.client.delete('/llm/records', { params })).data;
+  }
+
   async getLlmRecords(params: { session_id?: string; limit?: number; offset?: number } = {}): Promise<{ total: number; rows: LlmRecord[] }> {
     const response = await this.client.get('/llm/records', { params });
     return response.data;

@@ -6386,5 +6386,14 @@
   "runLlmChain.saved": "模型链已更新",
   "runLlmChain.appliesNextCall": "正在进行的运行将从下一次模型调用开始使用它。",
   "runLlmChain.appliesNextRun": "将在运行继续时生效。",
-  "runLlmChain.saveFailed": "无法更改模型链"
+  "runLlmChain.saveFailed": "无法更改模型链",
+  "llmRecordsPurge.button": "清除记录",
+  "llmRecordsPurge.title": "清除已捕获的 LLM 记录",
+  "llmRecordsPurge.description": "删除此组织存储的请求和响应正文。令牌用量和费用会保留。此操作无法撤销。",
+  "llmRecordsPurge.which": "要删除的记录",
+  "llmRecordsPurge.all": "所有记录",
+  "llmRecordsPurge.olderThan": "早于 {days} 天",
+  "llmRecordsPurge.confirm": "删除记录",
+  "llmRecordsPurge.done": "已删除 {count} 条记录",
+  "llmRecordsPurge.failed": "无法清除记录"
 }
