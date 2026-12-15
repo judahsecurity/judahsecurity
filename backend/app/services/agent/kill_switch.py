@@ -17,6 +17,15 @@ The organization emergency stop (``engage``/``clear``) is stored in
 
 The cache keeps hot paths off the database: a stale entry is refreshed on a
 background thread and the previous value is used meanwhile.
+
+Fail closed (s2): when the state cannot be read (database error) and no
+successful read younger than ``FALLBACK_MAX_AGE_SECONDS`` is cached, the
+state is *unknown*. Unknown blocks new runs and new sandbox jobs
+(``is_halted`` is True, ``refusal_for_org`` returns ``UNKNOWN_REFUSAL``). The
+non-blocking ``org_halted_cached`` never touches the database; it returns
+``unknown`` (default False) for an organization that has no successful read
+yet, so a cold cache never stops a run that is already going: every run and
+job passed the blocking gate when it started, which also warms the cache.
 """
 
 from __future__ import annotations
@@ -32,6 +41,12 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 5.0
+# After a failed read, a successful read at most this old still decides; older
+# (or none) makes the state unknown, which blocks new runs and sandbox jobs.
+FALLBACK_MAX_AGE_SECONDS = 60.0
+UNKNOWN_REFUSAL = (
+    "Emergency stop state could not be verified for this organization (the database "
+    "could not be read): no agent runs or sandbox jobs may start until it can be checked.")
 # How long a stop waits for other processes to report what they cancelled.
 BROADCAST_TIMEOUT_SECONDS = 15.0
 
@@ -96,17 +111,30 @@ def status(organization_id: int) -> Dict[str, Any]:
     return out
 
 
-def is_halted(organization_id: Optional[int]) -> bool:
-    """Blocking check (use from a thread). A database error keeps the cached value."""
+def state(organization_id: Optional[int]) -> Dict[str, Any]:
+    """Blocking: ``{"halted", "reason", "known"}``; unknown counts as halted.
+
+    A database error falls back to a cached successful read no older than
+    ``FALLBACK_MAX_AGE_SECONDS``; without one the state is unknown.
+    """
     if not organization_id:
-        return False
+        return {"halted": False, "reason": "", "known": True}
+    org = int(organization_id)
     try:
-        return bool(status(int(organization_id))["engaged"])
+        out = status(org)
+        return {"halted": bool(out["engaged"]), "reason": out["reason"], "known": True}
     except Exception:
-        logger.debug("emergency stop read failed", exc_info=True)
+        logger.warning("emergency stop read failed for organization %s", org, exc_info=True)
         with _cache_lock:
-            cached = _cache.get(int(organization_id))
-        return bool(cached and cached[0])
+            cached = _cache.get(org)
+        if cached is not None and time.monotonic() - cached[2] <= FALLBACK_MAX_AGE_SECONDS:
+            return {"halted": bool(cached[0]), "reason": cached[1], "known": True}
+        return {"halted": True, "reason": "", "known": False}
+
+
+def is_halted(organization_id: Optional[int]) -> bool:
+    """Blocking check (use from a thread). Unknown state counts as halted."""
+    return bool(state(organization_id)["halted"])
 
 
 def _refresh(organization_id: int) -> None:
@@ -117,8 +145,14 @@ def _refresh(organization_id: int) -> None:
             _refreshing.discard(organization_id)
 
 
-def org_halted_cached(organization_id: Optional[int]) -> bool:
-    """Non-blocking check for hot paths (loop checkpoints)."""
+def org_halted_cached(organization_id: Optional[int], *, unknown: bool = False) -> bool:
+    """Non-blocking check for hot paths (loop checkpoints).
+
+    Never reads the database: a stale entry schedules a background refresh and
+    the previous value is used meanwhile. ``unknown`` is returned while the
+    organization has no successful read yet (cold cache or reads failing);
+    callers that gate *new* work and cannot block should pass ``unknown=True``.
+    """
     if not organization_id:
         return False
     org = int(organization_id)
@@ -136,15 +170,25 @@ def org_halted_cached(organization_id: Optional[int]) -> bool:
         except RuntimeError:  # interpreter shutting down
             with _cache_lock:
                 _refreshing.discard(org)
-    return bool(cached and cached[0])
+    if cached is None:
+        return bool(unknown)
+    return bool(cached[0])
 
 
 def refusal_for_org(organization_id: Optional[int]) -> str:
-    """Blocking: the error text for a refused run, or "" when not halted."""
-    if not organization_id or not is_halted(organization_id):
+    """Blocking: the error text for a refused run, or "" when not halted.
+
+    Fails closed: unknown state (database unreadable, no recent cached read)
+    returns ``UNKNOWN_REFUSAL``.
+    """
+    if not organization_id:
         return ""
-    with _cache_lock:
-        reason = (_cache.get(int(organization_id)) or (True, ""))[1]
+    current = state(organization_id)
+    if not current["halted"]:
+        return ""
+    if not current["known"]:
+        return UNKNOWN_REFUSAL
+    reason = current["reason"]
     return ("Emergency stop is engaged for this organization: no agent runs or sandbox jobs "
             "may start until an admin clears it." + (f" Reason: {reason}" if reason else ""))
 

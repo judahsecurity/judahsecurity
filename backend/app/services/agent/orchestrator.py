@@ -413,13 +413,14 @@ def _cap_persisted_tool_output(updates: dict) -> dict:
 
 async def _emergency_stop_refusal(organization_id: Optional[int]) -> str:
     """The refusal text while the organization's emergency stop is engaged."""
-    try:
-        from app.services.agent.kill_switch import refusal_for_org
+    from app.services.agent.kill_switch import UNKNOWN_REFUSAL, refusal_for_org
 
+    try:
         return await asyncio.to_thread(refusal_for_org, organization_id)
     except Exception:
-        logger.debug("emergency stop check failed", exc_info=True)
-        return ""
+        # s2: an unreadable state refuses the run (fail closed).
+        logger.warning("emergency stop check failed", exc_info=True)
+        return UNKNOWN_REFUSAL if organization_id else ""
 
 
 async def _session_tenant_refusal(organization_id: Optional[int], session_id: str) -> str:

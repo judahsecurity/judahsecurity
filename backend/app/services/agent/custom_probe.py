@@ -564,12 +564,12 @@ async def _sandbox_gate() -> dict[str, Any] | None:
 
     _session_id, org = _session_context()
     if org:
-        from app.services.agent.kill_switch import refusal_for_org
+        from app.services.agent.kill_switch import UNKNOWN_REFUSAL, refusal_for_org
 
         try:
             refusal = await asyncio.to_thread(refusal_for_org, org)
         except Exception:
-            refusal = ""
+            refusal = UNKNOWN_REFUSAL  # s2: unknown state fails closed
         if refusal:
             return {"ok": False, "requests_sent": 0, "error": "emergency_stop", "detail": refusal}
     from app.services.agent.sandbox_selftest import sandbox_refusal

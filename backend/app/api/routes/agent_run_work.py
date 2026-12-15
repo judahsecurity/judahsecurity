@@ -97,10 +97,16 @@ def _run_stopped(db: Session, org_id: int, session_id: str) -> bool:
         return False
 
 
-def _halted(org_id: int) -> bool:
-    from app.services.agent.kill_switch import is_halted
+def _halted(org_id: int) -> str:
+    """"" when the org may run; otherwise why not (unknown state fails closed)."""
+    from app.services.agent.kill_switch import state
 
-    return bool(is_halted(org_id))
+    current = state(org_id)
+    if not current["halted"]:
+        return ""
+    if not current["known"]:
+        return "emergency stop state could not be verified for this organization"
+    return "emergency stop is engaged for this organization"
 
 
 def _audit(action: str, user: User, org_id: int, session_id: str, request: Request,
@@ -118,8 +124,8 @@ def _guard(db: Session, user: User, session_id: str, request: Request, action: s
     conv = _conversation(db, org_id, session_id)
     if conv is not None and getattr(conv, "archived_at", None) is not None:
         reason = "the run is archived"
-    elif _halted(org_id):
-        reason = "emergency stop is engaged for this organization"
+    elif halted := _halted(org_id):
+        reason = halted if isinstance(halted, str) else "emergency stop is engaged for this organization"
     elif _run_stopped(db, org_id, session_id):
         reason = "the run was stopped by an operator; start a new run instead"
     if reason:

@@ -584,6 +584,8 @@ def _handle_agent_error(result_error: str):
     err = result_error.lower()
     if "emergency stop is engaged" in err:
         raise HTTPException(status_code=423, detail=result_error)
+    if "emergency stop state could not be verified" in err:
+        raise HTTPException(status_code=503, detail=result_error)
     if "529" in result_error or "overloaded" in err or "overloaded_error" in err:
         raise HTTPException(
             status_code=503,
