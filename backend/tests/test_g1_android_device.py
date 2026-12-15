@@ -3,8 +3,6 @@ and device-aware coverage gating."""
 
 import json
 
-import pytest
-
 from tests.android_apk_builder import apk, axml, dex, sample_manifest
 
 
