@@ -166,3 +166,78 @@ def test_traffic_surface_tool_needs_session(tmp_path, monkeypatch):
     refused, ok = asyncio.run(_go())
     assert refused["ok"] is False
     assert ok["ok"] and ok["routes"][0]["template"] == "/x"
+
+
+# ------------------------------------------------------------ AI surface
+
+
+def test_ai_surface_classifies_chat_mcp_rag_and_tools(store):
+    from app.services.agent.ai_surface import ai_surface
+
+    key = "Bearer " + "k" * 24
+    rec(store, "POST", "https://ai.a.test/v1/chat/completions",
+        headers={"Authorization": key, "Content-Type": "application/json"},
+        req_body=json.dumps({"model": "gpt-4o-mini",
+                             "messages": [{"role": "user", "content": "secret question"}],
+                             "tools": [{"type": "function", "function": {"name": "lookup_order",
+                                                                          "parameters": {}}}]}),
+        body=json.dumps({"model": "gpt-4o-mini", "choices": [
+            {"message": {"role": "assistant", "content": "private answer"},
+             "finish_reason": "stop"}]}),
+        resp_headers={"Content-Type": "application/json"})
+    rec(store, "POST", "https://a.test/mcp",
+        req_body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        body=json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+            {"name": "read_file", "inputSchema": {}}]}}),
+        resp_headers={"Content-Type": "application/json", "Mcp-Session-Id": "abc"})
+    rec(store, "POST", "https://a.test/api/ask", req_body=json.dumps({"question": "hi"}),
+        body=json.dumps({"answer": "x", "citations": [{"doc": 1}]}))
+    rec(store, "GET", "https://a.test/documents/12")
+    out = ai_surface(store, "a.test")
+    assert out["ok"] and set(out["categories"]) == {"llm_chat", "mcp_server", "rag_ingest",
+                                                    "agent_tools"}
+    by = {r["template"]: r for r in out["endpoints"]}
+    chat = by["/v1/chat/completions"]
+    assert {"llm_chat", "agent_tools"} <= set(chat["categories"])
+    assert chat["auth_headers"] == ["authorization"]
+    mcp = by["/mcp"]
+    assert "mcp_server" in mcp["categories"] and "mcp_rpc:tools/list" in mcp["indicators"]
+    # weak path on a host that has a strong signal is kept, marked weak
+    assert any(i.startswith("weak_path:") for i in by["/documents/{id}"]["indicators"])
+    assert by["/api/ask"]["message_field"] == "question"
+    assert out["observed_models"] == ["gpt-4o-mini"]
+    assert set(out["observed_tools"]) == {"lookup_order", "read_file"}
+    tools = [r["tool"] for r in out["recommended_tools"]]
+    assert "execute_llm_red_team" in tools and "execute_garak" in tools
+    red = next(r for r in out["recommended_tools"] if r["tool"] == "execute_llm_red_team")
+    assert "tool_enumeration" in red["args"]["categories"]
+    assert {v["category"] for v in out["test_vectors"]} == set(out["categories"])
+    text = json.dumps(out)
+    assert "secret question" not in text and "private answer" not in text and "k" * 24 not in text
+
+
+def test_ai_surface_weak_paths_alone_are_not_ai(store):
+    from app.services.agent.ai_surface import ai_surface
+
+    rec(store, "POST", "https://mail.test/api/chat", req_body=json.dumps({"to": "bob"}),
+        body=json.dumps({"messages": ["hello"]}))
+    rec(store, "GET", "https://mail.test/documents/4", body="<html></html>")
+    rec(store, "GET", "https://mail.test/quiz", body=json.dumps({"choices": ["a", "b"]}))
+    out = ai_surface(store, "mail.test")
+    assert out["ok"] and out["endpoints"] == [] and out["categories"] == []
+    assert "No AI" in out["note"]
+
+
+def test_ai_surface_sse_stream_and_messages_list_hint(store):
+    from app.services.agent.ai_surface import ai_surface
+
+    rec(store, "POST", "https://bot.test/api/chat",
+        req_body=json.dumps({"messages": [{"role": "user", "content": "x"}]}),
+        body='data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"tool_calls":[]}\n\n',
+        resp_headers={"Content-Type": "text/event-stream"})
+    out = ai_surface(store, "bot.test")
+    route = out["endpoints"][0]
+    assert route["streaming"] and "sse:token_stream" in route["indicators"]
+    assert "agent_tools" in route["categories"]
+    red = next(r for r in out["recommended_tools"] if r["tool"] == "execute_llm_red_team")
+    assert "message_field" not in red["args"] and "garak" in red["note"]

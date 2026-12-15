@@ -281,6 +281,7 @@ accepts target approvals).
 | T67 | Government/education asset blocklist | DONE | F2: one-click RoE scope-out preset (.gov, .gov.cc, .mil, .edu, .edu.cc, .ac.cc), admin, audited, off by default (ARTEX blocks by default; not turned on for existing orgs). The agent tool guard already blocks .gov/.mil by default |
 | T68 | Read-only host mounts for workers (tool data, wordlists) | DONE | f1: `PROBE_WORKER_EXTRA_BINDS` under `PROBE_WORKER_EXTRA_BIND_ROOTS`, always read-only at `/mnt/extra/...`; refuses /proc, /sys, /dev, runtime sockets and symlink escapes (docker); kube hostPath readOnly, needs privileged PSS; Helm `sandbox.worker.extraBinds` |
 | T69 | Organization-wide traffic list across runs | DONE | f7: `GET /agent/traffic` (analyst, own organization only, 300 most recent sessions, 5000-row window) and the Traffic page under Agent |
+| T70 | AI surface detector over recorded traffic (LLM chat, MCP, RAG, agent tools) | DONE | g1: `ai_surface` tool (`ai_surface.py`): JSON-RPC 2.0 MCP methods, Mcp-Session-Id, messages/prompt/model, choices/candidates, citations, tools/functions, SSE token and tool-call streams; weak generic paths count only on a host with a strong signal; observed model/tool names, credential header names, test vectors per category and ready `execute_llm_red_team` / `execute_garak` calls; no prompt or body text returned |
 
 ## Inventory: platform and integrations (P)
 

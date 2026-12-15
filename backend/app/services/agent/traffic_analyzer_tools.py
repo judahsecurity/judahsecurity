@@ -15,10 +15,12 @@ from typing import Any, Dict
 
 TRAFFIC_ANALYZER_TOOLS = (
     "traffic_surface",
+    "ai_surface",
 )
 
 TOOL_DOCS = """
 - **traffic_surface**: Route inventory of one host from traffic this session already recorded (backend and sandbox): per method + route template the count, statuses, content types, query/body parameter names, credential header names, actors and a sample evidence id. Args: **host** (bare host, host:port or URL; subdomains included), limit (default 50, max 200). Names only, no values; sends no traffic.
+- **ai_surface**: Find LLM chat, MCP server (JSON-RPC initialize / tools/list ...), RAG ingest/retrieval and agent-tool surfaces in recorded traffic of one host. Returns routes with categories and indicators (weak_path: generic paths that count only on a host with a strong signal), observed model and tool names, credential header names, test vectors per category and ready execute_llm_red_team / execute_garak calls. Args: **host**, limit (default 40, max 100). No prompts, bodies or secrets returned; sends no traffic.
 """
 
 _NO_SESSION = json.dumps({"ok": False, "error": "no agent session in context"})
@@ -53,6 +55,16 @@ class TrafficAnalyzerTools:
         if store is None:
             return _NO_SESSION
         result = await asyncio.to_thread(traffic_surface, store, host, limit=limit)
+        return _dump(result)
+
+    async def ai_surface(self, host: str = "", limit: int = 40, **_: Any) -> str:
+        """Classify recorded exchanges into LLM chat, MCP, RAG and agent-tool surfaces."""
+        from app.services.agent.ai_surface import ai_surface
+
+        store = self._analyzer_store()
+        if store is None:
+            return _NO_SESSION
+        result = await asyncio.to_thread(ai_surface, store, host, limit=limit)
         return _dump(result)
 
 
