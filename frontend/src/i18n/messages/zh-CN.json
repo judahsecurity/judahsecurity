@@ -1870,8 +1870,6 @@
   "findings.oracleEnrichmentComplete": "Oracle 增强完成",
   "findings.enrichedCachedErrorsRefreshTo": "已增强 {value} · 已缓存 {value2} · 错误 {value3}。刷新以查看更新的徽章。",
   "findings.oracleBatchFailed": "Oracle 批处理失败",
-  "common.noData": "无数据",
-  "findings.noFindingsToExport": "没有可导出的发现。",
   "findings.severityEvaluationStarted": "严重性评估已开始",
   "findings.openFindingQueuedRefreshIn": "{queued, plural, other {已将 # 个未处理发现加入队列}}。一分钟后刷新以查看分数。",
   "findings.couldNotStartSeverityEvaluation": "无法启动严重性评估",
@@ -6398,5 +6396,9 @@
   "llmRecordsPurge.failed": "无法清除记录",
   "runReport.button": "报告",
   "runReport.hint": "下载此运行的 Markdown 报告：结果、附证明的发现以及覆盖缺口",
-  "runReport.failed": "无法生成运行报告"
+  "runReport.failed": "无法生成运行报告",
+  "findings.exportCsv": "导出所有匹配项（CSV）",
+  "findings.exportJson": "导出所有匹配项（JSON）",
+  "findings.exportDone": "已导出 {count} 个发现",
+  "findings.exportTruncated": "匹配的发现超过单次导出的上限，文件在上限处截止。请缩小筛选范围以获取其余部分。"
 }

@@ -1870,8 +1870,6 @@
   "findings.oracleEnrichmentComplete": "Oracle-Anreicherung abgeschlossen",
   "findings.enrichedCachedErrorsRefreshTo": "{value} angereichert · {value2} aus Cache · {value3} Fehler. Neu laden, um aktualisierte Badges zu sehen.",
   "findings.oracleBatchFailed": "Oracle-Stapel fehlgeschlagen",
-  "common.noData": "Keine Daten",
-  "findings.noFindingsToExport": "Keine Befunde zum Exportieren.",
   "findings.severityEvaluationStarted": "Schweregradbewertung gestartet",
   "findings.openFindingQueuedRefreshIn": "{queued, plural, one {# offener Befund eingereiht} other {# offene Befunde eingereiht}}. In einer Minute neu laden, um Werte zu sehen.",
   "findings.couldNotStartSeverityEvaluation": "Schweregradbewertung konnte nicht gestartet werden",
@@ -6398,5 +6396,9 @@
   "llmRecordsPurge.failed": "Aufzeichnungen konnten nicht gelöscht werden",
   "runReport.button": "Bericht",
   "runReport.hint": "Markdown-Bericht dieses Laufs herunterladen: Ergebnis, Befunde mit Nachweisen und Abdeckungslücken",
-  "runReport.failed": "Laufbericht konnte nicht erstellt werden"
+  "runReport.failed": "Laufbericht konnte nicht erstellt werden",
+  "findings.exportCsv": "Alle Treffer exportieren (CSV)",
+  "findings.exportJson": "Alle Treffer exportieren (JSON)",
+  "findings.exportDone": "{count} Befunde exportiert",
+  "findings.exportTruncated": "Mehr Befunde passen, als ein Export fasst; die Datei endet an der Obergrenze. Grenzen Sie die Filter ein, um den Rest zu erhalten."
 }

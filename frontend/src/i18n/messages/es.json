@@ -1870,8 +1870,6 @@
   "findings.oracleEnrichmentComplete": "Enriquecimiento de Oracle completado",
   "findings.enrichedCachedErrorsRefreshTo": "{value} enriquecidos · {value2} en caché · {value3} errores. Actualice para ver las insignias.",
   "findings.oracleBatchFailed": "Error en el lote de Oracle",
-  "common.noData": "Sin datos",
-  "findings.noFindingsToExport": "No hay hallazgos que exportar.",
   "findings.severityEvaluationStarted": "Evaluación de severidad iniciada",
   "findings.openFindingQueuedRefreshIn": "{queued, plural, one {# hallazgo abierto en cola} other {# hallazgos abiertos en cola}}. Actualice en un minuto para ver las puntuaciones.",
   "findings.couldNotStartSeverityEvaluation": "No se pudo iniciar la evaluación de severidad",
@@ -6398,5 +6396,9 @@
   "llmRecordsPurge.failed": "No se pudieron purgar los registros",
   "runReport.button": "Informe",
   "runReport.hint": "Descargar un informe Markdown de esta ejecución: resultado, hallazgos con sus pruebas y huecos de cobertura",
-  "runReport.failed": "No se pudo generar el informe de la ejecución"
+  "runReport.failed": "No se pudo generar el informe de la ejecución",
+  "findings.exportCsv": "Exportar todos los que coinciden (CSV)",
+  "findings.exportJson": "Exportar todos los que coinciden (JSON)",
+  "findings.exportDone": "{count} hallazgos exportados",
+  "findings.exportTruncated": "Coinciden más hallazgos de los que caben en una exportación; el archivo se detiene en el límite. Ajusta los filtros para obtener el resto."
 }

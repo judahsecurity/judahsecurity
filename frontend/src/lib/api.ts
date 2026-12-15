@@ -4406,6 +4406,40 @@ class ApiClient {
     return response.data;
   }
 
+  /** Server-side export of every finding matching the list filters (org-scoped, capped). */
+  async exportFindings(params: {
+    format: 'csv' | 'json';
+    opes_category?: string;
+    severity?: string;
+    status?: string;
+    detected_by?: string;
+    q?: string;
+    kev?: boolean;
+    exclude_triaged?: boolean;
+    include_out_of_scope?: boolean;
+  }): Promise<{ blob: Blob; filename: string; total: number; truncated: boolean }> {
+    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== '' && v !== false));
+    let response;
+    try {
+      response = await this.client.get('/vulnerabilities/export', { params: clean, responseType: 'blob', timeout: 300000 });
+    } catch (err) {
+      // A blob response hides the JSON error body; parse it for getApiErrorMessage.
+      const res = (err as { response?: { data?: unknown } }).response;
+      if (res && typeof Blob !== 'undefined' && res.data instanceof Blob) {
+        try { res.data = JSON.parse(await res.data.text()); } catch { /* keep the blob */ }
+      }
+      throw err;
+    }
+    const disposition = String(response.headers['content-disposition'] || '');
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return {
+      blob: response.data as Blob,
+      filename: match ? match[1] : `findings.${params.format}`,
+      total: Number(response.headers['x-export-total'] || 0),
+      truncated: response.headers['x-export-truncated'] === 'true',
+    };
+  }
+
   async getFindingsSummary(params?: {
     organizationId?: number;
     groupBy?: string;

@@ -67,7 +67,7 @@ import Link from 'next/link';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { BulkReportStateMenu } from '@/components/findings/BulkReportStateMenu';
-import { formatDate, downloadCSV, cn } from '@/lib/utils';
+import { formatDate, cn } from '@/lib/utils';
 import { RemediationPanel } from '@/components/remediation/RemediationPanel';
 import { type AgentDetection } from '@/components/findings/DemonstratedChain';
 import { type ScannerDetection } from '@/components/findings/DetectionPanel';
@@ -1873,47 +1873,34 @@ export default function FindingsPage() {
     }
   };
 
-  const handleExport = () => {
-    if (filteredFindings.length === 0) {
-      toast({
-        title: tl('common.noData'),
-        description: tl('findings.noFindingsToExport'),
-        variant: 'destructive',
+  // Server-side export: every finding matching the current filters, not
+  // just the page that is loaded.
+  const handleExport = async (format: 'csv' | 'json') => {
+    try {
+      const res = await api.exportFindings({
+        format,
+        opes_category: selectedSeverity || undefined,
+        detected_by: onlyAgent ? 'agent' : undefined,
+        q: searchQuery.trim() || undefined,
+        kev: onlyKev || undefined,
+        exclude_triaged: onlyNeedsTriage || undefined,
       });
-      return;
+      const url = window.URL.createObjectURL(res.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast({
+        title: tl('findings.exportDone', { count: res.total }),
+        description: res.truncated ? tl('findings.exportTruncated') : undefined,
+        variant: res.truncated ? 'destructive' : undefined,
+      });
+    } catch (err) {
+      toast({ title: tl('common.exportFailed'), description: getApiErrorMessage(err, tl('errors.exportFailed')), variant: 'destructive' });
     }
-
-    downloadCSV(
-      filteredFindings.map((f) => ({
-        title: f.title || f.name || '',
-        severity: f.severity,
-        host: f.host || '',
-        template_id: f.template_id || '',
-        cve_id: f.cve_id || '',
-        cvss_score: f.cvss_score || '',
-        status: f.status || 'open',
-        detected_by: f.detected_by || '',
-        matched_at: f.matched_at || '',
-        first_detected: f.first_detected || f.created_at,
-        description: f.description || '',
-        verification_level: f.verification_level || '',
-        poe_level: f.poe_level ?? '',
-        poe_basis: f.poe_basis || '',
-        last_replay_verdict: f.last_replay_verdict || '',
-        last_replay_at: f.last_replay_at || '',
-        evidence_count: f.evidence_count ?? 0,
-        evidence_digest: f.evidence_digest || '',
-        evidence_stale: (f.evidence_stale || []).join(' '),
-        report_state: f.report_state || 'none',
-        confidence_rationale: f.confidence_rationale || '',
-        counterevidence: f.counterevidence || '',
-      })),
-      'findings'
-    );
-    toast({
-      title: tl('common.exportStarted'),
-      description: tl('assets.yourCsvFileIsBeing'),
-    });
   };
 
   // Severity order for sorting (lower = higher priority)
@@ -2187,10 +2174,18 @@ export default function FindingsPage() {
               <Filter className="h-4 w-4 mr-2" />
               {tl('common.moreFilters')}
             </Button>
-            <Button variant="outline" size="sm" onClick={handleExport}>
-              <Download className="h-4 w-4 mr-2" />
-              {tl('common.exportReport')}
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <Download className="h-4 w-4 mr-2" />
+                  {tl('common.exportReport')}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => handleExport('csv')}>{tl('findings.exportCsv')}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleExport('json')}>{tl('findings.exportJson')}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="outline"
               size="sm"

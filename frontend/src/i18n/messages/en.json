@@ -1870,8 +1870,6 @@
   "findings.oracleEnrichmentComplete": "Oracle enrichment complete",
   "findings.enrichedCachedErrorsRefreshTo": "{value} enriched · {value2} cached · {value3} errors. Refresh to see updated badges.",
   "findings.oracleBatchFailed": "Oracle batch failed",
-  "common.noData": "No Data",
-  "findings.noFindingsToExport": "No findings to export.",
   "findings.severityEvaluationStarted": "Severity evaluation started",
   "findings.openFindingQueuedRefreshIn": "{queued, plural, one {# open finding} other {# open findings}} queued. Refresh in a minute to see scores.",
   "findings.couldNotStartSeverityEvaluation": "Could not start severity evaluation",
@@ -6398,5 +6396,9 @@
   "llmRecordsPurge.failed": "Could not purge records",
   "runReport.button": "Report",
   "runReport.hint": "Download a Markdown report of this run: outcome, findings with their proof, and coverage gaps",
-  "runReport.failed": "Could not build the run report"
+  "runReport.failed": "Could not build the run report",
+  "findings.exportCsv": "Export all matching (CSV)",
+  "findings.exportJson": "Export all matching (JSON)",
+  "findings.exportDone": "Exported {count} findings",
+  "findings.exportTruncated": "More findings match than one export holds; the file stops at the cap. Narrow the filters to get the rest."
 }

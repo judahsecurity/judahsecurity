@@ -1870,8 +1870,6 @@
   "findings.oracleEnrichmentComplete": "Enrichissement Oracle terminé",
   "findings.enrichedCachedErrorsRefreshTo": "{value} enrichis · {value2} en cache · {value3} erreurs. Actualisez pour voir les badges.",
   "findings.oracleBatchFailed": "Échec du lot Oracle",
-  "common.noData": "Aucune donnée",
-  "findings.noFindingsToExport": "Aucun résultat à exporter.",
   "findings.severityEvaluationStarted": "Évaluation de la sévérité démarrée",
   "findings.openFindingQueuedRefreshIn": "{queued, plural, one {# résultat ouvert en file} other {# résultats ouverts en file}}. Actualisez dans une minute pour voir les scores.",
   "findings.couldNotStartSeverityEvaluation": "Impossible de démarrer l'évaluation de la sévérité",
@@ -6398,5 +6396,9 @@
   "llmRecordsPurge.failed": "Impossible de purger les enregistrements",
   "runReport.button": "Rapport",
   "runReport.hint": "Télécharger un rapport Markdown de cette exécution : résultat, constats avec leurs preuves et lacunes de couverture",
-  "runReport.failed": "Impossible de générer le rapport d’exécution"
+  "runReport.failed": "Impossible de générer le rapport d’exécution",
+  "findings.exportCsv": "Exporter tous les résultats (CSV)",
+  "findings.exportJson": "Exporter tous les résultats (JSON)",
+  "findings.exportDone": "{count} constats exportés",
+  "findings.exportTruncated": "Plus de constats correspondent qu’un export ne peut en contenir ; le fichier s’arrête à la limite. Affinez les filtres pour obtenir le reste."
 }
