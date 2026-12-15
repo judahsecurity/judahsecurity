@@ -58,6 +58,7 @@ import { useToast } from '@/hooks/use-toast';
 import { BatchRunActions } from '@/components/agent/BatchRunActions';
 import { useAuth } from '@/store/auth';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 type PendingToolConfirmation = {
   token: string;
@@ -264,35 +265,35 @@ const STATUS_ICON: Record<string, React.ReactNode> = {
 };
 
 const BRIEF_SECTIONS: { key: keyof Omit<AnalystBrief, 'title'>; label: string; icon: React.ReactNode; accent: string }[] = [
-  { key: 'what_is_it',            label: 'What is this vulnerability?',        icon: <BookOpen className="h-4 w-4" />,    accent: 'border-blue-500/30 bg-blue-500/5' },
-  { key: 'attack_vector_summary', label: 'Attack vector',                       icon: <Globe className="h-4 w-4" />,       accent: 'border-orange-500/30 bg-orange-500/5' },
-  { key: 'attack_scenario',       label: 'How would an attacker exploit this?', icon: <Crosshair className="h-4 w-4" />,   accent: 'border-red-500/30 bg-red-500/5' },
-  { key: 'real_world_likelihood', label: 'Real-world exploitation likelihood',  icon: <BarChart2 className="h-4 w-4" />,   accent: 'border-purple-500/30 bg-purple-500/5' },
-  { key: 'affected_if',           label: 'You are affected if…',                icon: <Code2 className="h-4 w-4" />,       accent: 'border-yellow-500/30 bg-yellow-500/5' },
-  { key: 'not_affected_if',       label: 'You are NOT affected if…',            icon: <ShieldCheck className="h-4 w-4" />, accent: 'border-green-500/30 bg-green-500/5' },
+  { key: 'what_is_it',            get label() { return tr('agent.whatIsThisVulnerability'); },        icon: <BookOpen className="h-4 w-4" />,    accent: 'border-blue-500/30 bg-blue-500/5' },
+  { key: 'attack_vector_summary', get label() { return tr('common.attackVector'); },                       icon: <Globe className="h-4 w-4" />,       accent: 'border-orange-500/30 bg-orange-500/5' },
+  { key: 'attack_scenario',       get label() { return tr('agent.howWouldAnAttackerExploit'); }, icon: <Crosshair className="h-4 w-4" />,   accent: 'border-red-500/30 bg-red-500/5' },
+  { key: 'real_world_likelihood', get label() { return tr('agent.realWorldExploitationLikelihood'); },  icon: <BarChart2 className="h-4 w-4" />,   accent: 'border-purple-500/30 bg-purple-500/5' },
+  { key: 'affected_if',           get label() { return tr('agent.youAreAffectedIf'); },                icon: <Code2 className="h-4 w-4" />,       accent: 'border-yellow-500/30 bg-yellow-500/5' },
+  { key: 'not_affected_if',       get label() { return tr('agent.youAreNotAffectedIf'); },            icon: <ShieldCheck className="h-4 w-4" />, accent: 'border-green-500/30 bg-green-500/5' },
 ];
 
 const EXPLOITABILITY_TIER_META: Record<string, { label: string; color: string; bg: string; border: string; bar: number }> = {
-  push_button:   { label: 'Push-Button',   color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       bar: 5 },
-  opportunistic: { label: 'Opportunistic', color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', bar: 4 },
-  moderate:      { label: 'Moderate',      color: 'text-yellow-700 dark:text-yellow-400', bg: 'bg-yellow-50 dark:bg-yellow-950/30', border: 'border-yellow-200 dark:border-yellow-800', bar: 3 },
-  targeted:      { label: 'Targeted',      color: 'text-blue-700 dark:text-blue-400',     bg: 'bg-blue-50 dark:bg-blue-950/40',     border: 'border-blue-200 dark:border-blue-800',     bar: 2 },
-  theoretical:   { label: 'Theoretical',   color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   bar: 1 },
+  push_button:   { get label() { return tr('common.pushButton'); },   color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       bar: 5 },
+  opportunistic: { get label() { return tr('common.opportunistic'); }, color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', bar: 4 },
+  moderate:      { get label() { return tr('common.moderate'); },      color: 'text-yellow-700 dark:text-yellow-400', bg: 'bg-yellow-50 dark:bg-yellow-950/30', border: 'border-yellow-200 dark:border-yellow-800', bar: 3 },
+  targeted:      { get label() { return tr('common.targeted'); },      color: 'text-blue-700 dark:text-blue-400',     bg: 'bg-blue-50 dark:bg-blue-950/40',     border: 'border-blue-200 dark:border-blue-800',     bar: 2 },
+  theoretical:   { get label() { return tr('common.theoretical'); },   color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   bar: 1 },
 };
 
 const ATTACK_PATH_META: Record<AttackPathClass, { label: string; icon: React.ReactNode; color: string; bg: string; border: string; tooltip: string }> = {
-  exploit_public_facing:      { label: 'Direct Exploit',       icon: <Globe className="h-3 w-3" />,          color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       tooltip: 'T1190 — Attacker directly exploits an internet-facing service.' },
-  phishing_delivery:          { label: 'Phishing Delivery',    icon: <Mail className="h-3 w-3" />,            color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', tooltip: 'T1566 — Exploit is delivered via email or malicious link.' },
-  lateral_movement_required:  { label: 'Lateral Movement',     icon: <ArrowRightLeft className="h-3 w-3" />,  color: 'text-purple-700 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-950/40', border: 'border-purple-200 dark:border-purple-800', tooltip: 'T1021/T1550 — Requires an existing foothold on another host.' },
-  valid_credentials_required: { label: 'Credential-Dependent', icon: <Key className="h-3 w-3" />,             color: 'text-yellow-700 dark:text-yellow-400', bg: 'bg-yellow-50 dark:bg-yellow-950/30', border: 'border-yellow-200 dark:border-yellow-800', tooltip: 'T1078 — Attack requires valid credentials.' },
-  supply_chain:               { label: 'Supply Chain',          icon: <Package className="h-3 w-3" />,        color: 'text-blue-700 dark:text-blue-400',     bg: 'bg-blue-50 dark:bg-blue-950/40',     border: 'border-blue-200 dark:border-blue-800',     tooltip: 'T1195 — Compromise via a malicious dependency or update mechanism.' },
-  unknown:                    { label: 'Unknown Path',           icon: <HelpCircle className="h-3 w-3" />,    color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   tooltip: 'Insufficient information to classify the initial access technique.' },
+  exploit_public_facing:      { get label() { return tr('common.directExploit'); },       icon: <Globe className="h-3 w-3" />,          color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       get tooltip() { return tr('agent.t1190AttackerDirectlyExploitsAn'); } },
+  phishing_delivery:          { get label() { return tr('common.phishingDelivery'); },    icon: <Mail className="h-3 w-3" />,            color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', get tooltip() { return tr('agent.t1566ExploitIsDeliveredVia'); } },
+  lateral_movement_required:  { get label() { return tr('common.lateralMovement'); },     icon: <ArrowRightLeft className="h-3 w-3" />,  color: 'text-purple-700 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-950/40', border: 'border-purple-200 dark:border-purple-800', get tooltip() { return tr('agent.t1021T1550RequiresAnExisting'); } },
+  valid_credentials_required: { get label() { return tr('common.credentialDependent'); }, icon: <Key className="h-3 w-3" />,             color: 'text-yellow-700 dark:text-yellow-400', bg: 'bg-yellow-50 dark:bg-yellow-950/30', border: 'border-yellow-200 dark:border-yellow-800', get tooltip() { return tr('agent.t1078AttackRequiresValidCredentials'); } },
+  supply_chain:               { get label() { return tr('common.supplyChain'); },          icon: <Package className="h-3 w-3" />,        color: 'text-blue-700 dark:text-blue-400',     bg: 'bg-blue-50 dark:bg-blue-950/40',     border: 'border-blue-200 dark:border-blue-800',     get tooltip() { return tr('agent.t1195CompromiseViaAMalicious'); } },
+  unknown:                    { get label() { return tr('common.unknownPath'); },           icon: <HelpCircle className="h-3 w-3" />,    color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   get tooltip() { return tr('agent.insufficientInformationToClassifyThe'); } },
 };
 
 const LATERAL_MOVEMENT_META: Record<LateralMovementPotential, { label: string; color: string; bg: string; border: string; tooltip: string }> = {
-  high:   { label: 'High Pivot Risk',   color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       tooltip: 'Exploitation enables wide lateral movement.' },
-  medium: { label: 'Medium Pivot Risk', color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', tooltip: 'Limited pivot capability.' },
-  low:    { label: 'Low Pivot Risk',    color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   tooltip: 'Isolated blast radius.' },
+  high:   { get label() { return tr('agent.highPivotRisk'); },   color: 'text-red-700 dark:text-red-400',       bg: 'bg-red-50 dark:bg-red-950/40',       border: 'border-red-200 dark:border-red-800',       get tooltip() { return tr('agent.exploitationEnablesWideLateralMovement'); } },
+  medium: { get label() { return tr('agent.mediumPivotRisk'); }, color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', border: 'border-orange-200 dark:border-orange-800', get tooltip() { return tr('agent.limitedPivotCapability'); } },
+  low:    { get label() { return tr('agent.lowPivotRisk'); },    color: 'text-slate-600 dark:text-slate-400',   bg: 'bg-slate-50 dark:bg-slate-900/40',   border: 'border-slate-200 dark:border-slate-700',   get tooltip() { return tr('agent.isolatedBlastRadius'); } },
 };
 
 // ═══════════════════════════════════════════════════════
@@ -305,6 +306,7 @@ const SECTION_LABELS = new Set([
 ]);
 
 function AgentMessageContent({ content }: { content: string }) {
+  const { t } = useI18n();
   const VERDICT_RE = /^VERDICT:\s*(.+)$/;
   const SECTION_RE = /^([A-Z][A-Z\s]+):$/;
   const BULLET_RE = /^[•\-]\s/;
@@ -331,7 +333,7 @@ function AgentMessageContent({ content }: { content: string }) {
       const catStyle = cat ? (CATEGORY_STYLES[cat] ?? '') : '';
       elements.push(
         <div key={key++} className="flex items-center gap-2 flex-wrap">
-          <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">Verdict</span>
+          <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">{t('common.verdict')}</span>
           {cat && <span className={cn('px-2 py-0.5 rounded text-xs font-bold', catStyle)}>{cat}</span>}
           <span className="text-sm font-semibold">{rest.replace(/^P[0-4]\s*—?\s*/, '')}</span>
         </div>
@@ -387,18 +389,20 @@ function CategoryBadge({ cat }: { cat: string }) {
 }
 
 function ConfidenceBadge({ c }: { c: string }) {
+  const { t } = useI18n();
   const col = c === 'high' ? 'text-green-400' : c === 'medium' ? 'text-yellow-400' : 'text-muted-foreground';
-  return <span className={cn('text-xs font-medium', col)}>{c} confidence</span>;
+  return <span className={cn('text-xs font-medium', col)}>{t('agent.confidence', { c })}</span>;
 }
 
 function ExploitabilityBadge({ score, tier }: { score: number; tier: string }) {
+  const { t } = useI18n();
   const meta = EXPLOITABILITY_TIER_META[tier] ?? EXPLOITABILITY_TIER_META.moderate;
   return (
     <div className={cn('rounded-xl border px-4 py-3 flex items-center gap-4', meta.bg, meta.border)}>
       <div className="flex-1 min-w-0">
-        <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">Exploitability Index</p>
+        <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">{t('common.exploitabilityIndex')}</p>
         <p className={cn('text-lg font-bold leading-tight', meta.color)}>{meta.label}</p>
-        <p className="text-xs text-muted-foreground mt-0.5">Practical exploitation difficulty · not CVSS severity</p>
+        <p className="text-xs text-muted-foreground mt-0.5">{t('agent.practicalExploitationDifficultyNotCvss')}</p>
       </div>
       <div className="flex flex-col items-center gap-1.5 shrink-0">
         <span className={cn('text-3xl font-black tabular-nums', meta.color)}>{score.toFixed(1)}</span>
@@ -407,7 +411,7 @@ function ExploitabilityBadge({ score, tier }: { score: number; tier: string }) {
             <div key={p} className={cn('h-1.5 w-5 rounded-full', p <= meta.bar ? meta.color.replace('text-', 'bg-').replace(' dark:text-', ' dark:bg-') : 'bg-muted')} />
           ))}
         </div>
-        <span className="text-[9px] text-muted-foreground">out of 5</span>
+        <span className="text-[9px] text-muted-foreground">{t('agent.outOf5')}</span>
       </div>
     </div>
   );
@@ -430,13 +434,14 @@ function AttackContextBadges({ attackPath, lateralMovement }: { attackPath?: Att
 }
 
 function AnalystBriefPanel({ brief }: { brief: AnalystBrief }) {
+  const { t } = useI18n();
   return (
     <section>
       <div className="mb-3 space-y-1">
         <h4 className="text-sm font-semibold flex items-center gap-2">
           <BookOpen className="h-4 w-4 text-primary" />
-          Vulnerability Intelligence
-          <span className="text-[10px] font-normal text-muted-foreground ml-1">AI-generated · verify before citing</span>
+          {t('settings.apiKeys.group.vulnIntel')}
+          <span className="text-[10px] font-normal text-muted-foreground ml-1">{t('agent.aiGeneratedVerifyBeforeCiting')}</span>
         </h4>
         {brief.title && <p className="text-base font-semibold text-foreground leading-snug pl-6">{brief.title}</p>}
       </div>
@@ -460,11 +465,12 @@ function AnalystBriefPanel({ brief }: { brief: AnalystBrief }) {
 }
 
 function FindingDetail({ f }: { f: OracleFinding }) {
+  const { t: tl } = useI18n();
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button size="sm" variant="outline" onClick={() => setOpen(true)} className="gap-1 mt-2">
-        <Eye className="h-3.5 w-3.5" /> Full analysis
+        <Eye className="h-3.5 w-3.5" /> {tl('common.fullAnalysis')}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
@@ -486,7 +492,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
           <div className="space-y-5 pt-2">
             {f.analyst_brief?.what_is_it && <AnalystBriefPanel brief={f.analyst_brief} />}
             <section>
-              <h4 className="text-sm font-semibold mb-2">OPES Components</h4>
+              <h4 className="text-sm font-semibold mb-2">{tl('common.opesComponents')}</h4>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
                 {(Object.entries(f.opes.components) as [string, number][]).map(([k, v]) => (
                   <div key={k} className="rounded-lg border p-2">
@@ -504,7 +510,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
               </ul>
             </section>
             <section>
-              <h4 className="text-sm font-semibold mb-2">CVSS Reconciliation</h4>
+              <h4 className="text-sm font-semibold mb-2">{tl('common.cvssReconciliation')}</h4>
               <div className="rounded-lg border p-3 text-sm space-y-1">
                 <p>
                   <span className="text-muted-foreground">Reconciled: </span>
@@ -522,7 +528,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
               </div>
             </section>
             <section>
-              <h4 className="text-sm font-semibold mb-2">Preconditions</h4>
+              <h4 className="text-sm font-semibold mb-2">{tl('common.preconditions')}</h4>
               <div className="space-y-2">
                 {f.preconditions_evaluated.map((e) => (
                   <div key={e.precondition.id} className="rounded-lg border p-3">
@@ -543,7 +549,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
             </section>
             {f.verification_tasks && f.verification_tasks.length > 0 && (
               <section>
-                <h4 className="text-sm font-semibold mb-2">Open Verification Tasks</h4>
+                <h4 className="text-sm font-semibold mb-2">{tl('agent.openVerificationTasks')}</h4>
                 <div className="space-y-2">
                   {f.verification_tasks.map((t) => (
                     <div key={t.id} className="rounded-lg border p-3 text-xs space-y-1">
@@ -556,7 +562,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
               </section>
             )}
             <section>
-              <h4 className="text-sm font-semibold mb-1">Recommendation</h4>
+              <h4 className="text-sm font-semibold mb-1">{tl('common.recommendation')}</h4>
               <p className="text-sm text-muted-foreground whitespace-pre-wrap">{f.recommendation}</p>
             </section>
           </div>
@@ -567,6 +573,7 @@ function FindingDetail({ f }: { f: OracleFinding }) {
 }
 
 function OpenFindingsTable({ findings, onSelect }: { findings: OracleFinding[]; onSelect: (f: OracleFinding) => void }) {
+  const { t } = useI18n();
   const [selected, setSelected] = useState<OracleFinding | null>(null);
   return (
     <>
@@ -575,10 +582,10 @@ function OpenFindingsTable({ findings, onSelect }: { findings: OracleFinding[]; 
           <TableHeader>
             <TableRow>
               <TableHead>CVE</TableHead>
-              <TableHead>Asset</TableHead>
+              <TableHead>{t('common.asset')}</TableHead>
               <TableHead>OPES</TableHead>
-              <TableHead className="hidden md:table-cell">Label</TableHead>
-              <TableHead className="hidden lg:table-cell">Confidence</TableHead>
+              <TableHead className="hidden md:table-cell">{t('common.label')}</TableHead>
+              <TableHead className="hidden lg:table-cell">{t('common.confidence')}</TableHead>
               <TableHead className="w-8" />
             </TableRow>
           </TableHeader>
@@ -586,7 +593,7 @@ function OpenFindingsTable({ findings, onSelect }: { findings: OracleFinding[]; 
             {findings.length === 0 && (
               <TableRow>
                 <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                  No open findings yet.
+                  {t('agent.noOpenFindingsYet')}
                 </TableCell>
               </TableRow>
             )}
@@ -625,6 +632,7 @@ function OpenFindingsTable({ findings, onSelect }: { findings: OracleFinding[]; 
 }
 
 function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitation: any; analysis_status?: string; analysis_error?: string } }) {
+  const { t } = useI18n();
   const cve = data.cve ?? {} as any;
   const a = data.analysis ?? {} as any;
   const e = data.exploitation ?? {} as any;
@@ -648,7 +656,7 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
         <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
           {a.attack_path_class && <Badge variant="outline" className="text-[10px]">{String(a.attack_path_class).replace(/_/g, ' ')}</Badge>}
           {a.lateral_movement_potential && <Badge variant="outline" className="text-[10px]">lateral: {a.lateral_movement_potential}</Badge>}
-          {cve.in_kev && <Badge variant="destructive" className="text-[10px]">CISA KEV</Badge>}
+          {cve.in_kev && <Badge variant="destructive" className="text-[10px]">{t('common.cisaKev')}</Badge>}
           {a.cvss_reconciliation?.correct_score != null && <span className="font-semibold text-foreground">{Number(a.cvss_reconciliation.correct_score).toFixed(1)}</span>}
         </div>
       </div>
@@ -657,7 +665,7 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
         <div className="rounded-lg border border-yellow-500/40 bg-yellow-500/5 p-3 text-sm text-yellow-300 flex items-start gap-2">
           <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
           <div>
-            <p className="font-medium">CVE intelligence found, analysis incomplete</p>
+            <p className="font-medium">{t('agent.cveIntelligenceFoundAnalysisIncomplete')}</p>
             <p className="text-xs opacity-90">{data.analysis_error}</p>
           </div>
         </div>
@@ -668,18 +676,18 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
       {e && (e.in_kev_sources?.length || e.metasploit_available || e.vulncheck_reported_exploited || e.ransomware_associated || e.zero_day_confirmed) && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm flex items-center gap-2"><Flame className="h-4 w-4 text-primary" /> Exploitation Evidence</CardTitle>
+            <CardTitle className="text-sm flex items-center gap-2"><Flame className="h-4 w-4 text-primary" /> {t('common.exploitationEvidence')}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs space-y-1.5">
-            {e.in_kev_sources?.map((src: string) => <p key={src}><Badge variant="destructive" className="mr-2 text-[10px]">{src}</Badge>confirmed exploited</p>)}
-            {e.ransomware_associated && <p><Badge variant="destructive" className="mr-2 text-[10px]">ransomware</Badge>used by ransomware operators</p>}
-            {e.zero_day_confirmed && <p><Badge variant="destructive" className="mr-2 text-[10px]">0day</Badge>exploited before patch existed</p>}
-            {e.vulncheck_reported_exploited && <p><Badge variant="outline" className="mr-2 text-[10px]">VulnCheck</Badge>reported in the wild</p>}
-            {e.vulncheck_weaponized && <p><Badge variant="outline" className="mr-2 text-[10px]">VulnCheck</Badge>validated weaponised exploit</p>}
-            {e.vulncheck_threat_actor_count > 0 && <p><Badge variant="outline" className="mr-2 text-[10px]">threat actors</Badge>linked to {e.vulncheck_threat_actor_count} group(s)</p>}
-            {e.metasploit_available && <p><Badge variant="outline" className="mr-2 text-[10px]">Metasploit</Badge>{e.metasploit_module_count > 1 ? `${e.metasploit_module_count} modules available` : 'module available (push-button)'}</p>}
-            {e.cisa_ssvc_decision && <p><Badge variant="outline" className="mr-2 text-[10px]">CISA SSVC</Badge>{e.cisa_ssvc_decision}</p>}
-            {e.recent_poc_days > 0 && e.recent_poc_days <= 30 && <p><Badge variant="outline" className="mr-2 text-[10px]">PoC</Badge>public PoC within {e.recent_poc_days} days</p>}
+            {e.in_kev_sources?.map((src: string) => <p key={src}><Badge variant="destructive" className="mr-2 text-[10px]">{src}</Badge>{t('common.confirmedExploited')}</p>)}
+            {e.ransomware_associated && <p><Badge variant="destructive" className="mr-2 text-[10px]">{t('common.ransomware')}</Badge>{t('agent.usedByRansomwareOperators')}</p>}
+            {e.zero_day_confirmed && <p><Badge variant="destructive" className="mr-2 text-[10px]">{t('common.n0day')}</Badge>{t('agent.exploitedBeforePatchExisted')}</p>}
+            {e.vulncheck_reported_exploited && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.vulncheck')}</Badge>{t('agent.reportedInTheWild')}</p>}
+            {e.vulncheck_weaponized && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.vulncheck')}</Badge>{t('agent.validatedWeaponisedExploit')}</p>}
+            {e.vulncheck_threat_actor_count > 0 && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.threatActors')}</Badge>{t('common.linkedTo')} {e.vulncheck_threat_actor_count} group(s)</p>}
+            {e.metasploit_available && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.metasploit')}</Badge>{e.metasploit_module_count > 1 ? t('agent.modulesAvailable', { metasploit_module_count: e.metasploit_module_count }) : t('agent.moduleAvailablePushButton')}</p>}
+            {e.cisa_ssvc_decision && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.cisaSsvc')}</Badge>{e.cisa_ssvc_decision}</p>}
+            {e.recent_poc_days > 0 && e.recent_poc_days <= 30 && <p><Badge variant="outline" className="mr-2 text-[10px]">{t('common.poc')}</Badge>{t('agent.publicPocWithin')} {e.recent_poc_days} {t('common.days')}</p>}
           </CardContent>
         </Card>
       )}
@@ -687,8 +695,8 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
       {a.preconditions?.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /> Preconditions</CardTitle>
-            <CardDescription className="text-xs">Facts that must hold for exploitation. Verify each on the target.</CardDescription>
+            <CardTitle className="text-sm flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /> {t('common.preconditions')}</CardTitle>
+            <CardDescription className="text-xs">{t('agent.factsThatMustHoldFor')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             {a.preconditions.map((p: any) => (
@@ -713,6 +721,7 @@ function CveLookupResult({ data }: { data: { cve: any; analysis: any; exploitati
 // ═══════════════════════════════════════════════════════
 
 function AgentPageContent() {
+  const { t: tl } = useI18n();
   const searchParams = useSearchParams();
   const router = useRouter();
 
@@ -839,8 +848,8 @@ function AgentPageContent() {
   const refuseViewer = (): boolean => {
     if (!viewerOnlyRef.current) return false;
     toast({
-      title: 'Read-only access',
-      description: 'Starting or controlling agent runs needs the analyst role.',
+      title: tl('common.readOnlyAccess'),
+      description: tl('agent.startingOrControllingAgentRuns'),
       variant: 'destructive',
     });
     return true;
@@ -962,7 +971,7 @@ function AgentPageContent() {
               token: next.token,
               tool_name: next.tool_name,
               tool_args: next.tool_args || {},
-              message: `Tool '${next.tool_name}' requires operator approval before continuing.`,
+              message: tl('agent.toolRequiresOperatorApprovalBefore', { tool_name: next.tool_name }),
               ai_review: next.ai_review,
               risk: next.risk,
               rule_id: next.rule_id,
@@ -976,7 +985,7 @@ function AgentPageContent() {
     refresh();
     const timer = setInterval(refresh, 2500);
     return () => { active = false; clearInterval(timer); };
-  }, [sessionId, loading]);
+  }, [sessionId, loading, tl]);
 
   const hasInFlightTool = () => {
     if (toolInFlightRef.current) return true;
@@ -1004,9 +1013,9 @@ function AgentPageContent() {
       })
       .catch((err: unknown) => {
         setAgentAvailable(false);
-        setAgentStatusHint(getApiErrorMessage(err as Error, 'Could not reach agent status.'));
+        setAgentStatusHint(getApiErrorMessage(err as Error, tl('agent.couldNotReachAgentStatus')));
       });
-  }, []);
+  }, [tl]);
 
   useEffect(() => {
     if (mode !== 'pilot') { setPilotStatus(null); return; }
@@ -1153,35 +1162,35 @@ function AgentPageContent() {
       if (typeof data.limit_usd === 'number') setSpendLimit(data.limit_usd);
       if (data.capped) {
         toast({
-          title: 'Spend cap reached',
-          description: `Stopped at $${Number(data.cost_usd || 0).toFixed(4)} of $${Number(data.limit_usd || 0).toFixed(2)}.`,
+          title: tl('agent.spendCapReached'),
+          description: tl('agent.stoppedAtOf', { value: Number(data.cost_usd || 0).toFixed(4), value2: Number(data.limit_usd || 0).toFixed(2) }),
         });
       }
     } else if (msgType === 'steered') {
       toast({
-        title: 'Steer queued',
-        description: String(data.message || 'Operator instruction will apply on the next think turn.'),
+        title: tl('common.steerQueued'),
+        description: String(data.message || tl('agent.operatorInstructionNextTurn')),
       });
     } else if (msgType === 'specialist_question') {
       // A specialist paused on ask_operator: same flow as the lead agent's questions.
       setRunPanelTab('control');
       toast({
-        title: `${String(data.specialist || 'A specialist')} is waiting for you`,
-        description: String(data.question || 'Answer it in Run control.'),
+        title: data.specialist ? tl('agent.specialistIsWaiting', { specialist: String(data.specialist) }) : tl('agent.aSpecialistIsWaiting'),
+        description: String(data.question || tl('agent.answerItInRunControl')),
       });
     } else if (msgType === 'shared_browser') {
       // P10: a human-verification step or a change of browser control.
       if (data.event === 'human_verification_required') {
         setRunPanelTab('browser');
         toast({
-          title: 'The agent needs a human in its browser',
-          description: 'Take over in the Browser tab, complete the check, then hand back.',
+          title: tl('agent.theAgentNeedsAHuman'),
+          description: tl('agent.takeOverInTheBrowser'),
         });
       }
     } else if (msgType === 'compacted') {
       toast({
-        title: 'Context compacted',
-        description: String(data.brief || 'Older steps were summarized to keep the hunt in-window.'),
+        title: tl('common.contextCompacted'),
+        description: String(data.brief || tl('agent.olderStepsSummarized')),
       });
     } else if (msgType === 'response') {
       setLiveSteps([]); setLoading(false);
@@ -1202,7 +1211,7 @@ function AgentPageContent() {
       });
       if (typeof data.warning === 'string' && data.warning.trim()) {
         toast({
-          title: 'AI provider degraded',
+          title: tl('agent.aiProviderDegraded'),
           description: data.warning,
         });
       }
@@ -1211,8 +1220,8 @@ function AgentPageContent() {
       if (sid) api.getAgentSessionChain(sid, true).then(setChainData).catch(() => {});
     } else if (msgType === 'cancelled') {
       setLiveSteps([]); setLoading(false);
-      const msg = (data.message as string) || 'Stopped by operator.';
-      toast({ title: 'Stopped', description: msg });
+      const msg = (data.message as string) || tl('agent.stoppedByOperator');
+      toast({ title: tl('common.stopped'), description: msg });
       setMessages((prev) => {
         if (prev.some((m) => typeof m.content === 'string' && m.content.startsWith('Stopped by operator'))) {
           return prev;
@@ -1224,18 +1233,18 @@ function AgentPageContent() {
     } else if (msgType === 'queued') {
       // f4a: past the org's running-run limit; the run starts when a slot frees.
       setLoading(false);
-      toast({ title: 'Run queued', description: (data.message as string) || undefined });
+      toast({ title: tl('agent.runQueued'), description: (data.message as string) || undefined });
     } else if (msgType === 'run_status') {
       if (data.run_in_progress === true) setLoading(true);
     } else if (msgType === 'error') {
       setLiveSteps([]); setLoading(false);
-      const errMsg = (data.message as string) || 'Unknown error';
-      toast({ variant: 'destructive', title: 'Agent error', description: errMsg });
+      const errMsg = (data.message as string) || tl('common.unknownError');
+      toast({ variant: 'destructive', title: tl('common.agentError'), description: errMsg });
       appendAgentMessage({ answer: `Error: ${errMsg}` });
     }
     // Stable handler read through handleWsMessageRef; state is set via updaters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [tl]);
 
   handleWsMessageRef.current = handleWsMessage;
 
@@ -1281,11 +1290,11 @@ function AgentPageContent() {
           if (sessionId) api.getAgentRunLedger(sessionId).then(setRunLedger).catch(() => {});
           toast({
             variant: 'destructive',
-            title: 'Timeout',
-            description: 'The page stopped waiting. Review Work performed for saved actions and the run status.',
+            title: tl('common.timeout'),
+            description: tl('agent.thePageStoppedWaitingReview'),
           });
           appendAgentMessage({
-            answer: 'The page stopped waiting after the configured run limit. Review Work performed for saved actions and the run status.',
+            answer: tl('agent.pageStoppedWaiting'),
           });
           return;
         }
@@ -1296,11 +1305,11 @@ function AgentPageContent() {
         if (sessionId) api.getAgentRunLedger(sessionId).then(setRunLedger).catch(() => {});
         toast({
           variant: 'destructive',
-          title: 'Timeout',
-          description: 'No live update for 20 minutes. Review Work performed for the saved run status.',
+          title: tl('common.timeout'),
+          description: tl('agent.noLiveUpdateFor20'),
         });
         appendAgentMessage({
-          answer: 'No live update for 20 minutes. Review Work performed for saved actions and the run status.',
+          answer: tl('agent.noLiveUpdate20Minutes'),
         });
       }, 15_000);
     } else if (loadingTimeoutRef.current) {
@@ -1397,7 +1406,7 @@ function AgentPageContent() {
         /* keep polling — conversation row may lag the insert */
       }
     }
-    throw new Error('The agent passed its configured run limit. Review Work performed for saved actions.');
+    throw new Error(tl('agent.agentPassedRunLimit'));
   };
 
   const [planning, setPlanning] = useState(false);
@@ -1415,7 +1424,7 @@ function AgentPageContent() {
     })
       .then(() => loadConversations())
       .catch((err: unknown) => toast({
-        variant: 'destructive', title: 'Plan not saved to this chat',
+        variant: 'destructive', title: tl('agent.planNotSavedToThis'),
         description: getApiErrorMessage(err as Error),
       }));
   };
@@ -1444,7 +1453,7 @@ function AgentPageContent() {
     } catch (err: unknown) {
       setMessages((prev) => [...prev, {
         id: `plan-err-${Date.now()}`, role: 'agent',
-        content: `Could not draft a workflow plan: ${getApiErrorMessage(err as Error)}`,
+        content: tl('agent.couldNotDraftWorkflowPlan', { error: getApiErrorMessage(err as Error) }),
       }]);
     } finally {
       setPlanning(false);
@@ -1467,7 +1476,7 @@ function AgentPageContent() {
         setAttachments((prev) => [...prev.filter((a) => a.path !== saved.path), saved]);
       }
     } catch (err: unknown) {
-      toast({ variant: 'destructive', title: 'Upload refused', description: getApiErrorMessage(err as Error, 'Upload failed') });
+      toast({ variant: 'destructive', title: tl('common.uploadRefused'), description: getApiErrorMessage(err as Error, tl('errors.uploadFailed')) });
     } finally {
       setUploading(false);
       if (uploadInputRef.current) uploadInputRef.current.value = '';
@@ -1488,19 +1497,19 @@ function AgentPageContent() {
     const planGoal = q.match(/^\/workflow\b\s*([\s\S]*)$/i);
     if (planGoal && !loading) {
       if (planGoal[1].trim()) void draftWorkflowPlan(planGoal[1]);
-      else toast({ title: 'Describe the workflow', description: 'e.g. /workflow find exposed admin panels and open tickets for their owners' });
+      else toast({ title: tl('agent.describeTheWorkflow'), description: tl('agent.eGWorkflowFindExposed') });
       return;
     }
     const usePreset = mode !== 'pilot' && selectedPlaybookId !== 'custom';
     if (!usePreset && !q) return;
     if (!loading && mode === 'pilot' && pilotStatus?.ready !== true) {
-      toast({ variant: 'destructive', title: 'Pilot controls unavailable',
-        description: 'Wait for the worker egress and shared request gate to be ready.' });
+      toast({ variant: 'destructive', title: tl('agent.pilotControlsUnavailable'),
+        description: tl('agent.waitForTheWorkerEgress') });
       return;
     }
     if (!loading && mode === 'pilot' && !target.trim()) {
-      toast({ variant: 'destructive', title: 'Pilot preflight incomplete',
-        description: 'Enter one FQDN or HTTPS URL with a public IP.' });
+      toast({ variant: 'destructive', title: tl('agent.pilotPreflightIncomplete'),
+        description: tl('agent.enterOneFqdnOrHttps') });
       return;
     }
 
@@ -1518,9 +1527,9 @@ function AgentPageContent() {
       if (!sent) {
         try {
           await api.steerAgentRun(sid, q);
-          toast({ title: 'Steer queued', description: 'The agent will pick this up on the next think turn.' });
+          toast({ title: tl('common.steerQueued'), description: tl('agent.theAgentWillPickThis') });
         } catch (err: unknown) {
-          toast({ variant: 'destructive', title: 'Steer failed', description: getApiErrorMessage(err as Error) });
+          toast({ variant: 'destructive', title: tl('common.steerFailed'), description: getApiErrorMessage(err as Error) });
         }
       }
       return;
@@ -1533,8 +1542,8 @@ function AgentPageContent() {
       return { target: resource, owner_identity: owner, other_identity: other, valid: !extra.length && Boolean(resource && owner && other) };
     });
     if (bodyReplayPaths.length > 8 || storedXssCleanupPaths.length > 8 || ownerOnlyResources.length > 8 || ownerOnlyResources.some((row) => !row.valid)) {
-      toast({ variant: 'destructive', title: 'Invalid assessment policy',
-        description: 'Use at most eight POST paths, eight stored XSS cleanup paths, and eight owner-only lines in URL | owner | other format.' });
+      toast({ variant: 'destructive', title: tl('agent.invalidAssessmentPolicy'),
+        description: tl('agent.useAtMostEightPost') });
       return;
     }
     const assessmentPolicy = bodyReplayPaths.length || storedXssCleanupPaths.length || ownerOnlyResources.length || authLoginPath.trim()
@@ -1567,7 +1576,7 @@ function AgentPageContent() {
           const data = await api.answerAgentQuestion(sid, q || displayContent);
           setLoading(false); appendAgentMessage(data);
           if (typeof data.warning === 'string' && data.warning.trim()) {
-            toast({ title: 'AI provider degraded', description: data.warning });
+            toast({ title: tl('agent.aiProviderDegraded'), description: data.warning });
           }
           if (data.awaiting_question) setPendingAnswer(true);
           loadConversations();
@@ -1633,8 +1642,8 @@ function AgentPageContent() {
             )
           ) {
             toast({
-              title: 'Hunt running',
-              description: 'REST fallback — progress appears in Work performed and tool approvals are polled. A Live badge means WebSocket is working.',
+              title: tl('common.huntRunning'),
+              description: tl('agent.restFallbackProgressAppearsIn'),
             });
             const conv = await pollAgentConversation(waitSid);
             setLoading(false);
@@ -1645,10 +1654,10 @@ function AgentPageContent() {
           setLoading(false);
           appendAgentMessage(data);
           if (typeof data.warning === 'string' && data.warning.trim()) {
-            toast({ title: 'AI provider degraded', description: data.warning });
+            toast({ title: tl('agent.aiProviderDegraded'), description: data.warning });
           }
           if (data.awaiting_question) setPendingAnswer(true);
-          if (data.error) toast({ variant: 'destructive', title: 'Agent error', description: data.error });
+          if (data.error) toast({ variant: 'destructive', title: tl('common.agentError'), description: data.error });
           if (typeof data.cost_usd === 'number') setLiveCost(data.cost_usd);
           if (typeof data.price_limit_usd === 'number') setSpendLimit(data.price_limit_usd);
           loadConversations();
@@ -1661,8 +1670,8 @@ function AgentPageContent() {
       }
       if (isHttpTimeoutError(err) && sid) {
         toast({
-          title: 'Hunt may still be running',
-          description: 'The proxy closed the HTTP request. Waiting on this session instead of failing.',
+          title: tl('agent.huntMayStillBeRunning'),
+          description: tl('agent.theProxyClosedTheHttp'),
         });
         try {
           const conv = await pollAgentConversation(sid);
@@ -1672,15 +1681,15 @@ function AgentPageContent() {
           return;
         } catch (pollErr: unknown) {
           setLoading(false);
-          const msg = getApiErrorMessage(pollErr as Error, 'Hunt did not finish');
-          toast({ variant: 'destructive', title: 'Error', description: msg });
+          const msg = getApiErrorMessage(pollErr as Error, tl('errors.huntDidNotFinish'));
+          toast({ variant: 'destructive', title: tl('common.error'), description: msg });
           appendAgentMessage({ answer: `Error: ${msg}` });
           return;
         }
       }
       setLoading(false);
-      const msg = getApiErrorMessage(err as Error, 'Failed to send');
-      toast({ variant: 'destructive', title: 'Error', description: msg });
+      const msg = getApiErrorMessage(err as Error, tl('errors.failedToSend'));
+      toast({ variant: 'destructive', title: tl('common.error'), description: msg });
       appendAgentMessage({ answer: `Error: ${msg}` });
     }
   };
@@ -1693,9 +1702,9 @@ function AgentPageContent() {
     if (!sent) {
       try {
         await api.compactAgentRun(sid);
-        toast({ title: 'Compact queued', description: 'Older steps will be summarized on the next think turn.' });
+        toast({ title: tl('common.compactQueued'), description: tl('agent.olderStepsWillBeSummarized') });
       } catch (err: unknown) {
-        toast({ variant: 'destructive', title: 'Compact failed', description: getApiErrorMessage(err as Error) });
+        toast({ variant: 'destructive', title: tl('common.compactFailed'), description: getApiErrorMessage(err as Error) });
       }
     }
   };
@@ -1703,7 +1712,7 @@ function AgentPageContent() {
   const applyHuntAsContext = async (sourceSessionId: string) => {
     const sid = sessionId;
     if (!sid || sourceSessionId === sid) {
-      toast({ title: 'Already this session', description: 'Open a new conversation first, then load this hunt as context.' });
+      toast({ title: tl('agent.alreadyThisSession'), description: tl('agent.openANewConversationFirst') });
       return;
     }
     if (loading) {
@@ -1712,15 +1721,15 @@ function AgentPageContent() {
         try {
           await api.loadPriorHunt(sid, sourceSessionId);
         } catch (err: unknown) {
-          toast({ variant: 'destructive', title: 'Load failed', description: getApiErrorMessage(err as Error) });
+          toast({ variant: 'destructive', title: tl('common.loadFailed'), description: getApiErrorMessage(err as Error) });
           return;
         }
       }
-      toast({ title: 'Prior hunt queued', description: 'The agent will use that session as context on the next think turn.' });
+      toast({ title: tl('agent.priorHuntQueued'), description: tl('agent.theAgentWillUseThat') });
       return;
     }
     setPendingLoadSessionId(sourceSessionId);
-    toast({ title: 'Will load as context', description: 'The next Send will inject a compact brief from that hunt.' });
+    toast({ title: tl('agent.willLoadAsContext'), description: tl('agent.theNextSendWillInject') });
   };
 
   useEffect(() => {
@@ -1741,13 +1750,13 @@ function AgentPageContent() {
       const state = await api.setAgentTurbo(sessionId, next);
       setTurbo(Boolean(state.enabled));
       toast({
-        title: state.enabled ? 'Turbo on' : 'Turbo off',
+        title: state.enabled ? tl('common.turboOn') : tl('common.turboOff'),
         description: state.enabled
-          ? `Approval requests in this run are accepted automatically and recorded as turbo. ${state.never_auto}`
-          : 'Approval requests wait for an operator again.',
+          ? tl('agent.approvalRequestsInThisRun', { never_auto: state.never_auto })
+          : tl('agent.approvalRequestsWaitForAn'),
       });
     } catch (e) {
-      toast({ variant: 'destructive', title: 'Could not change turbo', description: getApiErrorMessage(e) });
+      toast({ variant: 'destructive', title: tl('agent.couldNotChangeTurbo'), description: getApiErrorMessage(e) });
     } finally {
       setTurboBusy(false);
     }
@@ -1763,11 +1772,11 @@ function AgentPageContent() {
       setPendingConfirmation(null);
       setPendingCount(0);
       toast({
-        title: approved ? 'Approved all' : 'Denied all',
+        title: approved ? tl('common.approvedAll') : tl('common.deniedAll'),
         description: `${(result.decided || []).length} request(s) ${approved ? 'approved' : 'denied'}.`,
       });
     } catch (e) {
-      toast({ variant: 'destructive', title: 'Batch decision failed', description: getApiErrorMessage(e) });
+      toast({ variant: 'destructive', title: tl('agent.batchDecisionFailed'), description: getApiErrorMessage(e) });
     } finally {
       setConfirmBusy(false);
     }
@@ -1785,7 +1794,7 @@ function AgentPageContent() {
       } catch {
         /* backend may already have finished; UI still unblocks */
       }
-      toast({ title: 'Stopped', description: 'Cancelling the agent run so it stops spending tokens.' });
+      toast({ title: tl('common.stopped'), description: tl('agent.cancellingTheAgentRunSo') });
     }
     setLoading(false);
     setLiveSteps([]);
@@ -1827,7 +1836,7 @@ function AgentPageContent() {
         loadConversations();
       } catch (err: unknown) {
         setLoading(false);
-        toast({ variant: 'destructive', title: 'Error', description: getApiErrorMessage(err as Error) });
+        toast({ variant: 'destructive', title: tl('common.error'), description: getApiErrorMessage(err as Error) });
       }
     }
   };
@@ -1862,7 +1871,7 @@ function AgentPageContent() {
       api.getAgentRunLedger(sid).then(setRunLedger).catch(() => setRunLedger(null));
       api.getAgentSessionChain(sid, true).then(setChainData).catch(() => setChainData(null));
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not load conversation' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotLoadConversation') });
     }
   };
 
@@ -1881,7 +1890,7 @@ function AgentPageContent() {
       await api.updateAgentConversation(c.session_id, { pinned: !c.pinned });
       loadConversations();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not update conversation' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotUpdateConversation') });
     }
   };
 
@@ -1892,7 +1901,7 @@ function AgentPageContent() {
       setRenaming(null);
       loadConversations();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not rename conversation' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotRenameConversation') });
     }
   };
 
@@ -1901,18 +1910,18 @@ function AgentPageContent() {
       await api.updateAgentConversation(sid, value === 'none' ? { clear_category: true } : { category_id: Number(value) });
       loadConversations();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not set the category' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotSetTheCategory') });
     }
   };
 
   const addRunCategory = async () => {
-    const name = window.prompt('New run category name');
+    const name = window.prompt(tl('agent.newRunCategoryName'));
     if (!name || !name.trim()) return;
     try {
       const cat = await api.createRunCategory({ name: name.trim() });
       setRunCategories((prev) => [...prev, cat].sort((a, b) => a.name.localeCompare(b.name)));
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not create the category (name in use?)' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotCreateTheCategory') });
     }
   };
 
@@ -1924,18 +1933,18 @@ function AgentPageContent() {
 
   const batchDeleteSelected = async () => {
     const ids = Array.from(selectedRuns);
-    if (!ids.length || !window.confirm(`Delete ${ids.length} conversation(s) and their work records?`)) return;
+    if (!ids.length || !window.confirm(tl('agent.deleteConversationSAndTheir', { idsCount: ids.length }))) return;
     try {
       const res = await api.batchDeleteAgentConversations(ids);
       setSelectedRuns(new Set());
       if (sessionId && res.deleted.includes(sessionId)) startNewConversation();
       toast({
-        title: `Deleted ${res.deleted.length}`,
-        description: res.refused.length ? `${res.refused.length} refused (running or not yours)` : undefined,
+        title: tl('agent.deleted', { deletedCount: res.deleted.length }),
+        description: res.refused.length ? tl('agent.refusedRunningOrNotYours', { refusedCount: res.refused.length }) : undefined,
       });
       loadConversations();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Batch delete failed' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.batchDeleteFailed') });
     }
   };
 
@@ -1944,10 +1953,10 @@ function AgentPageContent() {
     if (!ids.length) return;
     try {
       const res = await api.batchStopAgentSessions(ids);
-      toast({ title: `Stopped ${res.stopped.length}`, description: `${res.not_running.length} were not running` });
+      toast({ title: tl('agent.stopped', { stoppedCount: res.stopped.length }), description: tl('agent.wereNotRunning', { not_runningCount: res.not_running.length }) });
       loadConversations();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Batch stop failed' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.batchStopFailed') });
     }
   };
 
@@ -1957,7 +1966,7 @@ function AgentPageContent() {
       setConversations((prev) => prev.filter((c) => c.session_id !== sid));
       if (sessionId === sid) startNewConversation();
     } catch {
-      toast({ variant: 'destructive', title: 'Error', description: 'Could not delete conversation' });
+      toast({ variant: 'destructive', title: tl('common.error'), description: tl('agent.couldNotDeleteConversation') });
     }
   };
 
@@ -1989,17 +1998,17 @@ function AgentPageContent() {
   const handleCveLookup = async () => {
     const raw = cveLookupId.trim().toUpperCase();
     if (!raw) return;
-    if (!/^CVE-\d{4}-\d{4,7}$/.test(raw)) { setCveLookupError('Please enter a CVE id in the form CVE-YYYY-NNNN.'); return; }
-    setCveLookupError(null); setCveLookupLoading(true); setCveLookupStatus('Fetching CVE intelligence…');
-    const slowTimer = setTimeout(() => setCveLookupStatus('Ingesting this CVE on demand (first lookup may take 30–60s)…'), 5000);
+    if (!/^CVE-\d{4}-\d{4,7}$/.test(raw)) { setCveLookupError(tl('agent.enterCveIdInForm')); return; }
+    setCveLookupError(null); setCveLookupLoading(true); setCveLookupStatus(tl('agent.fetchingCveIntelligence'));
+    const slowTimer = setTimeout(() => setCveLookupStatus(tl('agent.ingestingCveOnDemand')), 5000);
     try {
       const data = await api.oracleCveLookup(raw);
       setCveLookup(data);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        ?? (err as { message?: string })?.message ?? 'Oracle is unavailable.';
+        ?? (err as { message?: string })?.message ?? tl('common.oracleIsUnavailable');
       setCveLookupError(msg); setCveLookup(null);
-      toast({ variant: 'destructive', title: 'CVE lookup failed', description: msg });
+      toast({ variant: 'destructive', title: tl('agent.cveLookupFailed'), description: msg });
     } finally {
       clearTimeout(slowTimer); setCveLookupStatus(null); setCveLookupLoading(false);
     }
@@ -2019,12 +2028,12 @@ function AgentPageContent() {
       const result = await api.oracleChat(text, history);
       setOpesMessages((current) => [...current, {
         id: crypto.randomUUID(), role: 'assistant',
-        content: result.answer?.trim() || 'OPES did not return an answer. Please try again.',
+        content: result.answer?.trim() || tl('agent.opesNoAnswer'),
       }]);
     } catch (err) {
       setOpesMessages((current) => [...current, {
         id: crypto.randomUUID(), role: 'assistant', error: true,
-        content: getApiErrorMessage(err, 'OPES is unavailable right now. Please try again.'),
+        content: getApiErrorMessage(err, tl('agent.opesUnavailable')),
       }]);
     } finally {
       setOpesLoading(false);
@@ -2037,10 +2046,10 @@ function AgentPageContent() {
   // ── Render helpers ────────────────────────────────────────────
   const connectionBadge = () => {
     switch (connectionMode) {
-      case 'websocket':  return <Badge variant="outline" className="text-green-500 border-green-500 gap-1 text-xs"><Wifi className="h-3 w-3" /> Live</Badge>;
+      case 'websocket':  return <Badge variant="outline" className="text-green-500 border-green-500 gap-1 text-xs"><Wifi className="h-3 w-3" /> {tl('common.live')}</Badge>;
       case 'rest':       return <Badge variant="outline" className="text-yellow-500 border-yellow-500 gap-1 text-xs"><WifiOff className="h-3 w-3" /> REST</Badge>;
-      case 'connecting': return <Badge variant="outline" className="text-muted-foreground gap-1 text-xs"><Loader2 className="h-3 w-3 animate-spin" /> Connecting</Badge>;
-      default:           return <Badge variant="outline" className="text-red-500 border-red-500 gap-1 text-xs"><WifiOff className="h-3 w-3" /> Offline</Badge>;
+      case 'connecting': return <Badge variant="outline" className="text-muted-foreground gap-1 text-xs"><Loader2 className="h-3 w-3 animate-spin" /> {tl('common.connecting')}</Badge>;
+      default:           return <Badge variant="outline" className="text-red-500 border-red-500 gap-1 text-xs"><WifiOff className="h-3 w-3" /> {tl('common.offline')}</Badge>;
     }
   };
 
@@ -2057,7 +2066,7 @@ function AgentPageContent() {
         {/* Header bar */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-primary/20 bg-primary/10">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
-          <span className="text-xs font-semibold text-primary">Agent working</span>
+          <span className="text-xs font-semibold text-primary">{tl('common.agentWorking')}</span>
           {(liveCost != null || (spendLimit != null && spendLimit > 0)) && (
             <span className="flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-muted-foreground">
               <DollarSign className="h-3 w-3" />
@@ -2069,10 +2078,10 @@ function AgentPageContent() {
             <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
               {toolStepCount > 0 && (
                 <span className="flex items-center gap-1">
-                  <Terminal className="h-3 w-3" /> {completedCount}/{toolStepCount} tools
+                  <Terminal className="h-3 w-3" /> {tl('agent.tools', { completedCount, toolStepCount })}
                 </span>
               )}
-              <span>{liveSteps.filter(s => s.type === 'thinking').length} thoughts</span>
+              <span>{tl('agent.thoughts', { count: liveSteps.filter(s => s.type === 'thinking').length })}</span>
             </div>
           )}
           <Button
@@ -2085,11 +2094,11 @@ function AgentPageContent() {
               : ''}`}
             onClick={handleTurbo}
             title={turbo
-              ? 'Turbo is on: approval requests in this run are accepted automatically. Click to turn off.'
-              : 'Turbo: accept this run\'s approval requests automatically (RoE, DELETE and protected tools still wait).'}
+              ? tl('agent.turboIsOnApprovalRequests')
+              : tl('agent.turboAcceptThisRunS')}
           >
             <Zap className="h-3 w-3 mr-1" />
-            {turbo ? 'Turbo on' : 'Turbo'}
+            {turbo ? tl('common.turboOn') : tl('common.turbo')}
           </Button>
           <Button
             type="button"
@@ -2098,10 +2107,10 @@ function AgentPageContent() {
             className="h-6 px-2 text-[11px] shrink-0"
             onClick={handleCompact}
             disabled={viewerOnly}
-            title="Compact older steps"
+            title={tl('agent.compactOlderSteps')}
           >
             <Minimize2 className="h-3 w-3 mr-1" />
-            Compact
+            {tl('common.compact')}
           </Button>
           <Button
             type="button"
@@ -2112,7 +2121,7 @@ function AgentPageContent() {
             disabled={viewerOnly}
           >
             <Square className="h-3 w-3 fill-current mr-1" />
-            Stop
+            {tl('common.stop')}
           </Button>
         </div>
 
@@ -2121,7 +2130,7 @@ function AgentPageContent() {
           {liveSteps.length === 0 && (
             <div className="flex items-center gap-2 px-3 py-2.5 text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-              <span className="text-xs">Initialising…</span>
+              <span className="text-xs">{tl('common.initialising')}</span>
             </div>
           )}
           {liveSteps.map((step, i) => {
@@ -2160,7 +2169,7 @@ function AgentPageContent() {
                     <>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] font-semibold text-foreground/80">
-                          {step.iteration != null ? `Step ${step.iteration}` : 'Thinking'}
+                          {step.iteration != null ? tl('agent.step', { iteration: step.iteration }) : tl('common.thinking')}
                         </span>
                         {step.phase && (
                           <Badge variant="outline" className="text-[9px] h-4 px-1.5" style={{ borderColor: '#6366f1', color: '#6366f1' }}>
@@ -2177,7 +2186,7 @@ function AgentPageContent() {
                   )}
                   {step.type === 'tool_start' && (
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11px] text-foreground/70">Running</span>
+                      <span className="text-[11px] text-foreground/70">{tl('common.running2')}</span>
                       <code className="text-[10px] bg-muted px-1.5 py-0.5 rounded font-mono text-violet-300">
                         {step.tool_name}
                       </code>
@@ -2190,7 +2199,7 @@ function AgentPageContent() {
                           {step.tool_name}
                         </code>
                         <span className={cn('text-[11px]', step.success ? 'text-green-400' : 'text-red-400')}>
-                          {step.success ? 'completed' : 'failed'}
+                          {step.success ? tl('common.completed2') : tl('common.failed2')}
                         </span>
                       </div>
                       {step.output_summary && (
@@ -2214,10 +2223,10 @@ function AgentPageContent() {
               {latestStep.type === 'thinking' && latestStep.thought
                 ? latestStep.thought
                 : latestStep.type === 'tool_start'
-                ? `Running ${latestStep.tool_name}…`
+                ? tl('agent.running', { tool_name: latestStep.tool_name })
                 : latestStep.type === 'tool_complete'
                 ? `${latestStep.tool_name} ${latestStep.success ? 'done' : 'failed'}`
-                : 'Working…'
+                : tl('common.working')
               }
             </span>
           </div>
@@ -2229,11 +2238,11 @@ function AgentPageContent() {
   // ── Agent picker (one header control, Open WebUI style) ─────
   type AgentKey = 'prowl' | 'pilot' | 'assist' | 'cve' | 'opes';
   const AGENTS: { key: AgentKey; label: string; hint: string }[] = [
-    { key: 'prowl', label: 'Prowl', hint: 'Autonomous assessment of a target' },
-    { key: 'pilot', label: 'Prowl · bounded pilot', hint: 'Anonymous, rate-limited first pass' },
-    { key: 'assist', label: 'Assist', hint: 'Questions about your attack surface' },
-    { key: 'cve', label: 'CVE lookup', hint: 'Exploitation evidence for one CVE' },
-    { key: 'opes', label: 'OPES', hint: 'Prioritised open CVE findings' },
+    { key: 'prowl', label: tl('common.prowl'), hint: tl('agent.autonomousAssessmentOfATarget') },
+    { key: 'pilot', label: tl('agent.prowlBoundedPilot'), hint: tl('agent.anonymousRateLimitedFirstPass') },
+    { key: 'assist', label: tl('common.assist'), hint: tl('agent.questionsAboutYourAttackSurface') },
+    { key: 'cve', label: tl('common.cveLookup'), hint: tl('agent.exploitationEvidenceForOneCve') },
+    { key: 'opes', label: 'OPES', hint: tl('agent.prioritisedOpenCveFindings') },
   ];
   const agentKey: AgentKey = activeTab === 'cve' ? 'cve' : activeTab === 'opes' ? 'opes'
     : mode === 'pilot' ? 'pilot' : mode === 'assist' ? 'assist' : 'prowl';
@@ -2258,42 +2267,42 @@ function AgentPageContent() {
       <div className="flex h-full min-h-0">
         {/* ── Left sidebar: conversations ── */}
         {showHistory && (
-          <aside className="hidden w-64 shrink-0 flex-col border-r bg-muted/20 md:flex" aria-label="Conversations">
+          <aside className="hidden w-64 shrink-0 flex-col border-r bg-muted/20 md:flex" aria-label={tl('common.conversations')}>
             <div className="p-3">
               <Button variant="outline" className="w-full justify-start gap-2" onClick={() => { if (activeTab !== 'chat') handleTabChange('chat'); startNewConversation(); }}>
-                <Plus className="h-4 w-4" /> New chat
+                <Plus className="h-4 w-4" /> {tl('common.newChat')}
               </Button>
             </div>
             <div className="flex items-center gap-1.5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              <History className="h-3 w-3" /> History
-              <Link href="/agent/automation" className="ml-auto normal-case tracking-normal hover:text-foreground" title="Templates, triggers and archives">
+              <History className="h-3 w-3" /> {tl('common.history')}
+              <Link href="/agent/automation" className="ml-auto normal-case tracking-normal hover:text-foreground" title={tl('agent.templatesTriggersAndArchives')}>
                 <Settings2 className="h-3 w-3" />
               </Link>
             </div>
             <div className="flex items-center gap-1 px-3 pb-1">
               <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                <SelectTrigger className="h-7 flex-1 text-xs" aria-label="Filter by category"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="h-7 flex-1 text-xs" aria-label={tl('agent.filterByCategory')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All categories</SelectItem>
-                  <SelectItem value="none">Uncategorized</SelectItem>
+                  <SelectItem value="all">{tl('common.allCategories')}</SelectItem>
+                  <SelectItem value="none">{tl('common.uncategorized')}</SelectItem>
                   {runCategories.map((cat) => <SelectItem key={cat.id} value={String(cat.id)}>{cat.name}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <Button variant="ghost" size="icon" className="h-7 w-7" title="New category" onClick={addRunCategory}>
+              <Button variant="ghost" size="icon" className="h-7 w-7" title={tl('common.newCategory')} onClick={addRunCategory}>
                 <Plus className="h-3 w-3" />
               </Button>
             </div>
             {selectedRuns.size > 0 && (
               <div className="flex items-center gap-1 px-3 pb-1 text-[11px]">
-                <span className="flex-1 text-muted-foreground">{selectedRuns.size} selected</span>
-                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchStopSelected}>Stop</Button>
-                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchDeleteSelected}>Delete</Button>
+                <span className="flex-1 text-muted-foreground">{tl('agent.selected', { size: selectedRuns.size })}</span>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchStopSelected}>{tl('common.stop')}</Button>
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={batchDeleteSelected}>{tl('common.delete')}</Button>
                 <BatchRunActions sessionIds={Array.from(selectedRuns)} categories={runCategories} onDone={loadConversations} />
-                <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setSelectedRuns(new Set())}>Clear</Button>
+                <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => setSelectedRuns(new Set())}>{tl('common.clear')}</Button>
               </div>
             )}
             <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
-  {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">No conversations yet.</p>}
+  {conversations.length === 0 && <p className="text-xs text-muted-foreground p-2">{tl('agent.noConversationsYet')}</p>}
   {conversations.map((c) => (
     <div
       key={c.session_id}
@@ -2303,7 +2312,7 @@ function AgentPageContent() {
       <input
         type="checkbox"
         className="h-3 w-3 shrink-0"
-        aria-label="Select conversation"
+        aria-label={tl('common.selectConversation')}
         checked={selectedRuns.has(c.session_id)}
         onClick={(e) => e.stopPropagation()}
         onChange={() => toggleSelected(c.session_id)}
@@ -2326,36 +2335,36 @@ function AgentPageContent() {
           </p>
         )}
         <p className="text-[10px] text-muted-foreground">
-          {new Date(c.updated_at).toLocaleDateString()} · {c.message_count} msgs
-          {c.running ? ' · running' : ''}{c.archived ? ' · archived' : ''}
+          {tl('agent.msgs', { value: new Date(c.updated_at).toLocaleDateString(), message_count: c.message_count })}
+          {c.running ? ' ' + tl('common.running3') : ''}{c.archived ? ' ' + tl('common.archived') : ''}
           {c.category_id ? ` · ${runCategories.find((cat) => cat.id === c.category_id)?.name ?? ''}` : ''}
         </p>
       </div>
       <Badge variant="outline" className="text-[10px] shrink-0">{c.current_phase}</Badge>
       <div className="hidden shrink-0 items-center group-hover:flex" onClick={(e) => e.stopPropagation()}>
         <Button variant="ghost" size="icon" className="h-5 w-5 opacity-50 hover:opacity-100"
-          title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => togglePin(c)}>
+          title={c.pinned ? tl('common.unpin') : tl('common.pin')} onClick={() => togglePin(c)}>
           {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
         </Button>
         <Button variant="ghost" size="icon" className="h-5 w-5 opacity-50 hover:opacity-100"
-          title="Rename" onClick={() => setRenaming({ sid: c.session_id, title: c.title || '' })}>
+          title={tl('common.rename')} onClick={() => setRenaming({ sid: c.session_id, title: c.title || '' })}>
           <Pencil className="h-3 w-3" />
         </Button>
         {runCategories.length > 0 && (
           <select
             className="h-5 w-5 cursor-pointer appearance-none rounded bg-transparent text-[0px] opacity-50 hover:opacity-100"
-            title="Category"
+            title={tl('common.category')}
             value={c.category_id ? String(c.category_id) : 'none'}
             onChange={(e) => setRunCategory(c.session_id, e.target.value)}
             style={{ backgroundImage: 'none' }}
           >
-            <option value="none" className="text-xs">No category</option>
+            <option value="none" className="text-xs">{tl('common.noCategory')}</option>
             {runCategories.map((cat) => <option key={cat.id} value={String(cat.id)} className="text-xs">{cat.name}</option>)}
           </select>
         )}
       </div>
       <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 opacity-50 hover:opacity-100"
-        title="Use as context for this hunt"
+        title={tl('agent.useAsContextForThis')}
         onClick={(e) => { e.stopPropagation(); applyHuntAsContext(c.session_id); }}>
         <FolderInput className="h-3 w-3" />
       </Button>
@@ -2373,11 +2382,11 @@ function AgentPageContent() {
           {/* ── Top bar: agent picker and run controls ── */}
           <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setShowHistory(!showHistory); if (!showHistory) loadConversations(); }}
-              title={showHistory ? 'Hide conversations' : 'Show conversations'} aria-pressed={showHistory}>
+              title={showHistory ? tl('common.hideConversations') : tl('common.showConversations')} aria-pressed={showHistory}>
               <PanelLeft className="h-4 w-4" />
             </Button>
             <Select value={agentKey} onValueChange={selectAgent}>
-              <SelectTrigger className="h-8 w-auto min-w-[150px] gap-2 border-0 bg-transparent text-sm font-semibold shadow-none focus:ring-0" aria-label="Agent">
+              <SelectTrigger className="h-8 w-auto min-w-[150px] gap-2 border-0 bg-transparent text-sm font-semibold shadow-none focus:ring-0" aria-label={tl('common.agent')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2400,7 +2409,7 @@ function AgentPageContent() {
               {activeTab === 'chat' && connectionBadge()}
               {hasRun && (
                 <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setShowRunPanel(!showRunPanel)}
-                  title={showRunPanel ? 'Hide run panel' : 'Show application graph and run details'} aria-pressed={showRunPanel}>
+                  title={showRunPanel ? tl('agent.hideRunPanel') : tl('agent.showApplicationGraphAndRun')} aria-pressed={showRunPanel}>
                   <PanelRight className="h-4 w-4" />
                 </Button>
               )}
@@ -2417,12 +2426,12 @@ function AgentPageContent() {
           <CardContent className="pt-4 flex flex-col gap-2">
             <p className="text-sm flex items-center gap-2">
               <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
-              Agent is not available.
+              {tl('agent.agentIsNotAvailable')}
             </p>
             {agentStatusHint && <p className="text-sm text-muted-foreground pl-7">{agentStatusHint}</p>}
             {!agentStatusHint && (
               <p className="text-sm text-muted-foreground pl-7">
-                Add an LLM key under Settings → API Keys (Anthropic, OpenAI, DeepSeek, Kimi, or Groq), run local Ollama as fallback, or set the matching env var in the backend .env and restart.
+                {tl('agent.addAnLlmKeyUnder')}
               </p>
             )}
           </CardContent>
@@ -2440,15 +2449,15 @@ function AgentPageContent() {
                 <MessageSquare className="h-7 w-7 text-primary/50" />
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground/80">Ask anything about your attack surface</p>
-                <p className="text-xs text-muted-foreground">Run scans, analyze CVEs, query assets, or chain attack scenarios</p>
+                <p className="text-sm font-medium text-foreground/80">{tl('agent.askAnythingAboutYourAttack')}</p>
+                <p className="text-xs text-muted-foreground">{tl('agent.runScansAnalyzeCvesQuery')}</p>
               </div>
               <div className="flex flex-wrap gap-2 justify-center max-w-lg">
                 {[
-                  'Run a full recon on our primary domain',
-                  'What are our highest risk open ports?',
-                  'Scan for critical vulnerabilities',
-                  'Show exposed subdomains',
+                  tl('agent.suggestFullRecon'),
+                  tl('agent.suggestRiskyPorts'),
+                  tl('agent.suggestCriticalVulns'),
+                  tl('agent.suggestExposedSubdomains'),
                 ].map((prompt) => (
                   <button
                     key={prompt}
@@ -2474,24 +2483,24 @@ function AgentPageContent() {
                 {m.role === 'agent' && m.phase && <Badge variant="outline" className="mt-2 text-xs">{m.phase}</Badge>}
                 {m.role === 'agent' && m.taskComplete && (
                   <span className="ml-2 text-xs text-muted-foreground flex items-center gap-1">
-                    <CheckCircle className="h-3 w-3" /> Task complete
+                    <CheckCircle className="h-3 w-3" /> {tl('common.taskComplete')}
                   </span>
                 )}
                 {m.role === 'agent' && m.traceSummary && (
                   <details className="mt-2">
-                    <summary className="text-xs cursor-pointer text-muted-foreground">Execution trace</summary>
+                    <summary className="text-xs cursor-pointer text-muted-foreground">{tl('common.executionTrace')}</summary>
                     <pre className="text-xs mt-1 p-2 rounded bg-background overflow-x-auto whitespace-pre-wrap">{m.traceSummary}</pre>
                   </details>
                 )}
               </div>
               {m.role === 'agent' && m.awaitingQuestion && m.questionRequest && (
-                <p className="text-xs text-muted-foreground mt-1">Type your answer below and press Send.</p>
+                <p className="text-xs text-muted-foreground mt-1">{tl('agent.typeYourAnswerBelowAnd')}</p>
               )}
             </div>
           ))}
           {planning && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Drafting a workflow plan…
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> {tl('agent.draftingAWorkflowPlan')}
             </div>
           )}
           {/* Per-tool confirmation (RoE / dangerous tools) */}
@@ -2500,30 +2509,30 @@ function AgentPageContent() {
               <div className="flex items-center gap-2">
                 <ShieldAlert className="h-5 w-5 text-orange-400 shrink-0" />
                 <div>
-                  <p className="text-sm font-semibold text-orange-300">Tool requires approval</p>
+                  <p className="text-sm font-semibold text-orange-300">{tl('agent.toolRequiresApproval')}</p>
                   <p className="text-xs text-muted-foreground">
                     {pendingConfirmation.message
-                      || `Approve before the agent runs ${pendingConfirmation.tool_name}.`}
+                      || tl('agent.approveBeforeTheAgentRuns', { tool_name: pendingConfirmation.tool_name })}
                   </p>
                 </div>
               </div>
               <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
                 <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">
-                  Tool
+                  {tl('common.tool')}
                 </p>
                 <div className="flex items-center gap-2 flex-wrap">
                   <p className="text-sm font-mono text-foreground/90">{pendingConfirmation.tool_name}</p>
                   {pendingConfirmation.risk && (
                     <span
                       className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${RISK_BADGE[pendingConfirmation.risk.level] || RISK_BADGE.medium}`}
-                      title={pendingConfirmation.risk.factors.join('; ') || 'No risk factors found'}
+                      title={pendingConfirmation.risk.factors.join('; ') || tl('agent.noRiskFactorsFound')}
                     >
-                      {pendingConfirmation.risk.level} risk · {pendingConfirmation.risk.score}
+                      {tl('agent.risk', { level: pendingConfirmation.risk.level, score: pendingConfirmation.risk.score })}
                     </span>
                   )}
                   {pendingConfirmation.rule_id && (
                     <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                      asked by rule {pendingConfirmation.rule_id}
+                      {tl('agent.askedByRule', { rule_id: pendingConfirmation.rule_id })}
                     </span>
                   )}
                 </div>
@@ -2547,15 +2556,15 @@ function AgentPageContent() {
                       ))}
                     </ul>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Only a person can approve this. Turbo, allow rules and autonomous mode do not apply.
+                      {tl('agent.onlyAPersonCanApprove')}
                     </p>
                   </div>
                 )}
                 {pendingConfirmation.ai_review && (
                   <p className="mt-1 text-xs text-orange-200/90">
                     {pendingConfirmation.ai_review.advisory
-                      ? `AI reviewer recommends ${pendingConfirmation.ai_review.decision === 'approve' ? 'approving' : 'a closer look'}: `
-                      : 'AI reviewer passed this to you: '}
+                      ? (pendingConfirmation.ai_review.decision === 'approve' ? tl('agent.aiReviewerRecommendsApproving') : tl('agent.aiReviewerRecommendsACloserLook')) + ' '
+                      : tl('agent.aiReviewerPassedThisTo') + ' '}
                     {pendingConfirmation.ai_review.reason}
                   </p>
                 )}
@@ -2575,11 +2584,11 @@ function AgentPageContent() {
                     try {
                       await api.decideAgentConfirmation(pendingConfirmation.token, true);
                       setPendingConfirmation(null);
-                      toast({ title: 'Approved', description: `${pendingConfirmation.tool_name} will continue.` });
+                      toast({ title: tl('common.approved'), description: tl('agent.willContinue', { tool_name: pendingConfirmation.tool_name }) });
                     } catch (e) {
                       toast({
                         variant: 'destructive',
-                        title: 'Approval failed',
+                        title: tl('common.approvalFailed'),
                         description: getApiErrorMessage(e),
                       });
                     } finally {
@@ -2588,7 +2597,7 @@ function AgentPageContent() {
                   }}
                   className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0"
                 >
-                  <CheckCircle className="h-3.5 w-3.5" /> Approve tool
+                  <CheckCircle className="h-3.5 w-3.5" /> {tl('common.approveTool')}
                 </Button>
                 <Button
                   size="sm"
@@ -2600,11 +2609,11 @@ function AgentPageContent() {
                     try {
                       await api.decideAgentConfirmation(pendingConfirmation.token, false, 'Operator denied');
                       setPendingConfirmation(null);
-                      toast({ title: 'Denied', description: `${pendingConfirmation.tool_name} blocked.` });
+                      toast({ title: tl('common.denied'), description: `${pendingConfirmation.tool_name} blocked.` });
                     } catch (e) {
                       toast({
                         variant: 'destructive',
-                        title: 'Deny failed',
+                        title: tl('common.denyFailed'),
                         description: getApiErrorMessage(e),
                       });
                     } finally {
@@ -2613,15 +2622,15 @@ function AgentPageContent() {
                   }}
                   className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10"
                 >
-                  <XCircle className="h-3.5 w-3.5" /> Deny
+                  <XCircle className="h-3.5 w-3.5" /> {tl('common.deny')}
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={confirmBusy || Boolean(pendingConfirmation.untrusted)}
                   title={pendingConfirmation.untrusted
-                    ? 'Target-supplied code is approved one call at a time'
-                    : 'Approve, and stop asking in this run for calls like this one (same program and subcommand, or same tool)'}
+                    ? tl('agent.targetSuppliedCodeIsApproved')
+                    : tl('agent.approveAndStopAskingIn')}
                   onClick={async () => {
                     if (!pendingConfirmation.token) return;
                     setConfirmBusy(true);
@@ -2629,13 +2638,13 @@ function AgentPageContent() {
                       const result = await api.alwaysAllowAgentConfirmation(pendingConfirmation.token, 'session');
                       setPendingConfirmation(null);
                       toast({
-                        title: 'Always allowed in this run',
+                        title: tl('agent.alwaysAllowedInThisRun'),
                         description: result?.rule?.name || pendingConfirmation.tool_name,
                       });
                     } catch (e) {
                       toast({
                         variant: 'destructive',
-                        title: 'Cannot always allow',
+                        title: tl('agent.cannotAlwaysAllow'),
                         description: getApiErrorMessage(e),
                       });
                     } finally {
@@ -2644,7 +2653,7 @@ function AgentPageContent() {
                   }}
                   className="h-8 gap-1.5"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Always allow in this run
+                  <CheckCircle2 className="h-3.5 w-3.5" /> {tl('agent.alwaysAllowInThisRun')}
                 </Button>
                 {pendingCount > 1 && (
                   <>
@@ -2655,7 +2664,7 @@ function AgentPageContent() {
                       onClick={() => decideAllPending(true)}
                       className="h-8 gap-1.5 border-green-600/40 text-green-400 hover:bg-green-600/10"
                     >
-                      Approve all {pendingCount}
+                      {tl('agent.approveAll', { pendingCount })}
                     </Button>
                     <Button
                       size="sm"
@@ -2664,7 +2673,7 @@ function AgentPageContent() {
                       onClick={() => decideAllPending(false)}
                       className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10"
                     >
-                      Deny all {pendingCount}
+                      {tl('agent.denyAll', { pendingCount })}
                     </Button>
                   </>
                 )}
@@ -2682,13 +2691,13 @@ function AgentPageContent() {
                 <div className="flex items-center gap-2">
                   <ShieldQuestion className="h-5 w-5 text-amber-400 shrink-0" />
                   <div>
-                    <p className="text-sm font-semibold text-amber-300">Agent awaiting your approval</p>
-                    <p className="text-xs text-muted-foreground">Review the proposed action before the agent continues.</p>
+                    <p className="text-sm font-semibold text-amber-300">{tl('agent.agentAwaitingYourApproval')}</p>
+                    <p className="text-xs text-muted-foreground">{tl('agent.reviewTheProposedActionBefore')}</p>
                   </div>
                 </div>
                 {!!req.action && (
                   <div className="rounded-md bg-muted/40 border border-border px-3 py-2">
-                    <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">Proposed action</p>
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground mb-0.5">{tl('common.proposedAction')}</p>
                     <p className="text-sm text-foreground/90">{String(req.action)}</p>
                   </div>
                 )}
@@ -2697,11 +2706,11 @@ function AgentPageContent() {
                 )}
                 {showModifyInput && (
                   <div className="space-y-1.5">
-                    <p className="text-xs text-muted-foreground">Describe what you&apos;d like changed:</p>
+                    <p className="text-xs text-muted-foreground">{tl('agent.describeWhatYouDLike')}</p>
                     <div className="flex gap-2">
                       <input
                         className="flex-1 rounded-md border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
-                        placeholder="e.g. Only scan ports 80 and 443"
+                        placeholder={tl('agent.eGOnlyScanPorts')}
                         value={modifyInput}
                         onChange={e => setModifyInput(e.target.value)}
                         onKeyDown={e => { if (e.key === 'Enter') handleApprove('modify', modifyInput); }}
@@ -2709,7 +2718,7 @@ function AgentPageContent() {
                       />
                       <Button size="sm" onClick={() => handleApprove('modify', modifyInput)} disabled={!modifyInput.trim() || loading || viewerOnly}
                         className="h-8 shrink-0">
-                        Submit
+                        {tl('common.submit')}
                       </Button>
                     </div>
                   </div>
@@ -2717,16 +2726,16 @@ function AgentPageContent() {
                 <div className="flex gap-2 flex-wrap">
                   <Button size="sm" onClick={() => handleApprove('approve')} disabled={loading || viewerOnly}
                     className="h-8 gap-1.5 bg-green-600 hover:bg-green-700 text-white border-0">
-                    <CheckCircle className="h-3.5 w-3.5" /> Approve &amp; continue
+                    <CheckCircle className="h-3.5 w-3.5" /> {tl('agent.approveContinue')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => { setShowModifyInput(!showModifyInput); setModifyInput(''); }}
                     disabled={loading}
                     className="h-8 gap-1.5 border-amber-500/40 text-amber-400 hover:bg-amber-500/10">
-                    Modify
+                    {tl('common.modify')}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleApprove('abort')} disabled={loading || viewerOnly}
                     className="h-8 gap-1.5 border-red-500/40 text-red-400 hover:bg-red-500/10 ml-auto">
-                    <XCircle className="h-3.5 w-3.5" /> Abort
+                    <XCircle className="h-3.5 w-3.5" /> {tl('common.abort')}
                   </Button>
                 </div>
               </div>
@@ -2745,34 +2754,34 @@ function AgentPageContent() {
                   <div className="mx-auto w-full max-w-3xl space-y-2">
       {mode === 'pilot' && (
         <p className={`text-xs ${pilotStatus?.ready ? 'text-muted-foreground' : 'text-amber-400'}`}>
-        Anonymous first pass · exact host, prioritized TCP/UDP ports · HTTP GET/HEAD/OPTIONS only · 1 probe/second · 500 total · 2 hours.{' '}
-          {pilotStatus === null ? 'Checking pilot controls…' : pilotStatus.ready
-            ? 'Pilot controls ready.'
-            : `Pilot unavailable: ${!pilotStatus.egress_ready ? 'worker egress IP' : 'Redis'} is not configured.`}
+        {tl('agent.anonymousFirstPassExactHost')}{' '}
+          {pilotStatus === null ? tl('agent.checkingPilotControls') : pilotStatus.ready
+            ? tl('agent.pilotControlsReady')
+            : (!pilotStatus.egress_ready ? tl('agent.pilotUnavailableEgressIp') : tl('agent.pilotUnavailableRedis'))}
         </p>
       )}
 
-      {urlPrefilled && <p className="text-xs text-muted-foreground">Pre-filled from link — press Send to start.</p>}
+      {urlPrefilled && <p className="text-xs text-muted-foreground">{tl('agent.preFilledFromLinkPress')}</p>}
       {pendingLoadSessionId && (
         <p className="text-xs text-muted-foreground flex items-center gap-1.5">
           <FolderInput className="h-3 w-3" />
-          Next send will load hunt {pendingLoadSessionId.slice(0, 8)} as context.
+          {tl('agent.nextSendWillLoadHunt', { value: pendingLoadSessionId.slice(0, 8) })}
           <button
             type="button"
             className="underline"
             onClick={() => setPendingLoadSessionId(null)}
           >
-            clear
+            {tl('common.clear2')}
           </button>
         </p>
       )}
       {viewerOnly && (
         <p className="text-xs text-muted-foreground">
-          Read-only access: you can review runs and findings. Starting or controlling agent runs needs the analyst role.
+          {tl('agent.readOnlyAccessYouCan')}
         </p>
       )}
       {loading && !viewerOnly && (
-        <p className="text-xs text-muted-foreground">Hunt is running — type a redirect and press Send to steer without stopping.</p>
+        <p className="text-xs text-muted-foreground">{tl('agent.huntIsRunningTypeA')}</p>
       )}
                     {mentionQuery !== null && <MentionSuggestions query={mentionQuery} onPick={pickMention} />}
                     <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring">
@@ -2786,12 +2795,12 @@ function AgentPageContent() {
       <Textarea
         placeholder={
           loading
-            ? 'Steer this hunt — e.g. stop fuzzing /admin, the app is GraphQL…'
+            ? tl('agent.steerThisHuntEG')
             : pendingAnswer
-            ? 'Type your answer to the agent…'
+            ? tl('agent.typeYourAnswerToThe')
             : selectedPlaybookId === 'custom'
-            ? 'Ask a question or describe a task…'
-            : 'Add a note or leave blank to run the preset'
+            ? tl('agent.askAQuestionOrDescribe')
+            : tl('agent.addANoteOrLeave')
         }
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
@@ -2809,7 +2818,7 @@ function AgentPageContent() {
             size="icon"
             variant="ghost"
             className="shrink-0 h-auto py-3"
-            title="Attach files to this session (the agent reads text files; binaries can go to Ghidra). Type @ to mention a finding, asset or session."
+            title={tl('agent.attachFilesToThisSession')}
             onClick={() => uploadInputRef.current?.click()}
             disabled={uploading || agentAvailable === false}
           >
@@ -2823,7 +2832,7 @@ function AgentPageContent() {
           size="icon"
           variant="outline"
           className="shrink-0 h-auto py-3 border-red-500/40 text-red-400 hover:bg-red-500/10"
-          title="Stop this run"
+          title={tl('agent.stopThisRun')}
         >
           <Square className="h-4 w-4 fill-current" />
         </Button>
@@ -2838,7 +2847,7 @@ function AgentPageContent() {
         }
         size="icon"
         className="shrink-0 h-auto py-3"
-        title={loading ? 'Steer this hunt' : 'Send'}
+        title={loading ? tl('agent.steerThisHunt') : tl('common.send')}
       >
         <Send className="h-4 w-4" />
       </Button>
@@ -2848,23 +2857,23 @@ function AgentPageContent() {
           <Select value={assessmentMode} onValueChange={(v) => setAssessmentMode(v as 'standard' | 'deep')} disabled={loading}>
             <SelectTrigger
               className="h-7 text-xs w-auto min-w-[95px] border-dashed bg-transparent"
-              title="Deep: the model chooses steps after recon on larger budgets. Same scope and publication gates."
+              title={tl('agent.deepTheModelChoosesSteps')}
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="standard">Standard depth</SelectItem>
-              <SelectItem value="deep">Deep depth</SelectItem>
+              <SelectItem value="standard">{tl('common.standardDepth')}</SelectItem>
+              <SelectItem value="deep">{tl('common.deepDepth')}</SelectItem>
             </SelectContent>
           </Select>
         )}
 
         <Select value={selectedPlaybookId} onValueChange={setSelectedPlaybookId} disabled={mode === 'pilot'}>
           <SelectTrigger className="h-7 text-xs w-auto min-w-[100px] border-dashed bg-transparent">
-            <SelectValue placeholder="Custom" />
+            <SelectValue placeholder={tl('common.custom')} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="custom">Custom</SelectItem>
+            <SelectItem value="custom">{tl('common.custom')}</SelectItem>
             {playbooks.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -2876,15 +2885,15 @@ function AgentPageContent() {
           className="h-7 text-xs border-dashed bg-transparent"
           disabled={loading || planning || !question.trim() || viewerOnly}
           onClick={() => draftWorkflowPlan(question.replace(/^\/workflow\b\s*/i, ''))}
-          title="Have the agent plan this as a reusable workflow (step cards you can save). Or type /workflow <goal>."
+          title={tl('agent.haveTheAgentPlanThis')}
         >
           {planning ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Workflow className="mr-1 h-3 w-3" />}
-          Plan workflow
+          {tl('common.planWorkflow')}
         </Button>
 
         {(mode === 'agent' || selectedPlaybookId !== 'custom' || mode === 'pilot') && (
           <Input
-          placeholder={mode === 'pilot' ? 'FQDN or https://public-ip' : 'target (optional)'}
+          placeholder={mode === 'pilot' ? tl('agent.fqdnOrHttpsPublicIp') : tl('common.targetOptional')}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             disabled={loading || agentAvailable === false}
@@ -2893,12 +2902,12 @@ function AgentPageContent() {
         )}
 
         {mode !== 'pilot' && <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer">Assessment policy</summary>
+          <summary className="cursor-pointer">{tl('common.assessmentPolicy')}</summary>
           <div className="mt-2 space-y-2 w-80">
-            <p>Exact-host GET and browser reads need no POST replay path. Analyst tool approvals may still apply. POST replay can change data, so list only paths with a rollback or reset plan; omitted POST checks remain open as blocked coverage.</p>
-            <p>For an authenticated crawl, enter its login path. The backend must have TARGET_USER and TARGET_PASS configured. Login is approval-gated; those values stay out of the agent prompt.</p>
+            <p>{tl('agent.exactHostGetAndBrowser')}</p>
+            <p>{tl('agent.forAnAuthenticatedCrawlEnter')}</p>
             <Input
-              aria-label="Authenticated login path"
+              aria-label={tl('agent.authenticatedLoginPath')}
               placeholder="/login (leave blank for anonymous crawl)"
               value={authLoginPath}
               onChange={(event) => setAuthLoginPath(event.target.value)}
@@ -2906,24 +2915,24 @@ function AgentPageContent() {
               className="h-7 text-xs"
             />
             <Textarea
-              aria-label="Approved POST replay paths"
-              placeholder="Approved POST test paths, one per line (enables form XSS and captured body checks)"
+              aria-label={tl('agent.approvedPostReplayPaths')}
+              placeholder={tl('agent.approvedPostTestPathsOne')}
               value={bodyReplayPathsText}
               onChange={(event) => setBodyReplayPathsText(event.target.value)}
               disabled={loading}
               className="text-xs min-h-16"
             />
             <Textarea
-              aria-label="Owner-only resources"
-              placeholder="Owner-only resource: URL | owner identity | other identity"
+              aria-label={tl('common.ownerOnlyResources')}
+              placeholder={tl('agent.ownerOnlyResourceUrlOwner')}
               value={ownerOnlyText}
               onChange={(event) => setOwnerOnlyText(event.target.value)}
               disabled={loading}
               className="text-xs min-h-16"
             />
             <Textarea
-              aria-label="Stored XSS cleanup paths"
-              placeholder="Approved DELETE cleanup paths for stored XSS canaries, one per line"
+              aria-label={tl('agent.storedXssCleanupPaths')}
+              placeholder={tl('agent.approvedDeleteCleanupPathsFor')}
               value={storedXssCleanupPathsText}
               onChange={(event) => setStoredXssCleanupPathsText(event.target.value)}
               disabled={loading}
@@ -2951,10 +2960,10 @@ function AgentPageContent() {
           className="h-7 px-2 text-xs"
           onClick={handleCompact}
           disabled={!sessionId || agentAvailable === false}
-          title="Compact older steps (CAI /compact)"
+          title={tl('agent.compactOlderStepsCaiCompact')}
         >
           <Minimize2 className="h-3.5 w-3.5 mr-1" />
-          Compact
+          {tl('common.compact')}
         </Button>
                       </div>
                     </div>
@@ -2970,10 +2979,10 @@ function AgentPageContent() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <Search className="h-5 w-5 text-primary" />
-          CVE Quick Lookup
+          {tl('agent.cveQuickLookup')}
         </CardTitle>
         <CardDescription>
-          Get exploitability intelligence for any CVE — analyst brief, attack path classification, exploitation evidence, and preconditions.
+          {tl('agent.getExploitabilityIntelligenceForAny')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -2988,14 +2997,14 @@ function AgentPageContent() {
           />
           <Button onClick={handleCveLookup} disabled={cveLookupLoading || !cveLookupId.trim()} className="shrink-0">
             {cveLookupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-            <span className="ml-1.5">Analyze</span>
+            <span className="ml-1.5">{tl('common.analyze')}</span>
           </Button>
         </div>
 
         {cveLookupError && (
           <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-400 flex items-start gap-2">
             <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-            <div><p className="font-medium">Lookup failed</p><p className="text-xs opacity-90">{cveLookupError}</p></div>
+            <div><p className="font-medium">{tl('common.lookupFailed')}</p><p className="text-xs opacity-90">{cveLookupError}</p></div>
           </div>
         )}
 
@@ -3011,9 +3020,9 @@ function AgentPageContent() {
         {!cveLookup && !cveLookupError && !cveLookupLoading && (
           <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
             <Search className="h-8 w-8 text-muted-foreground mx-auto" />
-            <p className="text-sm font-medium text-muted-foreground">Enter a CVE ID above to get started</p>
+            <p className="text-sm font-medium text-muted-foreground">{tl('agent.enterACveIdAbove')}</p>
             <p className="text-xs text-muted-foreground">
-              Returns an analyst brief, attack path, exploitation evidence, and preconditions. First lookup for a new CVE may take 30–60 s.
+              {tl('agent.returnsAnAnalystBriefAttack')}
             </p>
           </div>
         )}
@@ -3030,32 +3039,32 @@ function AgentPageContent() {
       <CardHeader className="flex flex-row items-start justify-between gap-4">
         <div>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Brain className="h-5 w-5 text-primary" /> Chat with OPES
+            <Brain className="h-5 w-5 text-primary" /> {tl('agent.chatWithOpes')}
           </CardTitle>
           <CardDescription className="mt-1">
-            Ask about open findings, OPES scores, exploitability, and what to fix first.
+            {tl('agent.askAboutOpenFindingsOpes')}
           </CardDescription>
         </div>
         {opesMessages.length > 0 && (
           <Button variant="outline" size="sm" onClick={() => { setOpesMessages([]); setOpesQuestion(''); }} disabled={opesLoading}>
-            <Plus className="h-4 w-4 mr-1" /> New conversation
+            <Plus className="h-4 w-4 mr-1" /> {tl('common.newConversation')}
           </Button>
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        <div role="log" aria-label="OPES conversation" aria-live="polite" className="min-h-[260px] max-h-[55vh] overflow-y-auto rounded-lg border bg-muted/10 p-4 space-y-4">
+        <div role="log" aria-label={tl('common.opesConversation')} aria-live="polite" className="min-h-[260px] max-h-[55vh] overflow-y-auto rounded-lg border bg-muted/10 p-4 space-y-4">
           {opesMessages.length === 0 && (
             <div className="flex min-h-[220px] flex-col items-center justify-center gap-4 text-center">
               <Brain className="h-8 w-8 text-primary" />
               <div>
-                <p className="text-sm font-medium">Ask OPES about your findings</p>
-                <p className="text-xs text-muted-foreground mt-1">Explore priorities, scores, and the evidence behind them.</p>
+                <p className="text-sm font-medium">{tl('agent.askOpesAboutYourFindings')}</p>
+                <p className="text-xs text-muted-foreground mt-1">{tl('agent.explorePrioritiesScoresAndThe')}</p>
               </div>
               <div className="flex flex-wrap justify-center gap-2">
                 {[
-                  'Which open findings should we prioritize first?',
-                  'Why are our highest OPES findings ranked that way?',
-                  'Which findings have unknown exploit preconditions?',
+                  tl('agent.suggestPrioritizeFindings'),
+                  tl('agent.suggestWhyOpesRanked'),
+                  tl('agent.suggestUnknownPreconditions'),
                 ].map((prompt) => (
                   <Button key={prompt} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-left" onClick={() => sendOpesQuestion(prompt)} disabled={opesLoading}>
                     {prompt}
@@ -3078,15 +3087,15 @@ function AgentPageContent() {
           ))}
           {opesLoading && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-              <Loader2 className="h-4 w-4 animate-spin" /> OPES is checking the findings…
+              <Loader2 className="h-4 w-4 animate-spin" /> {tl('agent.opesIsCheckingTheFindings')}
             </div>
           )}
           <div ref={opesEndRef} />
         </div>
         <form onSubmit={(event) => { event.preventDefault(); sendOpesQuestion(); }} className="flex items-end gap-2">
           <Textarea
-            aria-label="Ask OPES"
-            placeholder="Ask OPES about your findings…"
+            aria-label={tl('common.askOpes')}
+            placeholder={tl('agent.askOpesAboutYourFindings2')}
             value={opesQuestion}
             onChange={(event) => setOpesQuestion(event.target.value)}
             onKeyDown={(event) => {
@@ -3100,27 +3109,27 @@ function AgentPageContent() {
           />
           <Button type="submit" disabled={opesLoading || !opesQuestion.trim()}>
             {opesLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            <span className="ml-2">Send</span>
+            <span className="ml-2">{tl('common.send')}</span>
           </Button>
         </form>
       </CardContent>
     </Card>
 
     <details className="group rounded-lg border bg-card p-4">
-      <summary className="cursor-pointer text-sm font-medium">Browse findings ({findings.length})</summary>
+      <summary className="cursor-pointer text-sm font-medium">{tl('agent.browseFindings', { findingsCount: findings.length })}</summary>
       <Card className="mt-4">
         <CardHeader>
           <div className="flex items-center justify-between">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <ShieldAlert className="h-5 w-5 text-primary" />
-                Browse Oracle findings
+                {tl('agent.browseOracleFindings')}
                 {findings.length > 0 && (
                   <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{findings.length}</Badge>
                 )}
               </CardTitle>
               <CardDescription className="mt-1">
-                Oracle-enriched CVE findings across your assets, ranked by OPES exploitability score.
+                {tl('agent.oracleEnrichedCveFindingsAcross')}
               </CardDescription>
             </div>
             <div className="flex items-center gap-2">
@@ -3149,7 +3158,7 @@ function AgentPageContent() {
                 disabled={findingsLoading}
               >
                 <RefreshCw className={cn('h-3.5 w-3.5', findingsLoading && 'animate-spin')} />
-                Refresh
+                {tl('common.refresh')}
               </Button>
             </div>
           </div>
@@ -3160,7 +3169,7 @@ function AgentPageContent() {
             {['all', 'urgent', 'critical', 'high', 'medium', 'low', 'informational'].map((c) => (
               <Button key={c} size="sm" variant={filterCat === c ? 'default' : 'outline'}
                 onClick={() => setFilterCat(c)} className="h-7 px-2.5 text-xs">
-                {c === 'all' ? `All (${findings.length})` : <><CategoryBadge cat={c} /><span className="ml-1">{countByCategory(c)}</span></>}
+                {c === 'all' ? tl('agent.all', { findingsCount: findings.length }) : <><CategoryBadge cat={c} /><span className="ml-1">{countByCategory(c)}</span></>}
               </Button>
             ))}
           </div>
@@ -3168,13 +3177,13 @@ function AgentPageContent() {
           {findingsLoading && findings.length === 0 ? (
             <div className="flex items-center justify-center py-12 gap-2 text-muted-foreground">
               <Loader2 className="h-5 w-5 animate-spin" />
-              <span className="text-sm">Loading findings…</span>
+              <span className="text-sm">{tl('common.loadingFindings')}</span>
             </div>
           ) : findings.length === 0 ? (
             <div className="rounded-lg border border-dashed bg-muted/10 p-8 text-center space-y-2">
               <ShieldAlert className="h-8 w-8 text-muted-foreground mx-auto" />
-              <p className="text-sm font-medium text-muted-foreground">No findings yet</p>
-              <p className="text-xs text-muted-foreground">Oracle enrichment runs automatically after scans complete.</p>
+              <p className="text-sm font-medium text-muted-foreground">{tl('agent.noFindingsYet')}</p>
+              <p className="text-xs text-muted-foreground">{tl('agent.oracleEnrichmentRunsAutomaticallyAfter')}</p>
             </div>
           ) : (
             <OpenFindingsTable
@@ -3191,17 +3200,17 @@ function AgentPageContent() {
 
             {/* ── Right panel: what this run found ── */}
             {panelOpen && (
-              <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label="Run results">
+              <aside className="hidden w-[480px] shrink-0 flex-col border-l lg:flex 2xl:w-[620px]" aria-label={tl('common.runResults')}>
                 <Tabs value={runPanelTab} onValueChange={(v) => setRunPanelTab(v as 'graph' | 'review' | 'traffic' | 'control' | 'workspace' | 'browser' | 'details')} className="flex min-h-0 flex-1 flex-col">
                   <div className="flex h-11 shrink-0 items-center border-b px-3">
                     <TabsList className="h-8">
-                      <TabsTrigger value="graph" className="text-xs">Graph &amp; findings</TabsTrigger>
-                      <TabsTrigger value="review" className="text-xs">Review</TabsTrigger>
-                      <TabsTrigger value="traffic" className="text-xs">Traffic</TabsTrigger>
-                      <TabsTrigger value="control" className="text-xs">Control</TabsTrigger>
-                      <TabsTrigger value="workspace" className="text-xs">Files</TabsTrigger>
-                      <TabsTrigger value="browser" className="text-xs">Browser</TabsTrigger>
-                      <TabsTrigger value="details" className="text-xs">Details</TabsTrigger>
+                      <TabsTrigger value="graph" className="text-xs">{tl('agent.graphFindings')}</TabsTrigger>
+                      <TabsTrigger value="review" className="text-xs">{tl('common.review')}</TabsTrigger>
+                      <TabsTrigger value="traffic" className="text-xs">{tl('common.traffic')}</TabsTrigger>
+                      <TabsTrigger value="control" className="text-xs">{tl('common.control')}</TabsTrigger>
+                      <TabsTrigger value="workspace" className="text-xs">{tl('common.files')}</TabsTrigger>
+                      <TabsTrigger value="browser" className="text-xs">{tl('common.browser')}</TabsTrigger>
+                      <TabsTrigger value="details" className="text-xs">{tl('common.details')}</TabsTrigger>
                     </TabsList>
                   </div>
                   <TabsContent value="graph" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
@@ -3211,8 +3220,8 @@ function AgentPageContent() {
                     ) : (
                       <p className="p-4 text-sm text-muted-foreground">
                         {runAssetState === 'loading'
-                          ? 'Finding the asset for this run…'
-                          : 'The graph appears once the run has a target that is in your inventory and the crawl has mapped it.'}
+                          ? tl('agent.findingTheAssetForThis')
+                          : tl('agent.theGraphAppearsOnceThe')}
                       </p>
                     )}
                   </TabsContent>
@@ -3223,11 +3232,11 @@ function AgentPageContent() {
                         <ReviewQueuePanel sessionId={sessionId} refreshKey={`${runLedger.run_id}:${runLedger.status}`} />
                       </>
                     ) : (
-                      <p className="p-4 text-sm text-muted-foreground">Candidates to review appear once the run starts.</p>
+                      <p className="p-4 text-sm text-muted-foreground">{tl('agent.candidatesToReviewAppearOnce')}</p>
                     )}
                     {runAsset && (
                       <Link href={`/assets/${runAsset.asset_id}`} className="block text-xs text-primary hover:underline">
-                        Open {runAsset.value} in inventory
+                        {tl('agent.openInInventory', { value: runAsset.value })}
                       </Link>
                     )}
                   </TabsContent>
@@ -3235,7 +3244,7 @@ function AgentPageContent() {
                     {sessionId && runPanelTab === 'traffic' ? (
                       <TrafficPanel sessionId={sessionId} />
                     ) : (
-                      <p className="p-4 text-sm text-muted-foreground">Recorded traffic appears once the run starts.</p>
+                      <p className="p-4 text-sm text-muted-foreground">{tl('agent.recordedTrafficAppearsOnceThe')}</p>
                     )}
                   </TabsContent>
                   <TabsContent value="control" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
@@ -3247,21 +3256,21 @@ function AgentPageContent() {
                         {runPanelTab === 'control' && <EngineMemoryPanel sessionId={sessionId} runActive={loading} />}
                       </>
                     ) : (
-                      <p className="p-4 text-sm text-muted-foreground">Run control is available once a session starts.</p>
+                      <p className="p-4 text-sm text-muted-foreground">{tl('agent.runControlIsAvailableOnce')}</p>
                     )}
                   </TabsContent>
                   <TabsContent value="workspace" className="mt-0 min-h-0 flex-1 overflow-y-auto p-3">
                     {sessionId && runPanelTab === 'workspace' ? (
                       <WorkspacePanel sessionId={sessionId} refreshKey={`${runLedger?.status || ''}:${runLedger?.coverage?.actions ?? 0}:${attachments.length}`} />
                     ) : (
-                      <p className="p-4 text-sm text-muted-foreground">Session files appear once a session starts.</p>
+                      <p className="p-4 text-sm text-muted-foreground">{tl('agent.sessionFilesAppearOnceA')}</p>
                     )}
                   </TabsContent>
                   <TabsContent value="browser" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
                     {sessionId && runPanelTab === 'browser' ? (
                       <BrowserPanel sessionId={sessionId} takeOverNonce={browserTakeOverNonce} />
                     ) : (
-                      <p className="p-4 text-sm text-muted-foreground">The shared browser is available once a session starts.</p>
+                      <p className="p-4 text-sm text-muted-foreground">{tl('agent.theSharedBrowserIsAvailable')}</p>
                     )}
                   </TabsContent>
                   <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
@@ -3275,7 +3284,7 @@ function AgentPageContent() {
                     {runLedger?.run_id && <RunLedgerPanel run={runLedger} />}
                     {ledgerError && loading && (
                       <p className="text-xs text-amber-400" role="status">
-                        The work record is unavailable right now. The assessment may still be running; check the server and database logs.
+                        {tl('agent.theWorkRecordIsUnavailable')}
                       </p>
                     )}
                     {sessionId && runLedger?.run_id && <CaptureSessionPanel sessionId={sessionId} />}

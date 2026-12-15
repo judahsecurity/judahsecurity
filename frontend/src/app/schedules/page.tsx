@@ -53,6 +53,7 @@ import { api, RunTemplate } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import { ScanNavTabs } from '@/components/scanning/ScanNavTabs';
+import { useI18n, tr } from '@/i18n';
 
 interface ScanSchedule {
   id: number;
@@ -113,29 +114,30 @@ interface TimelineEvent {
 }
 
 const FREQUENCY_OPTIONS = [
-  { value: 'every_15_minutes', label: 'Every 15 Minutes' },
-  { value: 'every_30_minutes', label: 'Every 30 Minutes' },
-  { value: 'hourly', label: 'Hourly' },
-  { value: 'every_2_hours', label: 'Every 2 Hours' },
-  { value: 'every_4_hours', label: 'Every 4 Hours' },
-  { value: 'every_6_hours', label: 'Every 6 Hours' },
-  { value: 'every_12_hours', label: 'Every 12 Hours' },
-  { value: 'daily', label: 'Daily' },
-  { value: 'weekly', label: 'Weekly' },
-  { value: 'monthly', label: 'Monthly' },
+  { value: 'every_15_minutes', get label() { return tr('schedules.every15Minutes'); } },
+  { value: 'every_30_minutes', get label() { return tr('schedules.every30Minutes'); } },
+  { value: 'hourly', get label() { return tr('common.hourly'); } },
+  { value: 'every_2_hours', get label() { return tr('schedules.every2Hours'); } },
+  { value: 'every_4_hours', get label() { return tr('schedules.every4Hours'); } },
+  { value: 'every_6_hours', get label() { return tr('schedules.every6Hours'); } },
+  { value: 'every_12_hours', get label() { return tr('schedules.every12Hours'); } },
+  { value: 'daily', get label() { return tr('common.daily'); } },
+  { value: 'weekly', get label() { return tr('common.weekly'); } },
+  { value: 'monthly', get label() { return tr('common.monthly'); } },
 ];
 
 const DAY_OPTIONS = [
-  { value: '0', label: 'Monday' },
-  { value: '1', label: 'Tuesday' },
-  { value: '2', label: 'Wednesday' },
-  { value: '3', label: 'Thursday' },
-  { value: '4', label: 'Friday' },
-  { value: '5', label: 'Saturday' },
-  { value: '6', label: 'Sunday' },
+  { value: '0', get label() { return tr('common.monday'); } },
+  { value: '1', get label() { return tr('common.tuesday'); } },
+  { value: '2', get label() { return tr('common.wednesday'); } },
+  { value: '3', get label() { return tr('common.thursday'); } },
+  { value: '4', get label() { return tr('common.friday'); } },
+  { value: '5', get label() { return tr('common.saturday'); } },
+  { value: '6', get label() { return tr('common.sunday'); } },
 ];
 
 export default function SchedulesPage() {
+  const { t: tl } = useI18n();
   const [schedules, setSchedules] = useState<ScanSchedule[]>([]);
   const [scanTypes, setScanTypes] = useState<Record<string, ScanType>>({});
   const [organizations, setOrganizations] = useState<any[]>([]);
@@ -159,7 +161,7 @@ export default function SchedulesPage() {
       setTimelineEvents(data.events || []);
     } catch (error) {
       setTimelineEvents([]);
-      toast({ title: 'Timeline unavailable', description: 'Could not load this assessment timeline.', variant: 'destructive' });
+      toast({ title: tl('common.timelineUnavailable'), description: tl('schedules.couldNotLoadThisAssessment'), variant: 'destructive' });
     } finally {
       setAutonomyLoading(false);
     }
@@ -175,25 +177,24 @@ export default function SchedulesPage() {
     const blocked = run ? [run] : autonomyRuns.filter((r) => r.status === 'blocked');
     const reconcile = blocked.some(needsReconciliation);
     if (reconcile && !window.confirm(
-      'Some of this work was blocked because a turn died mid-flight or its spend/snapshot is unknown. '
-      + 'Confirm you reconciled its action ledger and spend before running it again.')) {
+      tl('schedules.confirmReconciledBeforeRerun'))) {
       return;
     }
     const body = JSON.stringify({ acknowledge_reconciliation: reconcile, extra_turns: 1 });
     try {
       if (run) {
         await api.request(`/scan-schedules/${autonomySchedule.id}/autonomy-work/${run.id}/rerun`, { method: 'POST', body });
-        toast({ title: 'Queued again', description: `${run.target} will run on the next worker pass.` });
+        toast({ title: tl('common.queuedAgain'), description: tl('schedules.willRunOnTheNext', { target: run.target }) });
       } else {
         const data = await api.request(`/scan-schedules/${autonomySchedule.id}/autonomy-work/rerun-blocked`, { method: 'POST', body });
         toast({
-          title: `${data.rerun?.length || 0} queued again`,
+          title: tl('schedules.queuedAgain', { value: data.rerun?.length || 0 }),
           description: data.skipped?.length ? `${data.skipped.length} skipped: ${data.skipped[0].reason}` : undefined,
         });
       }
       await showAutonomyRuns(autonomySchedule);
     } catch (error: any) {
-      toast({ title: 'Rerun refused', description: error?.response?.data?.detail || 'Could not queue this work again.', variant: 'destructive' });
+      toast({ title: tl('common.rerunRefused'), description: error?.response?.data?.detail || tl('schedules.couldNotQueueThisWork'), variant: 'destructive' });
     }
   };
 
@@ -210,7 +211,7 @@ export default function SchedulesPage() {
       setAutonomyRuns(runs);
       if (runs[0]) await loadTimeline(schedule.id, runs[0].id);
     } catch (error) {
-      toast({ title: 'Autonomy runs unavailable', description: 'Could not load scheduled assessment runs.', variant: 'destructive' });
+      toast({ title: tl('schedules.autonomyRunsUnavailable'), description: tl('schedules.couldNotLoadScheduledAssessment'), variant: 'destructive' });
     } finally {
       setAutonomyLoading(false);
     }
@@ -255,10 +256,10 @@ export default function SchedulesPage() {
     update: (patch: { run_template_id?: string; max_targets?: string }) => void,
   ) => (
     <div className="space-y-2">
-      <Label>Run template *</Label>
+      <Label>{tl('schedules.runTemplate')}</Label>
       <Select value={form.run_template_id} onValueChange={(value) => update({ run_template_id: value })}>
         <SelectTrigger>
-          <SelectValue placeholder={runTemplates.length ? 'Choose a run template' : 'No run templates yet'} />
+          <SelectValue placeholder={runTemplates.length ? tl('schedules.chooseARunTemplate') : tl('schedules.noRunTemplatesYet')} />
         </SelectTrigger>
         <SelectContent>
           {runTemplates.map((t) => (
@@ -267,14 +268,12 @@ export default function SchedulesPage() {
         </SelectContent>
       </Select>
       <div className="flex items-center gap-2">
-        <Label className="whitespace-nowrap">Max targets per run</Label>
+        <Label className="whitespace-nowrap">{tl('schedules.maxTargetsPerRun')}</Label>
         <Input type="number" min={1} max={10} className="w-24" value={form.max_targets}
           onChange={(e) => update({ max_targets: e.target.value })} />
       </div>
       <p className="text-xs text-muted-foreground">
-        One agent run per target, launched with the whole template (objective, mode, depth, playbook, model chain,
-        policy, interception rules, category, flags). Scope, RoE and approval gates still apply. With no targets
-        listed, the template&apos;s own targets are used.
+        {tl('schedules.oneAgentRunPerTarget')}
       </p>
     </div>
   );
@@ -299,8 +298,8 @@ export default function SchedulesPage() {
     } catch (error) {
       console.error('Failed to fetch data:', error);
       toast({
-        title: 'Error',
-        description: 'Failed to fetch schedules',
+        title: tl('common.error'),
+        description: tl('schedules.failedToFetchSchedules'),
         variant: 'destructive',
       });
     } finally {
@@ -315,8 +314,8 @@ export default function SchedulesPage() {
   const handleCreateSchedule = async () => {
     if (!formData.organization_id || !formData.name) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields',
+        title: tl('common.error'),
+        description: tl('schedules.pleaseFillInAllRequired'),
         variant: 'destructive',
       });
       return;
@@ -349,8 +348,8 @@ export default function SchedulesPage() {
       });
 
       toast({
-        title: 'Schedule Created',
-        description: 'The scan schedule has been created successfully.',
+        title: tl('common.scheduleCreated'),
+        description: tl('schedules.theScanScheduleHasBeen'),
       });
 
       setCreateDialogOpen(false);
@@ -371,8 +370,8 @@ export default function SchedulesPage() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create schedule',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('schedules.failedToCreateSchedule'),
         variant: 'destructive',
       });
     } finally {
@@ -388,8 +387,8 @@ export default function SchedulesPage() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to toggle schedule',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('schedules.failedToToggleSchedule'),
         variant: 'destructive',
       });
     }
@@ -399,38 +398,38 @@ export default function SchedulesPage() {
     try {
       const result = await api.triggerScanSchedule(scheduleId);
       toast({
-        title: 'Scan Triggered',
+        title: tl('common.scanTriggered'),
         description: result.total_ips 
-          ? `Scan queued with ${result.total_ips.toLocaleString()} IPs from ${result.targets_count} targets`
-          : `Scan queued with ${result.targets_count} targets`,
+          ? tl('schedules.scanQueuedWithIpsFrom', { total_ips: result.total_ips.toLocaleString(), targets_count: result.targets_count })
+          : tl('schedules.scanQueuedWithTargets', { targets_count: result.targets_count }),
       });
       fetchData();
     } catch (error: any) {
       console.error('Trigger error:', error);
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || error.message || 'Failed to trigger scan',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || error.message || tl('schedules.failedToTriggerScan'),
         variant: 'destructive',
       });
     }
   };
 
   const handleDelete = async (scheduleId: number) => {
-    if (!confirm('Are you sure you want to delete this schedule?')) return;
+    if (!confirm(tl('schedules.areYouSureYouWant'))) return;
     
     try {
       await api.request(`/scan-schedules/${scheduleId}`, {
         method: 'DELETE',
       });
       toast({
-        title: 'Schedule Deleted',
-        description: 'The schedule has been deleted.',
+        title: tl('common.scheduleDeleted'),
+        description: tl('schedules.theScheduleHasBeenDeleted'),
       });
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to delete schedule',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('schedules.failedToDeleteSchedule'),
         variant: 'destructive',
       });
     }
@@ -483,8 +482,8 @@ export default function SchedulesPage() {
       });
 
       toast({
-        title: 'Schedule Updated',
-        description: 'The scan schedule has been updated successfully.',
+        title: tl('common.scheduleUpdated'),
+        description: tl('schedules.theScanScheduleHasBeen2'),
       });
 
       setEditDialogOpen(false);
@@ -492,8 +491,8 @@ export default function SchedulesPage() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to update schedule',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('schedules.failedToUpdateSchedule'),
         variant: 'destructive',
       });
     } finally {
@@ -511,7 +510,7 @@ export default function SchedulesPage() {
 
   return (
     <MainLayout>
-      <Header title="Scanning" subtitle="Manage scans and schedules" />
+      <Header title={tl('common.scanning')} subtitle={tl('scans.manageScansAndSchedules')} />
       <ScanNavTabs />
 
       <div className="p-6 space-y-6">
@@ -520,7 +519,7 @@ export default function SchedulesPage() {
           <div className="flex items-center gap-4">
             <Button variant="outline" size="sm" onClick={fetchData}>
               <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              {tl('common.refresh')}
             </Button>
           </div>
 
@@ -528,44 +527,44 @@ export default function SchedulesPage() {
             <DialogTrigger asChild>
               <Button>
                 <Plus className="h-4 w-4 mr-2" />
-                New Schedule
+                {tl('common.newSchedule')}
               </Button>
             </DialogTrigger>
             <DialogContent className="max-w-lg">
               <DialogHeader>
-                <DialogTitle>Create Scan Schedule</DialogTitle>
+                <DialogTitle>{tl('schedules.createScanSchedule')}</DialogTitle>
                 <DialogDescription>
-                  Set up a recurring scan for continuous monitoring.
+                  {tl('schedules.setUpARecurringScan')}
                 </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4 py-4">
                 <div className="space-y-2">
-                  <Label>Schedule Name *</Label>
+                  <Label>{tl('schedules.scheduleName')}</Label>
                   <Input
-                    placeholder="e.g., Daily Critical Port Monitor"
+                    placeholder={tl('schedules.eGDailyCriticalPort')}
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   />
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Description</Label>
+                  <Label>{tl('common.description')}</Label>
                   <Input
-                    placeholder="Optional description"
+                    placeholder={tl('common.optionalDescription')}
                     value={formData.description}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   />
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Organization *</Label>
+                  <Label>{tl('common.organization')}</Label>
                   <Select
                     value={formData.organization_id}
                     onValueChange={(value) => setFormData({ ...formData, organization_id: value })}
                   >
                     <SelectTrigger>
-                      <SelectValue placeholder="Select organization" />
+                      <SelectValue placeholder={tl('settings.org.select')} />
                     </SelectTrigger>
                     <SelectContent>
                       {organizations.map((org) => (
@@ -578,7 +577,7 @@ export default function SchedulesPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Scan Type *</Label>
+                  <Label>{tl('schedules.scanType')}</Label>
                   <Select
                     value={formData.scan_type}
                     onValueChange={(value) => setFormData({ ...formData, scan_type: value })}
@@ -600,7 +599,7 @@ export default function SchedulesPage() {
                   {formData.scan_type === 'critical_ports' && (
                     <p className="text-xs text-muted-foreground flex items-center gap-1">
                       <Shield className="h-3 w-3" />
-                      Monitors databases, remote access, file sharing, and container ports
+                      {tl('schedules.monitorsDatabasesRemoteAccessFile')}
                     </p>
                   )}
                 </div>
@@ -615,17 +614,17 @@ export default function SchedulesPage() {
                         checked={formData.autonomous_followup}
                         onCheckedChange={(checked) => setFormData({ ...formData, autonomous_followup: checked })}
                       />
-                      <Label>Continue partial hunts automatically</Label>
+                      <Label>{tl('schedules.continuePartialHuntsAutomatically')}</Label>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Up to 3 turns per target, with time and reported model spend limits.
+                      {tl('schedules.upTo3TurnsPer')}
                     </p>
                   </div>
                 )}
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label>Frequency *</Label>
+                    <Label>{tl('common.frequency')}</Label>
                     <Select
                       value={formData.frequency}
                       onValueChange={(value) => setFormData({ ...formData, frequency: value })}
@@ -644,7 +643,7 @@ export default function SchedulesPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Run At (Hour, UTC)</Label>
+                    <Label>{tl('schedules.runAtHourUtc')}</Label>
                     <Select
                       value={formData.run_at_hour}
                       onValueChange={(value) => setFormData({ ...formData, run_at_hour: value })}
@@ -665,7 +664,7 @@ export default function SchedulesPage() {
 
                 {formData.frequency === 'weekly' && (
                   <div className="space-y-2">
-                    <Label>Day of Week</Label>
+                    <Label>{tl('schedules.dayOfWeek')}</Label>
                     <Select
                       value={formData.run_on_day}
                       onValueChange={(value) => setFormData({ ...formData, run_on_day: value })}
@@ -685,7 +684,7 @@ export default function SchedulesPage() {
                 )}
 
                 <div className="space-y-2">
-                  <Label>Targets (optional, one per line)</Label>
+                  <Label>{tl('scans.targetsOptionalOnePerLine')}</Label>
                   <textarea
                     className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     placeholder="192.168.1.0/24&#10;10.0.0.1&#10;example.com"
@@ -693,12 +692,12 @@ export default function SchedulesPage() {
                     onChange={(e) => setFormData({ ...formData, targets: e.target.value })}
                   />
                   <p className="text-xs text-muted-foreground">
-                    Leave empty to automatically scan <span className="font-medium text-primary">all discovered assets</span> including:
+                    {tl('schedules.leaveEmptyToAutomaticallyScan')} <span className="font-medium text-primary">{tl('schedules.allDiscoveredAssets')}</span> including:
                   </p>
                   <ul className="text-xs text-muted-foreground list-disc list-inside pl-2 space-y-0.5">
-                    <li>Domains and subdomains from discovery</li>
-                    <li>IP addresses and ranges</li>
-                    <li>CIDR blocks from WhoisXML netblocks</li>
+                    <li>{tl('schedules.domainsAndSubdomainsFromDiscovery')}</li>
+                    <li>{tl('schedules.ipAddressesAndRanges')}</li>
+                    <li>{tl('schedules.cidrBlocksFromWhoisxmlNetblocks')}</li>
                   </ul>
                 </div>
 
@@ -707,13 +706,13 @@ export default function SchedulesPage() {
                     checked={formData.is_enabled}
                     onCheckedChange={(checked) => setFormData({ ...formData, is_enabled: checked })}
                   />
-                  <Label>Enable schedule immediately</Label>
+                  <Label>{tl('schedules.enableScheduleImmediately')}</Label>
                 </div>
               </div>
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-                  Cancel
+                  {tl('common.cancel')}
                 </Button>
                 <Button onClick={handleCreateSchedule} disabled={submitting}>
                   {submitting ? (
@@ -721,7 +720,7 @@ export default function SchedulesPage() {
                   ) : (
                     <Plus className="h-4 w-4 mr-2" />
                   )}
-                  Create Schedule
+                  {tl('common.createSchedule')}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -733,29 +732,29 @@ export default function SchedulesPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Shield className="h-5 w-5 text-blue-400" />
-              Critical Port Monitoring
+              {tl('schedules.criticalPortMonitoring')}
             </CardTitle>
             <CardDescription>
-              Automatically monitor for exposed critical ports that are common attack vectors
+              {tl('schedules.automaticallyMonitorForExposedCritical')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
               <div>
-                <p className="font-medium text-red-400">Remote Access</p>
-                <p className="text-muted-foreground">SSH, RDP, VNC, Telnet</p>
+                <p className="font-medium text-red-400">{tl('common.remoteAccess')}</p>
+                <p className="text-muted-foreground">{tl('schedules.sshRdpVncTelnet')}</p>
               </div>
               <div>
-                <p className="font-medium text-orange-400">Databases</p>
-                <p className="text-muted-foreground">MySQL, PostgreSQL, MongoDB, Redis</p>
+                <p className="font-medium text-orange-400">{tl('common.databases')}</p>
+                <p className="text-muted-foreground">{tl('schedules.mysqlPostgresqlMongodbRedis')}</p>
               </div>
               <div>
-                <p className="font-medium text-yellow-400">File Sharing</p>
-                <p className="text-muted-foreground">SMB, FTP, NFS</p>
+                <p className="font-medium text-yellow-400">{tl('common.fileSharing')}</p>
+                <p className="text-muted-foreground">{tl('schedules.smbFtpNfs')}</p>
               </div>
               <div>
-                <p className="font-medium text-purple-400">Containers</p>
-                <p className="text-muted-foreground">Docker, Kubernetes APIs</p>
+                <p className="font-medium text-purple-400">{tl('common.containers')}</p>
+                <p className="text-muted-foreground">{tl('schedules.dockerKubernetesApis')}</p>
               </div>
             </div>
           </CardContent>
@@ -764,23 +763,23 @@ export default function SchedulesPage() {
         {/* Schedules Table */}
         <Card>
           <CardHeader>
-            <CardTitle>Scheduled Scans</CardTitle>
+            <CardTitle>{tl('common.scheduledScans')}</CardTitle>
             <CardDescription>
-              {schedules.length} schedule{schedules.length !== 1 ? 's' : ''} configured
+              {tl('schedules.scheduleConfigured', { schedulesCount: schedules.length })}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Frequency</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Next Run</TableHead>
-                  <TableHead>Last Run</TableHead>
-                  <TableHead>Runs</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead>{tl('common.name')}</TableHead>
+                  <TableHead>{tl('common.type')}</TableHead>
+                  <TableHead>{tl('common.frequency2')}</TableHead>
+                  <TableHead>{tl('common.status')}</TableHead>
+                  <TableHead>{tl('common.nextRun')}</TableHead>
+                  <TableHead>{tl('common.lastRun')}</TableHead>
+                  <TableHead>{tl('common.runs')}</TableHead>
+                  <TableHead className="text-right">{tl('common.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -793,7 +792,7 @@ export default function SchedulesPage() {
                 ) : schedules.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                      No schedules configured. Create one to start continuous monitoring.
+                      {tl('schedules.noSchedulesConfiguredCreateOne')}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -827,7 +826,7 @@ export default function SchedulesPage() {
                             <div className="space-y-1">
                               <Badge variant="destructive">
                                 <AlertTriangle className="h-3 w-3 mr-1" />
-                                {schedule.consecutive_failures} failures
+                                {tl('schedules.failures', { consecutive_failures: schedule.consecutive_failures })}
                               </Badge>
                               {schedule.last_error && (
                                 <p className="text-xs text-red-400 max-w-[200px] truncate" title={schedule.last_error}>
@@ -838,13 +837,13 @@ export default function SchedulesPage() {
                           ) : (
                             <Badge className="bg-green-500/20 text-green-400">
                               <CheckCircle className="h-3 w-3 mr-1" />
-                              Active
+                              {tl('common.active')}
                             </Badge>
                           )
                         ) : (
                           <Badge variant="secondary">
                             <Pause className="h-3 w-3 mr-1" />
-                            Paused
+                            {tl('common.paused')}
                           </Badge>
                         )}
                       </TableCell>
@@ -852,7 +851,7 @@ export default function SchedulesPage() {
                         {schedule.next_run_at ? formatDate(schedule.next_run_at) : '—'}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
-                        {schedule.last_run_at ? formatDate(schedule.last_run_at) : 'Never'}
+                        {schedule.last_run_at ? formatDate(schedule.last_run_at) : tl('common.never')}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline">{schedule.run_count}</Badge>
@@ -860,7 +859,7 @@ export default function SchedulesPage() {
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">
                           {schedule.scan_type === 'tester_process' && schedule.config?.autonomous_followup === true && (
-                            <Button variant="ghost" size="sm" onClick={() => showAutonomyRuns(schedule)} title="Autonomy run timeline">
+                            <Button variant="ghost" size="sm" onClick={() => showAutonomyRuns(schedule)} title={tl('schedules.autonomyRunTimeline')}>
                               <History className="h-4 w-4" />
                             </Button>
                           )}
@@ -868,7 +867,7 @@ export default function SchedulesPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => handleTrigger(schedule.id)}
-                            title="Run now"
+                            title={tl('common.runNow')}
                           >
                             <Play className="h-4 w-4" />
                           </Button>
@@ -876,7 +875,7 @@ export default function SchedulesPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => handleEditSchedule(schedule)}
-                            title="Edit schedule"
+                            title={tl('common.editSchedule')}
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -884,7 +883,7 @@ export default function SchedulesPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => handleToggle(schedule.id)}
-                            title={schedule.is_enabled ? 'Pause' : 'Resume'}
+                            title={schedule.is_enabled ? tl('common.pause') : tl('common.resume')}
                           >
                             {schedule.is_enabled ? (
                               <Pause className="h-4 w-4" />
@@ -897,7 +896,7 @@ export default function SchedulesPage() {
                             size="sm"
                             onClick={() => handleDelete(schedule.id)}
                             className="text-red-400 hover:text-red-500"
-                            title="Delete"
+                            title={tl('common.delete')}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -914,15 +913,15 @@ export default function SchedulesPage() {
         <Dialog open={autonomyDialogOpen} onOpenChange={setAutonomyDialogOpen}>
           <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Autonomy run timeline</DialogTitle>
-              <DialogDescription>{autonomySchedule?.name}: observations and leads are separate from verified findings.</DialogDescription>
+              <DialogTitle>{tl('schedules.autonomyRunTimeline')}</DialogTitle>
+              <DialogDescription>{tl('schedules.observationsAndLeadsAreSeparate', { name: autonomySchedule?.name })}</DialogDescription>
             </DialogHeader>
             {autonomyLoading && <Loader2 className="h-5 w-5 animate-spin" />}
-            {!autonomyLoading && autonomyRuns.length === 0 && <p className="text-sm text-muted-foreground">No autonomy runs yet.</p>}
+            {!autonomyLoading && autonomyRuns.length === 0 && <p className="text-sm text-muted-foreground">{tl('schedules.noAutonomyRunsYet')}</p>}
             {autonomyRuns.some((run) => run.status === 'blocked') && (
               <div className="flex justify-end">
                 <Button size="sm" variant="outline" onClick={() => rerunWork(null)}>
-                  <RefreshCw className="h-4 w-4 mr-2" />Rerun all blocked
+                  <RefreshCw className="h-4 w-4 mr-2" />{tl('runWorkSection.rerunAllBlocked')}
                 </Button>
               </div>
             )}
@@ -938,11 +937,11 @@ export default function SchedulesPage() {
             )}
             {autonomyRuns.filter((run) => run.id === selectedWorkId).map((run) => (
               <div key={run.id} className="text-sm space-y-1">
-                <p>{run.turns} turns · {run.recon_leads} leads · {run.verified_candidates} verified · ${run.spent_usd.toFixed(2)} reported spend</p>
+                <p>{tl('schedules.turnsLeadsVerifiedReportedSpend', { turns: run.turns, recon_leads: run.recon_leads, verified_candidates: run.verified_candidates, value: run.spent_usd.toFixed(2) })}</p>
                 {run.stop_reason && <p className="text-muted-foreground">Stopped: {run.stop_reason}</p>}
                 {run.status === 'blocked' && (
                   <Button size="sm" variant="secondary" onClick={() => rerunWork(run)}>
-                    <RefreshCw className="h-4 w-4 mr-2" />Rerun{needsReconciliation(run) ? ' (after reconciling)' : ''}
+                    <RefreshCw className="h-4 w-4 mr-2" />{tl('common.rerun')}{needsReconciliation(run) ? ' ' + tl('common.afterReconciling') : ''}
                   </Button>
                 )}
               </div>
@@ -952,7 +951,7 @@ export default function SchedulesPage() {
                 <div key={`${event.kind}-${event.id || index}`} className="rounded border p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={event.verdict === 'verified' ? 'default' : 'secondary'}>{event.kind}</Badge>
-                    <span className="text-muted-foreground">{event.at ? formatDate(event.at) : 'Time unavailable'}</span>
+                    <span className="text-muted-foreground">{event.at ? formatDate(event.at) : tl('common.timeUnavailable')}</span>
                     {event.status && <span>{event.status}</span>}
                     {event.verdict && <strong>{event.verdict}</strong>}
                   </div>
@@ -963,7 +962,7 @@ export default function SchedulesPage() {
                   {event.observation_id && <p>Observation: {event.observation_id}</p>}
                   {(event.evidence_ref || event.evidence_ids?.length) && <p>Evidence: {[event.evidence_ref, ...(event.evidence_ids || [])].filter(Boolean).join(', ')}</p>}
                   {event.stop_reason && <p>Reason: {event.stop_reason}</p>}
-                  {typeof event.cost_usd === 'number' && <p>Reported cost: ${event.cost_usd.toFixed(2)}</p>}
+                  {typeof event.cost_usd === 'number' && <p>{tl('schedules.reportedCost', { value: event.cost_usd.toFixed(2) })}</p>}
                 </div>
               ))}
             </div>
@@ -974,33 +973,33 @@ export default function SchedulesPage() {
         <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
           <DialogContent className="max-w-lg">
             <DialogHeader>
-              <DialogTitle>Edit Scan Schedule</DialogTitle>
+              <DialogTitle>{tl('schedules.editScanSchedule')}</DialogTitle>
               <DialogDescription>
-                Update the schedule configuration.
+                {tl('schedules.updateTheScheduleConfiguration')}
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label>Schedule Name *</Label>
+                <Label>{tl('schedules.scheduleName')}</Label>
                 <Input
-                  placeholder="e.g., Daily Critical Port Monitor"
+                  placeholder={tl('schedules.eGDailyCriticalPort')}
                   value={editFormData.name}
                   onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })}
                 />
               </div>
 
               <div className="space-y-2">
-                <Label>Description</Label>
+                <Label>{tl('common.description')}</Label>
                 <Input
-                  placeholder="Optional description"
+                  placeholder={tl('common.optionalDescription')}
                   value={editFormData.description}
                   onChange={(e) => setEditFormData({ ...editFormData, description: e.target.value })}
                 />
               </div>
 
               <div className="space-y-2">
-                <Label>Scan Type *</Label>
+                <Label>{tl('schedules.scanType')}</Label>
                 <Select
                   value={editFormData.scan_type}
                   onValueChange={(value) => setEditFormData({
@@ -1036,17 +1035,17 @@ export default function SchedulesPage() {
                       checked={editFormData.autonomous_followup}
                       onCheckedChange={(checked) => setEditFormData({ ...editFormData, autonomous_followup: checked })}
                     />
-                    <Label>Continue partial hunts automatically</Label>
+                    <Label>{tl('schedules.continuePartialHuntsAutomatically')}</Label>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                      Enabled for each approved target host by default. Up to 3 turns per target, with time and reported model spend limits.
+                      {tl('schedules.enabledForEachApprovedTarget')}
                   </p>
                 </div>
               )}
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Frequency *</Label>
+                  <Label>{tl('common.frequency')}</Label>
                   <Select
                     value={editFormData.frequency}
                     onValueChange={(value) => setEditFormData({ ...editFormData, frequency: value })}
@@ -1065,7 +1064,7 @@ export default function SchedulesPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Run At (Hour, UTC)</Label>
+                  <Label>{tl('schedules.runAtHourUtc')}</Label>
                   <Select
                     value={editFormData.run_at_hour}
                     onValueChange={(value) => setEditFormData({ ...editFormData, run_at_hour: value })}
@@ -1086,7 +1085,7 @@ export default function SchedulesPage() {
 
               {editFormData.frequency === 'weekly' && (
                 <div className="space-y-2">
-                  <Label>Day of Week</Label>
+                  <Label>{tl('schedules.dayOfWeek')}</Label>
                   <Select
                     value={editFormData.run_on_day}
                     onValueChange={(value) => setEditFormData({ ...editFormData, run_on_day: value })}
@@ -1106,7 +1105,7 @@ export default function SchedulesPage() {
               )}
 
               <div className="space-y-2">
-                <Label>Targets (optional, one per line)</Label>
+                <Label>{tl('scans.targetsOptionalOnePerLine')}</Label>
                 <textarea
                   className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   placeholder="192.168.1.0/24&#10;10.0.0.1&#10;example.com"
@@ -1114,7 +1113,7 @@ export default function SchedulesPage() {
                   onChange={(e) => setEditFormData({ ...editFormData, targets: e.target.value })}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Leave empty to automatically scan <span className="font-medium text-primary">all in-scope assets</span>
+                  {tl('schedules.leaveEmptyToAutomaticallyScan')} <span className="font-medium text-primary">{tl('schedules.allInScopeAssets')}</span>
                 </p>
               </div>
 
@@ -1123,13 +1122,13 @@ export default function SchedulesPage() {
                   checked={editFormData.is_enabled}
                   onCheckedChange={(checked) => setEditFormData({ ...editFormData, is_enabled: checked })}
                 />
-                <Label>Schedule enabled</Label>
+                <Label>{tl('common.scheduleEnabled')}</Label>
               </div>
             </div>
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
-                Cancel
+                {tl('common.cancel')}
               </Button>
               <Button onClick={handleUpdateSchedule} disabled={submitting}>
                 {submitting ? (
@@ -1137,7 +1136,7 @@ export default function SchedulesPage() {
                 ) : (
                   <Pencil className="h-4 w-4 mr-2" />
                 )}
-                Save Changes
+                {tl('common.saveChanges')}
               </Button>
             </DialogFooter>
           </DialogContent>

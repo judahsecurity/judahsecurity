@@ -9,8 +9,10 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 export function ApprovalReviewerCard({ orgId }: { orgId: number | null }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [loaded, setLoaded] = useState(false);
   const [aiReviewer, setAiReviewer] = useState(false);
@@ -37,9 +39,9 @@ export function ApprovalReviewerCard({ orgId }: { orgId: number | null }) {
         tool_confirmation_reviewer: aiReviewer ? 'ai' : 'human',
         ai_reviewer_tools: tools.split(/[\s,]+/).filter(Boolean),
       });
-      toast({ title: 'Saved', description: 'Approval reviewer updated' });
+      toast({ title: t('common.saved'), description: t('approvalReviewerCard.approvalReviewerUpdated') });
     } catch (error) {
-      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSave')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -48,30 +50,27 @@ export function ApprovalReviewerCard({ orgId }: { orgId: number | null }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> AI Approval Reviewer</CardTitle>
+        <CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> {t('approvalReviewerCard.aiApprovalReviewer')}</CardTitle>
         <CardDescription>
-          Let a small model approve routine scanner calls that need approval, so runs don&apos;t stall.
-          It can only approve or pass to a person — never deny. Rules-of-Engagement approvals, pilots and
-          risky tools (sqlmap, intruder, custom code, masscan, new scans, MCP) always go to a person.
-          Every AI decision is in the Audit Log.
+          {t('approvalReviewerCard.letASmallModelApprove')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {!loaded ? (
-          <div className="flex items-center gap-2 text-muted-foreground text-sm"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
+          <div className="flex items-center gap-2 text-muted-foreground text-sm"><Loader2 className="h-4 w-4 animate-spin" /> {t('common.loading')}</div>
         ) : (
           <>
             <div className="flex items-center justify-between">
-              <p className="font-medium">Use the AI reviewer</p>
+              <p className="font-medium">{t('approvalReviewerCard.useTheAiReviewer')}</p>
               <Switch checked={aiReviewer} onCheckedChange={setAiReviewer} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="ai-tools">Tools it may approve (optional)</Label>
+              <Label htmlFor="ai-tools">{t('approvalReviewerCard.toolsItMayApproveOptional')}</Label>
               <Input id="ai-tools" value={tools} onChange={(e) => setTools(e.target.value)}
-                     placeholder="Default: nuclei, naabu, nmap, ffuf, katana, nikto, testssl, …" />
+                     placeholder={t('approvalReviewerCard.defaultNucleiNaabuNmapFfuf')} />
             </div>
             <Button onClick={save} disabled={saving || !orgId}>
-              {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} Save Reviewer Settings
+              {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} {t('approvalReviewerCard.saveReviewerSettings')}
             </Button>
           </>
         )}

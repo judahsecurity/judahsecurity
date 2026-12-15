@@ -55,6 +55,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useI18n } from '@/i18n';
 
 type Technology = {
   name: string;
@@ -203,6 +204,7 @@ function EmptyState({ icon: Icon, title, description }: { icon: any; title: stri
 }
 
 export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged }: Props) {
+  const { t } = useI18n();
   const router = useRouter();
   const { toast } = useToast();
   const [asset, setAsset] = useState<AssetDetail | null>(null);
@@ -236,7 +238,7 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
       })
       .catch(() => {
         if (!cancelled) {
-          toast({ title: 'Could not load asset', description: 'The asset details request failed.', variant: 'destructive' });
+          toast({ title: t('assetDetailDrawer.couldNotLoadAsset'), description: t('assetDetailDrawer.theAssetDetailsRequestFailed'), variant: 'destructive' });
         }
       })
       .finally(() => {
@@ -244,7 +246,7 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
       });
 
     return () => { cancelled = true; };
-  }, [assetId, open, toast]);
+  }, [assetId, open, t, toast]);
 
   useEffect(() => {
     if (activeTab !== 'app-surface' || !assetId || appStructure || appLoading) return;
@@ -272,9 +274,9 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
       await api.request(`/assets/${assetId}/investigate`, { method: 'POST', params: { notes: noteDraft } });
       setAsset((current) => current ? { ...current, description: noteDraft } : current);
       onAssetChanged?.();
-      toast({ title: 'Note saved', description: 'Investigation notes were updated.' });
+      toast({ title: t('common.noteSaved'), description: t('assetDetailDrawer.investigationNotesWereUpdated') });
     } catch {
-      toast({ title: 'Could not save note', description: 'The investigation note was not updated.', variant: 'destructive' });
+      toast({ title: t('assetDetailDrawer.couldNotSaveNote'), description: t('assetDetailDrawer.theInvestigationNoteWasNot'), variant: 'destructive' });
     } finally {
       setSavingNote(false);
     }
@@ -298,19 +300,19 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                 <div className="min-w-0">
                   <div className="mb-2 flex flex-wrap items-center gap-2">
                     <Badge className={live ? 'border-green-500/30 bg-green-500/15 text-green-400' : 'border-muted bg-muted text-muted-foreground'}>
-                      {live ? 'Live' : asset.status || 'Not live'}
+                      {live ? t('common.live') : asset.status || t('common.notLive2')}
                     </Badge>
-                    <Badge variant="outline">{asset.asset_type?.replaceAll('_', ' ') || 'asset'}</Badge>
-                    {asset.in_scope === false && <Badge variant="destructive">Out of scope</Badge>}
+                    <Badge variant="outline">{asset.asset_type?.replaceAll('_', ' ') || t('common.asset2')}</Badge>
+                    {asset.in_scope === false && <Badge variant="destructive">{t('assetDetailDrawer.outOfScope')}</Badge>}
                   </div>
                   <SheetTitle className="truncate font-mono text-xl">{asset.value || asset.name}</SheetTitle>
                   <SheetDescription className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
                     {asset.organization_name && <span className="inline-flex items-center gap-1"><Building2 className="h-3.5 w-3.5" />{asset.organization_name}</span>}
-                    {lastSeen && <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" />Last seen {formatDate(lastSeen)}</span>}
+                    {lastSeen && <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" />{t('assetDetailDrawer.lastSeen', { lastSeen: formatDate(lastSeen) })}</span>}
                   </SheetDescription>
                 </div>
                 <Button variant="outline" onClick={() => router.push(`/assets/${asset.id}`)}>
-                  Open full details <ExternalLink className="ml-2 h-4 w-4" />
+                  {t('assetDetailDrawer.openFullDetails')} <ExternalLink className="ml-2 h-4 w-4" />
                 </Button>
               </div>
             </SheetHeader>
@@ -318,48 +320,48 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
             <Tabs value={activeTab} onValueChange={setActiveTab} className="px-6 py-5">
               <div className="overflow-x-auto pb-1">
                 <TabsList className="h-auto min-w-max justify-start">
-                  <TabsTrigger value="overview">Overview</TabsTrigger>
-                  <TabsTrigger value="app-surface">App Surface</TabsTrigger>
-                  <TabsTrigger value="findings">Findings</TabsTrigger>
-                  <TabsTrigger value="infrastructure">Infrastructure</TabsTrigger>
-                  <TabsTrigger value="discovery">Discovery</TabsTrigger>
-                  <TabsTrigger value="notes">Notes</TabsTrigger>
-                  <TabsTrigger value="activity">Activity</TabsTrigger>
-                  <TabsTrigger value="ownership">Ownership</TabsTrigger>
+                  <TabsTrigger value="overview">{t('nav.group.overview')}</TabsTrigger>
+                  <TabsTrigger value="app-surface">{t('common.appSurface')}</TabsTrigger>
+                  <TabsTrigger value="findings">{t('nav.findings')}</TabsTrigger>
+                  <TabsTrigger value="infrastructure">{t('common.infrastructure')}</TabsTrigger>
+                  <TabsTrigger value="discovery">{t('nav.discovery')}</TabsTrigger>
+                  <TabsTrigger value="notes">{t('common.notes')}</TabsTrigger>
+                  <TabsTrigger value="activity">{t('common.activity')}</TabsTrigger>
+                  <TabsTrigger value="ownership">{t('common.ownership')}</TabsTrigger>
                 </TabsList>
               </div>
 
               <TabsContent value="overview" className="mt-5 space-y-5">
                 <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  <Stat label="Risk score" value={asset.risk_score ?? 0} icon={ShieldAlert} tone="text-orange-400" />
-                  <Stat label="Open findings" value={asset.vulnerability_count ?? findings.length} icon={AlertTriangle} tone="text-red-400" />
-                  <Stat label="Open ports" value={asset.open_ports_count ?? asset.port_services?.length ?? 0} icon={Network} tone="text-cyan-400" />
-                  <Stat label="Technologies" value={asset.technologies?.length ?? 0} icon={Layers3} tone="text-purple-400" />
+                  <Stat label={t('common.riskScore')} value={asset.risk_score ?? 0} icon={ShieldAlert} tone="text-orange-400" />
+                  <Stat label={t('dashboard.delphi.openFindings')} value={asset.vulnerability_count ?? findings.length} icon={AlertTriangle} tone="text-red-400" />
+                  <Stat label={t('common.openPorts2')} value={asset.open_ports_count ?? asset.port_services?.length ?? 0} icon={Network} tone="text-cyan-400" />
+                  <Stat label={t('common.technologies')} value={asset.technologies?.length ?? 0} icon={Layers3} tone="text-purple-400" />
                 </div>
 
                 {isAppAsset(asset) && <AppAssetCard asset={asset} />}
                 <Card>
-                  <CardHeader><CardTitle className="text-base">Asset identity</CardTitle></CardHeader>
+                  <CardHeader><CardTitle className="text-base">{t('common.assetIdentity')}</CardTitle></CardHeader>
                   <CardContent className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                    <Field label="Asset">{asset.value}</Field>
-                    <Field label="Connected to">{asset.parent_domain || asset.root_domain || asset.resolved_from}</Field>
-                    <Field label="Observed IPs">
+                    <Field label={t('common.asset')}>{asset.value}</Field>
+                    <Field label={t('common.connectedTo')}>{asset.parent_domain || asset.root_domain || asset.resolved_from}</Field>
+                    <Field label={t('common.observedIps')}>
                       {asset.ip_relationships?.length
                         ? asset.ip_relationships.map(link => `${link.ip}${link.role === 'cdn_edge' ? ' (CDN edge)' : ''}`).join(', ')
-                        : 'Not observed'}
+                        : t('common.notObserved')}
                     </Field>
-                    <Field label="Origin IP">{asset.ip_relationships?.some(link => link.role === 'cdn_edge') ? 'Unverified behind CDN' : 'Not separately verified'}</Field>
+                    <Field label={t('common.originIp')}>{asset.ip_relationships?.some(link => link.role === 'cdn_edge') ? t('assetDetailDrawer.unverifiedBehindCdn') : t('assetDetailDrawer.notSeparatelyVerified')}</Field>
                     <Field label="HTTP">{asset.http_status ? `${asset.http_status}${asset.http_title ? ` · ${asset.http_title}` : ''}` : '—'}</Field>
-                    <Field label="Root domain">{asset.root_domain}</Field>
-                    <Field label="First seen">{firstSeen ? formatDate(firstSeen) : '—'}</Field>
-                    <Field label="Last seen">{lastSeen ? formatDate(lastSeen) : '—'}</Field>
+                    <Field label={t('dashboard.breakdown.group.rootDomain')}>{asset.root_domain}</Field>
+                    <Field label={t('common.firstSeen2')}>{firstSeen ? formatDate(firstSeen) : '—'}</Field>
+                    <Field label={t('common.lastSeen2')}>{lastSeen ? formatDate(lastSeen) : '—'}</Field>
                   </CardContent>
                 </Card>
 
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">Technologies</CardTitle>
-                    <CardDescription>Software and frameworks detected on this asset.</CardDescription>
+                    <CardTitle className="text-base">{t('common.technologies')}</CardTitle>
+                    <CardDescription>{t('assetDetailDrawer.softwareAndFrameworksDetectedOn')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {asset.technologies?.length ? (
@@ -370,7 +372,7 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                           </Badge>
                         ))}
                       </div>
-                    ) : <EmptyState icon={Fingerprint} title="No technologies detected" description="Run technology detection to fingerprint this asset." />}
+                    ) : <EmptyState icon={Fingerprint} title={t('assetDetailDrawer.noTechnologiesDetected')} description={t('assetDetailDrawer.runTechnologyDetectionToFingerprint')} />}
                   </CardContent>
                 </Card>
               </TabsContent>
@@ -381,10 +383,10 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                 ) : (
                   <>
                     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                      <Stat label="API endpoints" value={appSummary.endpoints} icon={Code2} tone="text-cyan-400" />
-                      <Stat label="Parameters" value={appSummary.parameters} icon={KeyRound} tone="text-orange-400" />
-                      <Stat label="Paths" value={appSummary.paths} icon={Globe2} tone="text-blue-400" />
-                      <Stat label="JavaScript files" value={appSummary.javascript} icon={FileCode2} tone="text-yellow-400" />
+                      <Stat label={t('common.apiEndpoints2')} value={appSummary.endpoints} icon={Code2} tone="text-cyan-400" />
+                      <Stat label={t('common.parameters')} value={appSummary.parameters} icon={KeyRound} tone="text-orange-400" />
+                      <Stat label={t('common.paths')} value={appSummary.paths} icon={Globe2} tone="text-blue-400" />
+                      <Stat label={t('common.javascriptFiles')} value={appSummary.javascript} icon={FileCode2} tone="text-yellow-400" />
                     </div>
 
                     <SitemapInventory
@@ -406,8 +408,8 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                     {(appStructure?.parameters?.length || asset.parameters?.length) ? (
                       <Card>
                         <CardHeader>
-                          <CardTitle className="text-base">Discovered parameters</CardTitle>
-                          <CardDescription>Parameter names collected from crawling, archives and JavaScript analysis.</CardDescription>
+                          <CardTitle className="text-base">{t('common.discoveredParameters')}</CardTitle>
+                          <CardDescription>{t('assetDetailDrawer.parameterNamesCollectedFromCrawling')}</CardDescription>
                         </CardHeader>
                         <CardContent className="flex max-h-64 flex-wrap gap-2 overflow-y-auto">
                           {(appStructure?.parameters || asset.parameters || []).map((parameter, index) => (
@@ -416,7 +418,7 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
                         </CardContent>
                       </Card>
                     ) : appSummary.endpoints === 0 ? (
-                      <EmptyState icon={Code2} title="No application structure discovered" description="Run Katana, ParamSpider or JavaScript reconnaissance to collect endpoints and parameters." />
+                      <EmptyState icon={Code2} title={t('assetDetailDrawer.noApplicationStructureDiscovered')} description={t('assetDetailDrawer.runKatanaParamspiderOrJavascript')} />
                     ) : null}
                   </>
                 )}
@@ -425,73 +427,73 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
               <TabsContent value="findings" className="mt-5">
                 {findings.length ? (
                   <Card>
-                    <CardHeader><CardTitle className="text-base">Findings ({findings.length})</CardTitle></CardHeader>
+                    <CardHeader><CardTitle className="text-base">{t('attackScenarioPanel.findings2', { findingsCount: findings.length })}</CardTitle></CardHeader>
                     <CardContent className="space-y-2">
                       {findings.map((finding) => (
                         <div key={finding.id} className="flex items-center justify-between gap-4 rounded-lg border p-3">
                           <div className="min-w-0">
-                            <div className="truncate font-medium">{finding.title || finding.name || `Finding ${finding.id}`}</div>
-                            <div className="mt-1 text-xs text-muted-foreground">{finding.status || 'open'}{finding.last_detected ? ` · Last detected ${formatDate(finding.last_detected)}` : ''}</div>
+                            <div className="truncate font-medium">{finding.title || finding.name || t('assetDetailDrawer.finding', { id: finding.id })}</div>
+                            <div className="mt-1 text-xs text-muted-foreground">{finding.status || t('common.open2')}{finding.last_detected ? ' ' + t('assetDetailDrawer.lastDetected', { last_detected: formatDate(finding.last_detected) }) : ''}</div>
                           </div>
-                          <Badge variant="outline" className={severityClass[finding.severity?.toLowerCase() || '']}>{finding.severity || 'unknown'}</Badge>
+                          <Badge variant="outline" className={severityClass[finding.severity?.toLowerCase() || '']}>{finding.severity || t('common.unknown2')}</Badge>
                         </div>
                       ))}
                     </CardContent>
                   </Card>
-                ) : <EmptyState icon={CheckCircle2} title="No findings" description="No security findings are currently associated with this asset." />}
+                ) : <EmptyState icon={CheckCircle2} title={t('common.noFindings')} description={t('assetDetailDrawer.noSecurityFindingsAreCurrently')} />}
               </TabsContent>
 
               <TabsContent value="infrastructure" className="mt-5 space-y-5">
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">Open ports and services</CardTitle>
-                    <CardDescription>Network services observed on this asset.</CardDescription>
+                    <CardTitle className="text-base">{t('assetDetailDrawer.openPortsAndServices')}</CardTitle>
+                    <CardDescription>{t('assetDetailDrawer.networkServicesObservedOnThis')}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {asset.port_services?.length ? (
                       <div className="overflow-x-auto rounded-md border">
                         <Table>
-                          <TableHeader><TableRow><TableHead>Port</TableHead><TableHead>Protocol</TableHead><TableHead>Service</TableHead><TableHead>Product</TableHead><TableHead>State</TableHead></TableRow></TableHeader>
+                          <TableHeader><TableRow><TableHead>{t('common.port')}</TableHead><TableHead>{t('common.protocol')}</TableHead><TableHead>{t('common.service')}</TableHead><TableHead>{t('common.product')}</TableHead><TableHead>{t('common.state')}</TableHead></TableRow></TableHeader>
                           <TableBody>
                             {asset.port_services.map((port, index) => (
                               <TableRow key={port.id || `${port.port}-${index}`}>
                                 <TableCell className="font-mono font-medium">{port.port}</TableCell>
-                                <TableCell className="uppercase text-muted-foreground">{port.protocol || 'tcp'}</TableCell>
+                                <TableCell className="uppercase text-muted-foreground">{port.protocol || t('common.tcp')}</TableCell>
                                 <TableCell>{port.service || '—'}</TableCell>
                                 <TableCell>{port.product || '—'}{port.version && <span className="ml-2 text-xs text-muted-foreground">{port.version}</span>}</TableCell>
-                                <TableCell><Badge variant="outline" className={port.is_risky ? 'border-red-500/40 text-red-400' : ''}>{port.state || 'open'}</Badge></TableCell>
+                                <TableCell><Badge variant="outline" className={port.is_risky ? 'border-red-500/40 text-red-400' : ''}>{port.state || t('common.open2')}</Badge></TableCell>
                               </TableRow>
                             ))}
                           </TableBody>
                         </Table>
                       </div>
-                    ) : <EmptyState icon={Server} title="No open ports detected" description="Run a port scan to enumerate services on this asset." />}
+                    ) : <EmptyState icon={Server} title={t('assetDetailDrawer.noOpenPortsDetected')} description={t('assetDetailDrawer.runAPortScanTo')} />}
                   </CardContent>
                 </Card>
                 <Card>
-                  <CardHeader><CardTitle className="text-base">Hosting and location</CardTitle></CardHeader>
+                  <CardHeader><CardTitle className="text-base">{t('assetDetailDrawer.hostingAndLocation')}</CardTitle></CardHeader>
                   <CardContent className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                    <Field label="Hosting type">{asset.hosting_type}</Field>
-                    <Field label="Provider">{asset.hosting_provider}</Field>
+                    <Field label={t('common.hostingType')}>{asset.hosting_type}</Field>
+                    <Field label={t('common.provider')}>{asset.hosting_provider}</Field>
                     <Field label="ASN">{asset.asn}</Field>
-                    <Field label="Location">{[asset.city, asset.country].filter(Boolean).join(', ')}</Field>
+                    <Field label={t('common.location')}>{[asset.city, asset.country].filter(Boolean).join(', ')}</Field>
                   </CardContent>
                 </Card>
               </TabsContent>
 
               <TabsContent value="discovery" className="mt-5 space-y-5">
                 <Card>
-                  <CardHeader><CardTitle className="text-base">Discovery context</CardTitle></CardHeader>
+                  <CardHeader><CardTitle className="text-base">{t('common.discoveryContext')}</CardTitle></CardHeader>
                   <CardContent className="grid gap-5 sm:grid-cols-2">
-                    <Field label="Source">{asset.discovery_source}</Field>
-                    <Field label="Root domain">{asset.root_domain}</Field>
-                    <Field label="Association reason">{asset.association_reason}</Field>
-                    <Field label="Confidence">{asset.association_confidence != null ? `${Math.round(asset.association_confidence * (asset.association_confidence <= 1 ? 100 : 1))}%` : '—'}</Field>
+                    <Field label={t('common.source')}>{asset.discovery_source}</Field>
+                    <Field label={t('dashboard.breakdown.group.rootDomain')}>{asset.root_domain}</Field>
+                    <Field label={t('common.associationReason')}>{asset.association_reason}</Field>
+                    <Field label={t('common.confidence')}>{asset.association_confidence != null ? `${Math.round(asset.association_confidence * (asset.association_confidence <= 1 ? 100 : 1))}%` : '—'}</Field>
                   </CardContent>
                 </Card>
                 {asset.discovery_chain?.length ? (
                   <Card>
-                    <CardHeader><CardTitle className="text-base">Discovery path</CardTitle></CardHeader>
+                    <CardHeader><CardTitle className="text-base">{t('common.discoveryPath')}</CardTitle></CardHeader>
                     <CardContent className="space-y-2">
                       {asset.discovery_chain.map((step, index) => (
                         <div key={index} className="flex gap-3 rounded-lg border p-3">
@@ -507,14 +509,14 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
               <TabsContent value="notes" className="mt-5">
                 <Card>
                   <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-base"><StickyNote className="h-4 w-4" />Investigation notes</CardTitle>
-                    <CardDescription>Capture analyst context, ownership details and follow-up information.</CardDescription>
+                    <CardTitle className="flex items-center gap-2 text-base"><StickyNote className="h-4 w-4" />{t('common.investigationNotes')}</CardTitle>
+                    <CardDescription>{t('assetDetailDrawer.captureAnalystContextOwnershipDetails')}</CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <Textarea value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Add investigation notes…" className="min-h-40" />
+                    <Textarea value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder={t('assetDetailDrawer.addInvestigationNotes')} className="min-h-40" />
                     <div className="flex justify-end">
                       <Button onClick={saveNote} disabled={savingNote || noteDraft === (asset.description || '')}>
-                        {savingNote ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save note
+                        {savingNote ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{t('common.saveNote')}
                       </Button>
                     </div>
                   </CardContent>
@@ -523,33 +525,33 @@ export function AssetDetailDrawer({ assetId, open, onOpenChange, onAssetChanged 
 
               <TabsContent value="activity" className="mt-5">
                 <Card>
-                  <CardHeader><CardTitle className="flex items-center gap-2 text-base"><History className="h-4 w-4" />Asset activity</CardTitle></CardHeader>
+                  <CardHeader><CardTitle className="flex items-center gap-2 text-base"><History className="h-4 w-4" />{t('common.assetActivity')}</CardTitle></CardHeader>
                   <CardContent className="space-y-3">
                     {asset.last_scan_date && (
-                      <div className="flex gap-3 rounded-lg border p-3"><Activity className="mt-0.5 h-4 w-4 text-primary" /><div><div className="text-sm font-medium">{asset.last_scan_name || 'Security scan'}</div><div className="text-xs text-muted-foreground">{formatDate(asset.last_scan_date)}</div></div></div>
+                      <div className="flex gap-3 rounded-lg border p-3"><Activity className="mt-0.5 h-4 w-4 text-primary" /><div><div className="text-sm font-medium">{asset.last_scan_name || t('common.securityScan')}</div><div className="text-xs text-muted-foreground">{formatDate(asset.last_scan_date)}</div></div></div>
                     )}
-                    {lastSeen && <div className="flex gap-3 rounded-lg border p-3"><Clock3 className="mt-0.5 h-4 w-4 text-blue-400" /><div><div className="text-sm font-medium">Last observed</div><div className="text-xs text-muted-foreground">{formatDate(lastSeen)}</div></div></div>}
-                    {firstSeen && <div className="flex gap-3 rounded-lg border p-3"><Calendar className="mt-0.5 h-4 w-4 text-green-400" /><div><div className="text-sm font-medium">First discovered</div><div className="text-xs text-muted-foreground">{formatDate(firstSeen)}</div></div></div>}
+                    {lastSeen && <div className="flex gap-3 rounded-lg border p-3"><Clock3 className="mt-0.5 h-4 w-4 text-blue-400" /><div><div className="text-sm font-medium">{t('common.lastObserved')}</div><div className="text-xs text-muted-foreground">{formatDate(lastSeen)}</div></div></div>}
+                    {firstSeen && <div className="flex gap-3 rounded-lg border p-3"><Calendar className="mt-0.5 h-4 w-4 text-green-400" /><div><div className="text-sm font-medium">{t('common.firstDiscovered2')}</div><div className="text-xs text-muted-foreground">{formatDate(firstSeen)}</div></div></div>}
                   </CardContent>
                 </Card>
               </TabsContent>
 
               <TabsContent value="ownership" className="mt-5 space-y-5">
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <Stat label="Owned" value={asset.is_owned ? 'Yes' : 'Unverified'} icon={Fingerprint} tone={asset.is_owned ? 'text-green-400' : 'text-yellow-400'} />
-                  <Stat label="In scope" value={asset.in_scope === false ? 'No' : 'Yes'} icon={ShieldAlert} tone={asset.in_scope === false ? 'text-red-400' : 'text-green-400'} />
-                  <Stat label="Monitored" value={asset.is_monitored === false ? 'No' : 'Yes'} icon={Radar} tone="text-blue-400" />
+                  <Stat label={t('dashboard.coverage.owned')} value={asset.is_owned ? 'Yes' : 'Unverified'} icon={Fingerprint} tone={asset.is_owned ? 'text-green-400' : 'text-yellow-400'} />
+                  <Stat label={t('common.inScope')} value={asset.in_scope === false ? 'No' : 'Yes'} icon={ShieldAlert} tone={asset.in_scope === false ? 'text-red-400' : 'text-green-400'} />
+                  <Stat label={t('common.monitored')} value={asset.is_monitored === false ? 'No' : 'Yes'} icon={Radar} tone="text-blue-400" />
                 </div>
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">Affiliation evidence</CardTitle>
-                    <CardDescription>Why this asset is associated with the organization.</CardDescription>
+                    <CardTitle className="text-base">{t('common.affiliationEvidence')}</CardTitle>
+                    <CardDescription>{t('assetDetailDrawer.whyThisAssetIsAssociated')}</CardDescription>
                   </CardHeader>
                   <CardContent className="grid gap-5 sm:grid-cols-2">
-                    <Field label="Organization">{asset.organization_name || asset.organization_id}</Field>
-                    <Field label="Confidence">{asset.association_confidence != null ? `${Math.round(asset.association_confidence * (asset.association_confidence <= 1 ? 100 : 1))}%` : 'Not evaluated'}</Field>
-                    <div className="sm:col-span-2"><Field label="Evidence">{asset.association_reason || 'No affiliation evidence has been recorded yet.'}</Field></div>
-                    {asset.tags?.length ? <div className="sm:col-span-2"><Field label="Tags"><span className="flex flex-wrap gap-2">{asset.tags.map((tag) => <Badge key={tag} variant="secondary"><Tag className="mr-1 h-3 w-3" />{tag}</Badge>)}</span></Field></div> : null}
+                    <Field label={t('dashboard.breakdown.group.organization')}>{asset.organization_name || asset.organization_id}</Field>
+                    <Field label={t('common.confidence')}>{asset.association_confidence != null ? `${Math.round(asset.association_confidence * (asset.association_confidence <= 1 ? 100 : 1))}%` : t('common.notEvaluated')}</Field>
+                    <div className="sm:col-span-2"><Field label={t('common.evidence')}>{asset.association_reason || t('assetDetailDrawer.noAffiliationEvidenceHasBeen')}</Field></div>
+                    {asset.tags?.length ? <div className="sm:col-span-2"><Field label={t('common.tags')}><span className="flex flex-wrap gap-2">{asset.tags.map((tag) => <Badge key={tag} variant="secondary"><Tag className="mr-1 h-3 w-3" />{tag}</Badge>)}</span></Field></div> : null}
                   </CardContent>
                 </Card>
               </TabsContent>

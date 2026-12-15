@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
+import { useI18n, tr } from '@/i18n';
 
 export type AgentCandidate = {
   id: string;
@@ -21,13 +22,13 @@ export type AgentCandidate = {
 };
 
 const CHALLENGE_LABELS: Record<string, string> = {
-  reachability: "Reachability",
-  preconditions: "Preconditions",
-  downstream_controls: "Downstream controls",
-  scope: "Scope",
-  benign_explanation: "Benign explanation",
-  strongest_objection: "Strongest objection",
-  disproof_test: "Disproof test",
+  get reachability() { return tr('common.reachability'); },
+  get preconditions() { return tr('common.preconditions'); },
+  get downstream_controls() { return tr('common.downstreamControls'); },
+  get scope() { return tr('common.scope'); },
+  get benign_explanation() { return tr('common.benignExplanation'); },
+  get strongest_objection() { return tr('common.strongestObjection'); },
+  get disproof_test() { return tr('common.disproofTest'); },
 };
 
 /**
@@ -37,6 +38,7 @@ const CHALLENGE_LABELS: Record<string, string> = {
  * a completed self-challenge.
  */
 export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string; refreshKey?: unknown }) {
+  const { t } = useI18n();
   const [rows, setRows] = useState<AgentCandidate[]>([]);
   const [open, setOpen] = useState<string | null>(null);
 
@@ -61,15 +63,13 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
-          Needs analyst review
+          {t('reviewQueuePanel.needsAnalystReview')}
           <Badge variant="outline" className="ml-auto">{rows.length}</Badge>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-xs">
         <p className="text-muted-foreground">
-          Independent verification could not prove these. &quot;Reproduced&quot; means replaying the
-          hunter&apos;s own request showed the same proof again; the others carry hunter evidence and a
-          self-review. None is a finding until someone confirms it.
+          {t('reviewQueuePanel.independentVerificationCouldNotProve')}
         </p>
         {rows.map((row) => (
           <div key={row.id} className="rounded border border-border p-2">
@@ -81,7 +81,7 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
             >
               <span className="font-medium">{row.title}</span>
               {row.review_status === "reproduced" && (
-                <Badge className="ml-auto shrink-0 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">Reproduced</Badge>
+                <Badge className="ml-auto shrink-0 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300">{t('common.reproduced')}</Badge>
               )}
               {row.severity && (
                 <Badge variant="outline" className="ml-auto shrink-0 capitalize">{row.severity}</Badge>
@@ -90,7 +90,7 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
             {row.target && <p className="mt-1 break-all text-muted-foreground">{row.target}</p>}
             {row.reproduction?.status === "reproduced" && (
               <p className="mt-1">
-                <span className="text-muted-foreground">Replay showed: </span>
+                <span className="text-muted-foreground">{t('common.replayShowed')} </span>
                 <span className="font-mono">{(row.reproduction.markers || []).slice(0, 2).join(", ")}</span>
                 {row.reproduction.replay_evidence_id && (
                   <span className="text-muted-foreground"> (evidence {row.reproduction.replay_evidence_id})</span>
@@ -98,10 +98,10 @@ export function ReviewQueuePanel({ sessionId, refreshKey }: { sessionId: string;
               </p>
             )}
             {row.proof_gap?.reason && (
-              <p className="mt-1"><span className="text-muted-foreground">Proof gap: </span>{row.proof_gap.reason}</p>
+              <p className="mt-1"><span className="text-muted-foreground">{t('common.proofGap')} </span>{row.proof_gap.reason}</p>
             )}
             {row.proof_gap?.next_step && (
-              <p className="mt-1"><span className="text-muted-foreground">Next step: </span>{row.proof_gap.next_step}</p>
+              <p className="mt-1"><span className="text-muted-foreground">{t('common.nextStep')} </span>{row.proof_gap.next_step}</p>
             )}
             {open === row.id && row.challenge && (
               <dl className="mt-2 space-y-1 border-t border-border pt-2">

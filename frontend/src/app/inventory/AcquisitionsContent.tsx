@@ -53,6 +53,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface Acquisition {
   id: number;
@@ -94,6 +95,7 @@ interface Summary {
 }
 
 export default function AcquisitionsContent() {
+  const { t } = useI18n();
   const [acquisitions, setAcquisitions] = useState<Acquisition[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,8 +131,8 @@ export default function AcquisitionsContent() {
     } catch (error) {
       console.error('Error fetching acquisitions:', error);
       toast({
-        title: 'Error',
-        description: 'Failed to fetch acquisitions',
+        title: t('common.error'),
+        description: t('inventoryAcquisitionsContent.failedToFetchAcquisitions'),
         variant: 'destructive',
       });
     } finally {
@@ -145,8 +147,8 @@ export default function AcquisitionsContent() {
   const handleCreate = async () => {
     if (!formData.target_name) {
       toast({
-        title: 'Error',
-        description: 'Target company name is required',
+        title: t('common.error'),
+        description: t('inventoryAcquisitionsContent.targetCompanyNameIsRequired'),
         variant: 'destructive',
       });
       return;
@@ -167,8 +169,8 @@ export default function AcquisitionsContent() {
       });
 
       toast({
-        title: 'Success',
-        description: `Added acquisition: ${formData.target_name}`,
+        title: t('common.success'),
+        description: t('inventoryAcquisitionsContent.addedAcquisition', { target_name: formData.target_name }),
       });
 
       setCreateDialogOpen(false);
@@ -185,8 +187,8 @@ export default function AcquisitionsContent() {
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to create acquisition',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('inventoryAcquisitionsContent.failedToCreateAcquisition'),
         variant: 'destructive',
       });
     }
@@ -195,8 +197,8 @@ export default function AcquisitionsContent() {
   const handleImportFromTracxn = async () => {
     if (!importOrgName) {
       toast({
-        title: 'Error',
-        description: 'Organization name is required',
+        title: t('common.error'),
+        description: t('inventoryAcquisitionsContent.organizationNameIsRequired'),
         variant: 'destructive',
       });
       return;
@@ -207,16 +209,16 @@ export default function AcquisitionsContent() {
       const result = await api.importAcquisitionsFromTracxn(importOrgName, 1, 50);
 
       toast({
-        title: 'Import Complete',
-        description: `Imported ${result.imported} acquisitions, ${result.skipped} skipped`,
+        title: t('common.importComplete'),
+        description: t('inventoryAcquisitionsContent.importedAcquisitionsSkipped', { imported: result.imported, skipped: result.skipped }),
       });
 
       setImportDialogOpen(false);
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to import from Tracxn',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('inventoryAcquisitionsContent.failedToImportFromTracxn'),
         variant: 'destructive',
       });
     } finally {
@@ -227,8 +229,8 @@ export default function AcquisitionsContent() {
   const handleDiscoverDomains = async (acquisition: Acquisition) => {
     if (!acquisition.target_domain) {
       toast({
-        title: 'Error',
-        description: 'Acquisition has no target domain. Add a domain first.',
+        title: t('common.error'),
+        description: t('inventoryAcquisitionsContent.acquisitionHasNoTargetDomain'),
         variant: 'destructive',
       });
       return;
@@ -239,15 +241,15 @@ export default function AcquisitionsContent() {
       const result = await api.discoverDomainsForAcquisition(acquisition.id);
 
       toast({
-        title: 'Domain Discovery Complete',
-        description: `Found ${result.domains_found} domains, created ${result.assets_created} assets`,
+        title: t('inventoryAcquisitionsContent.domainDiscoveryComplete'),
+        description: t('inventoryAcquisitionsContent.foundDomainsCreatedAssets', { domains_found: result.domains_found, assets_created: result.assets_created }),
       });
 
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to discover domains',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('inventoryAcquisitionsContent.failedToDiscoverDomains'),
         variant: 'destructive',
       });
     } finally {
@@ -256,19 +258,19 @@ export default function AcquisitionsContent() {
   };
 
   const handleDelete = async (acquisition: Acquisition) => {
-    if (!confirm(`Delete acquisition "${acquisition.target_name}"?`)) return;
+    if (!confirm(t('inventoryAcquisitionsContent.deleteAcquisition', { target_name: acquisition.target_name }))) return;
 
     try {
       await api.deleteAcquisition(acquisition.id);
       toast({
-        title: 'Deleted',
-        description: `Removed ${acquisition.target_name}`,
+        title: t('common.deleted'),
+        description: t('inventoryAcquisitionsContent.removed', { target_name: acquisition.target_name }),
       });
       fetchData();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to delete acquisition',
+        title: t('common.error'),
+        description: t('inventoryAcquisitionsContent.failedToDeleteAcquisition'),
         variant: 'destructive',
       });
     }
@@ -283,11 +285,11 @@ export default function AcquisitionsContent() {
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'completed':
-        return <Badge className="bg-green-500/20 text-green-600"><CheckCircle className="h-3 w-3 mr-1" />Completed</Badge>;
+        return <Badge className="bg-green-500/20 text-green-600"><CheckCircle className="h-3 w-3 mr-1" />{t('common.completed')}</Badge>;
       case 'pending':
-        return <Badge className="bg-yellow-500/20 text-yellow-600"><Clock className="h-3 w-3 mr-1" />Pending</Badge>;
+        return <Badge className="bg-yellow-500/20 text-yellow-600"><Clock className="h-3 w-3 mr-1" />{t('dashboard.posture.status.pending')}</Badge>;
       case 'announced':
-        return <Badge className="bg-blue-500/20 text-blue-600"><AlertCircle className="h-3 w-3 mr-1" />Announced</Badge>;
+        return <Badge className="bg-blue-500/20 text-blue-600"><AlertCircle className="h-3 w-3 mr-1" />{t('common.announced')}</Badge>;
       default:
         return <Badge variant="outline">{status}</Badge>;
     }
@@ -302,37 +304,37 @@ export default function AcquisitionsContent() {
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold">{summary.total_acquisitions}</div>
-                <div className="text-xs text-muted-foreground">Total M&A</div>
+                <div className="text-xs text-muted-foreground">{t('common.totalMA')}</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold text-green-600">{summary.completed}</div>
-                <div className="text-xs text-muted-foreground">Completed</div>
+                <div className="text-xs text-muted-foreground">{t('common.completed')}</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold text-yellow-600">{summary.pending}</div>
-                <div className="text-xs text-muted-foreground">Pending</div>
+                <div className="text-xs text-muted-foreground">{t('dashboard.posture.status.pending')}</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold text-blue-600">{summary.integrated}</div>
-                <div className="text-xs text-muted-foreground">Integrated</div>
+                <div className="text-xs text-muted-foreground">{t('common.integrated')}</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold text-purple-600">{summary.total_domains_discovered}</div>
-                <div className="text-xs text-muted-foreground">Domains Found</div>
+                <div className="text-xs text-muted-foreground">{t('common.domainsFound')}</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-2xl font-bold text-cyan-600">{summary.total_domains_in_scope}</div>
-                <div className="text-xs text-muted-foreground">In Scope</div>
+                <div className="text-xs text-muted-foreground">{t('dashboard.coverage.inScope')}</div>
               </CardContent>
             </Card>
           </div>
@@ -346,7 +348,7 @@ export default function AcquisitionsContent() {
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Search acquisitions..."
+                    placeholder={t('common.searchAcquisitions')}
                     value={searchTerm}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchTerm(e.target.value)}
                     className="pl-9 w-64"
@@ -357,15 +359,15 @@ export default function AcquisitionsContent() {
               <div className="flex gap-2">
                 <Button variant="outline" onClick={() => setImportDialogOpen(true)}>
                   <Download className="h-4 w-4 mr-2" />
-                  Import from Tracxn
+                  {t('inventoryAcquisitionsContent.importFromTracxn')}
                 </Button>
                 <Button onClick={() => setCreateDialogOpen(true)}>
                   <Plus className="h-4 w-4 mr-2" />
-                  Add Acquisition
+                  {t('common.addAcquisition')}
                 </Button>
                 <Button variant="outline" onClick={fetchData} disabled={loading}>
                   <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-                  Refresh
+                  {t('common.refresh')}
                 </Button>
               </div>
             </div>
@@ -379,9 +381,9 @@ export default function AcquisitionsContent() {
             ) : filteredAcquisitions.length === 0 ? (
               <div className="text-center py-12">
                 <Building2 className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                <p className="text-muted-foreground">No acquisitions found</p>
+                <p className="text-muted-foreground">{t('inventoryAcquisitionsContent.noAcquisitionsFound')}</p>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Add an acquisition manually or import from Tracxn
+                  {t('inventoryAcquisitionsContent.addAnAcquisitionManuallyOr')}
                 </p>
               </div>
             ) : (
@@ -389,13 +391,13 @@ export default function AcquisitionsContent() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Company</TableHead>
-                      <TableHead>Domain</TableHead>
-                      <TableHead>Industry</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Domains</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      <TableHead>{t('common.company')}</TableHead>
+                      <TableHead>{t('common.domain')}</TableHead>
+                      <TableHead>{t('common.industry')}</TableHead>
+                      <TableHead>{t('common.status')}</TableHead>
+                      <TableHead>{t('common.date')}</TableHead>
+                      <TableHead>{t('common.domains')}</TableHead>
+                      <TableHead className="text-right">{t('common.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -442,9 +444,9 @@ export default function AcquisitionsContent() {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <Badge variant="secondary">{acq.domains_discovered} found</Badge>
+                            <Badge variant="secondary">{t('inventoryAcquisitionsContent.found', { domains_discovered: acq.domains_discovered })}</Badge>
                             {acq.domains_in_scope > 0 && (
-                              <Badge className="bg-green-500/20 text-green-600">{acq.domains_in_scope} in scope</Badge>
+                              <Badge className="bg-green-500/20 text-green-600">{t('inventoryAcquisitionsContent.inScope', { domains_in_scope: acq.domains_in_scope })}</Badge>
                             )}
                           </div>
                         </TableCell>
@@ -455,7 +457,7 @@ export default function AcquisitionsContent() {
                               variant="outline"
                               onClick={() => handleDiscoverDomains(acq)}
                               disabled={discovering === acq.id || !acq.target_domain}
-                              title={!acq.target_domain ? 'Add a domain first' : 'Discover related domains via Whoxy'}
+                              title={!acq.target_domain ? t('inventoryAcquisitionsContent.addADomainFirst') : t('inventoryAcquisitionsContent.discoverRelatedDomainsViaWhoxy')}
                             >
                               {discovering === acq.id ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -493,54 +495,54 @@ export default function AcquisitionsContent() {
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Add Acquisition</DialogTitle>
+            <DialogTitle>{t('common.addAcquisition')}</DialogTitle>
             <DialogDescription>
-              Manually add an M&A event to track domains from acquired companies.
+              {t('inventoryAcquisitionsContent.manuallyAddAnMA')}
             </DialogDescription>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
             <div>
-              <Label htmlFor="target_name">Target Company Name *</Label>
+              <Label htmlFor="target_name">{t('inventoryAcquisitionsContent.targetCompanyName')}</Label>
               <Input
                 id="target_name"
                 value={formData.target_name}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData(prev => ({ ...prev, target_name: e.target.value }))}
-                placeholder="e.g., OTTO Motors"
+                placeholder={t('inventoryAcquisitionsContent.eGOttoMotors')}
               />
             </div>
             <div>
-              <Label htmlFor="target_domain">Primary Domain</Label>
+              <Label htmlFor="target_domain">{t('common.primaryDomain')}</Label>
               <Input
                 id="target_domain"
                 value={formData.target_domain}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData(prev => ({ ...prev, target_domain: e.target.value }))}
-                placeholder="e.g., ottomotors.com"
+                placeholder={t('common.eGOttomotorsCom')}
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label htmlFor="target_industry">Industry</Label>
+                <Label htmlFor="target_industry">{t('common.industry')}</Label>
                 <Input
                   id="target_industry"
                   value={formData.target_industry}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData(prev => ({ ...prev, target_industry: e.target.value }))}
-                  placeholder="e.g., Robotics"
+                  placeholder={t('common.eGRobotics')}
                 />
               </div>
               <div>
-                <Label htmlFor="target_country">Country</Label>
+                <Label htmlFor="target_country">{t('dashboard.breakdown.group.country')}</Label>
                 <Input
                   id="target_country"
                   value={formData.target_country}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData(prev => ({ ...prev, target_country: e.target.value }))}
-                  placeholder="e.g., Canada"
+                  placeholder={t('common.eGCanada')}
                 />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label htmlFor="announced_date">Announced Date</Label>
+                <Label htmlFor="announced_date">{t('common.announcedDate')}</Label>
                 <Input
                   id="announced_date"
                   type="date"
@@ -549,7 +551,7 @@ export default function AcquisitionsContent() {
                 />
               </div>
               <div>
-                <Label htmlFor="deal_value">Deal Value (M USD)</Label>
+                <Label htmlFor="deal_value">{t('inventoryAcquisitionsContent.dealValueMUsd')}</Label>
                 <Input
                   id="deal_value"
                   type="number"
@@ -560,7 +562,7 @@ export default function AcquisitionsContent() {
               </div>
             </div>
             <div>
-              <Label htmlFor="website_url">Website URL</Label>
+              <Label htmlFor="website_url">{t('common.websiteUrl')}</Label>
               <Input
                 id="website_url"
                 value={formData.website_url}
@@ -569,22 +571,22 @@ export default function AcquisitionsContent() {
               />
             </div>
             <div>
-              <Label htmlFor="target_description">Description</Label>
+              <Label htmlFor="target_description">{t('common.description')}</Label>
               <Input
                 id="target_description"
                 value={formData.target_description}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData(prev => ({ ...prev, target_description: e.target.value }))}
-                placeholder="Brief description of the acquired company"
+                placeholder={t('inventoryAcquisitionsContent.briefDescriptionOfTheAcquired')}
               />
             </div>
           </div>
           
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button onClick={handleCreate}>
-              Add Acquisition
+              {t('common.addAcquisition')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -594,28 +596,28 @@ export default function AcquisitionsContent() {
       <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Import from Tracxn</DialogTitle>
+            <DialogTitle>{t('inventoryAcquisitionsContent.importFromTracxn')}</DialogTitle>
             <DialogDescription>
-              Import acquisition history from Tracxn API. Requires a Tracxn API key configured in Settings.
+              {t('inventoryAcquisitionsContent.importAcquisitionHistoryFromTracxn')}
             </DialogDescription>
           </DialogHeader>
           
           <div className="py-4">
-            <Label htmlFor="org_name">Acquirer Organization Name</Label>
+            <Label htmlFor="org_name">{t('inventoryAcquisitionsContent.acquirerOrganizationName')}</Label>
             <Input
               id="org_name"
               value={importOrgName}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setImportOrgName(e.target.value)}
-              placeholder="e.g., Rockwell Automation"
+              placeholder={t('settings.discovery.orgNamesPlaceholder')}
             />
             <p className="text-xs text-muted-foreground mt-2">
-              Enter the name of the acquiring company to search for their acquisition history.
+              {t('inventoryAcquisitionsContent.enterTheNameOfThe')}
             </p>
           </div>
           
           <DialogFooter>
             <Button variant="outline" onClick={() => setImportDialogOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button onClick={handleImportFromTracxn} disabled={importing}>
               {importing ? (
@@ -626,7 +628,7 @@ export default function AcquisitionsContent() {
               ) : (
                 <>
                   <Download className="h-4 w-4 mr-2" />
-                  Import
+                  {t('common.import')}
                 </>
               )}
             </Button>
@@ -643,7 +645,7 @@ export default function AcquisitionsContent() {
               {selectedAcquisition?.target_name}
             </DialogTitle>
             <DialogDescription>
-              Acquisition details and associated domains
+              {t('inventoryAcquisitionsContent.acquisitionDetailsAndAssociatedDomains')}
             </DialogDescription>
           </DialogHeader>
           
@@ -653,21 +655,21 @@ export default function AcquisitionsContent() {
               <div className="grid grid-cols-4 gap-4">
                 <div className="text-center p-3 bg-muted/50 rounded-lg">
                   <div className="text-lg font-bold">{selectedAcquisition.domains_discovered}</div>
-                  <div className="text-xs text-muted-foreground">Domains Found</div>
+                  <div className="text-xs text-muted-foreground">{t('common.domainsFound')}</div>
                 </div>
                 <div className="text-center p-3 bg-muted/50 rounded-lg">
                   <div className="text-lg font-bold text-green-600">{selectedAcquisition.domains_in_scope}</div>
-                  <div className="text-xs text-muted-foreground">In Scope</div>
+                  <div className="text-xs text-muted-foreground">{t('dashboard.coverage.inScope')}</div>
                 </div>
                 <div className="text-center p-3 bg-muted/50 rounded-lg">
                   <div className="text-lg font-bold">{selectedAcquisition.target_employees || '—'}</div>
-                  <div className="text-xs text-muted-foreground">Employees</div>
+                  <div className="text-xs text-muted-foreground">{t('common.employees')}</div>
                 </div>
                 <div className="text-center p-3 bg-muted/50 rounded-lg">
                   <div className="text-lg font-bold">
                     {selectedAcquisition.deal_value ? `$${selectedAcquisition.deal_value}M` : '—'}
                   </div>
-                  <div className="text-xs text-muted-foreground">Deal Value</div>
+                  <div className="text-xs text-muted-foreground">{t('common.dealValue')}</div>
                 </div>
               </div>
 
@@ -706,7 +708,7 @@ export default function AcquisitionsContent() {
               {/* Domains */}
               {selectedAcquisition.target_domains && selectedAcquisition.target_domains.length > 0 && (
                 <div>
-                  <h4 className="font-medium mb-2">Associated Domains ({selectedAcquisition.target_domains.length})</h4>
+                  <h4 className="font-medium mb-2">{t('inventoryAcquisitionsContent.associatedDomains', { target_domainsCount: selectedAcquisition.target_domains.length })}</h4>
                   <div className="flex flex-wrap gap-2">
                     {selectedAcquisition.target_domains.map((domain: string, idx: number) => (
                       <Badge key={idx} variant="outline" className="font-mono">
@@ -728,7 +730,7 @@ export default function AcquisitionsContent() {
                     className="text-sm text-primary hover:underline flex items-center gap-1"
                   >
                     <Globe className="h-4 w-4" />
-                    Website
+                    {t('common.website')}
                   </a>
                 )}
                 {selectedAcquisition.linkedin_url && (
@@ -739,7 +741,7 @@ export default function AcquisitionsContent() {
                     className="text-sm text-primary hover:underline flex items-center gap-1"
                   >
                     <LinkIcon className="h-4 w-4" />
-                    LinkedIn
+                    {t('common.linkedin')}
                   </a>
                 )}
               </div>
@@ -757,10 +759,10 @@ export default function AcquisitionsContent() {
               ) : (
                 <Globe className="h-4 w-4 mr-2" />
               )}
-              Discover Domains
+              {t('common.discoverDomains')}
             </Button>
             <Button onClick={() => setSelectedAcquisition(null)}>
-              Close
+              {t('common.close')}
             </Button>
           </DialogFooter>
         </DialogContent>

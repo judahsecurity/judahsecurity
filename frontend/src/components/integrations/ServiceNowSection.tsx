@@ -37,13 +37,14 @@ import {
 import { api, getApiErrorMessage, type ServiceNowIntegration } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 const ACCEPT_AS = [
-  { value: 'resolved', label: 'Resolved' },
-  { value: 'false_positive', label: 'False positive' },
-  { value: 'mitigated', label: 'Mitigated' },
-  { value: 'accepted', label: 'Risk accepted' },
+  { value: 'resolved', get label() { return tr('dashboard.remediation.resolved'); } },
+  { value: 'false_positive', get label() { return tr('common.falsePositive'); } },
+  { value: 'mitigated', get label() { return tr('common.mitigated'); } },
+  { value: 'accepted', get label() { return tr('common.riskAccepted2'); } },
 ] as const;
 
 interface ServiceNowFormState {
@@ -94,6 +95,7 @@ function formFromIntegration(integration: ServiceNowIntegration): ServiceNowForm
 }
 
 export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [integration, setIntegration] = useState<ServiceNowIntegration | null>(null);
   const [loading, setLoading] = useState(true);
@@ -152,7 +154,7 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
 
   async function handleTest() {
     if (!integration) {
-      toast({ title: 'Save the integration first to test it.', variant: 'destructive' });
+      toast({ title: t('integrations.saveTheIntegrationFirstTo'), variant: 'destructive' });
       return;
     }
     setTesting(true);
@@ -162,7 +164,7 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
       setTestResult(result);
       await load();
     } catch (err) {
-      setTestResult({ ok: false, message: getApiErrorMessage(err, 'Test failed') });
+      setTestResult({ ok: false, message: getApiErrorMessage(err, t('errors.testFailed')) });
     } finally {
       setTesting(false);
     }
@@ -170,20 +172,20 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
 
   async function handlePull() {
     if (!integration?.sync_enabled) {
-      toast({ title: 'Enable status sync first.', variant: 'destructive' });
+      toast({ title: t('serviceNowSection.enableStatusSyncFirst'), variant: 'destructive' });
       return;
     }
     setPulling(true);
     try {
       const result = await api.pullServiceNowDeliveries(selectedOrgId);
       toast({
-        title: result.ok ? 'Pull complete' : 'Pull finished with errors',
+        title: result.ok ? t('common.pullComplete') : t('serviceNowSection.pullFinishedWithErrors'),
         description: result.message,
         variant: result.ok ? undefined : 'destructive',
       });
       await load();
     } catch (err) {
-      toast({ title: 'Pull failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.pullFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setPulling(false);
     }
@@ -191,11 +193,11 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
 
   async function handleSave() {
     if (!form.webhook_url.trim()) {
-      toast({ title: 'Scripted REST API URL is required.', variant: 'destructive' });
+      toast({ title: t('serviceNowSection.scriptedRestApiUrlIs'), variant: 'destructive' });
       return;
     }
     if (!integration && form.username && !form.password) {
-      toast({ title: 'Password is required when a username is set.', variant: 'destructive' });
+      toast({ title: t('serviceNowSection.passwordIsRequiredWhenA'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -203,15 +205,15 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
       const payload = buildPayload();
       if (integration) {
         await api.updateServiceNowIntegration(payload, selectedOrgId);
-        toast({ title: 'ServiceNow integration updated.' });
+        toast({ title: t('serviceNowSection.servicenowIntegrationUpdated') });
       } else {
         await api.createServiceNowIntegration(payload, selectedOrgId);
-        toast({ title: 'ServiceNow integration configured.' });
+        toast({ title: t('serviceNowSection.servicenowIntegrationConfigured') });
       }
       setSetupOpen(false);
       await load();
     } catch (err) {
-      toast({ title: 'Failed to save', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -223,9 +225,9 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
       await api.deleteServiceNowIntegration(selectedOrgId);
       setIntegration(null);
       setDeleteOpen(false);
-      toast({ title: 'ServiceNow integration removed.' });
+      toast({ title: t('serviceNowSection.servicenowIntegrationRemoved') });
     } catch (err) {
-      toast({ title: 'Failed to remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('integrations.failedToRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setDeleting(false);
     }
@@ -252,9 +254,9 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
           <Shield className="w-5 h-5 text-[#1B3C34]" />
         </div>
         <div className="flex-1 min-w-0">
-          <CardTitle className="text-base">ServiceNow</CardTitle>
+          <CardTitle className="text-base">{t('common.servicenow')}</CardTitle>
           <CardDescription className="text-sm">
-            Push findings to Scripted REST, sync incident state via Table API, and validate close claims before accepting remediation.
+            {t('serviceNowSection.pushFindingsToScriptedRest')}
           </CardDescription>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -267,11 +269,11 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                 : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30',
             )}>
               {integration.is_active && integration.last_test_ok !== false
-                ? <><CheckCircle2 className="h-3 w-3 mr-1" />Connected</>
-                : <><AlertCircle className="h-3 w-3 mr-1" />Check config</>}
+                ? <><CheckCircle2 className="h-3 w-3 mr-1" />{t('common.connected')}</>
+                : <><AlertCircle className="h-3 w-3 mr-1" />{t('common.checkConfig')}</>}
             </Badge>
           ) : (
-            <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+            <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
           )}
         </div>
       </CardHeader>
@@ -281,52 +283,52 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div className="sm:col-span-2">
-                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Webhook URL</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{t('common.webhookUrl')}</p>
                 <p className="font-mono text-xs break-all">{integration.webhook_url}</p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Auth</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{t('common.auth')}</p>
                 <p className="text-xs">
                   {integration.username
-                    ? <>Basic — {integration.username}{integration.has_password ? '' : ' (no password saved)'}</>
-                    : <span className="text-muted-foreground">None (open endpoint)</span>}
+                    ? <>{t('serviceNowSection.basic', { username: integration.username })}{integration.has_password ? '' : ' ' + t('serviceNowSection.noPasswordSaved')}</>
+                    : <span className="text-muted-foreground">{t('serviceNowSection.noneOpenEndpoint')}</span>}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Auto-push</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{t('common.autoPush')}</p>
                 <p className="text-xs">
                   {integration.auto_create_enabled
-                    ? <span className="text-green-400">Enabled — {integration.auto_create_min_severity?.toUpperCase()}+</span>
-                    : <span className="text-muted-foreground">Disabled</span>}
+                    ? <span className="text-green-400">{t('integrations.enabled', { value: integration.auto_create_min_severity?.toUpperCase() })}</span>
+                    : <span className="text-muted-foreground">{t('common.disabled')}</span>}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Status sync</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{t('common.statusSync')}</p>
                 <p className="text-xs">
                   {integration.sync_enabled
                     ? <span className="text-green-400 inline-flex items-center gap-1">
                         <ArrowLeftRight className="h-3 w-3" />
-                        Bidirectional{integration.validate_on_remote_close ? ' + close validation' : ''}
+                        {t('common.bidirectional')}{integration.validate_on_remote_close ? ' ' + t('serviceNowSection.closeValidation') : ''}
                       </span>
-                    : <span className="text-muted-foreground">Disabled</span>}
+                    : <span className="text-muted-foreground">{t('common.disabled')}</span>}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Table</p>
-                <p className="font-mono text-xs">{integration.table_name || 'incident'}</p>
+                <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{t('common.table')}</p>
+                <p className="font-mono text-xs">{integration.table_name || t('common.incident')}</p>
               </div>
             </div>
 
             {integration.last_tested_at && (
               <p className="text-xs text-muted-foreground">
-                Last tested: {new Date(integration.last_tested_at).toLocaleString()}{' '}
-                {integration.last_test_ok === true && <span className="text-green-400">— OK</span>}
-                {integration.last_test_ok === false && <span className="text-red-400">— Failed</span>}
+                {t('integrations.lastTested', { value: new Date(integration.last_tested_at).toLocaleString() })}
+                {integration.last_test_ok === true && <span className="text-green-400">{t('common.ok2')}</span>}
+                {integration.last_test_ok === false && <span className="text-red-400">{t('common.failed3')}</span>}
               </p>
             )}
             {integration.last_pull_at && (
               <p className="text-xs text-muted-foreground">
-                Last pull: {new Date(integration.last_pull_at).toLocaleString()}
+                {t('serviceNowSection.lastPull', { value: new Date(integration.last_pull_at).toLocaleString() })}
               </p>
             )}
             {integration.last_error && (
@@ -346,29 +348,29 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
             <div className="flex flex-wrap gap-2 pt-1">
               <Button size="sm" variant="outline" onClick={handleTest} disabled={testing}>
                 {testing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-                Test connection
+                {t('common.testConnection')}
               </Button>
               {integration.sync_enabled && (
                 <Button size="sm" variant="outline" onClick={handlePull} disabled={pulling}>
                   {pulling ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Download className="h-4 w-4 mr-2" />}
-                  Pull statuses
+                  {t('common.pullStatuses')}
                 </Button>
               )}
               <Button size="sm" variant="outline" onClick={openSetup}>
-                <Settings2 className="h-4 w-4 mr-2" />Edit
+                <Settings2 className="h-4 w-4 mr-2" />{t('common.edit')}
               </Button>
               <Button size="sm" variant="outline" className="border-red-600/30 hover:bg-red-600/20 text-red-400" onClick={() => setDeleteOpen(true)}>
-                <Trash2 className="h-4 w-4 mr-2" />Remove
+                <Trash2 className="h-4 w-4 mr-2" />{t('common.remove')}
               </Button>
             </div>
           </>
         ) : (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <p className="text-sm text-muted-foreground flex-1">
-              Connect a ServiceNow Scripted REST endpoint and optionally enable Table API sync with close-claim validation.
+              {t('serviceNowSection.connectAServicenowScriptedRest')}
             </p>
             <Button onClick={openSetup}>
-              <Plug className="h-4 w-4 mr-2" />Set up ServiceNow
+              <Plug className="h-4 w-4 mr-2" />{t('serviceNowSection.setUpServicenow')}
             </Button>
           </div>
         )}
@@ -381,10 +383,10 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
               <div className="w-6 h-6 rounded bg-[#81B5A1] flex items-center justify-center">
                 <Shield className="w-4 h-4 text-[#1B3C34]" />
               </div>
-              {integration ? 'Edit ServiceNow Integration' : 'Connect ServiceNow'}
+              {integration ? t('serviceNowSection.editServicenowIntegration') : t('common.connectServicenow')}
             </DialogTitle>
             <DialogDescription>
-              Webhook for create, Table API for status sync, and Vanguard validation when ServiceNow claims a finding is closed.
+              {t('serviceNowSection.webhookForCreateTableApi')}
             </DialogDescription>
           </DialogHeader>
 
@@ -398,18 +400,18 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
             {activeTab === 'endpoint' && (
               <div className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Scripted REST API URL</label>
+                  <label className="text-sm font-medium">{t('serviceNowSection.scriptedRestApiUrl')}</label>
                   <Input
                     placeholder="https://instance.service-now.com/api/.../notification"
                     value={form.webhook_url}
                     onChange={(e) => setForm((f) => ({ ...f, webhook_url: e.target.value }))}
                   />
                   <p className="text-xs text-muted-foreground">
-                    Full URL including the resource path. Handlers should return <span className="font-mono">sys_id</span> / <span className="font-mono">number</span> for sync.
+                    {t('serviceNowSection.fullUrlIncludingTheResource')} <span className="font-mono">sys_id</span> / <span className="font-mono">{t('common.number')}</span> {t('common.forSync')}
                   </p>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Username <span className="text-muted-foreground font-normal">(required for sync)</span></label>
+                  <label className="text-sm font-medium">{t('login.username')} <span className="text-muted-foreground font-normal">{t('serviceNowSection.requiredForSync')}</span></label>
                   <Input
                     placeholder="servicenow.service.account"
                     value={form.username}
@@ -418,11 +420,11 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-sm font-medium">
-                    Password{integration?.has_password && <span className="text-muted-foreground font-normal"> (leave blank to keep existing)</span>}
+                    {t('login.password')}{integration?.has_password && <span className="text-muted-foreground font-normal"> {t('integrations.leaveBlankToKeepExisting')}</span>}
                   </label>
                   <Input
                     type="password"
-                    placeholder={integration?.has_password ? '••••••••••••' : 'Service account password'}
+                    placeholder={integration?.has_password ? '••••••••••••' : t('serviceNowSection.serviceAccountPassword')}
                     value={form.password}
                     onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
                   />
@@ -439,14 +441,14 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                     className="mt-0.5"
                   />
                   <div>
-                    <p className="text-sm font-medium">Auto-push new findings</p>
+                    <p className="text-sm font-medium">{t('serviceNowSection.autoPushNewFindings')}</p>
                     <p className="text-xs text-muted-foreground">
-                      Newly created vulnerabilities at or above the severity threshold are POSTed to ServiceNow automatically.
+                      {t('serviceNowSection.newlyCreatedVulnerabilitiesAtOr')}
                     </p>
                   </div>
                 </label>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Minimum severity</label>
+                  <label className="text-sm font-medium">{t('common.minimumSeverity')}</label>
                   <Select
                     value={form.auto_create_min_severity}
                     onValueChange={(v) => setForm((f) => ({ ...f, auto_create_min_severity: v }))}
@@ -472,16 +474,16 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                     className="mt-0.5"
                   />
                   <div>
-                    <p className="text-sm font-medium">Enable bidirectional status sync</p>
+                    <p className="text-sm font-medium">{t('serviceNowSection.enableBidirectionalStatusSync')}</p>
                     <p className="text-xs text-muted-foreground">
-                      Uses the Table API. ASM closes/reopens update ServiceNow; pulling ServiceNow closed states can trigger close-claim validation.
+                      {t('serviceNowSection.usesTheTableApiAsm')}
                     </p>
                   </div>
                 </label>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Table</label>
+                    <label className="text-sm font-medium">{t('common.table')}</label>
                     <Input
                       value={form.table_name}
                       onChange={(e) => setForm((f) => ({ ...f, table_name: e.target.value }))}
@@ -490,34 +492,34 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Close state</label>
+                    <label className="text-sm font-medium">{t('common.closeState')}</label>
                     <Input
                       value={form.close_state}
                       onChange={(e) => setForm((f) => ({ ...f, close_state: e.target.value }))}
                       disabled={!form.sync_enabled}
                       placeholder="6"
                     />
-                    <p className="text-[11px] text-muted-foreground">Default 6 = Resolved</p>
+                    <p className="text-[11px] text-muted-foreground">{t('serviceNowSection.default6Resolved')}</p>
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Reopen state</label>
+                    <label className="text-sm font-medium">{t('common.reopenState')}</label>
                     <Input
                       value={form.reopen_state}
                       onChange={(e) => setForm((f) => ({ ...f, reopen_state: e.target.value }))}
                       disabled={!form.sync_enabled}
                       placeholder="2"
                     />
-                    <p className="text-[11px] text-muted-foreground">Default 2 = In Progress</p>
+                    <p className="text-[11px] text-muted-foreground">{t('serviceNowSection.default2InProgress')}</p>
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Remote closed states</label>
+                    <label className="text-sm font-medium">{t('serviceNowSection.remoteClosedStates')}</label>
                     <Input
                       value={form.remote_closed_states}
                       onChange={(e) => setForm((f) => ({ ...f, remote_closed_states: e.target.value }))}
                       disabled={!form.sync_enabled}
                       placeholder="6,7"
                     />
-                    <p className="text-[11px] text-muted-foreground">Comma-separated</p>
+                    <p className="text-[11px] text-muted-foreground">{t('common.commaSeparated')}</p>
                   </div>
                 </div>
 
@@ -529,15 +531,15 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                     className="mt-0.5"
                   />
                   <div>
-                    <p className="text-sm font-medium">Validate close claims</p>
+                    <p className="text-sm font-medium">{t('serviceNowSection.validateCloseClaims')}</p>
                     <p className="text-xs text-muted-foreground">
-                      When ServiceNow marks an incident closed, re-test with Vanguard before accepting. Confirmed still-open findings reject the close and reopen the incident.
+                      {t('serviceNowSection.whenServicenowMarksAnIncident')}
                     </p>
                   </div>
                 </label>
 
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Accept verified close as</label>
+                  <label className="text-sm font-medium">{t('serviceNowSection.acceptVerifiedCloseAs')}</label>
                   <Select
                     value={form.accept_close_as}
                     onValueChange={(v) => setForm((f) => ({ ...f, accept_close_as: v }))}
@@ -551,7 +553,7 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
                     </SelectContent>
                   </Select>
                   <p className="text-xs text-muted-foreground">
-                    False-positive verdicts always map to false positive regardless of this setting.
+                    {t('serviceNowSection.falsePositiveVerdictsAlwaysMap')}
                   </p>
                 </div>
               </div>
@@ -559,10 +561,10 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
           </div>
 
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>Cancel</Button>
+            <Button variant="outline" onClick={() => setSetupOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {integration ? 'Save changes' : 'Connect'}
+              {integration ? t('common.saveChanges2') : t('common.connect')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -572,17 +574,17 @@ export function ServiceNowSection({ selectedOrgId }: { selectedOrgId?: number })
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-400">
-              <Trash2 className="h-5 w-5" />Remove ServiceNow
+              <Trash2 className="h-5 w-5" />{t('common.removeServicenow')}
             </DialogTitle>
             <DialogDescription>
-              This removes the stored webhook URL and credentials. Delivery history links in ASM are also removed; records already created in ServiceNow are kept.
+              {t('serviceNowSection.thisRemovesTheStoredWebhook')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setDeleteOpen(false)}>{t('common.cancel')}</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
               {deleting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Remove
+              {t('common.remove')}
             </Button>
           </DialogFooter>
         </DialogContent>

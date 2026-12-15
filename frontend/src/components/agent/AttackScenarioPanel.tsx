@@ -16,6 +16,7 @@ import type { AgentRunLedger } from './RunLedgerPanel';
 import { AgentAttackGraph } from '@/components/attacks/AgentAttackGraph';
 import { ProofFunnel } from './ProofFunnel';
 import type { AgentAttackGraphData } from '@/components/attacks/agentGraph';
+import { useI18n } from '@/i18n';
 
 const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), {
   ssr: false,
@@ -110,6 +111,7 @@ export function AttackScenarioPanel({
   collapsed = false,
   onToggleCollapse,
 }: AttackScenarioPanelProps) {
+  const { t } = useI18n();
   const graphRef = useRef<any>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 400, height: 300 });
@@ -238,11 +240,11 @@ export function AttackScenarioPanel({
           size="sm"
           onClick={onToggleCollapse}
           className="h-full w-10 p-0 flex flex-col items-center gap-1 text-muted-foreground hover:text-foreground"
-          title="Show Attack Scenario"
+          title={t('attackScenarioPanel.showAttackScenario')}
         >
           <ChevronLeft className="h-4 w-4" />
           <span className="text-[10px]" style={{ writingMode: 'vertical-lr' }}>
-            Attack Scenario
+            {t('common.attackScenario')}
           </span>
         </Button>
       </div>
@@ -263,7 +265,7 @@ export function AttackScenarioPanel({
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="text-sm flex items-center gap-1.5">
             <Crosshair className="h-4 w-4" style={{ color: TRUST_COLORS.orange }} />
-            Attack Scenario
+            {t('common.attackScenario')}
           </CardTitle>
           <div className="flex items-center gap-1">
             {(runLedger?.status || chainData?.meta?.status) && (
@@ -309,7 +311,7 @@ export function AttackScenarioPanel({
         )}
         {viewMode === 'map' && !isEmpty && (
           <p className="text-[10px] font-mono text-muted-foreground/80 mt-1">
-            Observed external surface → potential scenarios → tested outcomes
+            {t('attackScenarioPanel.observedExternalSurfacePotentialScenarios')}
           </p>
         )}
       </CardHeader>
@@ -325,16 +327,16 @@ export function AttackScenarioPanel({
         {!isEmpty && viewMode !== 'path' && (
           <div className="flex flex-wrap gap-x-3 gap-y-1 px-3 py-1.5 border-b text-[10px] text-muted-foreground font-mono">
             {viewMode === 'map' ? (
-              <span>{runLedger?.scenario_surface?.items?.length || 0} surface observations · {runLedger?.hypotheses?.length || 0} scenarios</span>
+              <span>{t('attackScenarioPanel.surfaceObservationsScenarios', { value: runLedger?.scenario_surface?.items?.length || 0, value2: runLedger?.hypotheses?.length || 0 })}</span>
             ) : (
-              <span className="flex items-center gap-1"><Target className="h-3 w-3" /> {steps.length} chain steps</span>
+              <span className="flex items-center gap-1"><Target className="h-3 w-3" /> {t('attackScenarioPanel.chainSteps', { stepsCount: steps.length })}</span>
             )}
-            <span>{runLedger?.coverage?.actions ?? recordedActions} actions recorded</span>
+            <span>{t('attackScenarioPanel.actionsRecorded', { value: runLedger?.coverage?.actions ?? recordedActions })}</span>
             <span className="flex items-center gap-1">
-              <Shield className="h-3 w-3 text-emerald-500" /> {Math.max(findings.length, runLedger?.coverage?.published_findings || 0)} findings
+              <Shield className="h-3 w-3 text-emerald-500" /> {t('attackScenarioPanel.findings', { findingsCount: Math.max(findings.length, runLedger?.coverage?.published_findings || 0) })}
             </span>
             {viewMode !== 'map' && <span className="flex items-center gap-1">
-              <Eye className="h-3 w-3" /> {phases.length} phases
+              <Eye className="h-3 w-3" /> {t('attackScenarioPanel.phases', { phasesCount: phases.length })}
             </span>}
           </div>
         )}
@@ -343,9 +345,9 @@ export function AttackScenarioPanel({
           <div className="flex-1 flex items-center justify-center text-muted-foreground p-6">
             <div className="text-center">
               <Crosshair className="h-8 w-8 mx-auto mb-2 opacity-40" />
-              <p className="text-xs">No attack scenario yet</p>
+              <p className="text-xs">{t('attackScenarioPanel.noAttackScenarioYet')}</p>
               <p className="text-[10px] mt-1 font-mono text-muted-foreground/70">
-                observed surface and hypotheses appear as the agent records them
+                {t('attackScenarioPanel.observedSurfaceAndHypothesesAppear')}
               </p>
             </div>
           </div>
@@ -511,7 +513,7 @@ export function AttackScenarioPanel({
 
               {findings.length > 0 && (
                 <div className="pt-2 border-t mt-2">
-                  <p className="text-[10px] font-medium text-muted-foreground mb-1">Findings ({findings.length})</p>
+                  <p className="text-[10px] font-medium text-muted-foreground mb-1">{t('attackScenarioPanel.findings2', { findingsCount: findings.length })}</p>
                   {findings.map((f) => (
                     <div key={f.id} className="text-[10px] flex items-center gap-1 py-0.5">
                       <AlertTriangle className={`h-3 w-3 shrink-0 ${f.type.includes('critical') || f.type.includes('high') ? 'text-red-500' : 'text-emerald-500'}`} />
@@ -524,12 +526,12 @@ export function AttackScenarioPanel({
               {chainData?.attack_paths && chainData.attack_paths.length > 0 && (
                 <div className="pt-2 border-t mt-2">
                   <p className="text-[10px] font-medium text-muted-foreground mb-1 flex items-center gap-1">
-                    <Shield className="h-3 w-3" /> Attack Paths from Graph ({chainData.attack_paths.length})
+                    <Shield className="h-3 w-3" /> {t('attackScenarioPanel.attackPathsFromGraph', { attack_pathsCount: chainData.attack_paths.length })}
                   </p>
                   {chainData.attack_paths.map((path, idx) => (
                     <div key={idx} className="text-[10px] bg-muted/50 rounded p-1.5 mb-1">
                       <div className="flex items-center gap-1 mb-0.5">
-                        <Badge variant="outline" className="text-[9px]">Path {idx + 1}</Badge>
+                        <Badge variant="outline" className="text-[9px]">{t('attackScenarioPanel.path', { value: idx + 1 })}</Badge>
                         {path.target_cve && (
                           <Badge variant="outline" className="text-[9px] text-red-500 border-red-500">{path.target_cve}</Badge>
                         )}

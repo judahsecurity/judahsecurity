@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { isSafeTimelineReference, timelineEventLabel, timelineEventTone } from '@/lib/threat-intel-timeline.mjs';
+import { useI18n } from '@/i18n';
 
 export interface IntelTimelineEvent {
   id: string;
@@ -49,8 +50,9 @@ function EventIcon({ event }: { event: IntelTimelineEvent }) {
 }
 
 function EventList({ events }: { events: IntelTimelineEvent[] }) {
+  const { t } = useI18n();
   if (!events.length) {
-    return <p className="py-4 text-xs text-muted-foreground">No trustworthy dated events are available yet.</p>;
+    return <p className="py-4 text-xs text-muted-foreground">{t('intelTimeline.noTrustworthyDatedEventsAre')}</p>;
   }
   return (
     <div className="space-y-2 pt-3">
@@ -73,13 +75,13 @@ function EventList({ events }: { events: IntelTimelineEvent[] }) {
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <Badge variant="outline" className="text-[10px]">{event.source.label}</Badge>
-              {event.scope === 'organization' && <Badge variant="outline" className="text-[10px]">Your organization</Badge>}
+              {event.scope === 'organization' && <Badge variant="outline" className="text-[10px]">{t('common.yourOrganization')}</Badge>}
               {event.metadata?.template_id && <code className="text-[10px] text-muted-foreground">{event.metadata.template_id}</code>}
               {event.metadata?.version && <span className="text-[10px] text-muted-foreground">v {event.metadata.version}</span>}
               {isSafeTimelineReference(reference) && (
                 <a href={reference} target={reference.startsWith('http') ? '_blank' : undefined}
                   rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-[10px] hover:underline">
-                  Source <ExternalLink className="h-2.5 w-2.5" />
+                  {t('common.source')} <ExternalLink className="h-2.5 w-2.5" />
                 </a>
               )}
             </div>
@@ -95,20 +97,21 @@ export function IntelTimeline({ updates, timeline, loading }: {
   timeline: IntelTimelineEvent[];
   loading: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="rounded-lg border border-border p-3">
       <div className="mb-2 flex items-center justify-between">
-        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Exploitation Timeline</p>
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t('common.exploitationTimeline')}</p>
         {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
       </div>
       <Tabs defaultValue="updates">
         <TabsList className="h-8">
-          <TabsTrigger value="updates" className="text-xs">Intel Updates</TabsTrigger>
-          <TabsTrigger value="timeline" className="text-xs">Chronological</TabsTrigger>
+          <TabsTrigger value="updates" className="text-xs">{t('common.intelUpdates')}</TabsTrigger>
+          <TabsTrigger value="timeline" className="text-xs">{t('common.chronological')}</TabsTrigger>
         </TabsList>
         <TabsContent value="updates">
           <EventList events={updates.slice(0, 8)} />
-          {updates.length > 8 && <p className="pt-1 text-[10px] text-muted-foreground">Showing the 8 newest of {updates.length} updates.</p>}
+          {updates.length > 8 && <p className="pt-1 text-[10px] text-muted-foreground">{t('intelTimeline.showingThe8NewestOf', { updatesCount: updates.length })}</p>}
         </TabsContent>
         <TabsContent value="timeline"><EventList events={timeline} /></TabsContent>
       </Tabs>

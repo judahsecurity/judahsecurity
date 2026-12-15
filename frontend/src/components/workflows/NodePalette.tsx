@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import type { ToolDef, WorkflowScript, WorkflowSummary } from './types';
+import { useI18n } from '@/i18n';
 
 interface Props {
   tools: ToolDef[];
@@ -26,6 +27,7 @@ export function NodePalette({
   onAddPrimitive,
   onAddSink,
 }: Props) {
+  const { t: tl } = useI18n();
   const [q, setQ] = useState('');
   const query = q.trim().toLowerCase();
 
@@ -45,28 +47,28 @@ export function NodePalette({
   return (
     <div className="flex flex-col h-full border-r border-border bg-card/40">
       <div className="p-3 border-b border-border space-y-2">
-        <div className="text-sm font-medium">Palette</div>
-        <Input placeholder="Search tools…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="text-sm font-medium">{tl('common.palette')}</div>
+        <Input placeholder={tl('common.searchTools')} value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="flex gap-2">
           <button
             type="button"
             onClick={onAddPrimitive}
             className="text-xs px-2 py-1 rounded border border-border hover:bg-muted"
           >
-            + Input
+            {tl('common.input')}
           </button>
           <button
             type="button"
             onClick={onAddSink}
             className="text-xs px-2 py-1 rounded border border-border hover:bg-muted"
           >
-            + Sink
+            {tl('common.sink')}
           </button>
         </div>
       </div>
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
         <section>
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">Tools</div>
+          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">{tl('settings.agent.tools')}</div>
           <div className="space-y-1.5">
             {filteredTools.map((t) => (
               <button
@@ -85,10 +87,10 @@ export function NodePalette({
           </div>
         </section>
         <section>
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">Scripts</div>
+          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">{tl('common.scripts')}</div>
           <div className="space-y-1.5">
             {filteredScripts.length === 0 && (
-              <div className="text-xs text-muted-foreground">No scripts yet</div>
+              <div className="text-xs text-muted-foreground">{tl('nodePalette.noScriptsYet')}</div>
             )}
             {filteredScripts.map((s) => (
               <button
@@ -104,7 +106,7 @@ export function NodePalette({
           </div>
         </section>
         <section>
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">Modules</div>
+          <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-2">{tl('common.modules')}</div>
           <div className="space-y-1.5">
             {filteredModules.map((m) => (
               <button

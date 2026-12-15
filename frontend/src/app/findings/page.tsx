@@ -90,6 +90,7 @@ import {
 } from '@/components/ui/select';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { JiraProjectPicker } from '@/components/integrations/JiraProjectPicker';
+import { useI18n, tr, type MessageKey } from '@/i18n';
 
 type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
@@ -351,11 +352,11 @@ const delphiPriorityRank: Record<string, number> = {
 };
 
 const delphiPriorityStyle: Record<string, { label: string; className: string }> = {
-  critical: { label: 'Delphi Critical', className: 'bg-red-600/20 text-red-400 border-red-600/40' },
-  high: { label: 'Delphi High', className: 'bg-orange-500/20 text-orange-400 border-orange-500/40' },
-  elevated: { label: 'Delphi Elevated', className: 'bg-amber-500/20 text-amber-400 border-amber-500/40' },
-  moderate: { label: 'Delphi Moderate', className: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40' },
-  low: { label: 'Delphi Low', className: 'bg-blue-500/20 text-blue-400 border-blue-500/40' },
+  critical: { get label() { return tr('common.delphiCritical'); }, className: 'bg-red-600/20 text-red-400 border-red-600/40' },
+  high: { get label() { return tr('common.delphiHigh'); }, className: 'bg-orange-500/20 text-orange-400 border-orange-500/40' },
+  elevated: { get label() { return tr('common.delphiElevated'); }, className: 'bg-amber-500/20 text-amber-400 border-amber-500/40' },
+  moderate: { get label() { return tr('common.delphiModerate'); }, className: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40' },
+  low: { get label() { return tr('common.delphiLow'); }, className: 'bg-blue-500/20 text-blue-400 border-blue-500/40' },
 };
 
 function isRansomwareKev(kev?: DelphiKEV | null): boolean {
@@ -367,45 +368,45 @@ function isRansomwareKev(kev?: DelphiKEV | null): boolean {
 // /oracle page so badges read consistently across the app.
 // "urgent" is a manual-only override; the engine never auto-assigns it.
 const opesCategoryStyle: Record<string, { label: string; className: string }> = {
-  urgent:       { label: 'OPES Urgent',       className: 'bg-purple-600/20 text-purple-300 border-purple-600/40' },
-  critical:     { label: 'OPES Critical',     className: 'bg-red-600/20 text-red-300 border-red-600/40' },
-  high:         { label: 'OPES High',         className: 'bg-orange-500/20 text-orange-300 border-orange-500/40' },
-  medium:       { label: 'OPES Medium',       className: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40' },
-  low:          { label: 'OPES Low',          className: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
-  informational:{ label: 'OPES Info',         className: 'bg-muted text-muted-foreground border-muted-foreground/30' },
+  urgent:       { get label() { return tr('common.opesUrgent'); },       className: 'bg-purple-600/20 text-purple-300 border-purple-600/40' },
+  critical:     { get label() { return tr('common.opesCritical'); },     className: 'bg-red-600/20 text-red-300 border-red-600/40' },
+  high:         { get label() { return tr('common.opesHigh'); },         className: 'bg-orange-500/20 text-orange-300 border-orange-500/40' },
+  medium:       { get label() { return tr('common.opesMedium'); },       className: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40' },
+  low:          { get label() { return tr('common.opesLow'); },          className: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
+  informational:{ get label() { return tr('common.opesInfo'); },         className: 'bg-muted text-muted-foreground border-muted-foreground/30' },
 };
 
 const contextualStateStyle: Record<string, { label: string; className: string }> = {
-  conditions_met: { label: 'Conditions met', className: 'border-red-500/40 text-red-300 bg-red-500/10' },
-  needs_evidence: { label: 'Needs evidence', className: 'border-yellow-500/40 text-yellow-300 bg-yellow-500/10' },
-  documented_path_blocked: { label: 'Documented paths blocked', className: 'border-blue-500/40 text-blue-300 bg-blue-500/10' },
-  conditional: { label: 'Conditional', className: 'border-orange-500/40 text-orange-300 bg-orange-500/10' },
+  conditions_met: { get label() { return tr('common.conditionsMet'); }, className: 'border-red-500/40 text-red-300 bg-red-500/10' },
+  needs_evidence: { get label() { return tr('common.needsEvidence'); }, className: 'border-yellow-500/40 text-yellow-300 bg-yellow-500/10' },
+  documented_path_blocked: { get label() { return tr('findings.documentedPathsBlocked'); }, className: 'border-blue-500/40 text-blue-300 bg-blue-500/10' },
+  conditional: { get label() { return tr('common.conditional'); }, className: 'border-orange-500/40 text-orange-300 bg-orange-500/10' },
 };
 
 function globalEvidenceSummary(evidence?: Record<string, any>): string[] {
   if (!evidence) return [];
   const lines: string[] = [];
   const kev = Array.isArray(evidence.in_kev_sources) ? evidence.in_kev_sources : [];
-  if (kev.length) lines.push(`Known exploited: ${kev.join(', ')}`);
-  if (evidence.ransomware_associated) lines.push('Associated with ransomware activity');
-  if (evidence.breach_confirmed) lines.push(`Confirmed breach evidence${evidence.breach_incident_count ? ` (${evidence.breach_incident_count})` : ''}`);
-  if (evidence.vulncheck_reported_exploited) lines.push('VulnCheck reports exploitation in the wild');
-  if (evidence.metasploit_available) lines.push('Metasploit module available');
-  if (evidence.public_poc_found) lines.push(`Public proof of concept${evidence.public_poc_count ? ` (${evidence.public_poc_count})` : ''}`);
-  if (evidence.attacker_discoverability_tier) lines.push(`Attacker discoverability: ${String(evidence.attacker_discoverability_tier).replace(/_/g, ' ')}`);
+  if (kev.length) lines.push(tr('findings.evKnownExploited', { sources: kev.join(', ') }));
+  if (evidence.ransomware_associated) lines.push(tr('findings.evRansomware'));
+  if (evidence.breach_confirmed) lines.push(evidence.breach_incident_count ? tr('findings.evBreachCount', { count: evidence.breach_incident_count }) : tr('findings.evBreach'));
+  if (evidence.vulncheck_reported_exploited) lines.push(tr('findings.evVulnCheck'));
+  if (evidence.metasploit_available) lines.push(tr('findings.evMetasploit'));
+  if (evidence.public_poc_found) lines.push(evidence.public_poc_count ? tr('findings.evPublicPocCount', { count: evidence.public_poc_count }) : tr('findings.evPublicPoc'));
+  if (evidence.attacker_discoverability_tier) lines.push(tr('findings.evDiscoverability', { tier: String(evidence.attacker_discoverability_tier).replace(/_/g, ' ') }));
   return lines;
 }
 
 const componentStateFields: Array<[
   'installed' | 'enabled' | 'used' | 'idle_on_demand' | 'executing' | 'attacker_reachable',
-  string,
+  MessageKey,
 ]> = [
-  ['installed', 'Installed'],
-  ['enabled', 'Enabled'],
-  ['used', 'Used'],
-  ['idle_on_demand', 'On demand'],
-  ['executing', 'Executing'],
-  ['attacker_reachable', 'Reachable'],
+  ['installed', 'findings.csInstalled'],
+  ['enabled', 'findings.csEnabled'],
+  ['used', 'findings.csUsed'],
+  ['idle_on_demand', 'findings.csOnDemand'],
+  ['executing', 'findings.csExecuting'],
+  ['attacker_reachable', 'findings.csReachable'],
 ];
 
 function OracleBadge({ oracle, compact = false }: { oracle?: OracleEnrichment; compact?: boolean }) {
@@ -442,6 +443,7 @@ function OracleEnrichmentPanel({
   finding: Finding | null;
   onUpdate: (oracle: OracleEnrichment) => void;
 }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
@@ -454,7 +456,7 @@ function OracleEnrichmentPanel({
   async function runEnrich(force: boolean) {
     if (!finding || !finding.id) return;
     if (!canEnrich) {
-      setError('Oracle cannot run analysis for this finding.');
+      setError(t('findings.oracleCannotRunAnalysisFor'));
       return;
     }
     setBusy(true);
@@ -485,15 +487,15 @@ function OracleEnrichmentPanel({
         analyst_brief: summary.analyst_brief ?? oracle?.analyst_brief,
       });
       toast({
-        title: 'Oracle analysis updated',
+        title: t('findings.oracleAnalysisUpdated'),
         description: summary.opes_category
           ? `${summary.opes_category} · ${summary.opes_label ?? ''}`
-          : 'Phase-A analysis fetched (no asset linked yet).',
+          : t('findings.phaseAAnalysisFetchedNo'),
       });
     } catch (err: any) {
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Oracle is unavailable.';
+      const msg = err?.response?.data?.detail ?? err?.message ?? t('common.oracleIsUnavailable');
       setError(msg);
-      toast({ variant: 'destructive', title: 'Oracle enrichment failed', description: msg });
+      toast({ variant: 'destructive', title: t('findings.oracleEnrichmentFailed'), description: msg });
     } finally {
       setBusy(false);
     }
@@ -504,18 +506,16 @@ function OracleEnrichmentPanel({
     return (
       <div className="space-y-2">
         <p className="text-sm font-medium flex items-center gap-2 text-orange-300">
-          <Sparkles className="h-4 w-4" /> Aegis Oracle
+          <Sparkles className="h-4 w-4" /> {t('common.aegisOracle')}
         </p>
         <div className="rounded-lg border bg-orange-500/5 border-orange-500/30 p-3 text-sm">
           <p className="text-muted-foreground">
-            No Oracle analysis on this finding yet. Run Oracle to get an OPES
-            priority, attack-path classification, analyst brief, and a
-            recommendation narrative.
+            {t('findings.noOracleAnalysisOnThis')}
           </p>
           <div className="mt-3 flex items-center gap-2">
             <Button size="sm" disabled={busy || !canEnrich} onClick={() => runEnrich(false)}>
               {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 mr-1.5" />}
-              Analyze with Oracle
+              {t('findings.analyzeWithOracle')}
             </Button>
             {error && <span className="text-xs text-red-400">{error}</span>}
           </div>
@@ -534,21 +534,21 @@ function OracleEnrichmentPanel({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <p className="text-sm font-medium flex items-center gap-2 text-orange-300">
-          <Sparkles className="h-4 w-4" /> Aegis Oracle
+          <Sparkles className="h-4 w-4" /> {t('common.aegisOracle')}
           {oracle.mode === 'intrinsic' && (
             <Badge variant="outline" className="text-[10px] border-yellow-500/40 text-yellow-300">
-              Phase-A only (no asset)
+              {t('findings.phaseAOnlyNoAsset')}
             </Badge>
           )}
           {oracle.mode === 'generic_finding' && (
             <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-300">
-              ASM finding
+              {t('common.asmFinding')}
             </Badge>
           )}
         </p>
         <Button size="sm" variant="outline" disabled={busy || !canEnrich} onClick={() => runEnrich(true)}>
           {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
-          Refresh
+          {t('common.refresh')}
         </Button>
       </div>
 
@@ -569,7 +569,7 @@ function OracleEnrichmentPanel({
           )}
           {oracle.opes_label && <span className="text-sm">{oracle.opes_label}</span>}
           {oracle.opes_confidence && (
-            <span className="text-xs text-muted-foreground">{oracle.opes_confidence} confidence</span>
+            <span className="text-xs text-muted-foreground">{t('findings.confidence', { opes_confidence: oracle.opes_confidence })}</span>
           )}
           {oracle.attack_path_class && (
             <Badge variant="outline" className="text-[10px]">
@@ -582,7 +582,7 @@ function OracleEnrichmentPanel({
           <div className="rounded-md border border-orange-500/20 bg-background/30 p-3 space-y-3">
             <div className="flex items-start justify-between gap-2 flex-wrap">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-orange-300">Contextual exploitability</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-orange-300">{t('findings.contextualExploitability')}</p>
                 {context.summary && <p className="mt-1 text-xs text-foreground/80">{context.summary}</p>}
               </div>
               {contextStyle && (
@@ -593,23 +593,23 @@ function OracleEnrichmentPanel({
             </div>
 
             <div className="grid gap-2 text-xs sm:grid-cols-2">
-              {context.attacker_starting_position && <div><span className="text-muted-foreground">Attacker starts:</span> {context.attacker_starting_position}</div>}
-              {context.affected_component && <div><span className="text-muted-foreground">Affected component:</span> {context.affected_component}</div>}
-              {context.input_source && <div><span className="text-muted-foreground">Input source:</span> {context.input_source}</div>}
-              {context.attacker_influence && <div><span className="text-muted-foreground">Attacker controls:</span> {context.attacker_influence}</div>}
-              {context.required_capability && <div><span className="text-muted-foreground">Required capability:</span> {context.required_capability.replace(/_/g, ' ')}</div>}
+              {context.attacker_starting_position && <div><span className="text-muted-foreground">{t('common.attackerStarts')}</span> {context.attacker_starting_position}</div>}
+              {context.affected_component && <div><span className="text-muted-foreground">{t('common.affectedComponent')}</span> {context.affected_component}</div>}
+              {context.input_source && <div><span className="text-muted-foreground">{t('common.inputSource')}</span> {context.input_source}</div>}
+              {context.attacker_influence && <div><span className="text-muted-foreground">{t('common.attackerControls')}</span> {context.attacker_influence}</div>}
+              {context.required_capability && <div><span className="text-muted-foreground">{t('common.requiredCapability')}</span> {context.required_capability.replace(/_/g, ' ')}</div>}
               {context.resulting_capability && <div><span className="text-muted-foreground">Result:</span> {context.resulting_capability}</div>}
             </div>
             {context.realistic_workflow && (
               <div className="text-xs">
-                <p className="text-muted-foreground">Practical workflow</p>
+                <p className="text-muted-foreground">{t('common.practicalWorkflow')}</p>
                 <p className="mt-0.5 text-foreground/90">{context.realistic_workflow}</p>
               </div>
             )}
 
             {!!context.components?.length && (
               <div className="space-y-2">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Observed component state</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t('findings.observedComponentState')}</p>
                 {context.components.map((component, index) => (
                   <div key={`${component.name}-${index}`} className="rounded border border-border/60 p-2">
                     <p className="text-xs font-medium">{component.name}{component.version ? ` ${component.version}` : ''}</p>
@@ -627,7 +627,7 @@ function OracleEnrichmentPanel({
                               value == null && 'border-muted-foreground/20 text-muted-foreground',
                             )}
                           >
-                            {label}: {value === true ? 'yes' : value === false ? 'no' : 'unknown'}
+                            {t(label)}: {value === true ? t('common.yes2') : value === false ? t('common.no2') : t('common.unknown2')}
                           </Badge>
                         );
                       })}
@@ -639,11 +639,11 @@ function OracleEnrichmentPanel({
 
             {!!context.paths?.length && (
               <div className="space-y-1">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Documented exploit paths</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t('findings.documentedExploitPaths')}</p>
                 {context.paths.map((path, index) => (
                   <div key={path.path?.id ?? index} className="text-xs border-l-2 border-border pl-2">
-                    <span className="font-medium">{path.path?.name ?? `Path ${index + 1}`}</span>
-                    <span className="text-muted-foreground"> · {path.status ?? 'unknown'}</span>
+                    <span className="font-medium">{path.path?.name ?? t('attackScenarioPanel.path', { value: index + 1 })}</span>
+                    <span className="text-muted-foreground"> · {path.status ?? t('common.unknown2')}</span>
                     {path.reason && <p className="text-foreground/70">{path.reason}</p>}
                   </div>
                 ))}
@@ -652,12 +652,12 @@ function OracleEnrichmentPanel({
 
             {!!context.transitions?.length && (
               <div className="space-y-1">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Attack transitions</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t('common.attackTransitions')}</p>
                 {context.transitions.map((transition, index) => (
                   <div key={transition.transition?.id ?? index} className="text-xs">
-                    <span className="font-medium">{transition.transition?.description || transition.transition?.id || `Transition ${index + 1}`}</span>
+                    <span className="font-medium">{transition.transition?.description || transition.transition?.id || t('findings.transition', { value: index + 1 })}</span>
                     <p className="text-muted-foreground">
-                      access {transition.access_status ?? 'unknown'} · capability {transition.capability_status ?? 'unknown'} · result {transition.status ?? 'unknown'}
+                      {t('common.access')} {transition.access_status ?? t('common.unknown2')} {t('common.capability')} {transition.capability_status ?? t('common.unknown2')} {t('common.result')} {transition.status ?? t('common.unknown2')}
                     </p>
                   </div>
                 ))}
@@ -666,16 +666,16 @@ function OracleEnrichmentPanel({
 
             {!!context.preconditions?.length && (
               <details className="text-xs">
-                <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Prerequisite evidence</summary>
+                <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{t('common.prerequisiteEvidence')}</summary>
                 <div className="mt-2 space-y-2">
                   {context.preconditions.map((item, index) => (
                     <div key={item.precondition?.id ?? index} className="border-l-2 border-border pl-2">
-                      <p><span className="font-medium">{item.precondition?.description || item.precondition?.id}</span> · {item.status ?? 'unknown'}</p>
+                      <p><span className="font-medium">{item.precondition?.description || item.precondition?.id}</span> · {item.status ?? t('common.unknown2')}</p>
                       {item.reason && <p className="text-muted-foreground">{item.reason}</p>}
                       {item.evidence?.map((evidence, evidenceIndex) => (
                         <p key={evidenceIndex} className="text-[10px] text-muted-foreground">
-                          {evidence.source || 'unknown source'} · {evidence.freshness || 'unknown freshness'}
-                          {evidence.observed_at ? ` · observed ${formatDate(evidence.observed_at)}` : ''}
+                          {evidence.source || t('common.unknownSource')} · {evidence.freshness || t('common.unknownFreshness')}
+                          {evidence.observed_at ? ' ' + t('findings.observed', { observed_at: formatDate(evidence.observed_at) }) : ''}
                         </p>
                       ))}
                     </div>
@@ -686,7 +686,7 @@ function OracleEnrichmentPanel({
 
             {!!context.missing_checks?.length && (
               <div className="rounded border border-yellow-500/30 bg-yellow-500/5 p-2 text-xs">
-                <p className="font-medium text-yellow-300">Evidence still needed</p>
+                <p className="font-medium text-yellow-300">{t('findings.evidenceStillNeeded')}</p>
                 {context.missing_checks.map((check, index) => <p key={index} className="mt-1 text-foreground/80">• {check}</p>)}
               </div>
             )}
@@ -695,8 +695,8 @@ function OracleEnrichmentPanel({
 
         {globalEvidence.length > 0 && (
           <div className="rounded-md border border-purple-500/20 bg-purple-500/5 p-3 text-xs">
-            <p className="font-semibold uppercase tracking-wide text-purple-300">Global threat intelligence</p>
-            <p className="mt-1 text-[10px] text-muted-foreground">Observed globally; kept separate from this asset&apos;s contextual assessment.</p>
+            <p className="font-semibold uppercase tracking-wide text-purple-300">{t('findings.globalThreatIntelligence')}</p>
+            <p className="mt-1 text-[10px] text-muted-foreground">{t('findings.observedGloballyKeptSeparateFrom')}</p>
             <div className="mt-2 space-y-1">
               {globalEvidence.map((line) => <p key={line}>• {line}</p>)}
             </div>
@@ -715,7 +715,7 @@ function OracleEnrichmentPanel({
         {oracle.recommendation_text && (
           <details className="text-xs" open>
             <summary className="text-muted-foreground cursor-pointer hover:text-foreground">
-              Recommendation narrative
+              {t('common.recommendationNarrative')}
             </summary>
             <pre className="mt-2 whitespace-pre-wrap font-mono leading-relaxed text-foreground/80 text-[11px]">
               {oracle.recommendation_text}
@@ -725,7 +725,7 @@ function OracleEnrichmentPanel({
 
         {oracle.enriched_at && (
           <p className="text-[10px] text-muted-foreground">
-            Enriched {formatDate(oracle.enriched_at)}
+            {t('findings.enriched', { enriched_at: formatDate(oracle.enriched_at) })}
           </p>
         )}
       </div>
@@ -734,6 +734,7 @@ function OracleEnrichmentPanel({
 }
 
 function DelphiBadges({ delphi, compact = false }: { delphi?: DelphiEnrichment; compact?: boolean }) {
+  const { t } = useI18n();
   const hasPriority = !!delphi?.priority && delphi.priority !== 'none';
   if (!delphi || (!delphi.kev && !delphi.epss && !hasPriority)) return null;
   const ransomware = isRansomwareKev(delphi.kev);
@@ -750,19 +751,19 @@ function DelphiBadges({ delphi, compact = false }: { delphi?: DelphiEnrichment; 
           )}
           title={
             ransomware
-              ? 'On CISA KEV — known ransomware use'
-              : `On CISA KEV${delphi.kev.date_added ? ` (added ${delphi.kev.date_added})` : ''}`
+              ? t('findings.onCisaKevKnownRansomware')
+              : delphi.kev.date_added ? t('findings.onCisaKevAdded', { date: delphi.kev.date_added }) : t('findings.onCisaKev')
           }
         >
           <Flame className="h-3 w-3 mr-0.5" />
-          {ransomware ? 'KEV · Ransomware' : 'CISA KEV'}
+          {ransomware ? t('dashboard.delphi.kevRansomware') : t('common.cisaKev')}
         </Badge>
       )}
       {delphi.epss && (
         <Badge
           variant="outline"
           className="text-[10px] px-1.5 py-0 h-5 border bg-muted/40 text-muted-foreground border-muted-foreground/20"
-          title={`EPSS (informational only — not used in scoring)\nScore: ${delphi.epss.score.toFixed(3)} · Percentile: ${(delphi.epss.percentile * 100).toFixed(1)}%\nEPSS is a probabilistic estimate. Priority is driven by KEV status and CVSS analysis.`}
+          title={t('findings.epssInformationalOnlyNotUsed', { value: delphi.epss.score.toFixed(3), value2: (delphi.epss.percentile * 100).toFixed(1) })}
         >
           <TrendingUp className="h-3 w-3 mr-0.5 opacity-60" />
           EPSS {(delphi.epss.percentile * 100).toFixed(0)}%
@@ -795,6 +796,7 @@ function DelphiBadges({ delphi, compact = false }: { delphi?: DelphiEnrichment; 
  * present (KEV/breach findings floored by facts still show it).
  */
 function DelphiLikelihood({ delphi }: { delphi?: DelphiEnrichment }) {
+  const { t } = useI18n();
   if (!delphi || typeof delphi.likelihood_score !== 'number') return null;
   const score = delphi.likelihood_score;
   const f = delphi.factors || {};
@@ -811,19 +813,19 @@ function DelphiLikelihood({ delphi }: { delphi?: DelphiEnrichment }) {
     score >= 20 ? 'bg-yellow-500' : 'bg-blue-500';
 
   const factorRows: { label: string; value?: number; hint: string }[] = [
-    { label: 'Severity', value: f.severity, hint: 'CVSS base score / 10' },
-    { label: 'Exploitability', value: f.exploitability, hint: 'Attack vector, complexity, privileges, user interaction' },
-    { label: 'Reachability', value: f.reachability, hint: 'Asset exposure: internet-facing, live, WAF' },
-    { label: 'Detection confidence', value: f.confidence, hint: 'How confirmed the vulnerable feature is (vs. version-only)' },
+    { label: t('dashboard.breakdown.group.severity'), value: f.severity, hint: t('findings.cvssBaseScore10') },
+    { label: t('common.exploitability'), value: f.exploitability, hint: t('findings.attackVectorComplexityPrivilegesUser') },
+    { label: t('common.reachability'), value: f.reachability, hint: t('findings.assetExposureInternetFacingLive') },
+    { label: t('common.detectionConfidence'), value: f.confidence, hint: t('findings.howConfirmedTheVulnerableFeature') },
   ];
 
   return (
     <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-3 space-y-2.5">
       <div className="flex items-center justify-between">
         <div>
-          <p className="text-xs text-muted-foreground uppercase tracking-wider">Exploitation likelihood</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wider">{t('common.exploitationLikelihood')}</p>
           <p className="text-[11px] text-muted-foreground">
-            score = severity x exploitability x reachability x confidence
+            {t('findings.scoreSeverityXExploitabilityX')}
           </p>
         </div>
         <div className="text-right">
@@ -865,8 +867,7 @@ function DelphiLikelihood({ delphi }: { delphi?: DelphiEnrichment }) {
         </div>
       )}
       <p className="text-[11px] text-muted-foreground pt-0.5">
-        Driven by confirmed exploitation (CISA KEV, breach intel) and the conditions required to
-        exploit. EPSS is not used in this score.
+        {t('findings.drivenByConfirmedExploitationCisa')}
       </p>
     </div>
   );
@@ -908,15 +909,16 @@ const severityConfig: Record<Severity, { color: string; bgColor: string; textCol
 };
 
 const statusConfig: Record<string, { label: string; color: string }> = {
-  open: { label: 'Open', color: 'bg-red-600/20 text-red-400 border-red-600/30' },
-  in_progress: { label: 'In Progress', color: 'bg-yellow-600/20 text-yellow-400 border-yellow-600/30' },
-  resolved: { label: 'Resolved', color: 'bg-green-600/20 text-green-400 border-green-600/30' },
-  mitigated: { label: 'Mitigated', color: 'bg-cyan-600/20 text-cyan-400 border-cyan-600/30' },
-  accepted: { label: 'Risk Accepted', color: 'bg-blue-600/20 text-blue-400 border-blue-600/30' },
-  false_positive: { label: 'False Positive', color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
+  open: { get label() { return tr('common.open'); }, color: 'bg-red-600/20 text-red-400 border-red-600/30' },
+  in_progress: { get label() { return tr('common.inProgress'); }, color: 'bg-yellow-600/20 text-yellow-400 border-yellow-600/30' },
+  resolved: { get label() { return tr('dashboard.remediation.resolved'); }, color: 'bg-green-600/20 text-green-400 border-green-600/30' },
+  mitigated: { get label() { return tr('common.mitigated'); }, color: 'bg-cyan-600/20 text-cyan-400 border-cyan-600/30' },
+  accepted: { get label() { return tr('common.riskAccepted'); }, color: 'bg-blue-600/20 text-blue-400 border-blue-600/30' },
+  false_positive: { get label() { return tr('common.falsePositive2'); }, color: 'bg-gray-600/20 text-gray-400 border-gray-600/30' },
 };
 
 export default function FindingsPage() {
+  const { t: tl } = useI18n();
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1002,8 +1004,8 @@ export default function FindingsPage() {
     const orgId = finding.organization_id;
     if (!orgId) {
       toast({
-        title: 'Could not load ServiceNow data',
-        description: 'This finding has no associated organization.',
+        title: tl('findings.couldNotLoadServicenowData'),
+        description: tl('findings.thisFindingHasNoAssociated'),
         variant: 'destructive',
       });
       setSnowDialogOpen(false);
@@ -1021,7 +1023,7 @@ export default function FindingsPage() {
       if (err?.response?.status === 404) {
         setSnowHasIntegration(false);
       } else {
-        toast({ title: 'Could not load ServiceNow data', description: getApiErrorMessage(err), variant: 'destructive' });
+        toast({ title: tl('findings.couldNotLoadServicenowData'), description: getApiErrorMessage(err), variant: 'destructive' });
         setSnowDialogOpen(false);
       }
     }
@@ -1038,12 +1040,12 @@ export default function FindingsPage() {
       }, selectedFinding.organization_id);
       const label = delivery.snow_number || delivery.snow_sys_id || `delivery #${delivery.id}`;
       toast({
-        title: `Pushed to ServiceNow: ${label}`,
+        title: tl('findings.pushedToServicenow', { label }),
         description: delivery.snow_url || `HTTP ${delivery.http_status ?? 'OK'}`,
       });
       setSnowDeliveries((prev) => [delivery, ...prev]);
     } catch (err) {
-      toast({ title: 'Failed to push to ServiceNow', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToPushToServicenow'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSnowPushing(false);
     }
@@ -1061,12 +1063,12 @@ export default function FindingsPage() {
         selectedFinding.organization_id,
       );
       const label = delivery.snow_number || delivery.snow_sys_id || `#${delivery.id}`;
-      toast({ title: `Linked ServiceNow record ${label}.` });
+      toast({ title: tl('findings.linkedServicenowRecord', { label }) });
       setSnowDeliveries((prev) => [delivery, ...prev]);
       setSnowAssociateKey('');
       setSnowDialogMode('push');
     } catch (err) {
-      toast({ title: 'Failed to associate', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToAssociate'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSnowPushing(false);
     }
@@ -1077,7 +1079,7 @@ export default function FindingsPage() {
     try {
       const result = await api.refreshServiceNowDelivery(deliveryId, selectedFinding?.organization_id);
       toast({
-        title: result.validation_queued ? 'Close validation queued' : 'Status refreshed',
+        title: result.validation_queued ? tl('findings.closeValidationQueued') : tl('common.statusRefreshed'),
         description: result.message,
       });
       if (selectedFinding?.organization_id) {
@@ -1088,7 +1090,7 @@ export default function FindingsPage() {
         setSnowDeliveries(deliveries);
       }
     } catch (err) {
-      toast({ title: 'Refresh failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('settings.delphi.refreshFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSnowRefreshing(null);
     }
@@ -1098,10 +1100,10 @@ export default function FindingsPage() {
     setSnowDisconnecting(deliveryId);
     try {
       await api.disconnectServiceNowDelivery(deliveryId, selectedFinding?.organization_id);
-      toast({ title: `ServiceNow delivery ${label} disconnected.` });
+      toast({ title: tl('findings.servicenowDeliveryDisconnected', { label }) });
       setSnowDeliveries((prev) => prev.filter((d) => d.id !== deliveryId));
     } catch (err) {
-      toast({ title: 'Failed to disconnect', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToDisconnect'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSnowDisconnecting(null);
     }
@@ -1114,8 +1116,8 @@ export default function FindingsPage() {
     const orgId = finding.organization_id;
     if (!orgId) {
       toast({
-        title: 'Could not load HackerOne data',
-        description: 'This finding has no associated organization.',
+        title: tl('findings.couldNotLoadHackeroneData'),
+        description: tl('findings.thisFindingHasNoAssociated'),
         variant: 'destructive',
       });
       setH1DialogOpen(false);
@@ -1130,7 +1132,7 @@ export default function FindingsPage() {
       setH1HasIntegration(active.length > 0);
       setH1Links(links || []);
     } catch (err) {
-      toast({ title: 'Could not load HackerOne data', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.couldNotLoadHackeroneData'), description: getApiErrorMessage(err), variant: 'destructive' });
     }
   };
 
@@ -1143,7 +1145,7 @@ export default function FindingsPage() {
         h1AssociateKey.trim(),
         selectedFinding.organization_id,
       );
-      toast({ title: `Linked HackerOne report #${link.hackerone_report_id}.` });
+      toast({ title: tl('findings.linkedHackeroneReport', { hackerone_report_id: link.hackerone_report_id }) });
       setH1AssociateKey('');
       setH1Links((prev) => [link, ...prev.filter((l) => l.id !== link.id)]);
       // Refresh finding so status mapping is reflected
@@ -1154,7 +1156,7 @@ export default function FindingsPage() {
         } catch { /* ignore */ }
       }
     } catch (err) {
-      toast({ title: 'Failed to link report', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToLinkReport'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setH1Linking(false);
     }
@@ -1165,7 +1167,7 @@ export default function FindingsPage() {
     try {
       const updated = await api.refreshHackerOneReport(linkId, selectedFinding?.organization_id);
       setH1Links((prev) => prev.map((l) => (l.id === linkId ? updated : l)));
-      toast({ title: `Refreshed report #${updated.hackerone_report_id}`, description: updated.hackerone_state || undefined });
+      toast({ title: tl('findings.refreshedReport', { hackerone_report_id: updated.hackerone_report_id }), description: updated.hackerone_state || undefined });
       if (selectedFinding?.id) {
         try {
           const finding = await api.getVulnerability(selectedFinding.id);
@@ -1173,7 +1175,7 @@ export default function FindingsPage() {
         } catch { /* ignore */ }
       }
     } catch (err) {
-      toast({ title: 'Refresh failed', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('settings.delphi.refreshFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setH1Refreshing(null);
     }
@@ -1183,10 +1185,10 @@ export default function FindingsPage() {
     setH1Disconnecting(linkId);
     try {
       await api.disconnectHackerOneReport(linkId, selectedFinding?.organization_id);
-      toast({ title: `Disconnected HackerOne report #${reportId}.` });
+      toast({ title: tl('findings.disconnectedHackeroneReport', { reportId }) });
       setH1Links((prev) => prev.filter((l) => l.id !== linkId));
     } catch (err) {
-      toast({ title: 'Failed to disconnect', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToDisconnect'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setH1Disconnecting(null);
     }
@@ -1206,8 +1208,8 @@ export default function FindingsPage() {
     const orgId = finding.organization_id;
     if (!orgId) {
       toast({
-        title: 'Could not load Jira data',
-        description: 'This finding has no associated organization. Link it to an asset in a client org first.',
+        title: tl('findings.couldNotLoadJiraData'),
+        description: tl('findings.thisFindingHasNoAssociated2'),
         variant: 'destructive',
       });
       setJiraDialogOpen(false);
@@ -1241,7 +1243,7 @@ export default function FindingsPage() {
       if (err?.response?.status === 404) {
         setJiraHasIntegration(false);
       } else {
-        toast({ title: 'Could not load Jira data', description: getApiErrorMessage(err), variant: 'destructive' });
+        toast({ title: tl('findings.couldNotLoadJiraData'), description: getApiErrorMessage(err), variant: 'destructive' });
         setJiraDialogOpen(false);
       }
     }
@@ -1257,11 +1259,11 @@ export default function FindingsPage() {
         undefined,
         selectedFinding.organization_id,
       );
-      toast({ title: `Ticket ${ticket.jira_issue_key} linked.` });
+      toast({ title: tl('findings.ticketLinked', { jira_issue_key: ticket.jira_issue_key }) });
       setJiraExistingTickets((prev) => [ticket, ...prev]);
       setJiraAssociateKey('');
     } catch (err) {
-      toast({ title: 'Failed to associate ticket', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToAssociateTicket'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setJiraCreating(false);
     }
@@ -1271,10 +1273,10 @@ export default function FindingsPage() {
     setJiraDisconnecting(ticketId);
     try {
       await api.disconnectJiraTicket(ticketId, selectedFinding?.organization_id);
-      toast({ title: `Ticket ${issueKey} disconnected.` });
+      toast({ title: tl('findings.ticketDisconnected', { issueKey }) });
       setJiraExistingTickets((prev) => prev.filter((t) => t.id !== ticketId));
     } catch (err) {
-      toast({ title: 'Failed to disconnect', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToDisconnect'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setJiraDisconnecting(null);
     }
@@ -1286,7 +1288,7 @@ export default function FindingsPage() {
       const updated = await api.refreshJiraTicketStatus(ticketId, selectedFinding?.organization_id);
       setJiraExistingTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
     } catch (err) {
-      toast({ title: 'Could not refresh ticket status', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.couldNotRefreshTicketStatus'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setJiraRefreshing(null);
     }
@@ -1317,12 +1319,12 @@ export default function FindingsPage() {
         include_enrichment: jiraIncludeEnrichment,
       }, selectedFinding.organization_id);
       toast({
-        title: `Jira ticket created: ${ticket.jira_issue_key}`,
-        description: `View at ${ticket.jira_issue_url}`,
+        title: tl('findings.jiraTicketCreated', { jira_issue_key: ticket.jira_issue_key }),
+        description: tl('findings.viewAt', { jira_issue_url: ticket.jira_issue_url }),
       });
       setJiraExistingTickets((prev) => [ticket, ...prev]);
     } catch (err) {
-      toast({ title: 'Failed to create ticket', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.failedToCreateTicket'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setJiraCreating(false);
     }
@@ -1359,8 +1361,8 @@ export default function FindingsPage() {
     try {
       await api.updateVulnerability(findingId, { status: newStatus });
       toast({
-        title: 'Status Updated',
-        description: `Finding marked as ${statusConfig[newStatus]?.label || newStatus}`,
+        title: tl('common.statusUpdated'),
+        description: tl('findings.findingMarkedAs', { value: statusConfig[newStatus]?.label || newStatus }),
       });
       // Update local state
       setFindings(prev => prev.map(f => 
@@ -1376,8 +1378,8 @@ export default function FindingsPage() {
     } catch (err: any) {
       console.error('Failed to update status:', err);
       toast({
-        title: 'Error',
-        description: `Failed to update status: ${err.message || 'Unknown error'}`,
+        title: tl('common.error'),
+        description: tl('common.failedToUpdateStatusError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1478,14 +1480,14 @@ export default function FindingsPage() {
       const initial = await api.validateFinding(findingId);
       setValidationResult(initial);
       toast({
-        title: 'Validation queued',
+        title: tl('common.validationQueued'),
         description:
-          'Replaying the original detection steps against the live target on the scanner.',
+          tl('findings.replayingTheOriginalDetectionSteps'),
       });
       await pollValidation(findingId);
     } catch (err: any) {
       toast({
-        title: 'Could not start validation',
+        title: tl('findings.couldNotStartValidation'),
         description: getApiErrorMessage(err),
         variant: 'destructive',
       });
@@ -1524,13 +1526,13 @@ export default function FindingsPage() {
           : prev
       );
       toast({
-        title: 'Leo queued',
-        description: 'Scoring the demonstrated packet. No live retest.',
+        title: tl('common.leoQueued'),
+        description: tl('findings.scoringTheDemonstratedPacketNo'),
       });
       await pollLeo(findingId);
     } catch (err: unknown) {
       toast({
-        title: 'Could not start Leo',
+        title: tl('findings.couldNotStartLeo'),
         description: getApiErrorMessage(err),
         variant: 'destructive',
       });
@@ -1544,7 +1546,7 @@ export default function FindingsPage() {
     const logic =
       detectionIssueText.trim() ||
       validationResult?.template_logic_issue ||
-      'Detection template produced a false positive under active re-testing.';
+      tl('findings.templateFalsePositiveDefault');
     setLoggingIssue(true);
     try {
       const fb = await api.createDetectionFeedback(selectedFinding.id, {
@@ -1553,8 +1555,8 @@ export default function FindingsPage() {
       });
       setDetectionFeedback(fb);
       toast({
-        title: 'Detection issue logged',
-        description: `Recorded a logic issue for template ${fb.template_id}.`,
+        title: tl('findings.detectionIssueLogged'),
+        description: tl('findings.recordedALogicIssueFor', { template_id: fb.template_id }),
       });
       // A new FP signal may have crossed the pattern threshold — refresh the callout.
       if (selectedFinding.template_id) {
@@ -1571,7 +1573,7 @@ export default function FindingsPage() {
       }
     } catch (err: any) {
       toast({
-        title: 'Could not log detection issue',
+        title: tl('findings.couldNotLogDetectionIssue'),
         description: getApiErrorMessage(err),
         variant: 'destructive',
       });
@@ -1587,16 +1589,16 @@ export default function FindingsPage() {
       detectionIssueText.trim() || validationResult?.template_logic_issue;
     if (!issue) {
       toast({
-        title: 'No detection logic issue to refine from',
-        description: 'Describe the flawed detection logic first.',
+        title: tl('findings.noDetectionLogicIssueTo'),
+        description: tl('findings.describeTheFlawedDetectionLogic'),
         variant: 'destructive',
       });
       return;
     }
     if (!selectedFinding.template_id) {
       toast({
-        title: 'No template on this finding',
-        description: 'Refinement needs the matched template id.',
+        title: tl('findings.noTemplateOnThisFinding'),
+        description: tl('findings.refinementNeedsTheMatchedTemplate'),
         variant: 'destructive',
       });
       return;
@@ -1615,12 +1617,12 @@ export default function FindingsPage() {
         recheck: true,
       });
       toast({
-        title: 'Refined template created',
-        description: `${resp.data?.template_id}: ${resp.data?.refinement_note || 'Saved as draft — review before activating.'}`,
+        title: tl('findings.refinedTemplateCreated'),
+        description: `${resp.data?.template_id}: ${resp.data?.refinement_note || tl('findings.savedAsDraftReview')}`,
       });
     } catch (err: any) {
       toast({
-        title: 'Refinement failed',
+        title: tl('common.refinementFailed'),
         description: getApiErrorMessage(err),
         variant: 'destructive',
       });
@@ -1634,9 +1636,9 @@ export default function FindingsPage() {
     if (!report) return;
     try {
       await navigator.clipboard.writeText(report);
-      toast({ title: 'Copied', description: 'Upstream report copied to clipboard.' });
+      toast({ title: tl('common.copied'), description: tl('findings.upstreamReportCopiedToClipboard') });
     } catch {
-      toast({ title: 'Copy failed', description: 'Could not access clipboard.', variant: 'destructive' });
+      toast({ title: tl('common.copyFailed'), description: tl('findings.couldNotAccessClipboard'), variant: 'destructive' });
     }
   };
 
@@ -1651,8 +1653,8 @@ export default function FindingsPage() {
         status: newStatus,
       });
       toast({
-        title: 'Bulk Update Complete',
-        description: `Updated ${selectedFindingIds.size} findings to ${statusConfig[newStatus]?.label || newStatus}`,
+        title: tl('findings.bulkUpdateComplete'),
+        description: tl('findings.updatedFindingsTo', { size: selectedFindingIds.size, value: statusConfig[newStatus]?.label || newStatus }),
       });
       // Update local state
       setFindings(prev => prev.map(f => 
@@ -1665,8 +1667,8 @@ export default function FindingsPage() {
     } catch (err: any) {
       console.error('Failed to bulk update:', err);
       toast({
-        title: 'Error',
-        description: `Failed to bulk update: ${err.message || 'Unknown error'}`,
+        title: tl('common.error'),
+        description: tl('findings.failedToBulkUpdateError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1686,11 +1688,11 @@ export default function FindingsPage() {
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       toast({
-        title: 'Evidence ZIP downloaded',
+        title: tl('findings.evidenceZipDownloaded'),
         description: `${skipped ? `${skipped} finding(s) skipped; see manifest.json. ` : ''}${sha256 ? `SHA-256 ${sha256.slice(0, 16)}…` : ''}`,
       });
     } catch (err: any) {
-      toast({ variant: 'destructive', title: 'Evidence ZIP failed', description: getApiErrorMessage(err) });
+      toast({ variant: 'destructive', title: tl('findings.evidenceZipFailed'), description: getApiErrorMessage(err) });
     } finally {
       setBulkUpdating(false);
     }
@@ -1707,8 +1709,8 @@ export default function FindingsPage() {
         assigned_to: assignee.trim(),
       });
       toast({
-        title: 'Assignment Complete',
-        description: `Assigned ${selectedFindingIds.size} findings to ${assignee}`,
+        title: tl('common.assignmentComplete'),
+        description: tl('findings.assignedFindingsTo', { size: selectedFindingIds.size, assignee }),
       });
       // Update local state
       setFindings(prev => prev.map(f => 
@@ -1720,8 +1722,8 @@ export default function FindingsPage() {
     } catch (err: any) {
       console.error('Failed to assign:', err);
       toast({
-        title: 'Error',
-        description: `Failed to assign: ${err.message || 'Unknown error'}`,
+        title: tl('common.error'),
+        description: tl('findings.failedToAssignError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     } finally {
@@ -1734,8 +1736,8 @@ export default function FindingsPage() {
     try {
       await api.updateVulnerability(findingId, { assigned_to: assigneeValue || undefined });
       toast({
-        title: 'Assignment Updated',
-        description: assigneeValue ? `Assigned to ${assigneeValue}` : 'Assignment removed',
+        title: tl('common.assignmentUpdated'),
+        description: assigneeValue ? tl('findings.assignedTo', { assigneeValue }) : tl('common.assignmentRemoved'),
       });
       // Update local state
       setFindings(prev => prev.map(f => 
@@ -1746,8 +1748,8 @@ export default function FindingsPage() {
       }
     } catch (err: any) {
       toast({
-        title: 'Error',
-        description: `Failed to update assignment: ${err.message || 'Unknown error'}`,
+        title: tl('common.error'),
+        description: tl('findings.failedToUpdateAssignmentError', { error: err.message || tl('common.unknownError') }),
         variant: 'destructive',
       });
     }
@@ -1800,11 +1802,11 @@ export default function FindingsPage() {
     } catch (err: any) {
       console.error('Failed to fetch findings:', err);
       // Provide more specific error message
-      const errorMessage = err.response?.data?.detail || err.message || 'Failed to fetch findings';
+      const errorMessage = err.response?.data?.detail || err.message || tl('errors.failedToFetchFindings');
       setError(errorMessage);
       toast({
-        title: 'Error',
-        description: `Failed to fetch findings: ${errorMessage}`,
+        title: tl('common.error'),
+        description: tl('findings.failedToFetchFindings', { errorMessage }),
         variant: 'destructive',
       });
     } finally {
@@ -1834,15 +1836,15 @@ export default function FindingsPage() {
       const result = await api.oracleEnrichBatch(200, false);
       if (result.queued) {
         toast({
-          title: 'Oracle batch enrichment queued',
-          description: `${result.selected} vulnerabilities queued for background analysis. Results will appear as each completes — refresh the page in a minute.`,
+          title: tl('findings.oracleBatchEnrichmentQueued'),
+          description: tl('findings.vulnerabilitiesQueuedForBackgroundAnalysis', { selected: result.selected }),
         });
       } else if (result.selected === 0) {
-        toast({ title: 'Nothing to enrich', description: result.message ?? 'All open vulnerabilities are already enriched.' });
+        toast({ title: tl('findings.nothingToEnrich'), description: result.message ?? tl('findings.allOpenVulnerabilitiesAreAlready') });
       } else {
         toast({
-          title: 'Oracle enrichment complete',
-          description: `${result.enriched ?? 0} enriched · ${result.skipped_cached ?? 0} cached · ${result.errors ?? 0} errors. Refresh to see updated badges.`,
+          title: tl('findings.oracleEnrichmentComplete'),
+          description: tl('findings.enrichedCachedErrorsRefreshTo', { value: result.enriched ?? 0, value2: result.skipped_cached ?? 0, value3: result.errors ?? 0 }),
         });
         // Refresh in place so updated rows show their new OPES badges.
         try {
@@ -1855,8 +1857,8 @@ export default function FindingsPage() {
         }
       }
     } catch (err: any) {
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Oracle is unavailable.';
-      toast({ variant: 'destructive', title: 'Oracle batch failed', description: msg });
+      const msg = err?.response?.data?.detail ?? err?.message ?? tl('common.oracleIsUnavailable');
+      toast({ variant: 'destructive', title: tl('findings.oracleBatchFailed'), description: msg });
     } finally {
       setOracleBatchBusy(false);
     }
@@ -1865,8 +1867,8 @@ export default function FindingsPage() {
   const handleExport = () => {
     if (filteredFindings.length === 0) {
       toast({
-        title: 'No Data',
-        description: 'No findings to export.',
+        title: tl('common.noData'),
+        description: tl('findings.noFindingsToExport'),
         variant: 'destructive',
       });
       return;
@@ -1900,8 +1902,8 @@ export default function FindingsPage() {
       'findings'
     );
     toast({
-      title: 'Export Started',
-      description: 'Your CSV file is being downloaded.',
+      title: tl('common.exportStarted'),
+      description: tl('assets.yourCsvFileIsBeing'),
     });
   };
 
@@ -2004,11 +2006,11 @@ export default function FindingsPage() {
     try {
       const { queued } = await api.runSeverityEvaluation({ only_missing: false });
       toast({
-        title: 'Severity evaluation started',
-        description: `${queued} open finding${queued === 1 ? '' : 's'} queued. Refresh in a minute to see scores.`,
+        title: tl('findings.severityEvaluationStarted'),
+        description: tl('findings.openFindingQueuedRefreshIn', { queued }),
       });
     } catch (err) {
-      toast({ title: 'Could not start severity evaluation', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: tl('findings.couldNotStartSeverityEvaluation'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSeverityEvalBusy(false);
     }
@@ -2044,13 +2046,13 @@ export default function FindingsPage() {
 
   return (
     <MainLayout>
-      <Header title="Findings" subtitle="Security vulnerabilities and issues discovered in your assets" />
+      <Header title={tl('nav.findings')} subtitle={tl('findings.securityVulnerabilitiesAndIssuesDiscovered')} />
 
       <div className="p-6 space-y-6">
         {/* Priority Filter Pills — OPES score (scanner severity only when unscored) */}
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Filter by OPES priority score
+            {tl('findings.filterByOpesPriorityScore')}
           </p>
           <div className="flex flex-wrap gap-2">
           <button
@@ -2062,7 +2064,7 @@ export default function FindingsPage() {
                 : 'bg-secondary text-muted-foreground hover:bg-secondary/80'
             )}
           >
-            All ({totalCount})
+            {tl('common.all')}{totalCount})
           </button>
           {severities.map((severity) => {
             const config = severityConfig[severity];
@@ -2093,7 +2095,7 @@ export default function FindingsPage() {
           <div className="relative flex-1 min-w-[250px] max-w-md">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search findings by title, host, CVE, template..."
+              placeholder={tl('findings.searchFindingsByTitleHost')}
               value={searchQuery}
               onChange={(e) => handleSearch(e.target.value)}
               className="pl-10 bg-secondary/50 border-border"
@@ -2109,19 +2111,19 @@ export default function FindingsPage() {
                 <SelectItem value="opes">
                   <span className="flex items-center gap-2">
                     <Sparkles className="h-3.5 w-3.5 text-orange-400" />
-                    Sort: OPES priority
+                    {tl('findings.sortOpesPriority')}
                   </span>
                 </SelectItem>
-                <SelectItem value="risk">Sort: Risk (L × I)</SelectItem>
-                <SelectItem value="severity">Sort: Scanner severity</SelectItem>
+                <SelectItem value="risk">{tl('findings.sortRiskLI')}</SelectItem>
+                <SelectItem value="severity">{tl('findings.sortScannerSeverity')}</SelectItem>
                 <SelectItem value="delphi">
                   <span className="flex items-center gap-2">
                     <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-                    Sort: Delphi likelihood
+                    {tl('findings.sortDelphiLikelihood')}
                   </span>
                 </SelectItem>
-                <SelectItem value="cvss">Sort: CVSS score</SelectItem>
-                <SelectItem value="recent">Sort: Most recent</SelectItem>
+                <SelectItem value="cvss">{tl('findings.sortCvssScore')}</SelectItem>
+                <SelectItem value="recent">{tl('findings.sortMostRecent')}</SelectItem>
               </SelectContent>
             </Select>
             <Select value={groupBy} onValueChange={(v) => setGroupBy(v as 'none' | 'run' | 'asset')}>
@@ -2129,69 +2131,69 @@ export default function FindingsPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">Group: none</SelectItem>
-                <SelectItem value="run">Group: by agent run</SelectItem>
-                <SelectItem value="asset">Group: by asset</SelectItem>
+                <SelectItem value="none">{tl('common.groupNone')}</SelectItem>
+                <SelectItem value="run">{tl('findings.groupByAgentRun')}</SelectItem>
+                <SelectItem value="asset">{tl('findings.groupByAsset')}</SelectItem>
               </SelectContent>
             </Select>
             <Button
               variant={onlyKev ? 'default' : 'outline'}
               size="sm"
               onClick={() => setOnlyKev((v) => !v)}
-              title="Show only findings on the CISA Known Exploited Vulnerabilities catalog"
+              title={tl('findings.showOnlyFindingsOnThe')}
             >
               <Flame className="h-4 w-4 mr-2" />
-              KEV only {kevCount > 0 && <span className="ml-1 text-xs opacity-70">({kevCount})</span>}
+              {tl('common.kevOnly')} {kevCount > 0 && <span className="ml-1 text-xs opacity-70">({kevCount})</span>}
             </Button>
             <Button
               variant={onlyAgent ? 'default' : 'outline'}
               size="sm"
               onClick={() => setOnlyAgent((v) => !v)}
-              title="Show only findings demonstrated by the agent with a live proof chain"
+              title={tl('findings.showOnlyFindingsDemonstratedBy')}
             >
               <Bot className="h-4 w-4 mr-2" />
-              Agent detections {agentCount > 0 && <span className="ml-1 text-xs opacity-70">({agentCount})</span>}
+              {tl('common.agentDetections')} {agentCount > 0 && <span className="ml-1 text-xs opacity-70">({agentCount})</span>}
             </Button>
             <Button
               variant={onlyNeedsTriage ? 'default' : 'outline'}
               size="sm"
               onClick={() => setOnlyNeedsTriage((v) => !v)}
-              title="Show findings whose risk factors still need an analyst"
+              title={tl('findings.showFindingsWhoseRiskFactors')}
             >
               <AlertTriangle className="h-4 w-4 mr-2" />
-              Needs triage {needsTriageCount > 0 && <span className="ml-1 text-xs opacity-70">({needsTriageCount})</span>}
+              {tl('common.needsTriage')} {needsTriageCount > 0 && <span className="ml-1 text-xs opacity-70">({needsTriageCount})</span>}
             </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={handleSeverityEvaluateAll}
               disabled={severityEvalBusy}
-              title="Re-run severity evaluation (Likelihood × Impact) on every open finding"
+              title={tl('findings.reRunSeverityEvaluationLikelihood')}
             >
               {severityEvalBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Gauge className="h-4 w-4 mr-2" />}
-              Evaluate severity
+              {tl('common.evaluateSeverity')}
             </Button>
             <Button variant="outline" size="sm">
               <Filter className="h-4 w-4 mr-2" />
-              More Filters
+              {tl('common.moreFilters')}
             </Button>
             <Button variant="outline" size="sm" onClick={handleExport}>
               <Download className="h-4 w-4 mr-2" />
-              Export Report
+              {tl('common.exportReport')}
             </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={handleOracleBatchEnrich}
               disabled={oracleBatchBusy}
-              title="Run Aegis Oracle analysis on open vulnerabilities in your organization"
+              title={tl('findings.runAegisOracleAnalysisOn')}
             >
               {oracleBatchBusy ? (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               ) : (
                 <Sparkles className="h-4 w-4 mr-2 text-orange-400" />
               )}
-              Enrich with Oracle
+              {tl('findings.enrichWithOracle')}
             </Button>
           </div>
         </div>
@@ -2202,25 +2204,25 @@ export default function FindingsPage() {
             <CardContent className="p-3 flex items-center gap-4 flex-wrap text-sm">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-purple-400" />
-                <span className="font-medium">Delphi enrichment</span>
-                <span className="text-muted-foreground">KEV · CVSS analysis · breach intel</span>
+                <span className="font-medium">{tl('common.delphiEnrichment')}</span>
+                <span className="text-muted-foreground">{tl('findings.kevCvssAnalysisBreachIntel')}</span>
               </div>
               <div className="flex items-center gap-3 ml-auto flex-wrap">
                 {ransomwareCount > 0 && (
                   <span className="flex items-center gap-1 text-red-300">
                     <Flame className="h-3.5 w-3.5" />
-                    {ransomwareCount} known-ransomware
+                    {tl('findings.knownRansomwareCount', { ransomwareCount })}
                   </span>
                 )}
                 {kevCount > 0 && (
                   <span className="flex items-center gap-1 text-red-400">
                     <Flame className="h-3.5 w-3.5" />
-                    {kevCount} on CISA KEV
+                    {tl('findings.onCisaKev', { kevCount })}
                   </span>
                 )}
-                <span className="flex items-center gap-1 text-muted-foreground" title="EPSS is fetched for reference but does not affect priority scoring">
+                <span className="flex items-center gap-1 text-muted-foreground" title={tl('findings.epssIsFetchedForReference')}>
                   <TrendingUp className="h-3.5 w-3.5 opacity-50" />
-                  {findings.filter((f) => f.delphi?.epss).length} with EPSS (reference)
+                  {tl('findings.withEpssReference', { count: findings.filter((f) => f.delphi?.epss).length })}
                 </span>
               </div>
             </CardContent>
@@ -2233,11 +2235,11 @@ export default function FindingsPage() {
             <CardContent className="p-4 flex items-center gap-3">
               <AlertCircle className="h-5 w-5 text-red-400" />
               <div>
-                <p className="text-red-400 font-medium">Failed to load findings</p>
+                <p className="text-red-400 font-medium">{tl('findings.failedToLoadFindings')}</p>
                 <p className="text-sm text-muted-foreground">{error}</p>
               </div>
               <Button variant="outline" size="sm" onClick={fetchData} className="ml-auto">
-                Retry
+                {tl('common.retry')}
               </Button>
             </CardContent>
           </Card>
@@ -2249,11 +2251,11 @@ export default function FindingsPage() {
             <CardContent className="p-4 flex items-center gap-4 flex-wrap">
               <div className="flex items-center gap-2">
                 <CheckCircle className="h-5 w-5 text-primary" />
-                <span className="font-medium">{selectedFindingIds.size} selected</span>
+                <span className="font-medium">{tl('agent.selected', { size: selectedFindingIds.size })}</span>
               </div>
               <div className="flex-1" />
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm text-muted-foreground mr-2">Change Status:</span>
+                <span className="text-sm text-muted-foreground mr-2">{tl('common.changeStatus')}</span>
                 <Button 
                   variant="outline" 
                   size="sm" 
@@ -2262,7 +2264,7 @@ export default function FindingsPage() {
                   className="border-yellow-600/30 hover:bg-yellow-600/20"
                 >
                   {bulkUpdating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                  In Progress
+                  {tl('common.inProgress')}
                 </Button>
                 <Button 
                   variant="outline" 
@@ -2272,7 +2274,7 @@ export default function FindingsPage() {
                   className="border-green-600/30 hover:bg-green-600/20"
                 >
                   {bulkUpdating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                  Resolved
+                  {tl('dashboard.remediation.resolved')}
                 </Button>
                 <Button 
                   variant="outline" 
@@ -2282,7 +2284,7 @@ export default function FindingsPage() {
                   className="border-cyan-600/30 hover:bg-cyan-600/20"
                 >
                   {bulkUpdating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                  Mitigated
+                  {tl('common.mitigated')}
                 </Button>
                 <Button 
                   variant="outline" 
@@ -2292,7 +2294,7 @@ export default function FindingsPage() {
                   className="border-gray-600/30 hover:bg-gray-600/20"
                 >
                   {bulkUpdating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                  False Positive
+                  {tl('common.falsePositive2')}
                 </Button>
                 <div className="h-6 w-px bg-border mx-2" />
                 <Button
@@ -2300,10 +2302,10 @@ export default function FindingsPage() {
                   size="sm"
                   onClick={handleBulkEvidenceDownload}
                   disabled={bulkUpdating}
-                  title="One ZIP with each selected finding's evidence bundle and a manifest"
+                  title={tl('findings.oneZipWithEachSelected')}
                 >
                   <Download className="h-4 w-4 mr-1" />
-                  Evidence ZIP
+                  {tl('common.evidenceZip')}
                 </Button>
                 <BulkReportStateMenu findingIds={Array.from(selectedFindingIds)} disabled={bulkUpdating}
                   onDone={() => setSelectedFindingIds(new Set())} />
@@ -2314,7 +2316,7 @@ export default function FindingsPage() {
                   disabled={bulkUpdating}
                 >
                   <Users className="h-4 w-4 mr-1" />
-                  Assign
+                  {tl('common.assign')}
                 </Button>
                 <Button 
                   variant="ghost" 
@@ -2322,7 +2324,7 @@ export default function FindingsPage() {
                   onClick={() => setSelectedFindingIds(new Set())}
                 >
                   <XCircle className="h-4 w-4 mr-1" />
-                  Clear
+                  {tl('common.clear')}
                 </Button>
               </div>
             </CardContent>
@@ -2335,7 +2337,7 @@ export default function FindingsPage() {
             onOpenFinding={(id) => {
               const hit = findings.find((f) => f.id === id);
               if (hit) handleSelectFinding(hit);
-              else toast({ title: 'Finding not in the current list', description: 'Clear filters or search for it.' });
+              else toast({ title: tl('findings.findingNotInTheCurrent'), description: tl('findings.clearFiltersOrSearchFor') });
             }}
           />
         )}
@@ -2344,19 +2346,19 @@ export default function FindingsPage() {
         <Card className="overflow-hidden border-border/70">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/20 px-4 py-3">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold">Finding queue</span>
+              <span className="text-sm font-semibold">{tl('common.findingQueue')}</span>
               <span className="rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-                {filteredFindings.length} shown
+                {tl('findings.shown', { filteredFindingsCount: filteredFindings.length })}
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">One value per column</span>
+              <span className="text-xs text-muted-foreground">{tl('findings.oneValuePerColumn')}</span>
               <Button
                 type="button"
                 variant="outline"
                 size="icon"
                 className="h-7 w-7"
-                aria-label="Scroll to earlier columns"
+                aria-label={tl('findings.scrollToEarlierColumns')}
                 onClick={() => scrollFindingColumns(-1)}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -2366,7 +2368,7 @@ export default function FindingsPage() {
                 variant="outline"
                 size="icon"
                 className="h-7 w-7"
-                aria-label="Scroll to later columns"
+                aria-label={tl('findings.scrollToLaterColumns')}
                 onClick={() => scrollFindingColumns(1)}
               >
                 <ChevronRight className="h-4 w-4" />
@@ -2376,7 +2378,7 @@ export default function FindingsPage() {
           <div
             ref={topTableScroll}
             className="overflow-x-auto border-b border-border/70"
-            aria-label="Scroll finding columns"
+            aria-label={tl('findings.scrollFindingColumns')}
             onScroll={(event) => {
               if (tableScroll.current && tableScroll.current.scrollLeft !== event.currentTarget.scrollLeft) {
                 tableScroll.current.scrollLeft = event.currentTarget.scrollLeft;
@@ -2406,38 +2408,38 @@ export default function FindingsPage() {
                   <Checkbox
                     checked={filteredFindings.length > 0 && selectedFindingIds.size === filteredFindings.length}
                     onCheckedChange={toggleAllFindings}
-                    aria-label="Select all"
+                    aria-label={tl('common.selectAll')}
                   />
                 </TableHead>
-                <TableHead className="sticky left-[44px] z-20 border-r border-border/70 bg-muted">Finding</TableHead>
-                <TableHead>Host</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Assigned</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>OPES level</TableHead>
-                <TableHead>OPES score</TableHead>
-                <TableHead>Risk level</TableHead>
-                <TableHead>Risk score / 100</TableHead>
-                <TableHead>Triage</TableHead>
-                <TableHead>Pending factors</TableHead>
+                <TableHead className="sticky left-[44px] z-20 border-r border-border/70 bg-muted">{tl('common.finding')}</TableHead>
+                <TableHead>{tl('common.host')}</TableHead>
+                <TableHead>{tl('common.status')}</TableHead>
+                <TableHead>{tl('common.assigned')}</TableHead>
+                <TableHead>{tl('common.priority')}</TableHead>
+                <TableHead>{tl('common.opesLevel')}</TableHead>
+                <TableHead>{tl('common.opesScore')}</TableHead>
+                <TableHead>{tl('common.riskLevel2')}</TableHead>
+                <TableHead>{tl('findings.riskScore100')}</TableHead>
+                <TableHead>{tl('common.triage')}</TableHead>
+                <TableHead>{tl('common.pendingFactors')}</TableHead>
                 <TableHead>CVE</TableHead>
                 <TableHead>CVSS</TableHead>
-                <TableHead>Source</TableHead>
-                <TableHead>Agent steps</TableHead>
-                <TableHead>Proof (POE)</TableHead>
-                <TableHead>Last retest</TableHead>
-                <TableHead>Report state</TableHead>
-                <TableHead>Scanner severity</TableHead>
-                <TableHead>App</TableHead>
-                <TableHead>App ID</TableHead>
+                <TableHead>{tl('common.source')}</TableHead>
+                <TableHead>{tl('common.agentSteps')}</TableHead>
+                <TableHead>{tl('common.proofPoe')}</TableHead>
+                <TableHead>{tl('common.lastRetest')}</TableHead>
+                <TableHead>{tl('common.reportState')}</TableHead>
+                <TableHead>{tl('common.scannerSeverity')}</TableHead>
+                <TableHead>{tl('common.app')}</TableHead>
+                <TableHead>{tl('common.appId')}</TableHead>
                 <TableHead>KEV</TableHead>
-                <TableHead>Ransomware</TableHead>
-                <TableHead>EPSS score</TableHead>
-                <TableHead>EPSS percentile</TableHead>
-                <TableHead>Delphi priority</TableHead>
-                <TableHead>Delphi likelihood</TableHead>
-                <TableHead>Detected</TableHead>
-                <TableHead><span className="sr-only">Open finding</span></TableHead>
+                <TableHead>{tl('common.ransomware2')}</TableHead>
+                <TableHead>{tl('common.epssScore')}</TableHead>
+                <TableHead>{tl('common.epssPercentile')}</TableHead>
+                <TableHead>{tl('common.delphiPriority')}</TableHead>
+                <TableHead>{tl('common.delphiLikelihood')}</TableHead>
+                <TableHead>{tl('common.detected')}</TableHead>
+                <TableHead><span className="sr-only">{tl('common.openFinding')}</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody className="[&_td]:px-3 [&_td]:py-3">
@@ -2446,7 +2448,7 @@ export default function FindingsPage() {
                   <TableCell colSpan={30} className="text-center !py-12">
                     <div className="flex flex-col items-center gap-2">
                       <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                      <p className="text-muted-foreground">Loading findings...</p>
+                      <p className="text-muted-foreground">{tl('common.loadingFindings2')}</p>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -2457,8 +2459,8 @@ export default function FindingsPage() {
                       <Shield className="h-12 w-12 text-muted-foreground/50" />
                       <p className="text-muted-foreground">
                         {searchQuery 
-                          ? 'No findings match your search criteria.' 
-                          : 'No findings discovered yet. Run a scan to discover security issues.'}
+                          ? tl('findings.noFindingsMatchYourSearch') 
+                          : tl('findings.noFindingsDiscoveredYetRun')}
                       </p>
                     </div>
                   </TableCell>
@@ -2483,7 +2485,7 @@ export default function FindingsPage() {
                       <Checkbox
                         checked={selectedFindingIds.has(finding.id)}
                         onCheckedChange={() => toggleFindingSelection(finding.id)}
-                        aria-label={`Select finding ${finding.id}`}
+                        aria-label={tl('findings.selectFinding', { id: finding.id })}
                       />
                     </TableCell>
                     <TableCell className={cn(
@@ -2523,12 +2525,12 @@ export default function FindingsPage() {
                       >
                         <SelectTrigger className="h-8 w-full text-xs"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="open"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-red-500" />Open</span></SelectItem>
-                          <SelectItem value="in_progress"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-yellow-500" />In Progress</span></SelectItem>
-                          <SelectItem value="resolved"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-500" />Resolved</span></SelectItem>
-                          <SelectItem value="mitigated"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-cyan-500" />Mitigated</span></SelectItem>
-                          <SelectItem value="accepted"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-blue-500" />Risk Accepted</span></SelectItem>
-                          <SelectItem value="false_positive"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-gray-500" />False Positive</span></SelectItem>
+                          <SelectItem value="open"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-red-500" />{tl('common.open')}</span></SelectItem>
+                          <SelectItem value="in_progress"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-yellow-500" />{tl('common.inProgress')}</span></SelectItem>
+                          <SelectItem value="resolved"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-500" />{tl('dashboard.remediation.resolved')}</span></SelectItem>
+                          <SelectItem value="mitigated"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-cyan-500" />{tl('common.mitigated')}</span></SelectItem>
+                          <SelectItem value="accepted"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-blue-500" />{tl('common.riskAccepted')}</span></SelectItem>
+                          <SelectItem value="false_positive"><span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-gray-500" />{tl('common.falsePositive2')}</span></SelectItem>
                         </SelectContent>
                       </Select>
                     </TableCell>
@@ -2550,7 +2552,7 @@ export default function FindingsPage() {
                     <TableCell>
                       {finding.sev_level ? (
                         <Badge variant="outline" className={cn('w-fit capitalize', RISK_LEVEL_STYLE[finding.sev_level])}>
-                          {finding.sev_level === 'informational' ? 'info' : finding.sev_level}
+                          {finding.sev_level === 'informational' ? tl('common.info') : finding.sev_level}
                         </Badge>
                       ) : <span className="text-muted-foreground">—</span>}
                     </TableCell>
@@ -2559,12 +2561,12 @@ export default function FindingsPage() {
                     </TableCell>
                     <TableCell>
                       {finding.sev_status === 'triaged' ? (
-                        <span className="text-xs text-green-400">Triaged</span>
+                        <span className="text-xs text-green-400">{tl('common.triaged')}</span>
                       ) : finding.sev_status ? (
-                        <span className="text-xs text-amber-400">Needs scoring</span>
+                        <span className="text-xs text-amber-400">{tl('common.needsScoring')}</span>
                       ) : <span className="text-muted-foreground">—</span>}
                     </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="Risk factors awaiting analyst input">
+                    <TableCell className="font-mono tabular-nums" title={tl('findings.riskFactorsAwaitingAnalystInput')}>
                       {finding.sev_status && finding.sev_pending != null ? finding.sev_pending : '—'}
                     </TableCell>
                     <TableCell className="font-mono text-xs text-primary" title={finding.cve_id || undefined}>
@@ -2579,7 +2581,7 @@ export default function FindingsPage() {
                     </TableCell>
                     <TableCell title={finding.poe_basis || undefined}>
                       <PoeBadge level={finding.poe_level} title={finding.poe_basis || undefined} />
-                      {!!finding.evidence_stale?.length && <span className="ml-1 text-xs text-amber-600" title={finding.evidence_stale.join(' ')}>stale</span>}
+                      {!!finding.evidence_stale?.length && <span className="ml-1 text-xs text-amber-600" title={finding.evidence_stale.join(' ')}>{tl('common.stale')}</span>}
                     </TableCell>
                     <TableCell className="capitalize">{finding.last_replay_verdict || '—'}</TableCell>
                     <TableCell className="capitalize">{finding.report_state && finding.report_state !== 'none' ? finding.report_state : '—'}</TableCell>
@@ -2591,17 +2593,17 @@ export default function FindingsPage() {
                       <span className="block truncate">{finding.business_app?.app_id || '—'}</span>
                     </TableCell>
                     <TableCell>
-                      {finding.delphi?.kev ? <span className="text-red-400">Yes</span> : finding.delphi ? 'No' : '—'}
+                      {finding.delphi?.kev ? <span className="text-red-400">{tl('common.yes')}</span> : finding.delphi ? tl('common.no') : '—'}
                     </TableCell>
                     <TableCell>
                       {isRansomwareKev(finding.delphi?.kev) ? (
-                        <span className="text-red-400">Known</span>
-                      ) : finding.delphi?.kev ? 'No' : '—'}
+                        <span className="text-red-400">{tl('common.known')}</span>
+                      ) : finding.delphi?.kev ? tl('common.no') : '—'}
                     </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="EPSS is informational and does not affect priority scoring">
+                    <TableCell className="font-mono tabular-nums" title={tl('findings.epssIsInformationalAndDoes')}>
                       {finding.delphi?.epss ? finding.delphi.epss.score.toFixed(3) : '—'}
                     </TableCell>
-                    <TableCell className="font-mono tabular-nums" title="EPSS is informational and does not affect priority scoring">
+                    <TableCell className="font-mono tabular-nums" title={tl('findings.epssIsInformationalAndDoes')}>
                       {finding.delphi?.epss ? `${(finding.delphi.epss.percentile * 100).toFixed(1)}%` : '—'}
                     </TableCell>
                     <TableCell className="capitalize" title={finding.delphi?.priority_reason || undefined}>
@@ -2629,7 +2631,7 @@ export default function FindingsPage() {
           open={!!selectedFinding}
           onOpenChange={(open) => {
             if (!open) {
-              if (findingReviewDirty.current && !window.confirm('Discard unsaved analyst review changes?')) return;
+              if (findingReviewDirty.current && !window.confirm(tl('findings.discardUnsavedAnalystReviewChanges'))) return;
               findingReviewDirty.current = false;
               setSelectedFinding(null);
             }
@@ -2650,7 +2652,7 @@ export default function FindingsPage() {
                   return (
                     <Badge className={getSeverityBadgeClass(label === 'info' ? 'info' : label)}>
                       {label}
-                      {score != null ? ` · OPES ${score.toFixed(1)}` : ''}
+                      {score != null ? ' ' + tl('findings.opes', { value: score.toFixed(1) }) : ''}
                     </Badge>
                   );
                 })()}
@@ -2679,16 +2681,16 @@ export default function FindingsPage() {
                   {selectedFinding?.title || selectedFinding?.name || selectedFinding?.template_id}
                 </SheetTitle>
                 <DropdownMenu>
-                  <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="shrink-0"><Ticket className="mr-2 h-4 w-4" />Create / link ticket</Button></DropdownMenuTrigger>
+                  <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="shrink-0"><Ticket className="mr-2 h-4 w-4" />{tl('findings.createLinkTicket')}</Button></DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => selectedFinding && openJiraDialog(selectedFinding)}>Jira</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => selectedFinding && openServiceNowDialog(selectedFinding)}>ServiceNow</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => selectedFinding && openHackerOneDialog(selectedFinding)}>HackerOne</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => selectedFinding && openJiraDialog(selectedFinding)}>{tl('common.jira')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => selectedFinding && openServiceNowDialog(selectedFinding)}>{tl('common.servicenow')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => selectedFinding && openHackerOneDialog(selectedFinding)}>{tl('common.hackerone')}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
               <SheetDescription className="text-left">
-                Review the finding, inspect its evidence, and record analyst decisions.
+                {tl('findings.reviewTheFindingInspectIts')}
               </SheetDescription>
             </SheetHeader>
 
@@ -2701,12 +2703,12 @@ export default function FindingsPage() {
                 setFindings((previous) => previous.map((item) => item.id === full.id ? { ...item, ...full } : item));
               }}
               onOpenFinding={async (id) => {
-                if (findingReviewDirty.current && !window.confirm('Leave this finding and discard unsaved review changes?')) return;
+                if (findingReviewDirty.current && !window.confirm(tl('findings.leaveThisFindingAndDiscard'))) return;
                 try {
                   const full = await api.getVulnerability(id);
                   findingReviewDirty.current = false;
                   handleSelectFinding(full);
-                } catch (error) { toast({ title: 'Could not load finding', description: getApiErrorMessage(error), variant: 'destructive' }); }
+                } catch (error) { toast({ title: tl('findings.couldNotLoadFinding'), description: getApiErrorMessage(error), variant: 'destructive' }); }
               }}
               metadata={<>
               {/* Quick Info Grid */}
@@ -2714,19 +2716,19 @@ export default function FindingsPage() {
                 <div className="flex items-start gap-2">
                   <Target className="h-4 w-4 text-muted-foreground mt-0.5" />
                   <div>
-                    <p className="text-xs text-muted-foreground">Host</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.host')}</p>
                     {selectedFinding?.asset_id ? (
                       <Link href={`/assets/${selectedFinding.asset_id}`} target="_blank" rel="noopener noreferrer" className="text-sm text-primary hover:underline break-all">
-                        {selectedFinding.host || `Asset ${selectedFinding.asset_id}`} ↗
+                        {selectedFinding.host || tl('findings.asset', { asset_id: selectedFinding.asset_id })} ↗
                       </Link>
-                    ) : <p className="text-sm break-all">{selectedFinding?.host || 'No linked asset'}</p>}
+                    ) : <p className="text-sm break-all">{selectedFinding?.host || tl('findings.noLinkedAsset')}</p>}
                   </div>
                 </div>
 
                 <div className="flex items-start gap-2">
                   <FileCode className="h-4 w-4 text-muted-foreground mt-0.5" />
                   <div>
-                    <p className="text-xs text-muted-foreground">Template ID</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.templateId')}</p>
                     <p className="text-sm font-mono">{selectedFinding?.template_id || '-'}</p>
                   </div>
                 </div>
@@ -2734,8 +2736,8 @@ export default function FindingsPage() {
                 <div className="flex items-start gap-2">
                   <Activity className="h-4 w-4 text-muted-foreground mt-0.5" />
                   <div>
-                    <p className="text-xs text-muted-foreground">Detected By</p>
-                    <p className="text-sm">{selectedFinding?.detected_by || 'Nuclei'}</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.detectedBy')}</p>
+                    <p className="text-sm">{selectedFinding?.detected_by || tl('common.nuclei')}</p>
                   </div>
                 </div>
 
@@ -2743,7 +2745,7 @@ export default function FindingsPage() {
                   <div className="flex items-start gap-2">
                     <AlertCircle className="h-4 w-4 text-muted-foreground mt-0.5" />
                     <div>
-                      <p className="text-xs text-muted-foreground">CVE ID</p>
+                      <p className="text-xs text-muted-foreground">{tl('common.cveId')}</p>
                       <a
                         href={`https://nvd.nist.gov/vuln/detail/${selectedFinding.cve_id}`}
                         target="_blank"
@@ -2761,7 +2763,7 @@ export default function FindingsPage() {
                   <div className="flex items-start gap-2">
                     <Info className="h-4 w-4 text-muted-foreground mt-0.5" />
                     <div>
-                      <p className="text-xs text-muted-foreground">CWE ID</p>
+                      <p className="text-xs text-muted-foreground">{tl('common.cweId')}</p>
                       <a
                         href={`https://cwe.mitre.org/data/definitions/${selectedFinding.cwe_id.replace('CWE-', '')}.html`}
                         target="_blank"
@@ -2779,7 +2781,7 @@ export default function FindingsPage() {
                   <div className="flex items-start gap-2">
                     <Shield className="h-4 w-4 text-muted-foreground mt-0.5" />
                     <div>
-                      <p className="text-xs text-muted-foreground">CVSS Vector</p>
+                      <p className="text-xs text-muted-foreground">{tl('common.cvssVector')}</p>
                       <p className="text-sm font-mono text-xs">{selectedFinding.cvss_vector}</p>
                     </div>
                   </div>
@@ -2788,10 +2790,10 @@ export default function FindingsPage() {
                 <div className="flex items-start gap-2">
                   <User className="h-4 w-4 text-muted-foreground mt-0.5" />
                   <div className="flex-1">
-                    <p className="text-xs text-muted-foreground mb-1">Assigned To</p>
+                    <p className="text-xs text-muted-foreground mb-1">{tl('common.assignedTo')}</p>
                     <div className="flex items-center gap-2">
                       <Input
-                        placeholder="Enter email or name..."
+                        placeholder={tl('findings.enterEmailOrName')}
                         defaultValue={selectedFinding?.assigned_to || ''}
                         className="h-8 text-sm"
                         onBlur={(e) => {
@@ -2818,12 +2820,12 @@ export default function FindingsPage() {
               <div className="flex flex-wrap gap-4 text-sm">
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <Clock className="h-4 w-4" />
-                  <span>First Detected: {formatDate(selectedFinding?.first_detected || selectedFinding?.created_at || '')}</span>
+                  <span>{tl('findings.firstDetected', { value: formatDate(selectedFinding?.first_detected || selectedFinding?.created_at || '') })}</span>
                 </div>
                 {selectedFinding?.last_detected && selectedFinding.last_detected !== selectedFinding.first_detected && (
                   <div className="flex items-center gap-2 text-muted-foreground">
                     <Calendar className="h-4 w-4" />
-                    <span>Last Detected: {formatDate(selectedFinding.last_detected)}</span>
+                    <span>{tl('findings.lastDetected', { last_detected: formatDate(selectedFinding.last_detected) })}</span>
                   </div>
                 )}
                 {selectedFinding?.resolved_at && (
@@ -2842,7 +2844,7 @@ export default function FindingsPage() {
                 <div className="space-y-2">
                   <p className="text-sm font-medium flex items-center gap-2 text-purple-300">
                     <Sparkles className="h-4 w-4" />
-                    Delphi Priority
+                    {tl('common.delphiPriority2')}
                     {selectedFinding.delphi.priority && selectedFinding.delphi.priority !== 'none' &&
                       delphiPriorityStyle[selectedFinding.delphi.priority] && (
                         <Badge
@@ -2867,7 +2869,7 @@ export default function FindingsPage() {
                       )}>
                         <div className="flex items-center gap-2">
                           <Flame className="h-4 w-4 text-red-400" />
-                          <p className="text-sm font-medium text-red-300">CISA Known Exploited Vulnerabilities</p>
+                          <p className="text-sm font-medium text-red-300">{tl('findings.cisaKnownExploitedVulnerabilities')}</p>
                         </div>
                         {selectedFinding.delphi.kev.vulnerability_name && (
                           <p className="text-sm">{selectedFinding.delphi.kev.vulnerability_name}</p>
@@ -2887,17 +2889,17 @@ export default function FindingsPage() {
                             <span className="text-muted-foreground">Added: {selectedFinding.delphi.kev.date_added}</span>
                           )}
                           {selectedFinding.delphi.kev.due_date && (
-                            <span className="text-yellow-400">CISA Due: {selectedFinding.delphi.kev.due_date}</span>
+                            <span className="text-yellow-400">{tl('findings.cisaDue', { due_date: selectedFinding.delphi.kev.due_date })}</span>
                           )}
                           {isRansomwareKev(selectedFinding.delphi.kev) && (
                             <Badge variant="outline" className="bg-red-600/20 text-red-300 border-red-600/40 text-[10px]">
-                              Known ransomware use
+                              {tl('findings.knownRansomwareUse')}
                             </Badge>
                           )}
                         </div>
                         {selectedFinding.delphi.kev.required_action && (
                           <p className="text-xs text-red-200/90 pt-1">
-                            <span className="font-medium">Required action:</span> {selectedFinding.delphi.kev.required_action}
+                            <span className="font-medium">{tl('common.requiredAction')}</span> {selectedFinding.delphi.kev.required_action}
                           </p>
                         )}
                       </div>
@@ -2907,23 +2909,23 @@ export default function FindingsPage() {
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <TrendingUp className="h-4 w-4 text-muted-foreground" />
-                            <p className="text-sm font-medium text-muted-foreground">FIRST EPSS — Reference Only</p>
+                            <p className="text-sm font-medium text-muted-foreground">{tl('findings.firstEpssReferenceOnly')}</p>
                           </div>
                           <Badge variant="outline" className="text-[10px] px-1.5 h-4 text-muted-foreground border-muted-foreground/30">
-                            Not used in scoring
+                            {tl('findings.notUsedInScoring')}
                           </Badge>
                         </div>
                         <div className="grid grid-cols-3 gap-2 text-center">
                           <div>
-                            <p className="text-xs text-muted-foreground">Score</p>
+                            <p className="text-xs text-muted-foreground">{tl('common.score')}</p>
                             <p className="text-lg font-mono text-muted-foreground">{selectedFinding.delphi.epss.score.toFixed(3)}</p>
                           </div>
                           <div>
-                            <p className="text-xs text-muted-foreground">Percentile</p>
+                            <p className="text-xs text-muted-foreground">{tl('common.percentile')}</p>
                             <p className="text-lg font-mono text-muted-foreground">{(selectedFinding.delphi.epss.percentile * 100).toFixed(1)}%</p>
                           </div>
                           <div>
-                            <p className="text-xs text-muted-foreground">Tier</p>
+                            <p className="text-xs text-muted-foreground">{tl('common.tier')}</p>
                             <p className="text-sm text-muted-foreground">
                               {selectedFinding.delphi.epss.display_label ?? selectedFinding.delphi.epss.bucket}
                             </p>
@@ -2936,9 +2938,8 @@ export default function FindingsPage() {
                           />
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          EPSS is a probabilistic 30-day exploit prediction. Priority is driven by CISA KEV status,
-                          CVSS vector analysis, and breach intelligence — not EPSS.
-                          {selectedFinding.delphi.epss.date && ` Score date: ${selectedFinding.delphi.epss.date}.`}
+                          {tl('findings.epssIsAProbabilistic30')}
+                          {selectedFinding.delphi.epss.date && ' ' + tl('findings.scoreDate', { date: selectedFinding.delphi.epss.date })}
                         </p>
                       </div>
                     )}
@@ -2979,7 +2980,7 @@ export default function FindingsPage() {
               <div className="space-y-2">
                 <p className="text-sm font-medium text-green-400 flex items-center gap-2">
                   <Shield className="h-4 w-4" />
-                  Remediation Guidance
+                  {tl('common.remediationGuidance')}
                   {selectedFinding?.remediation_deadline && (
                     <Badge variant="outline" className="text-yellow-400 border-yellow-400/30 ml-2">
                       Due: {formatDate(selectedFinding.remediation_deadline)}
@@ -3009,9 +3010,9 @@ export default function FindingsPage() {
                 <div className="flex items-center gap-2 p-2.5 rounded-lg border border-purple-500/20 bg-purple-500/5">
                   <FileCode className="h-4 w-4 text-purple-400 shrink-0" />
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs text-purple-300 font-medium">Detection Coverage</p>
+                    <p className="text-xs text-purple-300 font-medium">{tl('nav.detectionCoverage')}</p>
                     <p className="text-xs text-muted-foreground">
-                      Generate or manage a custom Nuclei template for this finding
+                      {tl('findings.generateOrManageACustom')}
                     </p>
                   </div>
                   <Button
@@ -3025,7 +3026,7 @@ export default function FindingsPage() {
                     }}
                   >
                     <Sparkles className="h-3 w-3" />
-                    Generate Template
+                    {tl('common.generateTemplate')}
                   </Button>
                 </div>
               )}
@@ -3043,7 +3044,7 @@ export default function FindingsPage() {
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-medium flex items-center gap-2">
                     <ShieldCheck className="h-4 w-4" />
-                    Detection Validation
+                    {tl('common.detectionValidation')}
                   </p>
                   <Button
                     size="sm"
@@ -3060,21 +3061,18 @@ export default function FindingsPage() {
                     validationResult?.status === 'running' ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                        Re-validating…
+                        {tl('common.reValidating')}
                       </>
                     ) : (
                       <>
                         <ShieldCheck className="h-4 w-4 mr-2" />
-                        Re-validate finding
+                        {tl('common.reValidateFinding')}
                       </>
                     )}
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Replays the original detection path on the live target: nuclei
-                  template re-run, port probes, or the finding’s steps to reproduce.
-                  Confirms whether the issue is still open and catches bad matches
-                  (e.g. LDAP on port 443).
+                  {tl('findings.replaysTheOriginalDetectionPath')}
                 </p>
 
                 {templatePattern && (
@@ -3093,21 +3091,20 @@ export default function FindingsPage() {
                     <div className="space-y-0.5">
                       {templatePattern.status === 'approved' ? (
                         <p className="font-medium">
-                          Suppression approved for this template — new matches are auto-marked false positive.
+                          {tl('findings.suppressionApprovedForThisTemplate')}
                         </p>
                       ) : templatePattern.status === 'recommended' ? (
                         <p className="font-medium">
-                          False-positive pattern detected across{' '}
-                          {templatePattern.host_count} host(s) — suppression recommended for review.
+                          {tl('findings.falsePositivePatternDetectedAcross')}
+                          {templatePattern.host_count} {tl('findings.hostSSuppressionRecommendedFor')}
                         </p>
                       ) : (
-                        <p className="font-medium">Suppression recommendation dismissed for this template.</p>
+                        <p className="font-medium">{tl('findings.suppressionRecommendationDismissedForThis')}</p>
                       )}
                       <p className="text-xs text-muted-foreground">
-                        {templatePattern.validation_coverage
+                        {tl('findings.viewInDetectionPatterns', { value: templatePattern.validation_coverage
                           ? `${templatePattern.validation_coverage.validated}/${templatePattern.validation_coverage.open} open findings validated. `
-                          : ''}
-                        View in Detection Patterns
+                          : '' })}
                         <ChevronRight className="inline h-3 w-3" />
                       </p>
                     </div>
@@ -3118,14 +3115,14 @@ export default function FindingsPage() {
                   validationResult?.status === 'running') && (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Agent is re-testing the target…
+                    {tl('findings.agentIsReTestingThe')}
                   </div>
                 )}
 
                 {validationResult?.status === 'failed' && (
                   <div className="space-y-2 text-sm text-amber-600 dark:text-amber-400">
-                    <p>Validation could not complete. No new conclusion was produced.</p>
-                    {validationResult.error && <details><summary className="cursor-pointer">Technical details</summary><pre className="mt-2 whitespace-pre-wrap break-words text-xs">{validationResult.error}</pre></details>}
+                    <p>{tl('findings.validationCouldNotCompleteNo')}</p>
+                    {validationResult.error && <details><summary className="cursor-pointer">{tl('common.technicalDetails')}</summary><pre className="mt-2 whitespace-pre-wrap break-words text-xs">{validationResult.error}</pre></details>}
                   </div>
                 )}
 
@@ -3134,32 +3131,32 @@ export default function FindingsPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       {validationResult.verdict === 'confirmed' && (
                         <Badge className="bg-red-600/20 text-red-400 border-red-600/30">
-                          <CheckCircle className="h-3 w-3 mr-1" /> Confirmed
+                          <CheckCircle className="h-3 w-3 mr-1" /> {tl('common.confirmed')}
                         </Badge>
                       )}
                       {validationResult.verdict === 'false_positive' && (
                         <Badge className="bg-gray-600/20 text-gray-400 border-gray-600/30">
-                          <XCircle className="h-3 w-3 mr-1" /> False Positive
+                          <XCircle className="h-3 w-3 mr-1" /> {tl('common.falsePositive2')}
                         </Badge>
                       )}
                       {validationResult.verdict === 'needs_more_evidence' && (
                         <Badge className="bg-yellow-600/20 text-yellow-400 border-yellow-600/30">
-                          <AlertCircle className="h-3 w-3 mr-1" /> Needs More Evidence
+                          <AlertCircle className="h-3 w-3 mr-1" /> {tl('findings.needsMoreEvidence')}
                         </Badge>
                       )}
                       {validationResult.still_open === true && (
                         <Badge className="bg-orange-600/20 text-orange-300 border-orange-600/30">
-                          Still open
+                          {tl('common.stillOpen')}
                         </Badge>
                       )}
                       {validationResult.still_open === false && (
                         <Badge className="bg-green-600/20 text-green-400 border-green-600/30">
-                          No longer open
+                          {tl('findings.noLongerOpen')}
                         </Badge>
                       )}
                       {validationResult.logical_mismatch && (
                         <Badge className="bg-purple-600/20 text-purple-300 border-purple-600/30">
-                          Logical mismatch
+                          {tl('common.logicalMismatch')}
                         </Badge>
                       )}
                       {validationResult.confidence && (
@@ -3169,7 +3166,7 @@ export default function FindingsPage() {
                       )}
                       {validationResult.recommended_severity && (
                         <span className="text-xs text-muted-foreground">
-                          recommended severity: {validationResult.recommended_severity}
+                          {tl('common.recommendedSeverity')} {validationResult.recommended_severity}
                         </span>
                       )}
                     </div>
@@ -3186,11 +3183,11 @@ export default function FindingsPage() {
                       <div className="space-y-2 pt-2 border-t border-border">
                         <p className="text-sm font-medium flex items-center gap-2">
                           <Bug className="h-4 w-4" />
-                          Log detection logic issue
+                          {tl('findings.logDetectionLogicIssue')}
                         </p>
                         <textarea
                           className="w-full text-sm rounded-md border border-border bg-background p-2 min-h-[72px]"
-                          placeholder="Describe the flawed detection logic (prefilled from the agent when available)…"
+                          placeholder={tl('findings.describeTheFlawedDetectionLogic2')}
                           value={
                             detectionIssueText ||
                             validationResult.template_logic_issue ||
@@ -3210,7 +3207,7 @@ export default function FindingsPage() {
                             ) : (
                               <Bug className="h-4 w-4 mr-2" />
                             )}
-                            Log detection issue
+                            {tl('findings.logDetectionIssue')}
                           </Button>
                           <Button
                             size="sm"
@@ -3224,7 +3221,7 @@ export default function FindingsPage() {
                             ) : (
                               <Sparkles className="h-4 w-4 mr-2" />
                             )}
-                            Generate refined template
+                            {tl('findings.generateRefinedTemplate')}
                           </Button>
                           <Button
                             size="sm"
@@ -3238,7 +3235,7 @@ export default function FindingsPage() {
                             }
                             className="border-gray-600/30 hover:bg-gray-600/20"
                           >
-                            Mark finding false positive
+                            {tl('findings.markFindingFalsePositive')}
                           </Button>
                         </div>
 
@@ -3246,10 +3243,10 @@ export default function FindingsPage() {
                           <div className="space-y-1">
                             <div className="flex items-center justify-between">
                               <p className="text-xs font-medium text-muted-foreground">
-                                Upstream Nuclei report
+                                {tl('findings.upstreamNucleiReport')}
                               </p>
                               <Button size="sm" variant="ghost" onClick={copyUpstreamReport}>
-                                <Copy className="h-3 w-3 mr-1" /> Copy
+                                <Copy className="h-3 w-3 mr-1" /> {tl('common.copy')}
                               </Button>
                             </div>
                             <pre className="text-xs bg-muted/50 rounded p-2 whitespace-pre-wrap break-words max-h-64 overflow-auto">
@@ -3263,8 +3260,8 @@ export default function FindingsPage() {
                 )}
               </div>
               </>}
-              statusActions={<label className="block space-y-1 text-xs text-muted-foreground">Finding status
-                  <select aria-label="Finding remediation status" value={selectedFinding?.status || 'open'} disabled={updatingStatus} className="w-full rounded-md border border-input bg-background p-2 text-sm text-foreground" onChange={(event) => selectedFinding && handleStatusChange(selectedFinding.id, event.target.value)}>
+              statusActions={<label className="block space-y-1 text-xs text-muted-foreground">{tl('common.findingStatus')}
+                  <select aria-label={tl('findings.findingRemediationStatus')} value={selectedFinding?.status || 'open'} disabled={updatingStatus} className="w-full rounded-md border border-input bg-background p-2 text-sm text-foreground" onChange={(event) => selectedFinding && handleStatusChange(selectedFinding.id, event.target.value)}>
                     {Object.entries(statusConfig).map(([value, config]) => <option key={value} value={value}>{config.label}</option>)}
                   </select>
                 </label>}
@@ -3278,17 +3275,17 @@ export default function FindingsPage() {
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Users className="h-5 w-5" />
-                Assign Findings
+                {tl('common.assignFindings')}
               </DialogTitle>
               <DialogDescription>
-                Assign {selectedFindingIds.size} selected finding(s) to a team member.
+                {tl('findings.assignSelectedFindingSTo', { size: selectedFindingIds.size })}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">Assignee</label>
+                <label className="text-sm font-medium">{tl('common.assignee')}</label>
                 <Input
-                  placeholder="Enter email or name..."
+                  placeholder={tl('findings.enterEmailOrName')}
                   value={assignee}
                   onChange={(e) => setAssignee(e.target.value)}
                   className="w-full"
@@ -3302,7 +3299,7 @@ export default function FindingsPage() {
                     setAssignee('');
                   }}
                 >
-                  Cancel
+                  {tl('common.cancel')}
                 </Button>
                 <Button
                   onClick={handleBulkAssign}
@@ -3313,7 +3310,7 @@ export default function FindingsPage() {
                   ) : (
                     <Users className="h-4 w-4 mr-2" />
                   )}
-                  Assign
+                  {tl('common.assign')}
                 </Button>
               </div>
             </div>
@@ -3330,7 +3327,7 @@ export default function FindingsPage() {
                     <path d="M11.571 11.429 6.286 6.143A.857.857 0 0 0 5.07 7.357l4.071 4.072-4.07 4.071a.857.857 0 0 0 1.213 1.214l5.285-5.286a.857.857 0 0 0 0-1.214zm4.286 0-5.286-5.286a.857.857 0 0 0-1.214 1.214l4.072 4.072-4.072 4.071a.857.857 0 0 0 1.214 1.214l5.286-5.286a.857.857 0 0 0 0-1.214z" />
                   </svg>
                 </div>
-                Jira
+                {tl('common.jira')}
               </DialogTitle>
               <DialogDescription className="truncate">{selectedFinding?.title || selectedFinding?.name}</DialogDescription>
             </DialogHeader>
@@ -3349,7 +3346,7 @@ export default function FindingsPage() {
                         : 'text-muted-foreground hover:text-foreground hover:bg-muted/50',
                     )}
                   >
-                    {m === 'create' ? 'Create new ticket' : 'Link existing ticket'}
+                    {m === 'create' ? tl('findings.createNewTicket') : tl('findings.linkExistingTicket')}
                   </button>
                 ))}
               </div>
@@ -3359,11 +3356,11 @@ export default function FindingsPage() {
               {jiraHasIntegration === false ? (
                 <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm space-y-2">
                   <p className="text-yellow-300 font-medium flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4" />Jira not configured
+                    <AlertCircle className="h-4 w-4" />{tl('findings.jiraNotConfigured')}
                   </p>
                   <p className="text-muted-foreground">
-                    Set up the Jira integration on the{' '}
-                    <a href="/integrations" className="text-primary underline">Integrations page</a>.
+                    {tl('findings.setUpTheJiraIntegration')}
+                    <a href="/integrations" className="text-primary underline">{tl('common.integrationsPage')}</a>.
                   </p>
                 </div>
               ) : (
@@ -3371,7 +3368,7 @@ export default function FindingsPage() {
                   {/* Active linked tickets */}
                   {jiraExistingTickets.length > 0 && (
                     <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Linked tickets</p>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{tl('common.linkedTickets')}</p>
                       <div className="space-y-1.5">
                         {jiraExistingTickets.map((t) => (
                           <div key={t.id} className="flex items-center gap-2 rounded border border-border px-2 py-1.5 text-sm">
@@ -3386,13 +3383,13 @@ export default function FindingsPage() {
                               <span className="text-xs text-muted-foreground shrink-0 hidden sm:inline">{t.jira_assignee}</span>
                             )}
                             {t.is_associated && (
-                              <Badge variant="outline" className="text-[10px] h-4 px-1 shrink-0 text-muted-foreground">linked</Badge>
+                              <Badge variant="outline" className="text-[10px] h-4 px-1 shrink-0 text-muted-foreground">{tl('common.linked')}</Badge>
                             )}
                             <button
                               onClick={() => handleRefreshJiraTicket(t.id)}
                               disabled={jiraRefreshing === t.id}
                               className="text-muted-foreground hover:text-foreground"
-                              title="Refresh status from Jira"
+                              title={tl('findings.refreshStatusFromJira')}
                             >
                               {jiraRefreshing === t.id
                                 ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3402,7 +3399,7 @@ export default function FindingsPage() {
                               onClick={() => handleDisconnectJiraTicket(t.id, t.jira_issue_key)}
                               disabled={jiraDisconnecting === t.id}
                               className="text-muted-foreground hover:text-red-400"
-                              title="Disconnect ticket"
+                              title={tl('common.disconnectTicket')}
                             >
                               {jiraDisconnecting === t.id
                                 ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3418,20 +3415,20 @@ export default function FindingsPage() {
                   {jiraDialogMode === 'create' && (
                     <>
                       <div className="space-y-1.5">
-                        <label className="text-sm font-medium">Project</label>
+                        <label className="text-sm font-medium">{tl('common.project')}</label>
                         <JiraProjectPicker
                           orgId={selectedFinding?.organization_id}
                           value={jiraProjectKey}
                           enabled={jiraHasIntegration === true}
                           onChange={(key) => handleJiraProjectChange(key)}
-                          placeholder="Search e.g. ITVM or Vulnerability Management…"
+                          placeholder={tl('findings.searchEGItvmOr')}
                         />
                         <p className="text-[11px] text-muted-foreground">
-                          Tip: search by key (<span className="font-mono">ITVM</span>) or name (Vulnerability Management).
+                          {tl('findings.tipSearchByKey')}<span className="font-mono">ITVM</span>{tl('findings.orNameVulnerabilityManagement')}
                         </p>
                       </div>
                       <div className="space-y-1.5">
-                        <label className="text-sm font-medium">Issue type</label>
+                        <label className="text-sm font-medium">{tl('common.issueType')}</label>
                         {jiraIssueTypes.length > 0 ? (
                           <Select value={jiraIssueType} onValueChange={setJiraIssueType}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
@@ -3442,15 +3439,15 @@ export default function FindingsPage() {
                             </SelectContent>
                           </Select>
                         ) : (
-                          <Input placeholder="Bug" value={jiraIssueType} onChange={(e) => setJiraIssueType(e.target.value)} />
+                          <Input placeholder={tl('common.bug')} value={jiraIssueType} onChange={(e) => setJiraIssueType(e.target.value)} />
                         )}
                       </div>
                       <div className="space-y-2 pt-1">
-                        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Include in ticket</p>
+                        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{tl('findings.includeInTicket')}</p>
                         {[
-                          { label: 'Evidence & Proof of Concept', value: jiraIncludeEvidence, set: setJiraIncludeEvidence },
-                          { label: 'Remediation playbook', value: jiraIncludeRemediation, set: setJiraIncludeRemediation },
-                          { label: 'Delphi KEV/EPSS + Oracle OPES', value: jiraIncludeEnrichment, set: setJiraIncludeEnrichment },
+                          { label: tl('findings.evidenceProofOfConcept'), value: jiraIncludeEvidence, set: setJiraIncludeEvidence },
+                          { label: tl('common.remediationPlaybook'), value: jiraIncludeRemediation, set: setJiraIncludeRemediation },
+                          { label: tl('findings.delphiKevEpssOracleOpes'), value: jiraIncludeEnrichment, set: setJiraIncludeEnrichment },
                         ].map(({ label, value, set }) => (
                           <label key={label} className="flex items-center gap-2 cursor-pointer text-sm">
                             <Checkbox checked={value} onCheckedChange={(v) => set(!!v)} className="shrink-0" />
@@ -3465,12 +3462,12 @@ export default function FindingsPage() {
                   {jiraDialogMode === 'associate' && (
                     <div className="space-y-3">
                       <p className="text-sm text-muted-foreground">
-                        Enter an existing Jira issue key to link it to this finding. The ticket will not be modified in Jira, but status sync will apply going forward.
+                        {tl('findings.enterAnExistingJiraIssue')}
                       </p>
                       <div className="space-y-1.5">
-                        <label className="text-sm font-medium">Jira issue key</label>
+                        <label className="text-sm font-medium">{tl('findings.jiraIssueKey')}</label>
                         <Input
-                          placeholder="e.g. SEC-123"
+                          placeholder={tl('common.eGSec123')}
                           value={jiraAssociateKey}
                           onChange={(e) => setJiraAssociateKey(e.target.value.toUpperCase())}
                           onKeyDown={(e) => e.key === 'Enter' && handleAssociateJiraTicket()}
@@ -3484,18 +3481,18 @@ export default function FindingsPage() {
 
             <div className="flex justify-end gap-2 pt-2 border-t border-border">
               <Button variant="outline" onClick={() => setJiraDialogOpen(false)} disabled={jiraCreating}>
-                {jiraHasIntegration === false ? 'Close' : 'Cancel'}
+                {jiraHasIntegration === false ? tl('common.close') : tl('common.cancel')}
               </Button>
               {jiraHasIntegration !== false && jiraDialogMode === 'create' && (
                 <Button onClick={handleCreateJiraTicket} disabled={jiraCreating || !jiraProjectKey} className="bg-[#0052CC] hover:bg-[#0065FF] text-white">
                   {jiraCreating ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Ticket className="h-4 w-4 mr-2" />}
-                  Create issue
+                  {tl('common.createIssue')}
                 </Button>
               )}
               {jiraHasIntegration !== false && jiraDialogMode === 'associate' && (
                 <Button onClick={handleAssociateJiraTicket} disabled={jiraCreating || !jiraAssociateKey.trim()} className="bg-[#0052CC] hover:bg-[#0065FF] text-white">
                   {jiraCreating ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Ticket className="h-4 w-4 mr-2" />}
-                  Link ticket
+                  {tl('common.linkTicket')}
                 </Button>
               )}
             </div>
@@ -3510,7 +3507,7 @@ export default function FindingsPage() {
                 <div className="w-6 h-6 rounded bg-[#81B5A1] flex items-center justify-center shrink-0">
                   <Shield className="w-4 h-4 text-[#1B3C34]" />
                 </div>
-                ServiceNow
+                {tl('common.servicenow')}
               </DialogTitle>
               <DialogDescription className="truncate">{selectedFinding?.title || selectedFinding?.name}</DialogDescription>
             </DialogHeader>
@@ -3528,7 +3525,7 @@ export default function FindingsPage() {
                         : 'text-muted-foreground hover:text-foreground hover:bg-muted/50',
                     )}
                   >
-                    {m === 'push' ? 'Push finding' : 'Link existing'}
+                    {m === 'push' ? tl('common.pushFinding') : tl('common.linkExisting')}
                   </button>
                 ))}
               </div>
@@ -3538,18 +3535,18 @@ export default function FindingsPage() {
               {snowHasIntegration === false ? (
                 <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm space-y-2">
                   <p className="text-yellow-300 font-medium flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4" />ServiceNow not configured
+                    <AlertCircle className="h-4 w-4" />{tl('findings.servicenowNotConfigured')}
                   </p>
                   <p className="text-muted-foreground">
-                    Set up the ServiceNow integration on the{' '}
-                    <a href="/integrations" className="text-primary underline">Integrations page</a>.
+                    {tl('findings.setUpTheServicenowIntegration')}
+                    <a href="/integrations" className="text-primary underline">{tl('common.integrationsPage')}</a>.
                   </p>
                 </div>
               ) : (
                 <>
                   {snowDeliveries.length > 0 && (
                     <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Linked records</p>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{tl('common.linkedRecords')}</p>
                       <div className="space-y-1.5">
                         {snowDeliveries.map((d) => {
                           const label = d.snow_number || d.snow_sys_id || `#${d.id}`;
@@ -3572,7 +3569,7 @@ export default function FindingsPage() {
                                     onClick={() => handleRefreshServiceNow(d.id)}
                                     disabled={snowRefreshing === d.id}
                                     className="text-muted-foreground hover:text-foreground"
-                                    title="Refresh from ServiceNow (may queue close validation)"
+                                    title={tl('findings.refreshFromServicenowMayQueue')}
                                   >
                                     {snowRefreshing === d.id
                                       ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3583,7 +3580,7 @@ export default function FindingsPage() {
                                   onClick={() => handleDisconnectServiceNow(d.id, label)}
                                   disabled={snowDisconnecting === d.id}
                                   className="text-muted-foreground hover:text-red-400"
-                                  title="Disconnect delivery"
+                                  title={tl('common.disconnectDelivery')}
                                 >
                                   {snowDisconnecting === d.id
                                     ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3591,11 +3588,11 @@ export default function FindingsPage() {
                                 </button>
                               </div>
                               {d.pending_close_validation && (
-                                <p className="text-[11px] text-yellow-400">Close-claim validation in progress…</p>
+                                <p className="text-[11px] text-yellow-400">{tl('findings.closeClaimValidationInProgress')}</p>
                               )}
                               {d.last_close_validation_verdict && !d.pending_close_validation && (
                                 <p className="text-[11px] text-muted-foreground">
-                                  Last close validation: {d.last_close_validation_verdict}
+                                  {tl('findings.lastCloseValidation', { last_close_validation_verdict: d.last_close_validation_verdict })}
                                 </p>
                               )}
                             </div>
@@ -3607,11 +3604,11 @@ export default function FindingsPage() {
 
                   {snowDialogMode === 'push' && snowDeliveries.length === 0 && (
                     <div className="space-y-2">
-                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Include in payload</p>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{tl('findings.includeInPayload')}</p>
                       {[
-                        { label: 'Evidence & Proof of Concept', value: snowIncludeEvidence, set: setSnowIncludeEvidence },
-                        { label: 'Remediation', value: snowIncludeRemediation, set: setSnowIncludeRemediation },
-                        { label: 'Delphi / Oracle enrichment', value: snowIncludeEnrichment, set: setSnowIncludeEnrichment },
+                        { label: tl('findings.evidenceProofOfConcept'), value: snowIncludeEvidence, set: setSnowIncludeEvidence },
+                        { label: tl('nav.remediation'), value: snowIncludeRemediation, set: setSnowIncludeRemediation },
+                        { label: tl('findings.delphiOracleEnrichment'), value: snowIncludeEnrichment, set: setSnowIncludeEnrichment },
                       ].map(({ label, value, set }) => (
                         <label key={label} className="flex items-center gap-2 cursor-pointer text-sm">
                           <Checkbox checked={value} onCheckedChange={(v) => set(!!v)} className="shrink-0" />
@@ -3624,10 +3621,10 @@ export default function FindingsPage() {
                   {snowDialogMode === 'associate' && (
                     <div className="space-y-3">
                       <p className="text-sm text-muted-foreground">
-                        Link an existing ServiceNow incident by number (INC0012345) or sys_id so status sync and close validation can apply.
+                        {tl('findings.linkAnExistingServicenowIncident')}
                       </p>
                       <Input
-                        placeholder="INC0012345 or sys_id"
+                        placeholder={tl('findings.inc0012345OrSysId')}
                         value={snowAssociateKey}
                         onChange={(e) => setSnowAssociateKey(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && handleAssociateServiceNow()}
@@ -3640,7 +3637,7 @@ export default function FindingsPage() {
 
             <div className="flex justify-end gap-2 pt-2 border-t border-border">
               <Button variant="outline" onClick={() => setSnowDialogOpen(false)} disabled={snowPushing}>
-                {snowHasIntegration === false ? 'Close' : 'Cancel'}
+                {snowHasIntegration === false ? tl('common.close') : tl('common.cancel')}
               </Button>
               {snowHasIntegration !== false && snowDialogMode === 'push' && (
                 <Button
@@ -3649,7 +3646,7 @@ export default function FindingsPage() {
                   className="bg-[#81B5A1] hover:bg-[#6FA38F] text-[#1B3C34]"
                 >
                   {snowPushing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Shield className="h-4 w-4 mr-2" />}
-                  {snowDeliveries.length > 0 ? 'Already linked' : 'Push finding'}
+                  {snowDeliveries.length > 0 ? tl('common.alreadyLinked') : tl('common.pushFinding')}
                 </Button>
               )}
               {snowHasIntegration !== false && snowDialogMode === 'associate' && (
@@ -3659,7 +3656,7 @@ export default function FindingsPage() {
                   className="bg-[#81B5A1] hover:bg-[#6FA38F] text-[#1B3C34]"
                 >
                   {snowPushing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Shield className="h-4 w-4 mr-2" />}
-                  Link record
+                  {tl('common.linkRecord')}
                 </Button>
               )}
             </div>
@@ -3674,7 +3671,7 @@ export default function FindingsPage() {
                 <div className="w-6 h-6 rounded bg-[#494649] flex items-center justify-center shrink-0">
                   <Bug className="w-4 h-4 text-white" />
                 </div>
-                HackerOne
+                {tl('common.hackerone')}
               </DialogTitle>
               <DialogDescription className="truncate">{selectedFinding?.title || selectedFinding?.name}</DialogDescription>
             </DialogHeader>
@@ -3683,18 +3680,18 @@ export default function FindingsPage() {
               {h1HasIntegration === false ? (
                 <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm space-y-2">
                   <p className="text-yellow-300 font-medium flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4" />HackerOne not configured
+                    <AlertCircle className="h-4 w-4" />{tl('findings.hackeroneNotConfigured')}
                   </p>
                   <p className="text-muted-foreground">
-                    Set up the HackerOne integration on the{' '}
-                    <a href="/integrations" className="text-primary underline">Integrations page</a>.
+                    {tl('findings.setUpTheHackeroneIntegration')}
+                    <a href="/integrations" className="text-primary underline">{tl('common.integrationsPage')}</a>.
                   </p>
                 </div>
               ) : (
                 <>
                   {h1Links.length > 0 && (
                     <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Linked reports</p>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{tl('common.linkedReports')}</p>
                       <div className="space-y-1.5">
                         {h1Links.map((l) => (
                           <div key={l.id} className="flex items-center gap-2 rounded border border-border px-2 py-1.5 text-sm">
@@ -3714,13 +3711,13 @@ export default function FindingsPage() {
                               <Badge variant="outline" className="text-[10px] h-4 px-1 shrink-0 capitalize">{l.hackerone_severity}</Badge>
                             )}
                             {l.is_associated && (
-                              <Badge variant="outline" className="text-[10px] h-4 px-1 shrink-0 text-muted-foreground">linked</Badge>
+                              <Badge variant="outline" className="text-[10px] h-4 px-1 shrink-0 text-muted-foreground">{tl('common.linked')}</Badge>
                             )}
                             <button
                               onClick={() => handleRefreshHackerOne(l.id)}
                               disabled={h1Refreshing === l.id}
                               className="text-muted-foreground hover:text-foreground"
-                              title="Refresh status from HackerOne"
+                              title={tl('findings.refreshStatusFromHackerone')}
                             >
                               {h1Refreshing === l.id
                                 ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3730,7 +3727,7 @@ export default function FindingsPage() {
                               onClick={() => handleDisconnectHackerOne(l.id, l.hackerone_report_id)}
                               disabled={h1Disconnecting === l.id}
                               className="text-muted-foreground hover:text-red-400"
-                              title="Disconnect report"
+                              title={tl('common.disconnectReport')}
                             >
                               {h1Disconnecting === l.id
                                 ? <Loader2 className="h-3 w-3 animate-spin" />
@@ -3744,12 +3741,12 @@ export default function FindingsPage() {
 
                   <div className="space-y-3">
                     <p className="text-sm text-muted-foreground">
-                      Link an existing HackerOne report to this finding. The report is not modified in HackerOne; status can be refreshed from H1.
+                      {tl('findings.linkAnExistingHackeroneReport')}
                     </p>
                     <div className="space-y-1.5">
-                      <label className="text-sm font-medium">Report ID or URL</label>
+                      <label className="text-sm font-medium">{tl('findings.reportIdOrUrl')}</label>
                       <Input
-                        placeholder="e.g. 1234567 or https://hackerone.com/reports/1234567"
+                        placeholder={tl('findings.eG1234567OrHttps')}
                         value={h1AssociateKey}
                         onChange={(e) => setH1AssociateKey(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && handleAssociateHackerOne()}
@@ -3762,7 +3759,7 @@ export default function FindingsPage() {
 
             <div className="flex justify-end gap-2 pt-2 border-t border-border">
               <Button variant="outline" onClick={() => setH1DialogOpen(false)} disabled={h1Linking}>
-                {h1HasIntegration === false ? 'Close' : 'Cancel'}
+                {h1HasIntegration === false ? tl('common.close') : tl('common.cancel')}
               </Button>
               {h1HasIntegration !== false && (
                 <Button
@@ -3771,7 +3768,7 @@ export default function FindingsPage() {
                   className="bg-[#494649] hover:bg-[#5a5759] text-white"
                 >
                   {h1Linking ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Bug className="h-4 w-4 mr-2" />}
-                  Link report
+                  {tl('common.linkReport')}
                 </Button>
               )}
             </div>
@@ -3784,15 +3781,15 @@ export default function FindingsPage() {
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-purple-400" />
-                Generate Nuclei Template
+                {tl('findings.generateNucleiTemplate')}
               </DialogTitle>
               <DialogDescription>
-                The AI will generate a Nuclei YAML detection template based on this finding. Saved as draft for your review.
+                {tl('findings.theAiWillGenerateA')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3 text-sm">
               <div className="space-y-1">
-                <label className="text-xs font-medium">CVE ID</label>
+                <label className="text-xs font-medium">{tl('common.cveId')}</label>
                 <Input
                   placeholder="CVE-2024-12345"
                   value={generateTemplateCveId}
@@ -3800,7 +3797,7 @@ export default function FindingsPage() {
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Affected URL / Matched Evidence <span className="text-muted-foreground">(optional)</span></label>
+                <label className="text-xs font-medium">{tl('findings.affectedUrlMatchedEvidence')} <span className="text-muted-foreground">(optional)</span></label>
                 <Input
                   placeholder="/path/to/vulnerable/endpoint"
                   value={generateTemplateEvidence}
@@ -3808,17 +3805,17 @@ export default function FindingsPage() {
                 />
               </div>
               <p className="text-xs text-muted-foreground p-2 rounded border border-purple-500/20 bg-purple-500/5 text-purple-400">
-                Template will be saved to <strong>Nuclei Templates</strong> as a draft. Review the YAML before activating.
+                {tl('findings.templateWillBeSavedTo')} <strong>{tl('common.nucleiTemplates')}</strong> {tl('findings.asADraftReviewThe')}
               </p>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-border">
               <Button variant="outline" onClick={() => setGenerateTemplateOpen(false)} disabled={generatingTemplate}>
-                Cancel
+                {tl('common.cancel')}
               </Button>
               <Button
                 onClick={async () => {
                   if (!firstOrgId) {
-                    toast({ title: 'No organization found', variant: 'destructive' });
+                    toast({ title: tl('findings.noOrganizationFound'), variant: 'destructive' });
                     return;
                   }
                   const runGenerate = async (force: boolean) => {
@@ -3833,21 +3830,21 @@ export default function FindingsPage() {
                         force,
                       });
                       toast({
-                        title: 'Template generated',
-                        description: `Saved as draft: ${resp.data.template_id} — view in Nuclei Templates`,
+                        title: tl('common.templateGenerated'),
+                        description: tl('findings.savedAsDraftViewIn', { template_id: resp.data.template_id }),
                       });
                       setGenerateTemplateOpen(false);
                     } catch (err: any) {
                       const detail = err?.response?.data?.detail;
                       if (err?.response?.status === 409 && detail?.error === 'template_already_exists') {
                         setGeneratingTemplate(false);
-                        const proceed = window.confirm(`${detail.message}\n\nGenerate a custom (secondary) template anyway?`);
+                        const proceed = window.confirm(tl('findings.generateACustomSecondaryTemplate', { message: detail.message }));
                         if (proceed) return runGenerate(true);
-                        toast({ title: 'Template already exists', description: detail.message });
+                        toast({ title: tl('findings.templateAlreadyExists'), description: detail.message });
                         return;
                       }
                       const msg = typeof detail === 'string' ? detail : (detail?.message || err.message);
-                      toast({ title: 'Generation failed', description: msg, variant: 'destructive' });
+                      toast({ title: tl('common.generationFailed'), description: msg, variant: 'destructive' });
                     } finally {
                       setGeneratingTemplate(false);
                     }
@@ -3858,7 +3855,7 @@ export default function FindingsPage() {
                 className="gap-1.5 bg-purple-600 hover:bg-purple-700"
               >
                 {generatingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                {generatingTemplate ? 'Generating…' : 'Generate'}
+                {generatingTemplate ? tl('common.generating') : tl('common.generate')}
               </Button>
             </div>
           </DialogContent>

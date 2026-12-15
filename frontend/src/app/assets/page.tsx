@@ -77,6 +77,7 @@ import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate, downloadCSV } from '@/lib/utils';
 import Link from 'next/link';
+import { useI18n } from '@/i18n';
 
 interface GeoLocation {
   latitude: number;
@@ -190,6 +191,7 @@ function getHost(asset: Asset): string {
 type AssetRow = Asset | { _group: true; host: string; assets: Asset[]; representative: Asset };
 
 export default function AssetsPage() {
+  const { t: tl } = useI18n();
   const router = useRouter();
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(true);
@@ -217,31 +219,31 @@ export default function AssetsPage() {
   const [selectedAssets, setSelectedAssets] = useState<Set<number>>(new Set());
 
   const [columns, setColumns] = useState<Column[]>([
-    { key: 'screenshot', label: 'Screenshot', visible: true },
-    { key: 'type', label: 'Type', visible: true },
-    { key: 'hostname', label: 'Host', visible: true },
-    { key: 'parent_domain', label: 'Connected to', visible: true },
-    { key: 'is_live', label: 'Live', visible: true },
-    { key: 'has_login_portal', label: 'Login', visible: true },
+    { key: 'screenshot', label: tl('common.screenshot'), visible: true },
+    { key: 'type', label: tl('common.type'), visible: true },
+    { key: 'hostname', label: tl('common.host'), visible: true },
+    { key: 'parent_domain', label: tl('common.connectedTo'), visible: true },
+    { key: 'is_live', label: tl('common.live'), visible: true },
+    { key: 'has_login_portal', label: tl('common.login'), visible: true },
     { key: 'http_status', label: 'HTTP', visible: true },
-    { key: 'ip_address', label: 'Observed IP', visible: true },
-    { key: 'ports', label: 'Ports', visible: true },
-    { key: 'technologies', label: 'Technologies', visible: true },
-    { key: 'labels', label: 'Labels', visible: false },
-    { key: 'status', label: 'Status', visible: false },
-    { key: 'findings', label: 'Findings', visible: true },
-    { key: 'endpoints', label: 'Endpoints', visible: false },
-    { key: 'source', label: 'Source', visible: false },
-    { key: 'location', label: 'Location', visible: false },
-    { key: 'organization', label: 'Organization', visible: true },
-    { key: 'created_at', label: 'Last Seen', visible: true },
+    { key: 'ip_address', label: tl('common.observedIp'), visible: true },
+    { key: 'ports', label: tl('nav.ports'), visible: true },
+    { key: 'technologies', label: tl('common.technologies'), visible: true },
+    { key: 'labels', label: tl('common.labels'), visible: false },
+    { key: 'status', label: tl('common.status'), visible: false },
+    { key: 'findings', label: tl('nav.findings'), visible: true },
+    { key: 'endpoints', label: tl('common.endpoints'), visible: false },
+    { key: 'source', label: tl('common.source'), visible: false },
+    { key: 'location', label: tl('common.location'), visible: false },
+    { key: 'organization', label: tl('dashboard.breakdown.group.organization'), visible: true },
+    { key: 'created_at', label: tl('common.lastSeen'), visible: true },
   ]);
 
   const [probingLive, setProbingLive] = useState(false);
 
   const handleProbeLive = async () => {
     if (orgFilter === 'all') {
-      toast({ title: 'Select an organization', description: 'Choose one organization before probing live status.' });
+      toast({ title: tl('assets.selectAnOrganization'), description: tl('assets.chooseOneOrganizationBeforeProbing') });
       return;
     }
     try {
@@ -251,16 +253,16 @@ export default function AssetsPage() {
       
       if (response.data) {
         toast({
-          title: 'Live Probe Complete',
-          description: `Probed ${response.data.probed ?? 0} assets. ${response.data.live ?? 0} are live.`,
+          title: tl('assets.liveProbeComplete'),
+          description: tl('assets.probedAssetsAreLive', { value: response.data.probed ?? 0, value2: response.data.live ?? 0 }),
         });
         fetchData();
       }
     } catch (error: any) {
       console.error('Error probing assets:', error);
       toast({
-        title: 'Error',
-        description: error?.response?.data?.detail || 'Failed to probe assets',
+        title: tl('common.error'),
+        description: error?.response?.data?.detail || tl('assets.failedToProbeAssets'),
         variant: 'destructive',
       });
     } finally {
@@ -323,7 +325,7 @@ export default function AssetsPage() {
       }
       console.error('Failed to fetch assets:', error);
       // Extract meaningful error message
-      let errorMessage = 'Failed to fetch assets';
+      let errorMessage = tl('errors.failedToFetchAssets');
       const detail = error?.response?.data?.detail;
       if (typeof detail === 'string') {
         errorMessage = detail;
@@ -333,7 +335,7 @@ export default function AssetsPage() {
         errorMessage = error.message;
       }
       toast({
-        title: 'Error',
+        title: tl('common.error'),
         description: errorMessage,
         variant: 'destructive',
       });
@@ -450,8 +452,8 @@ export default function AssetsPage() {
     link.click();
     
     toast({
-      title: 'Export Started',
-      description: 'Your CSV file is being downloaded.',
+      title: tl('common.exportStarted'),
+      description: tl('assets.yourCsvFileIsBeing'),
     });
   };
 
@@ -495,19 +497,19 @@ export default function AssetsPage() {
   const handleBulkDelete = async () => {
     if (selectedAssets.size === 0) return;
     
-    if (confirm(`Delete ${selectedAssets.size} selected assets? This cannot be undone.`)) {
+    if (confirm(tl('assets.deleteSelectedAssetsThisCannot', { size: selectedAssets.size }))) {
       try {
         const result = await api.bulkDeleteAssets(Array.from(selectedAssets));
         toast({
-          title: 'Assets Deleted',
-          description: `Deleted ${result.deleted} assets.`,
+          title: tl('common.assetsDeleted'),
+          description: tl('assets.deletedAssets', { deleted: result.deleted }),
         });
         setSelectedAssets(new Set());
         fetchData();
       } catch (error) {
         toast({
-          title: 'Error',
-          description: 'Failed to delete assets',
+          title: tl('common.error'),
+          description: tl('assets.failedToDeleteAssets'),
           variant: 'destructive',
         });
       }
@@ -525,15 +527,17 @@ export default function AssetsPage() {
       await Promise.all(promises);
       
       toast({
-        title: 'Scope Updated',
-        description: `Updated ${selectedAssets.size} assets to ${inScope ? 'in scope' : 'out of scope'}.`,
+        title: tl('common.scopeUpdated'),
+        description: inScope
+          ? tl('assets.updatedAssetsInScope', { count: selectedAssets.size })
+          : tl('assets.updatedAssetsOutOfScope', { count: selectedAssets.size }),
       });
       setSelectedAssets(new Set());
       fetchData();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to update asset scope',
+        title: tl('common.error'),
+        description: tl('assets.failedToUpdateAssetScope'),
         variant: 'destructive',
       });
     }
@@ -548,8 +552,8 @@ export default function AssetsPage() {
     ));
     setNewLabel('');
     toast({
-      title: 'Label Added',
-      description: `Added label "${newLabel.trim()}" to ${editingLabels.name || editingLabels.value}`,
+      title: tl('common.labelAdded'),
+      description: tl('assets.addedLabelTo', { value: newLabel.trim(), value2: editingLabels.name || editingLabels.value }),
     });
   };
 
@@ -600,42 +604,42 @@ export default function AssetsPage() {
   const filters: FilterOption[] = [
     {
       key: 'view',
-      label: 'View',
+      label: tl('common.view'),
       options: [
-        { label: 'Individual records', value: 'all' },
-        { label: 'By host (consolidated)', value: 'by_host' },
-        { label: 'By technology', value: 'by_technology' },
+        { label: tl('common.individualRecords'), value: 'all' },
+        { label: tl('assets.byHostConsolidated'), value: 'by_host' },
+        { label: tl('common.byTechnology'), value: 'by_technology' },
       ],
     },
     {
       key: 'organization',
-      label: 'Organization',
+      label: tl('dashboard.breakdown.group.organization'),
       options: organizations.map((org: { id: number; name: string }) => ({ label: org.name, value: String(org.id) })),
     },
     {
       key: 'type',
-      label: 'Type',
+      label: tl('common.type'),
       options: [
-        { label: 'Domain', value: 'domain' },
-        { label: 'Subdomain', value: 'subdomain' },
-        { label: 'IP Address', value: 'ip_address' },
+        { label: tl('common.domain'), value: 'domain' },
+        { label: tl('common.subdomain'), value: 'subdomain' },
+        { label: tl('common.ipAddress'), value: 'ip_address' },
         { label: 'URL', value: 'url' },
-        { label: 'Port', value: 'port' },
-        { label: 'Service', value: 'service' },
-        { label: 'Certificate', value: 'certificate' },
-        { label: 'API Endpoint', value: 'api_endpoint' },
-        { label: 'Mobile App', value: 'app' },
+        { label: tl('common.port'), value: 'port' },
+        { label: tl('common.service'), value: 'service' },
+        { label: tl('common.certificate'), value: 'certificate' },
+        { label: tl('common.apiEndpoint'), value: 'api_endpoint' },
+        { label: tl('common.mobileApp'), value: 'app' },
       ],
     },
     {
       key: 'status',
-      label: 'Status',
+      label: tl('common.status'),
       options: [
-        { label: 'Discovered', value: 'discovered' },
-        { label: 'Verified', value: 'verified' },
-        { label: 'Unverified', value: 'unverified' },
-        { label: 'Inactive', value: 'inactive' },
-        { label: 'Archived', value: 'archived' },
+        { label: tl('common.discovered'), value: 'discovered' },
+        { label: tl('common.verified'), value: 'verified' },
+        { label: tl('common.unverified2'), value: 'unverified' },
+        { label: tl('common.inactive'), value: 'inactive' },
+        { label: tl('common.archived2'), value: 'archived' },
       ],
     },
   ];
@@ -644,25 +648,25 @@ export default function AssetsPage() {
 
   return (
     <MainLayout>
-      <Header title="Live Assets" subtitle="Assets marked live by stored probe results, with observed DNS relationships. CDN edge IPs are not treated as origins." />
+      <Header title={tl('common.liveAssets')} subtitle={tl('assets.assetsMarkedLiveByStored')} />
 
       <div className="p-6 space-y-6">
         <div className="grid gap-4 md:grid-cols-3">
           <Card className="p-4 bg-gradient-to-br from-green-500/10 to-green-600/5 border-green-500/20">
             <div className="flex items-center gap-3">
               <div className="p-2 rounded-lg bg-green-500/20"><Activity className="h-5 w-5 text-green-400" /></div>
-              <div><p className="text-2xl font-bold text-foreground">{totalAssets}</p><p className="text-xs text-muted-foreground">Live asset records in this view</p></div>
+              <div><p className="text-2xl font-bold text-foreground">{totalAssets}</p><p className="text-xs text-muted-foreground">{tl('assets.liveAssetRecordsInThis')}</p></div>
             </div>
           </Card>
           <Card className="p-4 bg-gradient-to-br from-purple-500/10 to-purple-600/5 border-purple-500/20 cursor-pointer" onClick={!probingLive ? handleProbeLive : undefined}>
             <div className="flex items-center gap-3">
               <div className="p-2 rounded-lg bg-purple-500/20">{probingLive ? <Loader2 className="h-5 w-5 text-purple-400 animate-spin" /> : <Radar className="h-5 w-5 text-purple-400" />}</div>
-              <div><p className="text-sm font-bold text-foreground">{probingLive ? 'Probing...' : 'Probe Live'}</p><p className="text-xs text-muted-foreground">{orgFilter === 'all' ? 'Select an organization first' : 'Check up to 500 hostnames'}</p></div>
+              <div><p className="text-sm font-bold text-foreground">{probingLive ? 'Probing...' : tl('common.probeLive')}</p><p className="text-xs text-muted-foreground">{orgFilter === 'all' ? tl('assets.selectAnOrganizationFirst') : tl('assets.checkUpTo500Hostnames')}</p></div>
             </div>
           </Card>
           <Card className="p-4 border-amber-500/20 bg-amber-500/5">
-            <p className="text-sm font-medium text-foreground">IP attribution</p>
-            <p className="mt-1 text-xs text-muted-foreground">A DNS answer at Cloudflare or Akamai is an observed edge address. The origin remains unverified until a separate source confirms it.</p>
+            <p className="text-sm font-medium text-foreground">{tl('common.ipAttribution')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{tl('assets.aDnsAnswerAtCloudflare')}</p>
           </Card>
         </div>
 
@@ -700,7 +704,7 @@ export default function AssetsPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-4">
                 <span className="text-sm font-medium">
-                  {selectedAssets.size} asset{selectedAssets.size !== 1 ? 's' : ''} selected
+                  {tl('assets.assetSelected', { size: selectedAssets.size })}
                 </span>
                 <div className="flex items-center gap-2">
                   <Button
@@ -709,7 +713,7 @@ export default function AssetsPage() {
                     onClick={() => handleBulkUpdateScope(true)}
                   >
                     <Check className="h-4 w-4 mr-1" />
-                    Add to Scope
+                    {tl('assets.addToScope')}
                   </Button>
                   <Button
                     size="sm"
@@ -717,7 +721,7 @@ export default function AssetsPage() {
                     onClick={() => handleBulkUpdateScope(false)}
                   >
                     <X className="h-4 w-4 mr-1" />
-                    Remove from Scope
+                    {tl('assets.removeFromScope')}
                   </Button>
                   <Button
                     size="sm"
@@ -726,7 +730,7 @@ export default function AssetsPage() {
                     onClick={handleBulkDelete}
                   >
                     <Trash2 className="h-4 w-4 mr-1" />
-                    Delete Selected
+                    {tl('common.deleteSelected')}
                   </Button>
                   <BulkEditButton
                     assetIds={Array.from(selectedAssets)}
@@ -736,7 +740,7 @@ export default function AssetsPage() {
                 </div>
               </div>
               <Button size="sm" variant="ghost" onClick={deselectAll}>
-                Clear Selection
+                {tl('common.clearSelection')}
               </Button>
             </div>
           </Card>
@@ -778,7 +782,7 @@ export default function AssetsPage() {
                           deselectAll();
                         }
                       }}
-                      aria-label="Select all"
+                      aria-label={tl('common.selectAll')}
                       className={isSomeSelected ? 'opacity-50' : ''}
                     />
                   </TableHead>
@@ -809,7 +813,7 @@ export default function AssetsPage() {
                 ) : displayedAssets.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={visibleColumns.length + 2} className="text-center py-8 text-muted-foreground">
-                      No assets found. Run a discovery scan to find assets.
+                      {tl('assets.noAssetsFoundRunA')}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -832,7 +836,7 @@ export default function AssetsPage() {
                           <Checkbox
                             checked={isGroup ? row.assets.every((a) => selectedAssets.has(a.id)) : isSelected}
                             onCheckedChange={() => (isGroup ? toggleGroupSelection(row) : toggleAssetSelection(asset.id))}
-                            aria-label={isGroup ? `Select ${row.host}` : `Select ${asset.value}`}
+                            aria-label={isGroup ? tl('assets.select', { host: row.host }) : tl('assets.select2', { value: asset.value })}
                           />
                         </TableCell>
                         {/* Screenshot */}
@@ -848,7 +852,7 @@ export default function AssetsPage() {
                                 >
                                   <img
                                     src={asset.screenshotUrl}
-                                    alt={`Screenshot of ${asset.name || asset.value}`}
+                                    alt={tl('assetsIdDetail.screenshotOf', { value: asset.name || asset.value })}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                   />
                                 <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/10 transition-colors flex items-center justify-center">
@@ -931,7 +935,7 @@ export default function AssetsPage() {
                             {asset.is_live ? (
                               <div className="flex items-center gap-1">
                                 <CheckCircle2 className="h-4 w-4 text-green-500" />
-                                <span className="text-xs text-green-500 font-medium">Live</span>
+                                <span className="text-xs text-green-500 font-medium">{tl('common.live')}</span>
                               </div>
                             ) : (
                               <div className="flex items-center gap-1">
@@ -986,14 +990,14 @@ export default function AssetsPage() {
                             {(() => {
                               const groupAssets = isGroup ? row.assets : [asset];
                               const links = [...new Map(groupAssets.flatMap(a => a.ip_relationships || []).map(link => [link.ip, link])).values()];
-                              if (!links.length) return <span className="text-muted-foreground">Not observed</span>;
+                              if (!links.length) return <span className="text-muted-foreground">{tl('common.notObserved')}</span>;
                               return <div className="flex flex-col gap-1">
                                 {links.slice(0, 2).map(link => <div key={link.ip} className="flex items-center gap-1.5">
                                   <span className="text-foreground">{link.ip}</span>
-                                  {link.role === 'cdn_edge' && <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-500/30">CDN edge</Badge>}
+                                  {link.role === 'cdn_edge' && <Badge variant="outline" className="text-[10px] text-amber-400 border-amber-500/30">{tl('common.cdnEdge')}</Badge>}
                                 </div>)}
-                                {links.length > 2 && <span className="text-xs text-muted-foreground">+{links.length - 2} more</span>}
-                                {links.some(link => link.role === 'cdn_edge') && <span className="text-[10px] font-sans text-muted-foreground">Origin IP unverified</span>}
+                                {links.length > 2 && <span className="text-xs text-muted-foreground">{tl('assetsIdDetail.more', { value: links.length - 2 })}</span>}
+                                {links.some(link => link.role === 'cdn_edge') && <span className="text-[10px] font-sans text-muted-foreground">{tl('assets.originIpUnverified')}</span>}
                               </div>;
                             })()}
                           </TableCell>
@@ -1037,7 +1041,7 @@ export default function AssetsPage() {
                                 </span>
                                 {(asset.risky_ports_count || 0) > 0 && (
                                   <Badge variant="destructive" className="text-[10px] px-1 py-0 h-4">
-                                    {asset.risky_ports_count} risky
+                                    {tl('assets.risky', { risky_ports_count: asset.risky_ports_count })}
                                   </Badge>
                                 )}
                               </div>
@@ -1207,11 +1211,11 @@ export default function AssetsPage() {
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
                               <DropdownMenuItem asChild>
-                                <Link href={`/assets/${asset.id}`}>View Details</Link>
+                                <Link href={`/assets/${asset.id}`}>{tl('common.viewDetails')}</Link>
                               </DropdownMenuItem>
                               <DropdownMenuItem>
                                 <Camera className="h-4 w-4 mr-2" />
-                                Capture Screenshot
+                                {tl('common.captureScreenshot')}
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={(e) => {
@@ -1221,28 +1225,28 @@ export default function AssetsPage() {
                                 }}
                               >
                                 <Shield className="h-4 w-4 mr-2" />
-                                Run Vulnerability Scan
+                                {tl('assets.runVulnerabilityScan')}
                               </DropdownMenuItem>
                               <DropdownMenuItem onClick={() => setEditingLabels(asset)}>
                                 <Tag className="h-4 w-4 mr-2" />
-                                Manage Labels
+                                {tl('common.manageLabels')}
                               </DropdownMenuItem>
                               <DropdownMenuItem 
                                 className="text-red-500 focus:text-red-500"
                                 onClick={async (e) => {
                                   e.stopPropagation();
-                                  if (confirm(`Delete asset "${asset.value}"? This cannot be undone.`)) {
+                                  if (confirm(tl('assets.deleteAssetThisCannotBe', { value: asset.value }))) {
                                     try {
                                       await api.deleteAsset(asset.id);
                                       toast({
-                                        title: 'Asset Deleted',
-                                        description: `${asset.value} has been deleted.`,
+                                        title: tl('common.assetDeleted'),
+                                        description: tl('assets.hasBeenDeleted', { value: asset.value }),
                                       });
                                       fetchData();
                                     } catch (error) {
                                       toast({
-                                        title: 'Error',
-                                        description: 'Failed to delete asset',
+                                        title: tl('common.error'),
+                                        description: tl('assets.failedToDeleteAsset'),
                                         variant: 'destructive',
                                       });
                                     }
@@ -1250,7 +1254,7 @@ export default function AssetsPage() {
                                 }}
                               >
                                 <Trash2 className="h-4 w-4 mr-2" />
-                                Delete Asset
+                                {tl('common.deleteAsset')}
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
@@ -1268,8 +1272,8 @@ export default function AssetsPage() {
         {/* Pagination controls */}
         <div className="flex items-center justify-between">
           <div className="text-sm text-muted-foreground">
-            Showing {totalAssets ? ((currentPage - 1) * PAGE_SIZE) + 1 : 0} - {Math.min(currentPage * PAGE_SIZE, totalAssets)} of {totalAssets} live records
-            {viewMode === 'by_host' && ` · ${displayedAssets.length} host rows on this page`}
+            {tl('assets.showingOfLiveRecords', { value: totalAssets ? ((currentPage - 1) * PAGE_SIZE) + 1 : 0, value2: Math.min(currentPage * PAGE_SIZE, totalAssets), totalAssets })}
+            {viewMode === 'by_host' && ' ' + tl('assets.hostRowsOnThisPage', { displayedAssetsCount: displayedAssets.length })}
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -1282,12 +1286,12 @@ export default function AssetsPage() {
               }}
               disabled={currentPage === 1 || loading}
             >
-              Previous
+              {tl('common.previous')}
             </Button>
             <div className="flex items-center gap-1 text-sm">
-              <span>Page</span>
+              <span>{tl('common.page2')}</span>
               <span className="font-medium">{currentPage}</span>
-              <span>of</span>
+              <span>{tl('common.of')}</span>
               <span className="font-medium">{Math.ceil(totalAssets / PAGE_SIZE) || 1}</span>
             </div>
             <Button
@@ -1300,7 +1304,7 @@ export default function AssetsPage() {
               }}
               disabled={currentPage >= Math.ceil(totalAssets / PAGE_SIZE) || loading}
             >
-              Next
+              {tl('common.next')}
             </Button>
           </div>
         </div>
@@ -1325,7 +1329,7 @@ export default function AssetsPage() {
             <div className="rounded-lg overflow-hidden border border-border">
               <img
                 src={selectedScreenshot.url}
-                alt={`Screenshot of ${selectedScreenshot.asset}`}
+                alt={tl('assets.screenshotOf', { asset: selectedScreenshot.asset })}
                 className="w-full h-auto"
               />
             </div>
@@ -1337,14 +1341,14 @@ export default function AssetsPage() {
       <Dialog open={!!editingLabels} onOpenChange={() => setEditingLabels(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Manage Labels</DialogTitle>
+            <DialogTitle>{tl('common.manageLabels')}</DialogTitle>
             <DialogDescription className="font-mono text-xs">
               {editingLabels?.name || editingLabels?.value}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Current Labels</Label>
+              <Label>{tl('common.currentLabels')}</Label>
               <div className="flex flex-wrap gap-2 min-h-[40px] p-2 border border-border rounded-md">
                 {editingLabels?.tags && editingLabels.tags.length > 0 ? (
                   editingLabels.tags.map((tag) => (
@@ -1359,16 +1363,16 @@ export default function AssetsPage() {
                     </Badge>
                   ))
                 ) : (
-                  <span className="text-muted-foreground text-sm">No labels</span>
+                  <span className="text-muted-foreground text-sm">{tl('common.noLabels')}</span>
                 )}
               </div>
             </div>
 
             <div className="space-y-2">
-              <Label>Add New Label</Label>
+              <Label>{tl('assets.addNewLabel')}</Label>
               <div className="flex gap-2">
                 <Input
-                  placeholder="e.g., wordpress, drupal, citrix-netscaler"
+                  placeholder={tl('assets.eGWordpressDrupalCitrix')}
                   value={newLabel}
                   onChange={(e) => setNewLabel(e.target.value)}
                   onKeyDown={(e) => {
@@ -1382,7 +1386,7 @@ export default function AssetsPage() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Common labels: wordpress, drupal, citrix-netscaler, salesforce, joomla, magento
+                {tl('assets.commonLabelsWordpressDrupalCitrix')}
               </p>
             </div>
           </div>

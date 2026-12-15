@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 type ProfileForm = {
   name: string;
@@ -85,6 +86,7 @@ function formFromProfile(profile: ScanProfile): ProfileForm {
 }
 
 export default function ScanProfilesPage() {
+  const { t } = useI18n();
   const [profiles, setProfiles] = useState<ScanProfile[]>([]);
   const [organizations, setOrganizations] = useState<Array<{ id: number; name: string }>>([]);
   const [organizationId, setOrganizationId] = useState('');
@@ -108,7 +110,7 @@ export default function ScanProfilesPage() {
       const selected = organizationId ? parseInt(organizationId, 10) : undefined;
       setProfiles(await api.getScanProfiles(selected ? { organization_id: selected } : undefined));
     } catch (error) {
-      toast({ title: 'Unable to load profiles', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('scanProfiles.unableToLoadProfiles'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -116,7 +118,7 @@ export default function ScanProfilesPage() {
 
   useEffect(() => {
     loadOrganizations().catch((error) => {
-      toast({ title: 'Unable to load organizations', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('scanProfiles.unableToLoadOrganizations'), description: getApiErrorMessage(error), variant: 'destructive' });
     });
   }, []);
 
@@ -136,11 +138,11 @@ export default function ScanProfilesPage() {
 
   const submit = async () => {
     if (!form.name.trim()) {
-      toast({ title: 'Profile name is required', variant: 'destructive' });
+      toast({ title: t('scanProfiles.profileNameIsRequired'), variant: 'destructive' });
       return;
     }
     if (!editing && !organizationId) {
-      toast({ title: 'Select an organization first', variant: 'destructive' });
+      toast({ title: t('assets.selectAnOrganizationFirst'), variant: 'destructive' });
       return;
     }
     const payload: ScanProfileCreateInput = {
@@ -172,11 +174,11 @@ export default function ScanProfilesPage() {
       } else {
         await api.createScanProfile(payload);
       }
-      toast({ title: editing ? 'Profile updated' : 'Profile created' });
+      toast({ title: editing ? t('common.profileUpdated') : t('common.profileCreated') });
       setDialogOpen(false);
       await loadProfiles();
     } catch (error) {
-      toast({ title: 'Unable to save profile', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('scanProfiles.unableToSaveProfile'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -187,11 +189,11 @@ export default function ScanProfilesPage() {
     setSaving(true);
     try {
       await api.deleteScanProfile(deleting.id);
-      toast({ title: 'Profile deleted' });
+      toast({ title: t('common.profileDeleted') });
       setDeleting(null);
       await loadProfiles();
     } catch (error) {
-      toast({ title: 'Unable to delete profile', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('scanProfiles.unableToDeleteProfile'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -206,45 +208,45 @@ export default function ScanProfilesPage() {
 
   return (
     <MainLayout>
-      <Header title="Scan Profiles" subtitle="Reusable, organization-scoped scanning policies" />
+      <Header title={t('common.scanProfiles')} subtitle={t('scanProfiles.reusableOrganizationScopedScanningPolicies')} />
       <ScanNavTabs />
       <div className="p-6 space-y-6">
         <Card>
           <CardHeader className="flex flex-row items-start justify-between gap-4">
             <div>
-              <CardTitle>Profiles</CardTitle>
-              <CardDescription>Built-ins are read-only. Custom profiles are isolated to the selected organization.</CardDescription>
+              <CardTitle>{t('common.profiles')}</CardTitle>
+              <CardDescription>{t('scanProfiles.builtInsAreReadOnly')}</CardDescription>
             </div>
             <div className="flex items-center gap-2">
               {organizations.length > 0 && (
                 <Select value={organizationId} onValueChange={setOrganizationId}>
-                  <SelectTrigger className="w-56"><SelectValue placeholder="Select organization" /></SelectTrigger>
+                  <SelectTrigger className="w-56"><SelectValue placeholder={t('settings.org.select')} /></SelectTrigger>
                   <SelectContent>{organizations.map((org) => <SelectItem key={org.id} value={String(org.id)}>{org.name}</SelectItem>)}</SelectContent>
                 </Select>
               )}
-              <Button variant="outline" size="icon" onClick={loadProfiles} aria-label="Refresh profiles"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></Button>
-              <Button onClick={openCreate} disabled={!organizationId}><Plus className="mr-2 h-4 w-4" />New Profile</Button>
+              <Button variant="outline" size="icon" onClick={loadProfiles} aria-label={t('common.refreshProfiles')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></Button>
+              <Button onClick={openCreate} disabled={!organizationId}><Plus className="mr-2 h-4 w-4" />{t('common.newProfile')}</Button>
             </div>
           </CardHeader>
           <CardContent>
             <Table>
-              <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Coverage</TableHead><TableHead>Limits</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>{t('common.name')}</TableHead><TableHead>{t('common.type')}</TableHead><TableHead>{t('common.coverage')}</TableHead><TableHead>{t('common.limits')}</TableHead><TableHead className="text-right">{t('common.actions')}</TableHead></TableRow></TableHeader>
               <TableBody>
                 {profiles.map((profile) => {
                   const builtIn = profile.organization_id == null;
                   return (
                     <TableRow key={profile.id}>
-                      <TableCell><div className="font-medium flex items-center gap-2">{profile.name}{builtIn && <ShieldCheck className="h-4 w-4 text-primary" />}{profile.is_default && <Badge variant="secondary">Default</Badge>}</div><div className="text-xs text-muted-foreground max-w-xl">{profile.description || 'No description'}</div></TableCell>
+                      <TableCell><div className="font-medium flex items-center gap-2">{profile.name}{builtIn && <ShieldCheck className="h-4 w-4 text-primary" />}{profile.is_default && <Badge variant="secondary">{t('common.default')}</Badge>}</div><div className="text-xs text-muted-foreground max-w-xl">{profile.description || t('common.noDescription')}</div></TableCell>
                       <TableCell><Badge variant="outline">{profile.profile_type}</Badge></TableCell>
-                      <TableCell className="text-sm">{profile.nuclei_severity.join(', ') || 'Discovery settings'}</TableCell>
-                      <TableCell className="text-sm">{profile.nuclei_rate_limit} req/s · {profile.nuclei_concurrency} concurrent</TableCell>
+                      <TableCell className="text-sm">{profile.nuclei_severity.join(', ') || t('common.discoverySettings')}</TableCell>
+                      <TableCell className="text-sm">{t('scanProfiles.reqSConcurrent', { nuclei_rate_limit: profile.nuclei_rate_limit, nuclei_concurrency: profile.nuclei_concurrency })}</TableCell>
                       <TableCell className="text-right">
-                        {builtIn ? <span className="text-xs text-muted-foreground">Built-in</span> : <div className="flex justify-end gap-1"><Button variant="ghost" size="icon" onClick={() => openEdit(profile)} aria-label={`Edit ${profile.name}`}><Pencil className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => setDeleting(profile)} aria-label={`Delete ${profile.name}`}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>}
+                        {builtIn ? <span className="text-xs text-muted-foreground">{t('common.builtIn')}</span> : <div className="flex justify-end gap-1"><Button variant="ghost" size="icon" onClick={() => openEdit(profile)} aria-label={t('scanProfiles.edit', { name: profile.name })}><Pencil className="h-4 w-4" /></Button><Button variant="ghost" size="icon" onClick={() => setDeleting(profile)} aria-label={t('assetInventoryToolbar.delete', { name: profile.name })}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>}
                       </TableCell>
                     </TableRow>
                   );
                 })}
-                {!loading && profiles.length === 0 && <TableRow><TableCell colSpan={5} className="py-10 text-center text-muted-foreground">No profiles are available.</TableCell></TableRow>}
+                {!loading && profiles.length === 0 && <TableRow><TableCell colSpan={5} className="py-10 text-center text-muted-foreground">{t('scanProfiles.noProfilesAreAvailable')}</TableCell></TableRow>}
               </TableBody>
             </Table>
           </CardContent>
@@ -253,23 +255,23 @@ export default function ScanProfilesPage() {
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>{editing ? 'Edit scan profile' : 'Create scan profile'}</DialogTitle><DialogDescription>Set safe reusable defaults. A scan may still provide explicit per-run overrides.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editing ? t('scanProfiles.editScanProfile') : t('scanProfiles.createScanProfile')}</DialogTitle><DialogDescription>{t('scanProfiles.setSafeReusableDefaultsA')}</DialogDescription></DialogHeader>
           <div className="grid gap-4 py-2 md:grid-cols-2">
-            <div className="space-y-2"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-            <div className="space-y-2"><Label>Profile type</Label><Select value={form.profile_type} onValueChange={(value: ScanProfileType) => setForm({ ...form, profile_type: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="nuclei">Nuclei</SelectItem><SelectItem value="discovery">Discovery</SelectItem><SelectItem value="full">Full</SelectItem><SelectItem value="custom">Custom</SelectItem></SelectContent></Select></div>
-            <div className="space-y-2 md:col-span-2"><Label>Description</Label><Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
-            <div className="space-y-2"><Label>Severities (comma-separated)</Label><Input value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} /></div>
-            <div className="space-y-2"><Label>Include tags (comma-separated)</Label><Input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></div>
-            <div className="space-y-2 md:col-span-2"><Label>Exclude tags (comma-separated)</Label><Input value={form.exclude_tags} onChange={(e) => setForm({ ...form, exclude_tags: e.target.value })} /></div>
-            {[['rate_limit', 'Nuclei rate / sec'], ['bulk_size', 'Bulk hosts'], ['concurrency', 'Template concurrency'], ['timeout', 'Timeout (seconds)'], ['max_hosts', 'Maximum concurrent hosts'], ['requests_per_second', 'Overall requests / sec']].map(([field, label]) => <div className="space-y-2" key={field}><Label>{label}</Label><Input type="number" min="1" value={String(form[field as keyof ProfileForm])} onChange={(e) => setForm({ ...form, [field]: e.target.value })} /></div>)}
-            <div className="grid gap-2 md:col-span-2 md:grid-cols-2">{toggle('enable_subdomain_enum', 'Subdomain enumeration')}{toggle('enable_port_scan', 'Port scanning')}{toggle('enable_http_probe', 'HTTP probing')}{toggle('enable_technology_detection', 'Technology detection')}{toggle('enable_vulnerability_scan', 'Vulnerability scanning')}{toggle('is_default', 'Default for this profile type')}</div>
+            <div className="space-y-2"><Label>{t('common.name')}</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+            <div className="space-y-2"><Label>{t('common.profileType')}</Label><Select value={form.profile_type} onValueChange={(value: ScanProfileType) => setForm({ ...form, profile_type: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="nuclei">{t('common.nuclei')}</SelectItem><SelectItem value="discovery">{t('nav.discovery')}</SelectItem><SelectItem value="full">{t('common.full')}</SelectItem><SelectItem value="custom">{t('common.custom')}</SelectItem></SelectContent></Select></div>
+            <div className="space-y-2 md:col-span-2"><Label>{t('common.description')}</Label><Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
+            <div className="space-y-2"><Label>{t('scanProfiles.severitiesCommaSeparated')}</Label><Input value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} /></div>
+            <div className="space-y-2"><Label>{t('scanProfiles.includeTagsCommaSeparated')}</Label><Input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></div>
+            <div className="space-y-2 md:col-span-2"><Label>{t('scanProfiles.excludeTagsCommaSeparated')}</Label><Input value={form.exclude_tags} onChange={(e) => setForm({ ...form, exclude_tags: e.target.value })} /></div>
+            {[['rate_limit', t('scanProfiles.nucleiRatePerSec')], ['bulk_size', t('scanProfiles.bulkHosts')], ['concurrency', t('scanProfiles.templateConcurrency')], ['timeout', t('scanProfiles.timeoutSeconds')], ['max_hosts', t('scanProfiles.maxConcurrentHosts')], ['requests_per_second', t('scanProfiles.overallRequestsPerSec')]].map(([field, label]) => <div className="space-y-2" key={field}><Label>{label}</Label><Input type="number" min="1" value={String(form[field as keyof ProfileForm])} onChange={(e) => setForm({ ...form, [field]: e.target.value })} /></div>)}
+            <div className="grid gap-2 md:col-span-2 md:grid-cols-2">{toggle('enable_subdomain_enum', t('scanProfiles.subdomainEnumeration'))}{toggle('enable_port_scan', t('scanProfiles.portScanning'))}{toggle('enable_http_probe', t('scanProfiles.httpProbing'))}{toggle('enable_technology_detection', t('scanProfiles.technologyDetection'))}{toggle('enable_vulnerability_scan', t('scanProfiles.vulnerabilityScanning'))}{toggle('is_default', t('scanProfiles.defaultForProfileType'))}</div>
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button><Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>{t('common.cancel')}</Button><Button onClick={submit} disabled={saving}>{saving ? t('common.saving') : t('common.saveProfile')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)}>
-        <DialogContent><DialogHeader><DialogTitle>Delete scan profile?</DialogTitle><DialogDescription>This permanently removes “{deleting?.name}”. Existing scans retain the settings copied into them.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button><Button variant="destructive" onClick={remove} disabled={saving}>{saving ? 'Deleting…' : 'Delete'}</Button></DialogFooter></DialogContent>
+        <DialogContent><DialogHeader><DialogTitle>{t('scanProfiles.deleteScanProfile')}</DialogTitle><DialogDescription>{t('scanProfiles.thisPermanentlyRemovesExistingScans', { name: deleting?.name })}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setDeleting(null)}>{t('common.cancel')}</Button><Button variant="destructive" onClick={remove} disabled={saving}>{saving ? t('common.deleting') : t('common.delete')}</Button></DialogFooter></DialogContent>
       </Dialog>
     </MainLayout>
   );

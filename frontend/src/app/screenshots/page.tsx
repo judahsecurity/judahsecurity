@@ -34,6 +34,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 interface Screenshot {
   id: number;
@@ -51,6 +52,7 @@ interface Screenshot {
 }
 
 export default function ScreenshotsPage() {
+  const { t } = useI18n();
   const [screenshots, setScreenshots] = useState<Screenshot[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -75,8 +77,8 @@ export default function ScreenshotsPage() {
       setOrganizations(orgsData);
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to fetch screenshots',
+        title: t('common.error'),
+        description: t('screenshots.failedToFetchScreenshots'),
         variant: 'destructive',
       });
     } finally {
@@ -110,7 +112,7 @@ export default function ScreenshotsPage() {
 
   return (
     <MainLayout>
-      <Header title="Screenshots" subtitle="Visual snapshots of discovered assets" />
+      <Header title={t('nav.screenshots')} subtitle={t('screenshots.visualSnapshotsOfDiscoveredAssets')} />
 
       <div className="p-6 space-y-6">
         {/* Toolbar */}
@@ -118,7 +120,7 @@ export default function ScreenshotsPage() {
           <div className="relative flex-1 min-w-[250px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search screenshots..."
+              placeholder={t('common.searchScreenshots')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="pl-9"
@@ -128,10 +130,10 @@ export default function ScreenshotsPage() {
           <div className="flex items-center gap-2">
             <Select value={orgFilter} onValueChange={setOrgFilter}>
               <SelectTrigger className="w-[200px]">
-                <SelectValue placeholder="Organization" />
+                <SelectValue placeholder={t('dashboard.breakdown.group.organization')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Organizations</SelectItem>
+                <SelectItem value="all">{t('common.allOrganizations2')}</SelectItem>
                 {organizations.map((org) => (
                   <SelectItem key={org.id} value={org.id.toString()}>
                     {org.name}
@@ -159,7 +161,7 @@ export default function ScreenshotsPage() {
 
             <Button variant="outline" size="sm" onClick={fetchData}>
               <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              {t('common.refresh')}
             </Button>
           </div>
         </div>
@@ -174,7 +176,7 @@ export default function ScreenshotsPage() {
             <CardContent className="flex flex-col items-center justify-center py-12">
               <Camera className="h-12 w-12 text-muted-foreground mb-4" />
               <p className="text-muted-foreground text-center">
-                No screenshots found. Screenshots will appear here after running EyeWitness scans.
+                {t('screenshots.noScreenshotsFoundScreenshotsWill')}
               </p>
             </CardContent>
           </Card>
@@ -312,17 +314,17 @@ export default function ScreenshotsPage() {
                   </a>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">HTTP Status</p>
+                  <p className="text-sm text-muted-foreground">{t('common.httpStatus')}</p>
                   <p className="font-medium">{selectedScreenshot?.http_status || 'N/A'}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Status</p>
+                  <p className="text-sm text-muted-foreground">{t('common.status')}</p>
                   <Badge className={getStatusColor(selectedScreenshot?.status || '')}>
                     {selectedScreenshot?.status}
                   </Badge>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Captured</p>
+                  <p className="text-sm text-muted-foreground">{t('common.captured')}</p>
                   <p className="text-sm flex items-center gap-1">
                     <Calendar className="h-3 w-3" />
                     {selectedScreenshot && formatDate(selectedScreenshot.captured_at)}

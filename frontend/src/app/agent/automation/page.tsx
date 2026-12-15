@@ -26,24 +26,25 @@ import {
   type RunArchive, type RunArchiveSchedule, type RunCategory, type RunTemplate, type RunTrigger, type RunTriggerFire,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 import { ArchiveManager } from '@/components/agent/ArchiveManager';
 import { RunQueueCard } from '@/components/agent/RunQueueCard';
 
 const EVENT_LABEL: Record<string, string> = {
-  'finding.created': 'New finding',
-  'run.finished': 'Run finished',
-  'asset.added': 'Asset added',
-  'retest.verdict': 'Retest verdict',
-  interval: 'Every N minutes',
-  'goal.met': 'Run goals all proven',
-  'run.timeout': 'Run timed out',
-  'tool.call': 'Run called a tool',
-  'run.created': 'Run started',
+  get 'finding.created'() { return tr('common.newFinding'); },
+  get 'run.finished'() { return tr('common.runFinished'); },
+  get 'asset.added'() { return tr('common.assetAdded'); },
+  get 'retest.verdict'() { return tr('common.retestVerdict'); },
+  get interval() { return tr('agentAutomation.everyNMinutes'); },
+  get 'goal.met'() { return tr('agentAutomation.runGoalsAllProven'); },
+  get 'run.timeout'() { return tr('agentAutomation.runTimedOut'); },
+  get 'tool.call'() { return tr('agentAutomation.runCalledATool'); },
+  get 'run.created'() { return tr('common.runStarted'); },
 };
 const POLICY_LABEL: Record<string, string> = {
-  parallel: 'Parallel (up to max at once)',
-  serial: 'Serial (skip while one runs)',
-  merge: 'Merge (hint to the running run)',
+  get parallel() { return tr('agentAutomation.parallelUpToMaxAt'); },
+  get serial() { return tr('agentAutomation.serialSkipWhileOneRuns'); },
+  get merge() { return tr('agentAutomation.mergeHintToTheRunning'); },
 };
 const SEVERITY_EVENTS = new Set(['finding.created', 'retest.verdict']);
 
@@ -90,6 +91,7 @@ function draftFrom(t: RunTemplate): TemplateDraft {
 
 /** Run templates, event triggers, categories and archives. */
 export default function AgentAutomationPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [templates, setTemplates] = useState<RunTemplate[]>([]);
   const [triggers, setTriggers] = useState<RunTrigger[]>([]);
@@ -128,7 +130,7 @@ export default function AgentAutomationPage() {
       policy = editing.assessment_policy.trim() ? JSON.parse(editing.assessment_policy) : null;
       rules = editing.interception_rules.trim() ? JSON.parse(editing.interception_rules) : [];
     } catch {
-      toast({ title: 'Invalid JSON', description: 'Check the RoE profile and interception rules.', variant: 'destructive' });
+      toast({ title: tl('common.invalidJson'), description: tl('agentAutomation.checkTheRoeProfileAnd'), variant: 'destructive' });
       return;
     }
     const body: Partial<RunTemplate> = {
@@ -154,7 +156,7 @@ export default function AgentAutomationPage() {
       setEditing(null);
       load();
     } catch (err) {
-      fail('Template', err);
+      fail(tl('agentAutomation.failTemplate'), err);
     } finally {
       setBusy(false);
     }
@@ -184,10 +186,10 @@ export default function AgentAutomationPage() {
         } : {}),
       });
       setNewTrigger(null);
-      toast({ title: 'Trigger created', description: 'It is disabled until you switch it on.' });
+      toast({ title: tl('common.triggerCreated'), description: tl('agentAutomation.itIsDisabledUntilYou') });
       load();
     } catch (err) {
-      fail('Trigger', err);
+      fail(tl('agentAutomation.failTrigger'), err);
     } finally {
       setBusy(false);
     }
@@ -198,7 +200,7 @@ export default function AgentAutomationPage() {
       await api.updateRunTrigger(t.id, { enabled });
       load();
     } catch (err) {
-      fail('Trigger', err);
+      fail(tl('agentAutomation.failTrigger'), err);
     }
   };
 
@@ -206,18 +208,18 @@ export default function AgentAutomationPage() {
     try {
       setFires({ trigger: t, rows: await api.getRunTriggerFires(t.id) });
     } catch (err) {
-      fail('Trigger history', err);
+      fail(tl('agentAutomation.failTriggerHistory'), err);
     }
   };
 
   const renameCategory = async (c: RunCategory) => {
-    const name = window.prompt('Category name', c.name);
+    const name = window.prompt(tl('common.categoryName'), c.name);
     if (!name || !name.trim()) return;
     try {
       await api.updateRunCategory(c.id, { name: name.trim(), color: c.color });
       load();
     } catch (err) {
-      fail('Category', err);
+      fail(tl('agentAutomation.failCategory'), err);
     }
   };
 
@@ -226,13 +228,13 @@ export default function AgentAutomationPage() {
     try {
       const res = await api.batchArchiveRuns({ older_than_days: Number(batchDays), trim: batchTrim });
       toast({
-        title: `Archived ${res.archived.length} run(s)`,
-        description: `${res.skipped.length} skipped, ${res.failed.length} failed`,
+        title: tl('agentAutomation.archivedRunS', { archivedCount: res.archived.length }),
+        description: tl('agentAutomation.skippedFailed', { skippedCount: res.skipped.length, failedCount: res.failed.length }),
         variant: res.failed.length ? 'destructive' : undefined,
       });
       load();
     } catch (err) {
-      fail('Batch archive', err);
+      fail(tl('agentAutomation.failBatchArchive'), err);
     } finally {
       setBusy(false);
     }
@@ -242,7 +244,7 @@ export default function AgentAutomationPage() {
     try {
       setSchedule(await api.updateRunArchiveSchedule(patch));
     } catch (err) {
-      fail('Archive schedule', err);
+      fail(tl('agentAutomation.failArchiveSchedule'), err);
     }
   };
 
@@ -250,7 +252,7 @@ export default function AgentAutomationPage() {
     try {
       const info = await api.getRunArchiveSigningKey();
       if (!info.ed25519) {
-        toast({ title: 'No public key', description: `Archives carry an HMAC signature only (key ${info.hmac_key_id}).` });
+        toast({ title: tl('agentAutomation.noPublicKey'), description: tl('agentAutomation.archivesCarryAnHmacSignature', { hmac_key_id: info.hmac_key_id }) });
         return;
       }
       const url = URL.createObjectURL(new Blob([info.ed25519.public_key_pem], { type: 'application/x-pem-file' }));
@@ -260,7 +262,7 @@ export default function AgentAutomationPage() {
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      fail('Signing key (admin)', err);
+      fail(tl('agentAutomation.signingKeyAdmin'), err);
     }
   };
 
@@ -268,29 +270,28 @@ export default function AgentAutomationPage() {
 
   return (
     <MainLayout>
-      <Header title="Run automation" subtitle="Templates, event triggers, categories and archives for agent runs" />
+      <Header title={tl('common.runAutomation')} subtitle={tl('agentAutomation.templatesEventTriggersCategoriesAnd')} />
       <div className="p-6 space-y-6">
         <Link href="/agent" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Agent
+          <ArrowLeft className="h-4 w-4" /> {tl('common.agent')}
         </Link>
 
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><FileStack className="h-5 w-5" /> Templates</CardTitle>
+              <CardTitle className="flex items-center gap-2"><FileStack className="h-5 w-5" /> {tl('settings.system.templates')}</CardTitle>
               <CardDescription>
-                Saved launch presets. Pick one in the launch dialog; event triggers start runs from them.
-                Templates never bypass scope, RoE or approval gates.
+                {tl('agentAutomation.savedLaunchPresetsPickOne')}
               </CardDescription>
             </div>
-            <Button onClick={() => setEditing(emptyTemplate())}><Plus className="h-4 w-4 mr-2" />New template</Button>
+            <Button onClick={() => setEditing(emptyTemplate())}><Plus className="h-4 w-4 mr-2" />{tl('common.newTemplate')}</Button>
           </CardHeader>
           <CardContent>
-            {templates.length === 0 ? <p className="text-sm text-muted-foreground">No templates yet.</p> : (
+            {templates.length === 0 ? <p className="text-sm text-muted-foreground">{tl('agentAutomation.noTemplatesYet')}</p> : (
               <Table>
                 <TableHeader><TableRow>
-                  <TableHead>Name</TableHead><TableHead>Mode</TableHead><TableHead>Targets</TableHead>
-                  <TableHead>Rules</TableHead><TableHead className="w-24" />
+                  <TableHead>{tl('common.name')}</TableHead><TableHead>{tl('common.mode')}</TableHead><TableHead>{tl('common.targets')}</TableHead>
+                  <TableHead>{tl('common.rules')}</TableHead><TableHead className="w-24" />
                 </TableRow></TableHeader>
                 <TableBody>
                   {templates.map((t) => (
@@ -299,14 +300,14 @@ export default function AgentAutomationPage() {
                         <p className="font-medium">{t.name}</p>
                         <p className="text-xs text-muted-foreground line-clamp-1">{t.objective_template}</p>
                       </TableCell>
-                      <TableCell><Badge variant="outline">{t.mode}{t.assessment_mode === 'deep' ? ' · deep' : ''}</Badge></TableCell>
+                      <TableCell><Badge variant="outline">{t.mode}{t.assessment_mode === 'deep' ? ' ' + tl('common.deep') : ''}</Badge></TableCell>
                       <TableCell className="text-xs">{t.targets.join(', ') || '—'}</TableCell>
                       <TableCell className="text-xs">{t.interception_rules.length}</TableCell>
                       <TableCell className="text-right">
                         <Button variant="ghost" size="icon" onClick={() => setEditing(draftFrom(t))}><Pencil className="h-4 w-4" /></Button>
                         <Button variant="ghost" size="icon" onClick={async () => {
-                          if (!window.confirm(`Delete template ${t.name}?`)) return;
-                          try { await api.deleteRunTemplate(t.id); load(); } catch (err) { fail('Template', err); }
+                          if (!window.confirm(tl('agentAutomation.deleteTemplate', { name: t.name }))) return;
+                          try { await api.deleteRunTemplate(t.id); load(); } catch (err) { fail(tl('agentAutomation.failTemplate'), err); }
                         }}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
@@ -320,12 +321,9 @@ export default function AgentAutomationPage() {
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><Zap className="h-5 w-5" /> Event triggers</CardTitle>
+              <CardTitle className="flex items-center gap-2"><Zap className="h-5 w-5" /> {tl('common.eventTriggers')}</CardTitle>
               <CardDescription>
-                Start a run from a template when something happens. The target comes from the event and must be an
-                in-scope asset. New triggers are disabled; the admin who enables one is the user its runs start as.
-                Conditions include schedules (every N minutes with jitter), run goals met, run timeouts, tool calls and
-                new runs; each trigger chooses what happens while one of its runs is still running.
+                {tl('agentAutomation.startARunFromA')}
               </CardDescription>
             </div>
             <Button disabled={templates.length === 0} onClick={() => setNewTrigger({
@@ -333,14 +331,14 @@ export default function AgentAutomationPage() {
               cooldown_seconds: '3600', max_concurrent: '1', max_per_day: '10',
               interval_minutes: '1440', jitter_seconds: '300', target: '', tool_names: '',
               concurrency_policy: 'parallel',
-            })}><Plus className="h-4 w-4 mr-2" />New trigger</Button>
+            })}><Plus className="h-4 w-4 mr-2" />{tl('common.newTrigger')}</Button>
           </CardHeader>
           <CardContent>
-            {triggers.length === 0 ? <p className="text-sm text-muted-foreground">No triggers.</p> : (
+            {triggers.length === 0 ? <p className="text-sm text-muted-foreground">{tl('common.noTriggers')}</p> : (
               <Table>
                 <TableHeader><TableRow>
-                  <TableHead>Name</TableHead><TableHead>Event</TableHead><TableHead>Template</TableHead>
-                  <TableHead>Limits</TableHead><TableHead>Last fired</TableHead><TableHead>On</TableHead><TableHead className="w-24" />
+                  <TableHead>{tl('common.name')}</TableHead><TableHead>{tl('common.event')}</TableHead><TableHead>{tl('common.template')}</TableHead>
+                  <TableHead>{tl('common.limits')}</TableHead><TableHead>{tl('common.lastFired')}</TableHead><TableHead>{tl('common.on')}</TableHead><TableHead className="w-24" />
                 </TableRow></TableHeader>
                 <TableBody>
                   {triggers.map((t) => (
@@ -348,27 +346,28 @@ export default function AgentAutomationPage() {
                       <TableCell className="font-medium">{t.name}</TableCell>
                       <TableCell className="text-xs">
                         {t.event_kind === 'interval' && t.interval_minutes
-                          ? `Every ${t.interval_minutes} min${t.jitter_seconds ? ` (+≤${t.jitter_seconds}s)` : ''}`
+                          ? tl('agentAutomation.everyMin', { interval_minutes: t.interval_minutes, value: t.jitter_seconds ? ` (+≤${t.jitter_seconds}s)` : '' })
                           : (EVENT_LABEL[t.event_kind] ?? t.event_kind)}
                         {t.min_severity ? ` ≥ ${t.min_severity}` : ''}
                         {t.event_kind === 'tool.call' && t.tool_names?.length ? `: ${t.tool_names.join(', ')}` : ''}
                         {t.target ? <span className="block text-muted-foreground">{t.target}</span> : null}
                         {t.next_due_at ? (
-                          <span className="block text-muted-foreground">next {new Date(t.next_due_at + 'Z').toLocaleString()}</span>
+                          <span className="block text-muted-foreground">{tl('agentAutomation.next', { value: new Date(t.next_due_at + 'Z').toLocaleString() })}</span>
                         ) : null}
                       </TableCell>
                       <TableCell className="text-xs">{templateName(t.template_id)}</TableCell>
                       <TableCell className="text-xs">
-                        cooldown {Math.round(t.cooldown_seconds / 60)}m · {t.concurrency_policy ?? 'parallel'}
-                        {(t.concurrency_policy ?? 'parallel') === 'parallel' ? ` · ${t.max_concurrent} at once` : ''} · {t.max_per_day}/day
+                        {(t.concurrency_policy ?? 'parallel') === 'parallel'
+                          ? tl('agentAutomation.cooldownPolicyAtOnce', { minutes: Math.round(t.cooldown_seconds / 60), policy: t.concurrency_policy ?? 'parallel', max_concurrent: t.max_concurrent, max_per_day: t.max_per_day })
+                          : tl('agentAutomation.cooldownPolicy', { minutes: Math.round(t.cooldown_seconds / 60), policy: t.concurrency_policy ?? 'parallel', max_per_day: t.max_per_day })}
                       </TableCell>
                       <TableCell className="text-xs">{t.last_fired_at ? new Date(t.last_fired_at + 'Z').toLocaleString() : '—'}</TableCell>
                       <TableCell><Switch checked={t.enabled} onCheckedChange={(v) => toggleTrigger(t, v)} /></TableCell>
                       <TableCell className="text-right">
-                        <Button variant="ghost" size="sm" onClick={() => showFires(t)}>History</Button>
+                        <Button variant="ghost" size="sm" onClick={() => showFires(t)}>{tl('common.history')}</Button>
                         <Button variant="ghost" size="icon" onClick={async () => {
-                          if (!window.confirm(`Delete trigger ${t.name}?`)) return;
-                          try { await api.deleteRunTrigger(t.id); load(); } catch (err) { fail('Trigger', err); }
+                          if (!window.confirm(tl('agentAutomation.deleteTrigger', { name: t.name }))) return;
+                          try { await api.deleteRunTrigger(t.id); load(); } catch (err) { fail(tl('agentAutomation.failTrigger'), err); }
                         }}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
@@ -382,18 +381,18 @@ export default function AgentAutomationPage() {
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Tags className="h-5 w-5" /> Categories</CardTitle>
-              <CardDescription>Group runs in the agent history. Add new ones from the history sidebar.</CardDescription>
+              <CardTitle className="flex items-center gap-2"><Tags className="h-5 w-5" /> {tl('common.categories')}</CardTitle>
+              <CardDescription>{tl('agentAutomation.groupRunsInTheAgent')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-1">
-              {categories.length === 0 && <p className="text-sm text-muted-foreground">No categories.</p>}
+              {categories.length === 0 && <p className="text-sm text-muted-foreground">{tl('common.noCategories')}</p>}
               {categories.map((c) => (
                 <div key={c.id} className="flex items-center gap-2 text-sm">
                   <span className="flex-1">{c.name}</span>
                   <Button variant="ghost" size="icon" onClick={() => renameCategory(c)}><Pencil className="h-4 w-4" /></Button>
                   <Button variant="ghost" size="icon" onClick={async () => {
-                    if (!window.confirm(`Delete category ${c.name}? Runs keep working; they become uncategorized.`)) return;
-                    try { await api.deleteRunCategory(c.id); load(); } catch (err) { fail('Category', err); }
+                    if (!window.confirm(tl('agentAutomation.deleteCategoryRunsKeepWorking', { name: c.name }))) return;
+                    try { await api.deleteRunCategory(c.id); load(); } catch (err) { fail(tl('agentAutomation.failCategory'), err); }
                   }}><Trash2 className="h-4 w-4" /></Button>
                 </div>
               ))}
@@ -402,60 +401,60 @@ export default function AgentAutomationPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Archive className="h-5 w-5" /> Archives</CardTitle>
+              <CardTitle className="flex items-center gap-2"><Archive className="h-5 w-5" /> {tl('common.archives')}</CardTitle>
               <CardDescription>
-                Finished runs packaged with a signed SHA-256 manifest. Verify offline with
+                {tl('agentAutomation.finishedRunsPackagedWithA')}
                 <code className="mx-1 text-xs">backend/scripts/verify_run_archive.py --public-key prowl-archive.pub</code>.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="outline" onClick={downloadPublicKey}>
-                  <KeyRound className="h-4 w-4 mr-1" /> Download public key
+                  <KeyRound className="h-4 w-4 mr-1" /> {tl('agentAutomation.downloadPublicKey')}
                 </Button>
               </div>
               {schedule && (
                 <div className="rounded-md border p-3 space-y-2">
                   <div className="flex items-center gap-2">
                     <Switch id="sched-on" checked={schedule.enabled} onCheckedChange={(v) => saveSchedule({ enabled: v })} />
-                    <Label htmlFor="sched-on" className="text-sm">Scheduled archiving (admin)</Label>
-                    {!schedule.worker_enabled && <Badge variant="outline">worker off (AGENT_RUN_ARCHIVE_SCHEDULER)</Badge>}
-                    {schedule.running && <Badge variant="secondary">running</Badge>}
+                    <Label htmlFor="sched-on" className="text-sm">{tl('agentAutomation.scheduledArchivingAdmin')}</Label>
+                    {!schedule.worker_enabled && <Badge variant="outline">{tl('agentAutomation.workerOffAgentRunArchive')}</Badge>}
+                    {schedule.running && <Badge variant="secondary">{tl('common.running')}</Badge>}
                   </div>
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="space-y-1">
-                      <Label className="text-xs">Idle for (days)</Label>
+                      <Label className="text-xs">{tl('agentAutomation.idleForDays')}</Label>
                       <Input className="h-8 w-20" type="number" min={1} defaultValue={schedule.older_than_days}
                         onBlur={(e) => Number(e.target.value) !== schedule.older_than_days && saveSchedule({ older_than_days: Number(e.target.value) })} />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">Every (hours)</Label>
+                      <Label className="text-xs">{tl('common.everyHours')}</Label>
                       <Input className="h-8 w-20" type="number" min={1} defaultValue={schedule.interval_hours}
                         onBlur={(e) => Number(e.target.value) !== schedule.interval_hours && saveSchedule({ interval_hours: Number(e.target.value) })} />
                     </div>
                     <div className="flex items-center gap-2 pb-1">
                       <Switch id="sched-trim" checked={schedule.trim} onCheckedChange={(v) => saveSchedule({ trim: v })} />
-                      <Label htmlFor="sched-trim" className="text-xs font-normal">Trim after verify</Label>
+                      <Label htmlFor="sched-trim" className="text-xs font-normal">{tl('agentAutomation.trimAfterVerify')}</Label>
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {schedule.last_run_at
-                      ? `Last pass ${new Date(schedule.last_run_at).toLocaleString()}: ${schedule.last_result?.archived ?? 0} archived, ${schedule.last_result?.failed ?? 0} failed.`
-                      : 'No scheduled pass yet.'}
-                    {schedule.enabled && schedule.next_run_at ? ` Next: ${new Date(schedule.next_run_at).toLocaleString()}.` : ''}
+                      ? tl('agentAutomation.lastPassArchivedFailed', { value: new Date(schedule.last_run_at).toLocaleString(), value2: schedule.last_result?.archived ?? 0, value3: schedule.last_result?.failed ?? 0 })
+                      : tl('agentAutomation.noScheduledPassYet')}
+                    {schedule.enabled && schedule.next_run_at ? ' ' + tl('agentAutomation.next2', { value: new Date(schedule.next_run_at).toLocaleString() }) : ''}
                   </p>
                 </div>
               )}
               <div className="flex flex-wrap items-end gap-2">
                 <div className="space-y-1">
-                  <Label htmlFor="batch-days" className="text-xs">Archive runs idle for (days)</Label>
+                  <Label htmlFor="batch-days" className="text-xs">{tl('agentAutomation.archiveRunsIdleForDays')}</Label>
                   <Input id="batch-days" className="h-8 w-24" value={batchDays} onChange={(e) => setBatchDays(e.target.value)} />
                 </div>
                 <div className="flex items-center gap-2 pb-1">
                   <Switch id="batch-trim" checked={batchTrim} onCheckedChange={setBatchTrim} />
-                  <Label htmlFor="batch-trim" className="text-xs font-normal">Trim transcripts after verify</Label>
+                  <Label htmlFor="batch-trim" className="text-xs font-normal">{tl('agentAutomation.trimTranscriptsAfterVerify')}</Label>
                 </div>
-                <Button size="sm" disabled={busy || !(Number(batchDays) >= 1)} onClick={batchArchive}>Archive now (admin)</Button>
+                <Button size="sm" disabled={busy || !(Number(batchDays) >= 1)} onClick={batchArchive}>{tl('agentAutomation.archiveNowAdmin')}</Button>
               </div>
               <ArchiveManager archives={archives} schedule={schedule} onChanged={load} onScheduleChange={saveSchedule} />
             </CardContent>
@@ -468,61 +467,61 @@ export default function AgentAutomationPage() {
       <Dialog open={editing !== null} onOpenChange={(o) => { if (!o) setEditing(null); }}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing?.id ? 'Edit template' : 'New template'}</DialogTitle>
-            <DialogDescription>Use {'{target}'} in the objective; it becomes the run&apos;s target.</DialogDescription>
+            <DialogTitle>{editing?.id ? tl('common.editTemplate') : tl('common.newTemplate')}</DialogTitle>
+            <DialogDescription>{tl('agentAutomation.useInTheObjectiveIt', { value: '{target}' })}</DialogDescription>
           </DialogHeader>
           {editing && (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1"><Label>Name</Label>
+                <div className="space-y-1"><Label>{tl('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></div>
-                <div className="space-y-1"><Label>Category</Label>
+                <div className="space-y-1"><Label>{tl('common.category')}</Label>
                   <Select value={editing.category_id} onValueChange={(v) => setEditing({ ...editing, category_id: v })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">None</SelectItem>
+                      <SelectItem value="none">{tl('severity.none')}</SelectItem>
                       {categories.map((c) => <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>)}
                     </SelectContent>
                   </Select></div>
               </div>
-              <div className="space-y-1"><Label>Description</Label>
+              <div className="space-y-1"><Label>{tl('common.description')}</Label>
                 <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Objective</Label>
+              <div className="space-y-1"><Label>{tl('common.objective')}</Label>
                 <Textarea rows={3} value={editing.objective_template}
                   onChange={(e) => setEditing({ ...editing, objective_template: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Default targets (one per line)</Label>
+              <div className="space-y-1"><Label>{tl('agentAutomation.defaultTargetsOnePerLine')}</Label>
                 <Textarea rows={2} value={editing.targets} onChange={(e) => setEditing({ ...editing, targets: e.target.value })} /></div>
               <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1"><Label>Mode</Label>
+                <div className="space-y-1"><Label>{tl('common.mode')}</Label>
                   <Select value={editing.mode} onValueChange={(v) => setEditing({ ...editing, mode: v as 'agent' | 'assist' })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="agent">Autonomous</SelectItem><SelectItem value="assist">Step-by-step</SelectItem></SelectContent>
+                    <SelectContent><SelectItem value="agent">{tl('common.autonomous')}</SelectItem><SelectItem value="assist">{tl('common.stepByStep')}</SelectItem></SelectContent>
                   </Select></div>
-                <div className="space-y-1"><Label>Depth</Label>
+                <div className="space-y-1"><Label>{tl('common.depth')}</Label>
                   <Select value={editing.assessment_mode} onValueChange={(v) => setEditing({ ...editing, assessment_mode: v as 'standard' | 'deep' })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="standard">Standard</SelectItem><SelectItem value="deep">Deep</SelectItem></SelectContent>
+                    <SelectContent><SelectItem value="standard">{tl('common.standard')}</SelectItem><SelectItem value="deep">{tl('common.deep2')}</SelectItem></SelectContent>
                   </Select></div>
-                <div className="space-y-1"><Label>Spend limit (USD)</Label>
+                <div className="space-y-1"><Label>{tl('agentAutomation.spendLimitUsd')}</Label>
                   <Input value={editing.price_limit_usd} onChange={(e) => setEditing({ ...editing, price_limit_usd: e.target.value })} /></div>
               </div>
-              <div className="space-y-1"><Label>Playbook id (optional)</Label>
+              <div className="space-y-1"><Label>{tl('agentAutomation.playbookIdOptional')}</Label>
                 <Input value={editing.playbook_id} onChange={(e) => setEditing({ ...editing, playbook_id: e.target.value })} /></div>
               <div className="flex items-center gap-2">
                 <Switch checked={editing.targetless} onCheckedChange={(v) => setEditing({ ...editing, targetless: v })} />
-                <Label className="font-normal">Targetless (analysis-only runs)</Label>
+                <Label className="font-normal">{tl('agentAutomation.targetlessAnalysisOnlyRuns')}</Label>
               </div>
-              <div className="space-y-1"><Label>RoE profile (assessment policy JSON, optional)</Label>
+              <div className="space-y-1"><Label>{tl('agentAutomation.roeProfileAssessmentPolicyJson')}</Label>
                 <Textarea rows={3} className="font-mono text-xs" placeholder='{"oob_callbacks_allowed": false, "max_target_requests": 5000}'
                   value={editing.assessment_policy} onChange={(e) => setEditing({ ...editing, assessment_policy: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Interception rules (JSON list, optional)</Label>
+              <div className="space-y-1"><Label>{tl('agentAutomation.interceptionRulesJsonListOptional')}</Label>
                 <Textarea rows={3} className="font-mono text-xs" placeholder='[{"tool": "execute_nuclei", "action": "deny"}]'
                   value={editing.interception_rules} onChange={(e) => setEditing({ ...editing, interception_rules: e.target.value })} /></div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button disabled={busy || !editing?.name.trim()} onClick={saveTemplate}>Save</Button>
+            <Button variant="outline" onClick={() => setEditing(null)}>{tl('common.cancel')}</Button>
+            <Button disabled={busy || !editing?.name.trim()} onClick={saveTemplate}>{tl('common.save')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -530,22 +529,22 @@ export default function AgentAutomationPage() {
       <Dialog open={newTrigger !== null} onOpenChange={(o) => { if (!o) setNewTrigger(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>New trigger</DialogTitle>
-            <DialogDescription>Created disabled. Enable it from the list once you are happy with it.</DialogDescription>
+            <DialogTitle>{tl('common.newTrigger')}</DialogTitle>
+            <DialogDescription>{tl('agentAutomation.createdDisabledEnableItFrom')}</DialogDescription>
           </DialogHeader>
           {newTrigger && (
             <div className="space-y-3">
-              <div className="space-y-1"><Label>Name</Label>
+              <div className="space-y-1"><Label>{tl('common.name')}</Label>
                 <Input value={newTrigger.name} onChange={(e) => setNewTrigger({ ...newTrigger, name: e.target.value })} /></div>
               <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1"><Label>Event</Label>
+                <div className="space-y-1"><Label>{tl('common.event')}</Label>
                   <Select value={newTrigger.event_kind} onValueChange={(v) => setNewTrigger({ ...newTrigger, event_kind: v })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {Object.entries(EVENT_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
                     </SelectContent>
                   </Select></div>
-                <div className="space-y-1"><Label>Minimum severity</Label>
+                <div className="space-y-1"><Label>{tl('common.minimumSeverity')}</Label>
                   <Select value={newTrigger.min_severity} disabled={!SEVERITY_EVENTS.has(newTrigger.event_kind)}
                           onValueChange={(v) => setNewTrigger({ ...newTrigger, min_severity: v })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
@@ -556,47 +555,47 @@ export default function AgentAutomationPage() {
               </div>
               {newTrigger.event_kind === 'interval' && (
                 <div className="grid grid-cols-3 gap-3">
-                  <div className="space-y-1"><Label>Every (minutes)</Label>
+                  <div className="space-y-1"><Label>{tl('common.everyMinutes')}</Label>
                     <Input value={newTrigger.interval_minutes} onChange={(e) => setNewTrigger({ ...newTrigger, interval_minutes: e.target.value })} /></div>
-                  <div className="space-y-1"><Label>Jitter (s)</Label>
+                  <div className="space-y-1"><Label>{tl('common.jitterS')}</Label>
                     <Input value={newTrigger.jitter_seconds} onChange={(e) => setNewTrigger({ ...newTrigger, jitter_seconds: e.target.value })} /></div>
-                  <div className="space-y-1"><Label>Target</Label>
-                    <Input value={newTrigger.target} placeholder="template's first target"
+                  <div className="space-y-1"><Label>{tl('common.target')}</Label>
+                    <Input value={newTrigger.target} placeholder={tl('agentAutomation.templateSFirstTarget')}
                            onChange={(e) => setNewTrigger({ ...newTrigger, target: e.target.value })} /></div>
                 </div>
               )}
               {newTrigger.event_kind === 'tool.call' && (
-                <div className="space-y-1"><Label>Tool names</Label>
-                  <Input value={newTrigger.tool_names} placeholder="execute_sqlmap, http_*"
+                <div className="space-y-1"><Label>{tl('common.toolNames')}</Label>
+                  <Input value={newTrigger.tool_names} placeholder={tl('common.executeSqlmapHttp')}
                          onChange={(e) => setNewTrigger({ ...newTrigger, tool_names: e.target.value })} />
-                  <p className="text-xs text-muted-foreground">Fires when a run calls a matching tool; the new run targets that run&apos;s target.</p>
+                  <p className="text-xs text-muted-foreground">{tl('agentAutomation.firesWhenARunCalls')}</p>
                 </div>
               )}
-              <div className="space-y-1"><Label>When a run from this trigger is still running</Label>
+              <div className="space-y-1"><Label>{tl('agentAutomation.whenARunFromThis')}</Label>
                 <Select value={newTrigger.concurrency_policy} onValueChange={(v) => setNewTrigger({ ...newTrigger, concurrency_policy: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {Object.entries(POLICY_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
                   </SelectContent>
                 </Select></div>
-              <div className="space-y-1"><Label>Template</Label>
+              <div className="space-y-1"><Label>{tl('common.template')}</Label>
                 <Select value={newTrigger.template_id} onValueChange={(v) => setNewTrigger({ ...newTrigger, template_id: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{templates.map((t) => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}</SelectContent>
                 </Select></div>
               <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1"><Label>Cooldown (s)</Label>
+                <div className="space-y-1"><Label>{tl('common.cooldownS')}</Label>
                   <Input value={newTrigger.cooldown_seconds} onChange={(e) => setNewTrigger({ ...newTrigger, cooldown_seconds: e.target.value })} /></div>
-                <div className="space-y-1"><Label>Max at once</Label>
+                <div className="space-y-1"><Label>{tl('agentAutomation.maxAtOnce')}</Label>
                   <Input value={newTrigger.max_concurrent} onChange={(e) => setNewTrigger({ ...newTrigger, max_concurrent: e.target.value })} /></div>
-                <div className="space-y-1"><Label>Max per day</Label>
+                <div className="space-y-1"><Label>{tl('agentAutomation.maxPerDay')}</Label>
                   <Input value={newTrigger.max_per_day} onChange={(e) => setNewTrigger({ ...newTrigger, max_per_day: e.target.value })} /></div>
               </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setNewTrigger(null)}>Cancel</Button>
-            <Button disabled={busy || !newTrigger?.name.trim() || !newTrigger?.template_id} onClick={createTrigger}>Create</Button>
+            <Button variant="outline" onClick={() => setNewTrigger(null)}>{tl('common.cancel')}</Button>
+            <Button disabled={busy || !newTrigger?.name.trim() || !newTrigger?.template_id} onClick={createTrigger}>{tl('common.create')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -604,11 +603,11 @@ export default function AgentAutomationPage() {
       <Dialog open={fires !== null} onOpenChange={(o) => { if (!o) setFires(null); }}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Trigger history: {fires?.trigger.name}</DialogTitle>
-            <DialogDescription>Every matching event, including skipped and refused ones.</DialogDescription>
+            <DialogTitle>{tl('agentAutomation.triggerHistory', { name: fires?.trigger.name })}</DialogTitle>
+            <DialogDescription>{tl('agentAutomation.everyMatchingEventIncludingSkipped')}</DialogDescription>
           </DialogHeader>
           <div className="max-h-96 space-y-1 overflow-y-auto text-xs">
-            {fires?.rows.length === 0 && <p className="text-muted-foreground">No events yet.</p>}
+            {fires?.rows.length === 0 && <p className="text-muted-foreground">{tl('agentAutomation.noEventsYet')}</p>}
             {fires?.rows.map((f) => (
               <div key={f.id} className="flex items-center gap-2 border-b py-1">
                 <Badge variant={f.status === 'started' || f.status === 'merged' ? 'secondary' : 'outline'}>{f.status}</Badge>

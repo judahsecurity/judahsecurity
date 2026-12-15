@@ -5,6 +5,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Bug, Fingerprint, Server } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { STATUS_META, type AttackGraphNode } from './types';
+import { useI18n } from '@/i18n';
 
 function StatusFrame({
   status,
@@ -73,6 +74,7 @@ export function TechniqueNode({ data }: NodeProps) {
 }
 
 export function HostNode({ data }: NodeProps) {
+  const { t } = useI18n();
   const d = data as unknown as AttackGraphNode;
   return (
     <StatusFrame status={d.status} className="flex items-center gap-2.5 px-3 py-2">
@@ -80,7 +82,7 @@ export function HostNode({ data }: NodeProps) {
       <Server className="h-6 w-6 shrink-0 opacity-90" />
       <div className="min-w-0">
         <p className="truncate font-mono text-[12px] font-semibold">{d.title}</p>
-        <p className="truncate text-[10px] opacity-75">{d.subtitle || d.env || 'Host'}</p>
+        <p className="truncate text-[10px] opacity-75">{d.subtitle || d.env || t('common.host')}</p>
       </div>
     </StatusFrame>
   );

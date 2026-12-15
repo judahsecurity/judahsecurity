@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
-import { useT } from "@/i18n";
 import {
   api,
   AgentCapabilityEntry,
@@ -24,6 +23,7 @@ import {
   AgentSpecialistRun,
   AgentSpecialistTrace,
 } from "@/lib/api";
+import { useI18n, tr } from '@/i18n';
 
 const KIND_ORDER = ["goal", "hint", "intent", "wait", "capability", "fact", "finding"];
 const KIND_COLOR: Record<string, string> = {
@@ -41,7 +41,7 @@ const MAX_PER_COLUMN = 40;
 
 function errorText(err: unknown): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === "string" ? detail : "Request failed";
+  return typeof detail === "string" ? detail : tr("common.requestFailed");
 }
 
 function when(value: string | null | undefined): string {
@@ -54,6 +54,7 @@ function GraphView({ graph, selected, onSelect }: {
   selected: number | null;
   onSelect: (id: number) => void;
 }) {
+  const { t } = useI18n();
   const layout = useMemo(() => {
     const kinds = KIND_ORDER.filter((k) => graph.nodes.some((n) => n.kind === k));
     const pos = new Map<number, { x: number; y: number }>();
@@ -67,11 +68,11 @@ function GraphView({ graph, selected, onSelect }: {
   }, [graph]);
 
   if (graph.nodes.length === 0) {
-    return <p className="p-2 text-xs text-muted-foreground">No nodes yet. The graph fills as the run plans, dispatches and records facts.</p>;
+    return <p className="p-2 text-xs text-muted-foreground">{t('engineMemoryPanel.noNodesYetTheGraph')}</p>;
   }
   return (
     <div className="overflow-auto rounded-md border bg-muted/20">
-      <svg width={layout.width} height={layout.height} role="img" aria-label="Exploration graph">
+      <svg width={layout.width} height={layout.height} role="img" aria-label={t('common.explorationGraph')}>
         {layout.kinds.map((kind, col) => (
           <text key={kind} x={col * COL_W + 10} y={16} fontSize={10} className="fill-muted-foreground">
             {kind}
@@ -115,6 +116,7 @@ function GraphView({ graph, selected, onSelect }: {
  * in-scope coverage frontier (with audited waivers).
  */
 export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string; runActive: boolean }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [graph, setGraph] = useState<AgentEngineGraph | null>(null);
@@ -132,11 +134,10 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
   const [dreamer, setDreamer] = useState<AgentDreamerState | null>(null);
   const [runSet, setRunSet] = useState<{ enabled: boolean; active: number; assets: AgentRunAsset[] } | null>(null);
   const [attachValue, setAttachValue] = useState("");
-  const t = useT();
 
   const fail = useCallback(
-    (err: unknown) => toast({ title: "Engine memory", description: errorText(err), variant: "destructive" }),
-    [toast],
+    (err: unknown) => toast({ title: t('common.engineMemory'), description: errorText(err), variant: "destructive" }),
+    [toast, t],
   );
 
   const refresh = useCallback(async () => {
@@ -198,13 +199,13 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
   const waive = async (assetId: number) => {
     const reason = (waiverReason[assetId] || "").trim();
     if (reason.length < 8) {
-      toast({ title: "Coverage waiver", description: "Say why this asset is out of the run (8+ characters).", variant: "destructive" });
+      toast({ title: t('common.coverageWaiver'), description: t('engineMemoryPanel.sayWhyThisAssetIs'), variant: "destructive" });
       return;
     }
     try {
       await api.addAgentCoverageWaiver(sessionId, assetId, reason);
       setWaiverReason((prev) => ({ ...prev, [assetId]: "" }));
-      toast({ title: "Asset waived", description: "Recorded in the audit log." });
+      toast({ title: t('common.assetWaived'), description: t('engineMemoryPanel.recordedInTheAuditLog') });
       refresh();
     } catch (err) {
       fail(err);
@@ -267,9 +268,9 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Brain className="h-4 w-4" /> Engine memory
+          <Brain className="h-4 w-4" /> {t('common.engineMemory')}
         </CardTitle>
-        <Button size="sm" variant="ghost" onClick={refresh} disabled={loading} aria-label="Refresh engine memory">
+        <Button size="sm" variant="ghost" onClick={refresh} disabled={loading} aria-label={t('engineMemoryPanel.refreshEngineMemory')}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
         </Button>
       </CardHeader>
@@ -280,15 +281,15 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
               {kind} {Object.values(byStatus).reduce((a, b) => a + b, 0)}
             </Badge>
           ))}
-          {graph && !graph.enabled && <Badge variant="secondary" className="text-[10px]">graph off</Badge>}
+          {graph && !graph.enabled && <Badge variant="secondary" className="text-[10px]">{t('common.graphOff')}</Badge>}
         </div>
         <Tabs defaultValue="graph">
           <TabsList className="h-8 flex-wrap">
-            <TabsTrigger value="graph" className="text-xs">Graph</TabsTrigger>
-            <TabsTrigger value="facts" className="text-xs">Facts {facts.length ? `(${facts.length})` : ""}</TabsTrigger>
-            <TabsTrigger value="ledger" className="text-xs">Ledger</TabsTrigger>
-            <TabsTrigger value="traces" className="text-xs">Traces</TabsTrigger>
-            <TabsTrigger value="coverage" className="text-xs">Coverage</TabsTrigger>
+            <TabsTrigger value="graph" className="text-xs">{t('nav.graph')}</TabsTrigger>
+            <TabsTrigger value="facts" className="text-xs">{t('engineMemoryPanel.facts', { value: facts.length ? `(${facts.length})` : "" })}</TabsTrigger>
+            <TabsTrigger value="ledger" className="text-xs">{t('common.ledger')}</TabsTrigger>
+            <TabsTrigger value="traces" className="text-xs">{t('common.traces')}</TabsTrigger>
+            <TabsTrigger value="coverage" className="text-xs">{t('common.coverage')}</TabsTrigger>
             <TabsTrigger value="run-assets" className="text-xs">
               {t("runAssets.tab")} {runSet?.active ? `(${runSet.active})` : ""}
             </TabsTrigger>
@@ -304,7 +305,7 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
                 </div>
                 <p className="text-muted-foreground">
                   {node.status || "-"} · {node.origin} · {node.ref}
-                  {node.asset_ids.length > 0 && ` · assets ${node.asset_ids.join(", ")}`}
+                  {node.asset_ids.length > 0 && ' ' + t('engineMemoryPanel.assets', { value: node.asset_ids.join(", ") })}
                 </p>
                 {[...(node.incoming || []).map((n) => ({ ...n, dir: "←" })), ...(node.outgoing || []).map((n) => ({ ...n, dir: "→" }))].map((n) => (
                   <button key={`${n.dir}${n.id}${n.edge}`} type="button" className="block text-left hover:underline" onClick={() => openNode(n.id)}>
@@ -321,17 +322,17 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
           </TabsContent>
 
           <TabsContent value="facts" className="space-y-1">
-            {facts.length === 0 && <p className="text-xs text-muted-foreground">No facts recorded.</p>}
+            {facts.length === 0 && <p className="text-xs text-muted-foreground">{t('engineMemoryPanel.noFactsRecorded')}</p>}
             {facts.map((f) => (
               <div key={f.id} className="rounded-md border p-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1">
                   <Badge variant={f.outcome === "negative" ? "secondary" : "outline"} className="text-[10px]">{f.outcome}</Badge>
-                  <Badge variant="outline" className="text-[10px]">{f.origin}{f.verified ? "" : " · unverified"}</Badge>
+                  <Badge variant="outline" className="text-[10px]">{f.origin}{f.verified ? "" : ' ' + t('common.unverified')}</Badge>
                   <Badge variant="outline" className="text-[10px]">{f.confidence}</Badge>
                   <span>{f.summary}</span>
                 </div>
                 <p className="mt-0.5 text-muted-foreground">
-                  {f.scope}{f.evidence_ids.length > 0 && ` · evidence ${f.evidence_ids.join(", ")}`}
+                  {f.scope}{f.evidence_ids.length > 0 && ' ' + t('engineMemoryPanel.evidence', { value: f.evidence_ids.join(", ") })}
                 </p>
               </div>
             ))}
@@ -340,51 +341,51 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
           <TabsContent value="ledger" className="space-y-3">
             <div className="space-y-1">
               <p className="text-xs font-medium">
-                Capabilities {caps?.strict && <Badge variant="secondary" className="ml-1 text-[10px]">strict</Badge>}
+                {t('common.capabilities')} {caps?.strict && <Badge variant="secondary" className="ml-1 text-[10px]">{t('common.strict')}</Badge>}
               </p>
-              {(caps?.capabilities || []).length === 0 && <p className="text-xs text-muted-foreground">None recorded.</p>}
+              {(caps?.capabilities || []).length === 0 && <p className="text-xs text-muted-foreground">{t('common.noneRecorded')}</p>}
               {(caps?.capabilities || []).map((c) => (
                 <div key={c.id} className="rounded-md border p-2 text-xs">
                   <Badge variant={c.status === "closed" ? "secondary" : "outline"} className="mr-1 text-[10px]">{c.status}</Badge>
-                  {c.holder} can {c.verb} {c.object}
+                  {t('engineMemoryPanel.can', { holder: c.holder, verb: c.verb, object: c.object })}
                   {c.close_reason && <p className="text-muted-foreground">closed: {c.close_reason}</p>}
                   {c.proving_ids.length > 0 && <p className="text-muted-foreground">proof: {c.proving_ids.join(", ")}</p>}
                 </div>
               ))}
             </div>
             <div className="space-y-1">
-              <p className="text-xs font-medium">Planning waits</p>
-              {waits.length === 0 && <p className="text-xs text-muted-foreground">No open checkpoints.</p>}
+              <p className="text-xs font-medium">{t('common.planningWaits')}</p>
+              {waits.length === 0 && <p className="text-xs text-muted-foreground">{t('engineMemoryPanel.noOpenCheckpoints')}</p>}
               {waits.map((w) => (
                 <div key={w.id} className="rounded-md border p-2 text-xs">
                   <p>{w.reason}</p>
-                  <p className="text-muted-foreground">revisit when: {w.revisit_condition || "-"} · since {when(w.since)}</p>
+                  <p className="text-muted-foreground">{t('engineMemoryPanel.revisitWhenSince', { value: w.revisit_condition || "-", since: when(w.since) })}</p>
                 </div>
               ))}
             </div>
             {dreamer && (
               <div className="flex items-center justify-between rounded-md border p-2 text-xs">
                 <div>
-                  <p className="font-medium">Dreamer</p>
+                  <p className="font-medium">{t('common.dreamer')}</p>
                   <p className="text-muted-foreground">
-                    {dreamer.global_enabled ? `${dreamer.runs_today}/${dreamer.daily_cap} today · ${dreamer.total_runs} total` : "Disabled on this server (AGENT_DREAMER)."}
-                    {dreamer.last_error && ` · last error: ${dreamer.last_error}`}
+                    {dreamer.global_enabled ? `${dreamer.runs_today}/${dreamer.daily_cap} today · ${dreamer.total_runs} total` : t('engineMemoryPanel.disabledOnThisServerAgent')}
+                    {dreamer.last_error && ' ' + t('engineMemoryPanel.lastError', { last_error: dreamer.last_error })}
                   </p>
                 </div>
-                <Switch checked={dreamer.enabled} disabled={!dreamer.global_enabled} onCheckedChange={toggleDreamer} aria-label="Dreamer for this session" />
+                <Switch checked={dreamer.enabled} disabled={!dreamer.global_enabled} onCheckedChange={toggleDreamer} aria-label={t('engineMemoryPanel.dreamerForThisSession')} />
               </div>
             )}
           </TabsContent>
 
           <TabsContent value="traces" className="space-y-2">
             <div className="flex gap-1">
-              <Input value={traceQuery} onChange={(e) => setTraceQuery(e.target.value)} placeholder="Search specialist tool output"
+              <Input value={traceQuery} onChange={(e) => setTraceQuery(e.target.value)} placeholder={t('engineMemoryPanel.searchSpecialistToolOutput')}
                 className="h-8 text-xs" onKeyDown={(e) => e.key === "Enter" && searchTraces()} />
-              <Button size="sm" variant="outline" onClick={searchTraces} aria-label="Search traces"><Search className="h-3.5 w-3.5" /></Button>
+              <Button size="sm" variant="outline" onClick={searchTraces} aria-label={t('common.searchTraces')}><Search className="h-3.5 w-3.5" /></Button>
             </div>
             {hits !== null && (
               <div className="space-y-1">
-                {hits.length === 0 && <p className="text-xs text-muted-foreground">No matches.</p>}
+                {hits.length === 0 && <p className="text-xs text-muted-foreground">{t('common.noMatches')}</p>}
                 {hits.map((h) => (
                   <button key={h.id} type="button" className="block w-full rounded-md border p-2 text-left text-xs hover:bg-muted/40" onClick={() => openTrace(h.id)}>
                     <span className="font-medium">{h.specialist}</span> · {h.tool || h.kind}
@@ -397,23 +398,23 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
               <div key={r.run_key} className="rounded-md border p-2 text-xs">
                 <div className="flex items-center gap-1">
                   <span className="font-medium">{r.specialist}</span>
-                  <Badge variant="outline" className="text-[10px]">{r.tools} tools{r.failed_tools ? `, ${r.failed_tools} failed` : ""}</Badge>
+                  <Badge variant="outline" className="text-[10px]">{t('engineMemoryPanel.tools', { tools: r.tools, value: r.failed_tools ? `, ${r.failed_tools} failed` : "" })}</Badge>
                   {r.verdict && <Badge variant="outline" className="text-[10px]">{r.verdict}</Badge>}
                   {r.report_id && (
-                    <Button size="sm" variant="ghost" className="ml-auto h-6 px-2 text-[10px]" onClick={() => openTrace(r.report_id as number)}>report</Button>
+                    <Button size="sm" variant="ghost" className="ml-auto h-6 px-2 text-[10px]" onClick={() => openTrace(r.report_id as number)}>{t('common.report')}</Button>
                   )}
                 </div>
                 {r.summary && <p className="line-clamp-2 text-muted-foreground">{r.summary}</p>}
               </div>
             ))}
-            {runs.length === 0 && hits === null && <p className="text-xs text-muted-foreground">No specialist runs persisted yet.</p>}
+            {runs.length === 0 && hits === null && <p className="text-xs text-muted-foreground">{t('engineMemoryPanel.noSpecialistRunsPersistedYet')}</p>}
             {trace && (
               <div className="space-y-1 rounded-md border p-2 text-xs">
                 <p className="font-medium">{trace.specialist} · {trace.tool || trace.kind} {trace.success ? "" : "(failed)"}</p>
                 <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-1 text-[10px]">{trace.summary || trace.error}</pre>
                 {trace.next_offset != null && (
                   <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => openTrace(trace.id, trace.next_offset as number)}>
-                    Next page ({trace.next_offset}/{trace.total_chars})
+                    {t('engineMemoryPanel.nextPage', { next_offset: trace.next_offset, total_chars: trace.total_chars })}
                   </Button>
                 )}
               </div>
@@ -423,7 +424,7 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
           <TabsContent value="coverage" className="space-y-2">
             {frontier && (
               <p className="text-xs text-muted-foreground">
-                {frontier.tested}/{frontier.total} in-scope assets tested · {frontier.waived.length} waived · {frontier.untested.length} untested
+                {t('engineMemoryPanel.inScopeAssetsTestedWaived', { tested: frontier.tested, total: frontier.total, waivedCount: frontier.waived.length, untestedCount: frontier.untested.length })}
               </p>
             )}
             {(frontier?.untested || []).map((a) => {
@@ -434,10 +435,10 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
                   {a.run_source && <Badge variant="outline" className="text-[10px]">{sourceLabel(a.run_source)}</Badge>}
                   {assetId != null ? (
                     <>
-                      <Input value={waiverReason[assetId] || ""} placeholder="Why skip it"
+                      <Input value={waiverReason[assetId] || ""} placeholder={t('engineMemoryPanel.whySkipIt')}
                         onChange={(e) => setWaiverReason((prev) => ({ ...prev, [assetId]: e.target.value }))}
                         className="h-7 w-40 text-xs" />
-                      <Button size="sm" variant="outline" className="h-7" onClick={() => waive(assetId)} aria-label={`Waive ${a.value}`}>
+                      <Button size="sm" variant="outline" className="h-7" onClick={() => waive(assetId)} aria-label={t('engineMemoryPanel.waive', { value: a.value })}>
                         <ShieldOff className="h-3.5 w-3.5" />
                       </Button>
                     </>
@@ -447,14 +448,14 @@ export function EngineMemoryPanel({ sessionId, runActive }: { sessionId: string;
                 </div>
               );
             })}
-            {waivers.length > 0 && <p className="pt-1 text-xs font-medium">Waivers</p>}
+            {waivers.length > 0 && <p className="pt-1 text-xs font-medium">{t('common.waivers')}</p>}
             {waivers.map((w) => (
               <div key={w.id} className="flex items-center gap-1 rounded-md border p-2 text-xs">
                 <div className="min-w-0 flex-1">
                   <p className="truncate">{w.asset_value} <Badge variant="outline" className="text-[10px]">{w.scope}</Badge></p>
                   <p className="text-muted-foreground">{w.reason} · {w.created_by}</p>
                 </div>
-                <Button size="sm" variant="ghost" className="h-7" onClick={() => revoke(w.id)} aria-label="Revoke waiver">
+                <Button size="sm" variant="ghost" className="h-7" onClick={() => revoke(w.id)} aria-label={t('common.revokeWaiver')}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>

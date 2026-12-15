@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ChevronDown, ChevronUp, Compass, Lock, Unlock } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 export type HuntQueueItem = {
   priority?: string;
@@ -36,6 +37,7 @@ export function CapabilityMapPanel({
   collapsed = false,
   onToggleCollapse,
 }: Props) {
+  const { t } = useI18n();
   if (!map) return null;
 
   const score = typeof map.quality_score === 'number' ? map.quality_score : 0;
@@ -48,11 +50,11 @@ export function CapabilityMapPanel({
       <CardHeader className="py-3 px-4 flex flex-row items-center justify-between space-y-0">
         <CardTitle className="text-sm font-medium flex items-center gap-2">
           <Compass className="h-4 w-4 text-primary" />
-          Application capability map
+          {t('capabilityMapPanel.applicationCapabilityMap')}
         </CardTitle>
         <div className="flex items-center gap-2">
           <Badge variant={map.ready_for_attack ? 'default' : 'outline'} className="text-[10px]">
-            {map.ready_for_attack ? 'ready' : 'thin'}
+            {map.ready_for_attack ? t('common.ready') : t('common.thin')}
           </Badge>
           <Badge variant="outline" className="text-[10px] font-mono">
             q={score.toFixed(2)}
@@ -73,16 +75,16 @@ export function CapabilityMapPanel({
               ) : (
                 <Unlock className="h-3.5 w-3.5" />
               )}
-              {authed ? 'authenticated session' : 'unauthenticated'}
+              {authed ? t('common.authenticatedSession') : t('common.unauthenticated')}
             </span>
             {typeof authSession?.cookie_count === 'number' && (
-              <span>· {authSession.cookie_count} cookies</span>
+              <span>{t('capabilityMapPanel.cookies', { cookie_count: authSession.cookie_count })}</span>
             )}
             {typeof map.api_sample_count === 'number' && map.api_sample_count > 0 && (
-              <span>· {map.api_sample_count} replay samples</span>
+              <span>{t('capabilityMapPanel.replaySamples', { api_sample_count: map.api_sample_count })}</span>
             )}
             {typeof map.discovered_link_count === 'number' && (
-              <span>· {map.discovered_link_count} links observed</span>
+              <span>{t('capabilityMapPanel.linksObserved', { discovered_link_count: map.discovered_link_count })}</span>
             )}
           </div>
 
@@ -99,7 +101,7 @@ export function CapabilityMapPanel({
           {queue.length > 0 ? (
             <div className="space-y-1.5">
               <p className="text-[10px] uppercase tracking-widest text-muted-foreground font-semibold">
-                Hunt queue
+                {t('common.huntQueue')}
               </p>
               <ol className="space-y-1.5">
                 {queue.slice(0, 8).map((h, i) => (
@@ -117,7 +119,7 @@ export function CapabilityMapPanel({
                             : 'text-[10px]'
                         }
                       >
-                        {h.priority || 'med'}
+                        {h.priority || t('common.med')}
                       </Badge>
                       <span className="font-medium">{h.hunt}</span>
                     </div>
@@ -130,7 +132,7 @@ export function CapabilityMapPanel({
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Run execute_deep_crawl to browse the app and fill this map.
+              {t('capabilityMapPanel.runExecuteDeepCrawlTo')}
             </p>
           )}
         </CardContent>

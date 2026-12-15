@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { api, getApiErrorMessage, type FindingAssetGroup, type FindingRunGroup } from '@/lib/api';
+import { useI18n } from '@/i18n';
 
 const SEV_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 const SEV_CLASS: Record<string, string> = {
@@ -29,6 +30,7 @@ export function FindingGroupsView({ by, includeOutOfScope, onOpenFinding }: {
   includeOutOfScope?: boolean;
   onOpenFinding: (id: number) => void;
 }) {
+  const { t } = useI18n();
   const [groups, setGroups] = useState<FindingRunGroup[] | FindingAssetGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -54,12 +56,12 @@ export function FindingGroupsView({ by, includeOutOfScope, onOpenFinding }: {
   return (
     <Card className="overflow-hidden border-border/70">
       <div className="border-b border-border/70 bg-muted/20 px-4 py-3 text-sm font-semibold">
-        Grouped by {by === 'run' ? 'agent run' : 'root domain and asset'}
+        {t('common.groupedBy')} {by === 'run' ? t('common.agentRun') : t('findingGroupsView.rootDomainAndAsset')}
       </div>
       <div className="max-h-[420px] overflow-y-auto p-2 text-sm">
         {loading && <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin" /></div>}
         {error && <p className="p-3 text-destructive">{error}</p>}
-        {!loading && !error && groups.length === 0 && <p className="p-3 text-muted-foreground">No findings to group.</p>}
+        {!loading && !error && groups.length === 0 && <p className="p-3 text-muted-foreground">{t('findingGroupsView.noFindingsToGroup')}</p>}
         {!loading && by === 'run' && (groups as FindingRunGroup[]).map((g) => {
           const key = g.session_id || 'none';
           return (
@@ -67,8 +69,8 @@ export function FindingGroupsView({ by, includeOutOfScope, onOpenFinding }: {
               <button type="button" className="flex w-full items-center gap-2 px-2 py-1.5 text-left" onClick={() => toggle(key)}>
                 {open.has(key) ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                 <span className="flex-1 truncate">
-                  {g.session_id ? (g.title || g.session_id.slice(0, 8)) : 'Not from an agent run'}
-                  {g.session_id && !g.exists && <span className="ml-2 text-xs text-muted-foreground">(run deleted)</span>}
+                  {g.session_id ? (g.title || g.session_id.slice(0, 8)) : t('findingGroupsView.notFromAnAgentRun')}
+                  {g.session_id && !g.exists && <span className="ml-2 text-xs text-muted-foreground">{t('common.runDeleted')}</span>}
                 </span>
                 <SeverityCounts counts={g.by_severity} />
                 <Badge variant="outline">{g.total}</Badge>
@@ -76,7 +78,7 @@ export function FindingGroupsView({ by, includeOutOfScope, onOpenFinding }: {
               {open.has(key) && (
                 <div className="ml-8 space-y-0.5 pb-2">
                   {g.session_id && g.exists && (
-                    <Link href={`/agent?session=${encodeURIComponent(g.session_id)}`} className="text-xs text-primary hover:underline">Open run</Link>
+                    <Link href={`/agent?session=${encodeURIComponent(g.session_id)}`} className="text-xs text-primary hover:underline">{t('common.openRun')}</Link>
                   )}
                   {g.items.map((f) => (
                     <button key={f.id} type="button" onClick={() => onOpenFinding(f.id)}
@@ -87,7 +89,7 @@ export function FindingGroupsView({ by, includeOutOfScope, onOpenFinding }: {
                     </button>
                   ))}
                   {g.items.length < g.total && (
-                    <p className="px-2 text-xs text-muted-foreground">{g.total - g.items.length} more not shown</p>
+                    <p className="px-2 text-xs text-muted-foreground">{t('findingGroupsView.moreNotShown', { value: g.total - g.items.length })}</p>
                   )}
                 </div>
               )}

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { useI18n, tr, type MessageKey } from '@/i18n';
 
 interface OrgWeight {
   weight: number;
@@ -14,28 +15,29 @@ interface OrgWeight {
   source: 'organization' | 'default';
 }
 
-const GROUPS: { title: string; keys: [string, string][] }[] = [
+const GROUPS: { title: string; keys: [string, MessageKey][] }[] = [
   {
-    title: 'Impact',
+    get title() { return tr('common.impact'); },
     keys: [
-      ['business_impact', 'Business Impact'],
-      ['network_location', 'Network Location'],
-      ['vulnerability_severity', 'Vulnerability Severity'],
+      ['business_impact', 'riskFactorTriagePanel.businessImpact'],
+      ['network_location', 'riskFactorTriagePanel.networkLocation'],
+      ['vulnerability_severity', 'riskFactorTriagePanel.vulnerabilitySeverity'],
     ],
   },
   {
-    title: 'Likelihood',
+    get title() { return tr('common.likelihood'); },
     keys: [
-      ['skill_level', 'Skill Level'],
-      ['ease_of_discovery', 'Ease of Discovery'],
-      ['ease_of_exploit', 'Ease of Exploit'],
-      ['awareness', 'Awareness'],
+      ['skill_level', 'riskFactorTriagePanel.skillLevel'],
+      ['ease_of_discovery', 'riskFactorTriagePanel.easeOfDiscovery'],
+      ['ease_of_exploit', 'riskFactorTriagePanel.easeOfExploit'],
+      ['awareness', 'riskFactorTriagePanel.awareness'],
     ],
   },
 ];
 
 /** Organization-wide default weight (1–4) for each severity factor. */
 export function SeverityWeightsCard() {
+  const { t } = useI18n();
   const [weights, setWeights] = useState<Record<string, OrgWeight> | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<Record<string, number>>({});
@@ -71,9 +73,9 @@ export function SeverityWeightsCard() {
       const res = await api.setSeverityWeights(payload);
       setWeights(res.weights);
       setDraft({});
-      toast({ title: 'Default weights saved', description: 'Open findings are being re-scored.' });
+      toast({ title: t('severityWeightsCard.defaultWeightsSaved'), description: t('severityWeightsCard.openFindingsAreBeingRe') });
     } catch (err) {
-      toast({ title: 'Could not save weights', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('severityWeightsCard.couldNotSaveWeights'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -89,11 +91,10 @@ export function SeverityWeightsCard() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Scale className="h-5 w-5" />
-          Severity Scoring Weights
+          {t('severityWeightsCard.severityScoringWeights')}
         </CardTitle>
         <CardDescription>
-          How much each factor counts in Risk = Likelihood × Impact for your organization. These weights apply
-          automatically during finding triage.
+          {t('severityWeightsCard.howMuchEachFactorCounts')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -107,9 +108,9 @@ export function SeverityWeightsCard() {
                 const custom = current(key) !== w?.platform_default;
                 return (
                   <div key={key} className="flex items-center gap-3 text-sm flex-wrap">
-                    <span className="w-48 shrink-0">{label}</span>
+                    <span className="w-48 shrink-0">{t(label)}</span>
                     <select
-                      aria-label={`${label} default weight`}
+                      aria-label={t('severityWeightsCard.defaultWeight', { label: t(label) })}
                       className={cn(
                         'h-8 rounded-md border bg-background px-2 text-xs',
                         custom && 'border-blue-500/40 text-blue-400',
@@ -120,12 +121,12 @@ export function SeverityWeightsCard() {
                       {[4, 3, 2, 1].map((n) => (
                         <option key={n} value={n}>
                           ×{n} — {labels[String(n)] ?? ''}
-                          {n === w?.platform_default ? ' (platform default)' : ''}
+                          {n === w?.platform_default ? ' ' + t('common.platformDefault') : ''}
                         </option>
                       ))}
                     </select>
                     <span className="text-xs text-muted-foreground">
-                      {pct(key)}% of {group.title.toLowerCase()}
+                      {t('severityWeightsCard.of', { key: pct(key), value: group.title.toLowerCase() })}
                     </span>
                   </div>
                 );
@@ -135,11 +136,11 @@ export function SeverityWeightsCard() {
         })}
         <div className="flex gap-2 justify-end">
           <Button variant="outline" size="sm" disabled={saving} onClick={() => save(true)}>
-            Reset to platform defaults
+            {t('severityWeightsCard.resetToPlatformDefaults')}
           </Button>
           <Button size="sm" disabled={!dirty || saving} onClick={() => save(false)}>
             {saving && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />}
-            Save weights
+            {t('common.saveWeights')}
           </Button>
         </div>
       </CardContent>

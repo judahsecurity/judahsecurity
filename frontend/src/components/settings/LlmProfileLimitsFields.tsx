@@ -71,10 +71,10 @@ export function LlmProfileLimitsFields({ format, value, onChange }: {
           <select className={SELECT} value={value.reasoning_effort}
             onChange={(e) => onChange('reasoning_effort', e.target.value as LlmProfileLimitsDraft['reasoning_effort'])}>
             <option value="">{t('llmLimits.off')}</option>
-            <option value="minimal">minimal</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
+            <option value="minimal">{t('llmLimits.effortMinimal')}</option>
+            <option value="low">{t('llmLimits.effortLow')}</option>
+            <option value="medium">{t('llmLimits.effortMedium')}</option>
+            <option value="high">{t('llmLimits.effortHigh')}</option>
           </select>
           <p className="text-xs text-muted-foreground">{t('llmLimits.effortHint')}</p>
         </div>

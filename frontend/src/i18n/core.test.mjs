@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { interpolate, intlLocale, matchLocale, placeholders, resolveLocale, translate } from './core.mjs';
+import { getActiveLocale, interpolate, intlLocale, matchLocale, parseMessage, placeholders, pluralArgs, resolveLocale, setActiveLocale, translate } from './core.mjs';
 
 const catalogues = {
   en: { 'a.hello': 'Hello {name}', 'a.only': 'English only' },
@@ -56,4 +56,42 @@ test('resolveLocale: saved choice beats browser, English is the default', () => 
 test('intlLocale maps codes to Intl tags', () => {
   assert.equal(intlLocale('de'), 'de-DE');
   assert.equal(intlLocale('zh-CN'), 'zh-CN');
+});
+
+test('plural blocks pick the branch by Intl.PluralRules and format #', () => {
+  const msg = '{count, plural, =0 {No hosts} one {# host} other {# hosts}} in {zone}';
+  assert.equal(interpolate(msg, { count: 0, zone: 'dmz' }), 'No hosts in dmz');
+  assert.equal(interpolate(msg, { count: 1, zone: 'dmz' }), '1 host in dmz');
+  assert.equal(interpolate(msg, { count: 1234, zone: 'dmz' }), '1,234 hosts in dmz');
+  assert.equal(interpolate(msg, { count: 1234, zone: 'dmz' }, 'de'), '1.234 hosts in dmz');
+  // a missing count falls back to "other" and keeps the placeholder visible
+  assert.equal(interpolate('{n, plural, one {# x} other {# xs}}', {}), '{n} xs');
+});
+
+test('plural categories follow the locale', () => {
+  const fr = '{n, plural, one {# élément} other {# éléments}}';
+  // French treats 0 and 1 as "one"; English treats 0 as "other".
+  assert.equal(interpolate(fr, { n: 0 }, 'fr'), '0 élément');
+  assert.equal(interpolate('{n, plural, one {# item} other {# items}}', { n: 0 }, 'en'), '0 items');
+  assert.equal(translate({ en: { k: '{n, plural, one {# file} other {# files}}' } }, 'en', 'k', { n: 2 }), '2 files');
+});
+
+test('plural placeholders include the count and branch arguments', () => {
+  assert.deepEqual(placeholders('{n, plural, one {# by {who}} other {# by {who} in {where}}}'), ['n', 'where', 'who']);
+  assert.deepEqual(pluralArgs('{n, plural, one {#} other {#}} {m}'), ['n']);
+  assert.throws(() => parseMessage('{n, plural, one {#}}'), /other/);
+  assert.throws(() => parseMessage('{n, plural, lots {#} other {#}}'), /unknown plural category/);
+});
+
+test('malformed messages render raw instead of throwing', () => {
+  assert.equal(interpolate('{n, plural, one {#}}', { n: 1 }), '{n, plural, one {#}}');
+});
+
+test('active locale is shared with non-React callers', () => {
+  assert.equal(getActiveLocale(), 'en');
+  setActiveLocale('ja');
+  assert.equal(getActiveLocale(), 'ja');
+  setActiveLocale('xx');
+  assert.equal(getActiveLocale(), 'ja');
+  setActiveLocale('en');
 });

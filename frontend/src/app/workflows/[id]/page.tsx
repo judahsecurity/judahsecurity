@@ -35,11 +35,13 @@ import type {
   WorkflowScript,
   WorkflowSummary,
 } from '@/components/workflows/types';
+import { useI18n } from '@/i18n';
 
 let _id = 0;
 const nid = (prefix: string) => `${prefix}_${Date.now()}_${++_id}`;
 
 export default function WorkflowEditorPage() {
+  const { t } = useI18n();
   const params = useParams();
   const router = useRouter();
   const { toast } = useToast();
@@ -85,11 +87,11 @@ export default function WorkflowEditorPage() {
       setEdges((graph.edges || []).map((e: any) => ({ ...e, type: e.type || 'default' })));
       graphRef.current = { nodes: flowNodes, edges: graph.edges || [] };
     } catch (e: any) {
-      toast({ title: 'Failed to load workflow', description: e?.message, variant: 'destructive' });
+      toast({ title: t('workflowsIdDetail.failedToLoadWorkflow'), description: e?.message, variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [workflowId, toast]);
+  }, [workflowId, toast, t]);
 
   useEffect(() => {
     if (!Number.isNaN(workflowId)) loadAll();
@@ -167,7 +169,7 @@ export default function WorkflowEditorPage() {
       position: { x: 80, y: 180 },
       data: {
         nodeKind: 'primitive',
-        label: 'Seed Domain',
+        label: t('common.seedDomain'),
         value_key: 'domain',
         port: { name: 'domain', type: 'STRING', required: true },
         inputPorts: [],
@@ -184,7 +186,7 @@ export default function WorkflowEditorPage() {
       position: { x: 720, y: 180 },
       data: {
         nodeKind: 'sink',
-        label: 'Output',
+        label: t('common.output'),
         port: { name: 'urls', type: 'FILE_LIST' },
         inputPorts: [{ name: 'urls', type: 'FILE_LIST' }],
         outputPorts: [],
@@ -213,10 +215,10 @@ export default function WorkflowEditorPage() {
     try {
       const graph = fromFlowGraph(graphRef.current.nodes, graphRef.current.edges);
       await api.saveWorkflowVersion(workflowId, { graph });
-      toast({ title: 'Workflow saved' });
+      toast({ title: t('common.workflowSaved') });
       await loadAll();
     } catch (e: any) {
-      toast({ title: 'Save failed', description: e?.message, variant: 'destructive' });
+      toast({ title: t('common.saveFailed'), description: e?.message, variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -229,7 +231,7 @@ export default function WorkflowEditorPage() {
         inputs: runDomain.trim() ? { domain: runDomain.trim() } : {},
       });
       setRunOpen(false);
-      toast({ title: `Run #${run.id} started` });
+      toast({ title: t('workflowsIdDetail.runStarted', { id: run.id }) });
       const detail = await api.getWorkflowRun(run.id);
       setActiveRun(detail);
       setRuns((prev) => [detail, ...prev.filter((r) => r.id !== detail.id)]);
@@ -247,7 +249,7 @@ export default function WorkflowEditorPage() {
         }
       }, 2500);
     } catch (e: any) {
-      toast({ title: 'Run failed to start', description: e?.message, variant: 'destructive' });
+      toast({ title: t('workflowsIdDetail.runFailedToStart'), description: e?.message, variant: 'destructive' });
     }
   };
 
@@ -266,7 +268,7 @@ export default function WorkflowEditorPage() {
         }, 2500);
       }
     } catch (e: any) {
-      toast({ title: 'Failed to load run', description: e?.message, variant: 'destructive' });
+      toast({ title: t('workflowsIdDetail.failedToLoadRun'), description: e?.message, variant: 'destructive' });
     }
   };
 
@@ -279,7 +281,7 @@ export default function WorkflowEditorPage() {
     return (
       <MainLayout>
         <div className="flex items-center justify-center h-[70vh] text-muted-foreground gap-2">
-          <Loader2 className="h-5 w-5 animate-spin" /> Loading editor…
+          <Loader2 className="h-5 w-5 animate-spin" /> {t('common.loadingEditor')}
         </div>
       </MainLayout>
     );
@@ -289,23 +291,23 @@ export default function WorkflowEditorPage() {
     <MainLayout>
       <Header
         title={workflow.name}
-        subtitle={workflow.description || `${workflow.kind} · org ${workflow.organization_id}`}
+        subtitle={workflow.description || t('workflowsIdDetail.org', { kind: workflow.kind, organization_id: workflow.organization_id })}
       />
 
       <div className="flex items-center gap-2 px-6 py-2 border-b border-border bg-card/30">
         <Button variant="outline" size="sm" onClick={() => router.push('/workflows')}>
-          <ArrowLeft className="h-4 w-4 mr-1" /> Back
+          <ArrowLeft className="h-4 w-4 mr-1" /> {t('common.back')}
         </Button>
         <Button variant="outline" size="sm" onClick={() => setScriptOpen(true)}>
-          <FileCode2 className="h-4 w-4 mr-1" /> Scripts
+          <FileCode2 className="h-4 w-4 mr-1" /> {t('common.scripts')}
         </Button>
         <div className="flex-1" />
         <Button variant="outline" size="sm" onClick={save} disabled={saving}>
           {saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Save className="h-4 w-4 mr-1" />}
-          Save
+          {t('common.save')}
         </Button>
         <Button size="sm" onClick={() => setRunOpen(true)}>
-          <Play className="h-4 w-4 mr-1" /> Run
+          <Play className="h-4 w-4 mr-1" /> {t('common.run')}
         </Button>
       </div>
 
@@ -355,25 +357,25 @@ export default function WorkflowEditorPage() {
       <Dialog open={runOpen} onOpenChange={setRunOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Run Loom workflow</DialogTitle>
+            <DialogTitle>{t('workflowsIdDetail.runLoomWorkflow')}</DialogTitle>
           </DialogHeader>
           <div className="space-y-2">
-            <Label>Seed domain</Label>
+            <Label>{t('common.seedDomain2')}</Label>
             <Input
               placeholder="example.com"
               value={runDomain}
               onChange={(e) => setRunDomain(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              Mapped to primitive input key <code>domain</code>. Save happens before run.
+              {t('workflowsIdDetail.mappedToPrimitiveInputKey')} <code>domain</code>{t('workflowsIdDetail.saveHappensBeforeRun')}
             </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRunOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button onClick={startRun}>
-              <Play className="h-4 w-4 mr-1" /> Start run
+              <Play className="h-4 w-4 mr-1" /> {t('common.startRun')}
             </Button>
           </DialogFooter>
         </DialogContent>

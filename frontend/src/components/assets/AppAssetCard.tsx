@@ -3,6 +3,7 @@
 import { Smartphone } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useI18n } from '@/i18n';
 
 /** Fields of a mobile application asset (asset_type APP, parity T56). */
 export interface AppAssetLike {
@@ -42,6 +43,7 @@ function Row({ label, value, mono = false }: { label: string; value: React.React
 
 /** Mobile app details: identity, last static surface ingest, coverage-only scope note. */
 export function AppAssetCard({ asset }: { asset: AppAssetLike }) {
+  const { t } = useI18n();
   const info = appAssetInfo(asset);
   const surface = (asset.metadata_?.android_surface || {}) as Record<string, any>;
   return (
@@ -49,24 +51,23 @@ export function AppAssetCard({ asset }: { asset: AppAssetLike }) {
       <CardHeader>
         <div className="flex items-center gap-2">
           <Smartphone className="h-5 w-5" />
-          <CardTitle>Mobile application</CardTitle>
-          <Badge variant="outline" className="ml-auto">coverage only</Badge>
+          <CardTitle>{t('common.mobileApplication')}</CardTitle>
+          <Badge variant="outline" className="ml-auto">{t('common.coverageOnly')}</Badge>
         </div>
         <CardDescription>
-          A scope root for static app coverage. It grants no network access: hosts the app talks to
-          are separate assets only when they are in scope.
+          {t('appAssetCard.aScopeRootForStatic')}
         </CardDescription>
       </CardHeader>
       <CardContent>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1 text-sm">
-          <Row label="App name" value={info.appName || '—'} />
-          <Row label="Bundle ID" value={info.bundleId || '—'} mono />
-          <Row label="Platform" value={info.platform || '—'} />
-          <Row label="Version" value={[surface.version_name, surface.version_code && `(${surface.version_code})`]
+          <Row label={t('common.appName')} value={info.appName || '—'} />
+          <Row label={t('common.bundleId')} value={info.bundleId || '—'} mono />
+          <Row label={t('login.platform')} value={info.platform || '—'} />
+          <Row label={t('settings.system.version')} value={[surface.version_name, surface.version_code && `(${surface.version_code})`]
             .filter(Boolean).join(' ') || '—'} />
-          <Row label="Min / target SDK" value={
+          <Row label={t('appAssetCard.minTargetSdk')} value={
             surface.min_sdk || surface.target_sdk ? `${surface.min_sdk ?? '?'} / ${surface.target_sdk ?? '?'}` : '—'} />
-          <Row label="Package SHA-256" value={surface.sha256 ? `${String(surface.sha256).slice(0, 16)}…` : '—'} mono />
+          <Row label={t('common.packageSha256')} value={surface.sha256 ? `${String(surface.sha256).slice(0, 16)}…` : '—'} mono />
         </div>
       </CardContent>
     </Card>

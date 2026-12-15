@@ -43,7 +43,7 @@ import { ApprovalReviewerCard } from '@/components/settings/ApprovalReviewerCard
 import { InterceptionRulesCard } from '@/components/settings/InterceptionRulesCard';
 import { ApprovalDepthCards } from '@/components/settings/ApprovalDepthCards';
 import { useToast } from '@/hooks/use-toast';
-import { useI18n, type MessageKey } from '@/i18n';
+import { useI18n, type MessageKey, tr } from '@/i18n';
 import { LanguageSwitcher } from '@/components/i18n/LanguageSwitcher';
 
 const API_GROUPS: { value: string; label: MessageKey }[] = [
@@ -67,8 +67,8 @@ interface ApiConfig {
 const API_SERVICES = [
   {
     name: 'anthropic',
-    label: 'Anthropic (Claude)',
-    description: 'BYOK for the AI agent — planning, analysis, and offensive workflows. Use a Console API key (sk-ant-…), not a Claude Code / Cursor key.',
+    get label() { return tr('common.anthropicClaude'); },
+    get description() { return tr('settings.byokForTheAiAgent'); },
     free: false,
     hasUser: false,
     link: 'https://console.anthropic.com/settings/keys',
@@ -76,8 +76,8 @@ const API_SERVICES = [
   },
   {
     name: 'openai',
-    label: 'OpenAI',
-    description: 'BYOK for GPT models via the agent model router (provider string: openai).',
+    get label() { return tr('common.openai'); },
+    get description() { return tr('settings.byokForGptModelsVia'); },
     free: false,
     hasUser: false,
     link: 'https://platform.openai.com/api-keys',
@@ -85,8 +85,8 @@ const API_SERVICES = [
   },
   {
     name: 'deepseek',
-    label: 'DeepSeek',
-    description: 'OpenAI-compatible DeepSeek models for agent tasks (provider string: deepseek).',
+    get label() { return tr('common.deepseek'); },
+    get description() { return tr('settings.openaiCompatibleDeepseekModelsFor'); },
     free: false,
     hasUser: false,
     link: 'https://platform.deepseek.com/',
@@ -94,8 +94,8 @@ const API_SERVICES = [
   },
   {
     name: 'kimi',
-    label: 'Kimi (Moonshot)',
-    description: 'Moonshot Kimi models for the agent (provider string: kimi). Keys from platform.kimi.ai; default model kimi-k3.',
+    get label() { return tr('common.kimiMoonshot'); },
+    get description() { return tr('settings.moonshotKimiModelsForThe'); },
     free: false,
     hasUser: false,
     link: 'https://platform.kimi.ai/',
@@ -103,8 +103,8 @@ const API_SERVICES = [
   },
   {
     name: 'groq',
-    label: 'Groq',
-    description: 'Fast cloud inference with a free tier (provider string: groq). Default model llama-3.3-70b-versatile.',
+    get label() { return tr('common.groq'); },
+    get description() { return tr('settings.fastCloudInferenceWithA'); },
     free: true,
     hasUser: false,
     link: 'https://console.groq.com/keys',
@@ -112,8 +112,8 @@ const API_SERVICES = [
   },
   {
     name: 'ollama',
-    label: 'Ollama (local)',
-    description: 'Local models via Ollama — no cloud key. Used automatically as fallback when other providers have no API key. Default model qwen2.5:14b. Optional: save "ollama" as the key to mark configured.',
+    get label() { return tr('common.ollamaLocal'); },
+    get description() { return tr('settings.localModelsViaOllamaNo'); },
     free: true,
     hasUser: false,
     link: 'https://ollama.com/',
@@ -121,8 +121,8 @@ const API_SERVICES = [
   },
   {
     name: 'vulncheck',
-    label: 'VulnCheck',
-    description: 'KEV and exploit/XDB intelligence — known-exploited CVEs, public exploit maturity, validation, ransomware associations, and weaponized evidence. Powers Vulnerability Intelligence and OPES scoring.',
+    get label() { return tr('common.vulncheck'); },
+    get description() { return tr('settings.kevAndExploitXdbIntelligence'); },
     free: false,
     hasUser: false,
     link: 'https://vulncheck.com/',
@@ -130,8 +130,8 @@ const API_SERVICES = [
   },
   {
     name: 'pdcp',
-    label: 'ProjectDiscovery Cloud Platform',
-    description: 'Optional ProjectDiscovery Cloud enrichment and higher vulnx rate limits. Public Nuclei template coverage is also synchronized from the checksum-verified nuclei-templates CVE index without a key.',
+    get label() { return tr('settings.projectdiscoveryCloudPlatform'); },
+    get description() { return tr('settings.optionalProjectdiscoveryCloudEnrichmentAnd'); },
     free: true,
     hasUser: false,
     link: 'https://cloud.projectdiscovery.io/',
@@ -139,8 +139,8 @@ const API_SERVICES = [
   },
   {
     name: 'nvd',
-    label: 'NVD (NIST)',
-    description: 'Raises NVD API rate limits for CVE enrichment lookups (fallback when PDCP does not have a new CVE yet). Free key from nvd.nist.gov.',
+    get label() { return tr('common.nvdNist'); },
+    get description() { return tr('settings.raisesNvdApiRateLimits'); },
     free: true,
     hasUser: false,
     link: 'https://nvd.nist.gov/developers/request-an-api-key',
@@ -148,8 +148,8 @@ const API_SERVICES = [
   },
   {
     name: 'shadowserver',
-    label: 'Shadowserver Reports API',
-    description: 'Optional organization-scoped Honeypot HTTP Scanner Events. The HMAC secret is encrypted and only redacted CVE-level exploitation-attempt aggregates are exposed.',
+    get label() { return tr('settings.shadowserverReportsApi'); },
+    get description() { return tr('settings.optionalOrganizationScopedHoneypotHttp'); },
     free: true,
     hasUser: false,
     hasSecret: true,
@@ -158,8 +158,8 @@ const API_SERVICES = [
   },
   {
     name: 'ipinfo',
-    label: 'IPinfo Core',
-    description: 'Enrich IPs and resolved domains with location, ASN, network flags, and optional co-hosted domain candidates.',
+    get label() { return tr('common.ipinfoCore'); },
+    get description() { return tr('settings.enrichIpsAndResolvedDomains'); },
     free: false,
     hasUser: false,
     link: 'https://ipinfo.io/dashboard/tokens',
@@ -167,8 +167,8 @@ const API_SERVICES = [
   },
   { 
     name: 'virustotal', 
-    label: 'VirusTotal', 
-    description: 'Subdomain discovery via VT database (up to 100 subdomains per domain)',
+    get label() { return tr('common.virustotal'); }, 
+    get description() { return tr('settings.subdomainDiscoveryViaVtDatabase'); },
     free: false,
     hasUser: true,
     link: 'https://www.virustotal.com/gui/join-us',
@@ -176,8 +176,8 @@ const API_SERVICES = [
   },
   { 
     name: 'whoisxml', 
-    label: 'WhoisXML API', 
-    description: 'Discover IP ranges and CIDRs by organization name, DNS enrichment',
+    get label() { return tr('common.whoisxmlApi'); }, 
+    get description() { return tr('settings.discoverIpRangesAndCidrs'); },
     free: false,
     hasUser: false,
     needsOrgNames: true,
@@ -186,8 +186,8 @@ const API_SERVICES = [
   },
   { 
     name: 'otx', 
-    label: 'AlienVault OTX', 
-    description: 'Threat intelligence passive DNS and URL data (free API key available)',
+    get label() { return tr('common.alienvaultOtx'); }, 
+    get description() { return tr('settings.threatIntelligencePassiveDnsAnd'); },
     free: true,
     hasUser: false,
     link: 'https://otx.alienvault.com/api',
@@ -195,8 +195,8 @@ const API_SERVICES = [
   },
   { 
     name: 'whoxy', 
-    label: 'Whoxy', 
-    description: 'Reverse WHOIS lookup by domain registration email',
+    get label() { return tr('common.whoxy'); }, 
+    get description() { return tr('settings.reverseWhoisLookupByDomain'); },
     free: false,
     hasUser: false,
     needsEmails: true,
@@ -205,8 +205,8 @@ const API_SERVICES = [
   },
   { 
     name: 'tracxn', 
-    label: 'Tracxn', 
-    description: 'Import M&A and acquisition history to discover domains from acquired companies',
+    get label() { return tr('common.tracxn'); }, 
+    get description() { return tr('settings.importMAAndAcquisition'); },
     free: false,
     hasUser: false,
     link: 'https://platform.tracxn.com/',
@@ -309,7 +309,7 @@ export default function SettingsPage() {
       setDelphiStatus(data);
       toast({
         title: t('settings.delphi.refreshed'),
-        description: `KEV: ${formatNumber(data.kev_entries)} · EPSS: ${formatNumber(data.epss_entries)}`,
+        description: t('settings.kevEpss', { kev_entries: formatNumber(data.kev_entries), epss_entries: formatNumber(data.epss_entries) }),
       });
     } catch (error: any) {
       toast({
@@ -915,19 +915,19 @@ export default function SettingsPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-3 bg-muted rounded-lg">
-                <p className="font-medium">🔐 Certificate Transparency</p>
+                <p className="font-medium">{t('settings.certificateTransparency')}</p>
                 <p className="text-xs text-muted-foreground">{t('settings.freeSources.ct')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
-                <p className="font-medium">📜 Wayback Machine</p>
+                <p className="font-medium">{t('settings.waybackMachine')}</p>
                 <p className="text-xs text-muted-foreground">{t('settings.freeSources.wayback')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
-                <p className="font-medium">🌐 RapidDNS</p>
+                <p className="font-medium">{t('common.rapiddns2')}</p>
                 <p className="text-xs text-muted-foreground">{t('settings.freeSources.rapiddns')}</p>
               </div>
               <div className="p-3 bg-muted rounded-lg">
-                <p className="font-medium">☁️ Microsoft 365</p>
+                <p className="font-medium">{t('settings.microsoft365')}</p>
                 <p className="text-xs text-muted-foreground">{t('settings.freeSources.m365')}</p>
               </div>
             </div>
@@ -942,9 +942,7 @@ export default function SettingsPage() {
               {t('settings.commonCrawl.title')}
             </CardTitle>
             <CardDescription>
-              Controls how far back into CommonCrawl&apos;s petabyte-scale web archive we search for
-              historically observed subdomains when an organization is created or a scan is triggered.
-              Wider ranges yield more coverage but take longer to complete.
+              {t('settings.controlsHowFarBackInto')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -959,7 +957,7 @@ export default function SettingsPage() {
                   <div>
                     <p className="font-medium">{t('settings.commonCrawl.enable')}</p>
                     <p className="text-sm text-muted-foreground">
-                      Automatically query the CommonCrawl CDX API when an organization is seeded
+                      {t('settings.automaticallyQueryTheCommoncrawlCdx')}
                     </p>
                   </div>
                   <Switch checked={ccEnabled} onCheckedChange={setCcEnabled} />
@@ -968,51 +966,47 @@ export default function SettingsPage() {
                 <div className={`space-y-5 ${!ccEnabled ? 'opacity-40 pointer-events-none' : ''}`}>
                   {/* Year range */}
                   <div className="space-y-2">
-                    <Label>Year range</Label>
+                    <Label>{t('common.yearRange')}</Label>
                     <p className="text-xs text-muted-foreground">
-                      How many years of crawl data to query. &quot;Last 1 year&quot; is the default — fast and
-                      covers recent infrastructure. Extend for acquisitions or older assets.
+                      {t('settings.howManyYearsOfCrawl')}
                     </p>
                     <Select value={ccYears} onValueChange={setCcYears}>
                       <SelectTrigger className="w-64">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="last1">Last 1 year (default — fastest)</SelectItem>
-                        <SelectItem value="last2">Last 2 years</SelectItem>
-                        <SelectItem value="last3">Last 3 years</SelectItem>
-                        <SelectItem value="last5">Last 5 years</SelectItem>
-                        <SelectItem value="all">All available years (slowest, most complete)</SelectItem>
+                        <SelectItem value="last1">{t('settings.last1YearDefaultFastest')}</SelectItem>
+                        <SelectItem value="last2">{t('settings.last2Years')}</SelectItem>
+                        <SelectItem value="last3">{t('settings.last3Years')}</SelectItem>
+                        <SelectItem value="last5">{t('settings.last5Years')}</SelectItem>
+                        <SelectItem value="all">{t('settings.allAvailableYearsSlowestMost')}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
 
                   {/* Datasets per year */}
                   <div className="space-y-2">
-                    <Label>Datasets per year</Label>
+                    <Label>{t('settings.datasetsPerYear')}</Label>
                     <p className="text-xs text-muted-foreground">
-                      CommonCrawl publishes multiple crawl snapshots per year. 1 uses only the most
-                      recent snapshot for each year (recommended). Higher values add breadth at the
-                      cost of longer scan times.
+                      {t('settings.commoncrawlPublishesMultipleCrawlSnapshots')}
                     </p>
                     <Select value={ccMaxPerYear} onValueChange={setCcMaxPerYear}>
                       <SelectTrigger className="w-64">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="1">1 dataset / year (recommended)</SelectItem>
-                        <SelectItem value="2">2 datasets / year</SelectItem>
-                        <SelectItem value="3">3 datasets / year</SelectItem>
+                        <SelectItem value="1">{t('settings.n1DatasetYearRecommended')}</SelectItem>
+                        <SelectItem value="2">{t('settings.n2DatasetsYear')}</SelectItem>
+                        <SelectItem value="3">{t('settings.n3DatasetsYear')}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
 
                   {/* Timeout */}
                   <div className="space-y-2">
-                    <Label>Request timeout (seconds)</Label>
+                    <Label>{t('settings.requestTimeoutSeconds')}</Label>
                     <p className="text-xs text-muted-foreground">
-                      Maximum wait time for each CDX API response. Increase if scans fail on slow
-                      connections or large domains.
+                      {t('settings.maximumWaitTimeForEach')}
                     </p>
                     <Input
                       type="number"
@@ -1027,24 +1021,21 @@ export default function SettingsPage() {
                   {/* Brand / keyword discovery toggle */}
                   <div className="flex items-start justify-between gap-4 pt-2 border-t">
                     <div className="space-y-1">
-                      <p className="font-medium text-sm">Brand keyword discovery</p>
+                      <p className="font-medium text-sm">{t('settings.brandKeywordDiscovery')}</p>
                       <p className="text-xs text-muted-foreground">
-                        Also sweep CommonCrawl for hostnames matching brand or product name patterns.
-                        For each keyword, three CDX query patterns are run automatically:
+                        {t('settings.alsoSweepCommoncrawlForHostnames')}
                       </p>
                       <div className="mt-1.5 space-y-1 font-mono text-xs text-muted-foreground pl-2 border-l-2 border-muted">
-                        <p><span className="text-foreground">*keyword*</span> — hostname contains the term (partner portals, hyphenated names)</p>
-                        <p><span className="text-foreground">keyword.*</span> — domain starts with keyword in any TLD (.net, .de, .io, …)</p>
-                        <p><span className="text-foreground">*.keyword.*</span> — subdomains of any keyword.TLD domain</p>
+                        <p><span className="text-foreground">{t('common.keyword')}</span> {t('settings.hostnameContainsTheTermPartner')}</p>
+                        <p><span className="text-foreground">keyword.*</span> {t('settings.domainStartsWithKeywordIn')}</p>
+                        <p><span className="text-foreground">*.keyword.*</span> {t('settings.subdomainsOfAnyKeywordTld')}</p>
                       </div>
                       <p className="text-xs text-muted-foreground pt-1">
-                        Tip: add both the full name <em>and</em> common short forms as separate keywords
-                        (e.g. <code className="bg-muted px-1 rounded">rockwellautomation</code> +{' '}
+                        {t('settings.tipAddBothTheFull')} <em>{t('common.and')}</em> {t('settings.commonShortFormsAsSeparate')} <code className="bg-muted px-1 rounded">rockwellautomation</code> +{' '}
                         <code className="bg-muted px-1 rounded">rockwell</code> +{' '}
                         <code className="bg-muted px-1 rounded">factorytalk</code> +{' '}
-                        <code className="bg-muted px-1 rounded">allen-bradley</code>).
-                        Keywords are set in{' '}
-                        <span className="text-foreground font-medium">Discovery → Advanced Options</span>.
+                        <code className="bg-muted px-1 rounded">allen-bradley</code>{t('settings.keywordsAreSetIn')}
+                        <span className="text-foreground font-medium">{t('settings.discoveryAdvancedOptions')}</span>.
                       </p>
                     </div>
                     <Switch
@@ -1058,12 +1049,10 @@ export default function SettingsPage() {
                     <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-start gap-3 text-xs">
                       <Globe className="h-4 w-4 text-amber-400 mt-0.5 shrink-0" />
                       <p className="text-muted-foreground">
-                        Configure keywords in{' '}
+                        {t('settings.configureKeywordsIn')}
                         <a href="/discovery" className="text-amber-400 hover:underline font-medium">
-                          Discovery → Advanced Options
-                        </a>{' '}
-                        → &quot;CommonCrawl Org Name&quot; and &quot;CommonCrawl Keywords&quot;. Without keywords set,
-                        only Mode 1 subdomain enumeration will run.
+                          {t('settings.discoveryAdvancedOptions')}
+                        </a>{t('settings.commoncrawlOrgNameAndCommoncrawl')}
                       </p>
                     </div>
                   )}
@@ -1072,25 +1061,21 @@ export default function SettingsPage() {
                   <div className="p-3 rounded-lg bg-muted/50 flex items-start gap-3">
                     <Globe className="h-4 w-4 text-cyan-400 mt-0.5 shrink-0" />
                     <div className="text-xs text-muted-foreground space-y-0.5">
-                      <p className="font-medium text-foreground">Current coverage estimate</p>
+                      <p className="font-medium text-foreground">{t('settings.currentCoverageEstimate')}</p>
                       <p>
-                        Querying{' '}
+                        {t('common.querying')}
                         <span className="text-foreground font-medium">
                           {ccYears === 'all'
-                            ? 'all available years'
+                            ? t('settings.allAvailableYears')
                             : ccYears.startsWith('last')
-                            ? `the last ${ccYears.replace('last', '')} year${parseInt(ccYears.replace('last', '')) > 1 ? 's' : ''}`
+                            ? t('settings.theLastYears', { count: parseInt(ccYears.replace('last', '')) })
                             : ccYears}
-                        </span>{' '}
-                        × {ccMaxPerYear} dataset{parseInt(ccMaxPerYear) > 1 ? 's' : ''} per year ={' '}
+                        </span>{t('settings.datasetPerYear', { ccMaxPerYear: parseInt(ccMaxPerYear) })}
                         <span className="text-foreground font-medium">
                           {ccYears === 'all'
-                            ? `up to ~${parseInt(ccMaxPerYear) * 18}+ CDX requests`
-                            : `up to ${parseInt(ccYears.replace('last', '') || '1') * parseInt(ccMaxPerYear)} CDX request${
-                                parseInt(ccYears.replace('last', '') || '1') * parseInt(ccMaxPerYear) > 1 ? 's' : ''
-                              }`}
-                        </span>{' '}
-                        per domain at scan time.
+                            ? t('settings.upToCdxRequests', { value: parseInt(ccMaxPerYear) * 18 })
+                            : t('settings.upToCdxRequestsCount', { count: parseInt(ccYears.replace('last', '') || '1') * parseInt(ccMaxPerYear) })}
+                        </span>{t('settings.perDomainAtScanTime')}
                       </p>
                     </div>
                   </div>
@@ -1111,8 +1096,7 @@ export default function SettingsPage() {
                     )}
                   </Button>
                   <p className="text-xs text-muted-foreground mt-2">
-                    These settings take effect the next time a CommonCrawl enumeration scan is queued
-                    for this organization.
+                    {t('settings.theseSettingsTakeEffectThe')}
                   </p>
                 </div>
               </>
@@ -1154,25 +1138,25 @@ export default function SettingsPage() {
                   <div className="p-3 rounded-lg bg-muted/50">
                     <div className="flex items-center gap-2 mb-1">
                       <Flame className="h-4 w-4 text-red-400" />
-                      <span className="text-sm text-muted-foreground">CISA KEV</span>
+                      <span className="text-sm text-muted-foreground">{t('common.cisaKev')}</span>
                     </div>
                     <p className="text-2xl font-bold">{formatNumber(delphiStatus.kev_entries || 0)}</p>
                     <p className="text-xs text-muted-foreground">
                       {delphiStatus.kev_catalog_version
                         ? `v${delphiStatus.kev_catalog_version}`
                         : delphiStatus.kev_date_released
-                        ? `Released ${delphiStatus.kev_date_released}`
-                        : 'entries'}
+                        ? t('settings.released', { kev_date_released: delphiStatus.kev_date_released })
+                        : t('scansIdDetail.entries')}
                     </p>
                   </div>
                   <div className="p-3 rounded-lg bg-muted/50">
                     <div className="flex items-center gap-2 mb-1">
                       <TrendingUp className="h-4 w-4 text-purple-400" />
-                      <span className="text-sm text-muted-foreground">FIRST EPSS</span>
+                      <span className="text-sm text-muted-foreground">{t('common.firstEpss')}</span>
                     </div>
                     <p className="text-2xl font-bold">{formatNumber(delphiStatus.epss_entries || 0)}</p>
                     <p className="text-xs text-muted-foreground">
-                      {delphiStatus.epss_score_date ? `Scored ${delphiStatus.epss_score_date}` : 'CVEs scored'}
+                      {delphiStatus.epss_score_date ? t('settings.scored', { epss_score_date: delphiStatus.epss_score_date }) : t('common.cvesScored')}
                     </p>
                   </div>
                   <div className="p-3 rounded-lg bg-muted/50">
@@ -1223,9 +1207,9 @@ export default function SettingsPage() {
                   </Button>
                   {delphiBatchResult && (
                     <span className="text-xs text-muted-foreground ml-auto">
-                      Last batch: {delphiBatchResult.total} CVEs · {delphiBatchResult.kev_hits} KEV ·{' '}
+                      {t('common.lastBatch')} {delphiBatchResult.total} {t('common.cves2')} {delphiBatchResult.kev_hits} {t('common.kev')}
                       {delphiBatchResult.epss_hits} EPSS
-                      {delphiBatchResult.errors > 0 && ` · ${delphiBatchResult.errors} errors`}
+                      {delphiBatchResult.errors > 0 && ' ' + t('settings.errors', { errors: delphiBatchResult.errors })}
                     </span>
                   )}
                 </div>
@@ -1299,7 +1283,7 @@ export default function SettingsPage() {
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">{t('settings.system.database')}</p>
-                <p className="font-medium">PostgreSQL 15</p>
+                <p className="font-medium">{t('common.postgresql15')}</p>
               </div>
             </div>
           </CardContent>

@@ -123,10 +123,10 @@ export function ArchiveManager({
           <div key={a.id} className="flex items-center gap-2 text-xs">
             <Checkbox checked={selected.has(a.id)} disabled={a.hold} onCheckedChange={() => toggle(a.id)} />
             <Badge variant={a.status === 'verified' ? 'secondary' : 'destructive'}>{a.status}</Badge>
-            {a.signed && <Badge variant="outline">signed</Badge>}
+            {a.signed && <Badge variant="outline">{t('runArchives.signed')}</Badge>}
             {a.hold && <Badge variant="outline">{t('runArchives.held')}</Badge>}
             <span className="truncate flex-1">
-              {a.session_id.slice(0, 8)} · {a.files} files · {(a.size_bytes / 1024).toFixed(0)} KB{a.trimmed ? ' · trimmed' : ''}
+              {t('runArchives.summary', { id: a.session_id.slice(0, 8), files: a.files, kb: (a.size_bytes / 1024).toFixed(0) })}{a.trimmed ? ' ' + t('runArchives.trimmed') : ''}
             </span>
             <span className="font-mono text-muted-foreground">{a.sha256.slice(0, 12)}</span>
             <Button variant="ghost" size="sm" className="h-6 px-2" onClick={() => hold(a)}

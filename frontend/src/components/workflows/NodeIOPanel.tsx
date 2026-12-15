@@ -3,6 +3,7 @@
 import { Button } from '@/components/ui/button';
 import type { WorkflowArtifact, WorkflowNodeRun } from './types';
 import { api } from '@/lib/api';
+import { useI18n } from '@/i18n';
 
 interface Props {
   nodeRun?: WorkflowNodeRun | null;
@@ -10,10 +11,11 @@ interface Props {
 }
 
 export function NodeIOPanel({ nodeRun, artifacts }: Props) {
+  const { t } = useI18n();
   if (!nodeRun) {
     return (
       <div className="h-40 border-t border-border px-4 py-3 text-sm text-muted-foreground bg-card/40">
-        Select a node (and a run) to inspect inputs, outputs, and logs.
+        {t('nodeIOPanel.selectANodeAndA')}
       </div>
     );
   }
@@ -33,13 +35,13 @@ export function NodeIOPanel({ nodeRun, artifacts }: Props) {
       </div>
       <div className="flex-1 overflow-auto grid grid-cols-3 gap-3 p-3 text-xs">
         <div>
-          <div className="font-medium mb-1">Inputs</div>
+          <div className="font-medium mb-1">{t('common.inputs')}</div>
           <pre className="whitespace-pre-wrap break-all text-muted-foreground bg-background/50 rounded p-2 max-h-28 overflow-auto">
             {JSON.stringify(nodeRun.inputs || {}, null, 2)}
           </pre>
         </div>
         <div>
-          <div className="font-medium mb-1">Outputs</div>
+          <div className="font-medium mb-1">{t('common.outputs')}</div>
           <pre className="whitespace-pre-wrap break-all text-muted-foreground bg-background/50 rounded p-2 max-h-28 overflow-auto">
             {JSON.stringify(nodeRun.outputs || {}, null, 2)}
           </pre>
@@ -53,14 +55,14 @@ export function NodeIOPanel({ nodeRun, artifacts }: Props) {
                 className="block"
               >
                 <Button variant="outline" size="sm" className="h-7 text-[11px] w-full justify-start">
-                  Download {a.port} ({a.filename || 'file'})
+                  {t('nodeIOPanel.download', { port: a.port })}{a.filename || t('common.file')})
                 </Button>
               </a>
             ))}
           </div>
         </div>
         <div>
-          <div className="font-medium mb-1">Logs</div>
+          <div className="font-medium mb-1">{t('common.logs')}</div>
           <pre className="whitespace-pre-wrap break-all text-muted-foreground bg-background/50 rounded p-2 max-h-28 overflow-auto">
             {nodeRun.logs || '—'}
           </pre>

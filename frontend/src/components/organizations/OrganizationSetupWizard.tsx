@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { useI18n, tr } from '@/i18n';
 
 // ---------------------------------------------------------------------------
 // Parsing / validation (mirrors backend app/schemas/organization.py)
@@ -147,40 +148,39 @@ function suggestTerms(name: string, domains: string[]): string[] {
 const SCAN_TYPES = [
   {
     value: 'critical_ports' as const,
-    title: 'Critical ports',
+    get title() { return tr('common.criticalPorts2'); },
     badge: 'Recommended',
-    description:
-      'Fast masscan sweep of high-risk ports (databases, remote access, file sharing, containers). Raises findings for exposed services.',
+    get description() { return tr('organizationSetupWizard.fastMasscanSweepOfHigh'); },
   },
   {
     value: 'port_scan' as const,
-    title: 'Top 1,000 ports + services',
-    description: 'Detailed service and version detection on the 1,000 most common ports.',
+    get title() { return tr('organizationSetupWizard.top1000PortsServices'); },
+    get description() { return tr('organizationSetupWizard.detailedServiceAndVersionDetection'); },
   },
   {
     value: 'masscan' as const,
-    title: 'Full range (1-65535)',
-    description: 'Every TCP port. Most thorough, slowest; best for small ranges.',
+    get title() { return tr('organizationSetupWizard.fullRange165535'); },
+    get description() { return tr('organizationSetupWizard.everyTcpPortMostThorough'); },
   },
 ];
 
 const FREQUENCIES = [
-  { value: 'every_6_hours', label: 'Every 6 hours' },
-  { value: 'every_12_hours', label: 'Every 12 hours' },
-  { value: 'daily', label: 'Daily' },
-  { value: 'weekly', label: 'Weekly' },
-  { value: 'monthly', label: 'Monthly' },
+  { value: 'every_6_hours', get label() { return tr('integrations.every6Hours'); } },
+  { value: 'every_12_hours', get label() { return tr('integrations.every12Hours'); } },
+  { value: 'daily', get label() { return tr('common.daily'); } },
+  { value: 'weekly', get label() { return tr('common.weekly'); } },
+  { value: 'monthly', get label() { return tr('common.monthly'); } },
 ];
 
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const WEEKDAY_KEYS = ['common.monday', 'common.tuesday', 'common.wednesday', 'common.thursday', 'common.friday', 'common.saturday', 'common.sunday'] as const;
 
 const STEPS = [
-  { key: 'details', title: 'Organization', icon: Building2 },
-  { key: 'domains', title: 'Domains', icon: Globe },
-  { key: 'ips', title: 'IP addresses', icon: Network },
-  { key: 'terms', title: 'Search terms', icon: Search },
-  { key: 'schedule', title: 'Port scans', icon: CalendarClock },
-  { key: 'review', title: 'Review', icon: ClipboardCheck },
+  { key: 'details', get title() { return tr('dashboard.breakdown.group.organization'); }, icon: Building2 },
+  { key: 'domains', get title() { return tr('common.domains'); }, icon: Globe },
+  { key: 'ips', get title() { return tr('common.ipAddresses2'); }, icon: Network },
+  { key: 'terms', get title() { return tr('common.searchTerms'); }, icon: Search },
+  { key: 'schedule', get title() { return tr('common.portScans'); }, icon: CalendarClock },
+  { key: 'review', get title() { return tr('common.review'); }, icon: ClipboardCheck },
 ] as const;
 
 type ScanTypeValue = (typeof SCAN_TYPES)[number]['value'];
@@ -211,7 +211,7 @@ function errorMessage(error: any): string {
       .map((d: any) => String(d?.msg || d).replace(/^Value error, /, ''))
       .join('; ');
   }
-  return 'Failed to create organization';
+  return tr('errors.failedToCreateOrganization');
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +225,7 @@ interface Props {
 }
 
 export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props) {
+  const { t: tl } = useI18n();
   const [step, setStep] = useState(0);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -302,14 +303,14 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
   const stepError = (index: number): string | null => {
     switch (STEPS[index].key) {
       case 'details':
-        return name.trim().length < 2 ? 'Enter an organization name (at least 2 characters).' : null;
+        return name.trim().length < 2 ? tl('organizationSetupWizard.enterNameMin2') : null;
       case 'domains':
         return domains.invalid.length
-          ? `Fix or remove: ${domains.invalid.slice(0, 3).join(', ')}${domains.invalid.length > 3 ? '…' : ''}`
+          ? tl('organizationSetupWizard.fixOrRemove', { items: `${domains.invalid.slice(0, 3).join(', ')}${domains.invalid.length > 3 ? '…' : ''}` })
           : null;
       case 'ips':
         return ips.invalid.length
-          ? `Fix or remove: ${ips.invalid.slice(0, 3).join(', ')}${ips.invalid.length > 3 ? '…' : ''}`
+          ? tl('organizationSetupWizard.fixOrRemove', { items: `${ips.invalid.slice(0, 3).join(', ')}${ips.invalid.length > 3 ? '…' : ''}` })
           : null;
       default:
         return null;
@@ -375,9 +376,9 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
   const scheduleSummary = () => {
     const freq = FREQUENCIES.find((f) => f.value === frequency)?.label || frequency;
     const time = `${runAtHour.padStart(2, '0')}:00 ${timezone}`;
-    if (frequency === 'weekly') return `${freq}, ${WEEKDAYS[Number(weekday)]} at ${time}`;
-    if (frequency === 'monthly') return `${freq}, day ${monthDay} at ${time}`;
-    if (frequency === 'daily') return `${freq} at ${time}`;
+    if (frequency === 'weekly') return tl('organizationSetupWizard.scheduleWeekly', { freq, day: tl(WEEKDAY_KEYS[Number(weekday)]), time });
+    if (frequency === 'monthly') return tl('organizationSetupWizard.scheduleMonthly', { freq, day: monthDay, time });
+    if (frequency === 'daily') return tl('organizationSetupWizard.scheduleDaily', { freq, time });
     return freq;
   };
 
@@ -393,9 +394,9 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>Set up a new organization</DialogTitle>
+              <DialogTitle>{tl('organizationSetupWizard.setUpANewOrganization')}</DialogTitle>
               <DialogDescription>
-                Seed the attack surface in a few steps. Everything is created together when you finish.
+                {tl('organizationSetupWizard.seedTheAttackSurfaceIn')}
               </DialogDescription>
             </DialogHeader>
 
@@ -432,15 +433,15 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
               {STEPS[step].key === 'details' && (
                 <>
                   <StepIntro
-                    title="Organization details"
-                    text="Who are we mapping? The name is also used as the organization search term for CommonCrawl discovery."
+                    title={tl('common.organizationDetails2')}
+                    text={tl('organizationSetupWizard.whoAreWeMappingThe')}
                   />
                   <div className="space-y-2">
-                    <Label htmlFor="wiz-name">Organization name *</Label>
+                    <Label htmlFor="wiz-name">{tl('organizationSetupWizard.organizationName')}</Label>
                     <Input
                       id="wiz-name"
                       autoFocus
-                      placeholder="Acme Corporation"
+                      placeholder={tl('common.acmeCorporation')}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       maxLength={255}
@@ -448,20 +449,20 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2">
-                      <Label htmlFor="wiz-industry">Industry (optional)</Label>
+                      <Label htmlFor="wiz-industry">{tl('common.industryOptional')}</Label>
                       <Input
                         id="wiz-industry"
-                        placeholder="Manufacturing"
+                        placeholder={tl('common.manufacturing')}
                         value={industry}
                         onChange={(e) => setIndustry(e.target.value)}
                         maxLength={100}
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="wiz-desc">Description (optional)</Label>
+                      <Label htmlFor="wiz-desc">{tl('common.descriptionOptional')}</Label>
                       <Input
                         id="wiz-desc"
-                        placeholder="Brief description"
+                        placeholder={tl('common.briefDescription')}
                         value={description}
                         onChange={(e) => setDescription(e.target.value)}
                       />
@@ -473,22 +474,22 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
               {STEPS[step].key === 'domains' && (
                 <>
                   <StepIntro
-                    title="Root domains"
-                    text="Add the organization's root domains. Each one starts subdomain enumeration, TLD discovery and CommonCrawl enumeration. The first domain becomes the primary domain."
+                    title={tl('common.rootDomains')}
+                    text={tl('organizationSetupWizard.addTheOrganizationSRoot')}
                   />
                   <div className="space-y-2">
-                    <Label htmlFor="wiz-domains">Domains (one per line, or comma-separated)</Label>
+                    <Label htmlFor="wiz-domains">{tl('organizationSetupWizard.domainsOnePerLineOr')}</Label>
                     <Textarea
                       id="wiz-domains"
                       autoFocus
                       rows={6}
                       className="font-mono"
-                      placeholder={'example.com\nexample.io\nexample-corp.net'}
+                      placeholder={tl('organizationSetupWizard.exampleComExampleIoExample')}
                       value={domainsText}
                       onChange={(e) => setDomainsText(e.target.value)}
                     />
                     <p className="text-xs text-muted-foreground">
-                      URLs are fine: <code>https://www.example.com/login</code> becomes <code>www.example.com</code>.
+                      {tl('organizationSetupWizard.urlsAreFine')} <code>https://www.example.com/login</code> {tl('common.becomes')} <code>www.example.com</code>.
                     </p>
                   </div>
                   <ParsedPreview valid={domains.valid} invalid={domains.invalid} noun="domain" primaryFirst />
@@ -498,17 +499,17 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
               {STEPS[step].key === 'ips' && (
                 <>
                   <StepIntro
-                    title="IP addresses and ranges"
-                    text="Add public IPs the organization owns. Single IPs become IP assets; CIDR ranges become owned, in-scope netblocks that port scans cover."
+                    title={tl('schedules.ipAddressesAndRanges')}
+                    text={tl('organizationSetupWizard.addPublicIpsTheOrganization')}
                   />
                   <div className="space-y-2">
-                    <Label htmlFor="wiz-ips">IPs or CIDR ranges (one per line, or comma-separated)</Label>
+                    <Label htmlFor="wiz-ips">{tl('organizationSetupWizard.ipsOrCidrRangesOne')}</Label>
                     <Textarea
                       id="wiz-ips"
                       autoFocus
                       rows={6}
                       className="font-mono"
-                      placeholder={'203.0.113.10\n198.51.100.0/24\n2001:db8::/48'}
+                      placeholder={tl('organizationSetupWizard.n203011310198')}
                       value={ipsText}
                       onChange={(e) => setIpsText(e.target.value)}
                     />
@@ -516,15 +517,13 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                   <ParsedPreview valid={ips.valid} invalid={ips.invalid} noun="entry" />
                   {ips.valid.length > 0 && (
                     <p className="text-xs text-muted-foreground">
-                      {singleIps.length} single IP{singleIps.length !== 1 ? 's' : ''}, {cidrs.length} range
-                      {cidrs.length !== 1 ? 's' : ''} · about {ipv4Total.toLocaleString()} IPv4 address
-                      {ipv4Total !== 1 ? 'es' : ''} to scan.
-                      {cidrs.some((c) => !isIPv4(c.split('/')[0])) && ' IPv6 ranges are stored but skipped by port scans.'}
+                      {tl('organizationSetupWizard.singleIpRangeAboutIpv4', { singleIpsCount: singleIps.length, cidrsCount: cidrs.length, ipv4Total })}
+                      {cidrs.some((c) => !isIPv4(c.split('/')[0])) && ' ' + tl('organizationSetupWizard.ipv6RangesAreStoredBut')}
                     </p>
                   )}
                   {ipv4Total > 65536 && (
                     <Warning>
-                      That is a large range. Consider the Critical ports scan type and a weekly schedule.
+                      {tl('organizationSetupWizard.thatIsALargeRange')}
                     </Warning>
                   )}
                 </>
@@ -533,16 +532,16 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
               {STEPS[step].key === 'terms' && (
                 <>
                   <StepIntro
-                    title="Company search terms"
-                    text="Keywords that identify the company: brand names, product names, former names. They are used for CommonCrawl wildcard search and SNI certificate discovery to find assets you did not list."
+                    title={tl('organizationSetupWizard.companySearchTerms')}
+                    text={tl('organizationSetupWizard.keywordsThatIdentifyTheCompany')}
                   />
                   <div className="space-y-2">
-                    <Label htmlFor="wiz-term">Add a term</Label>
+                    <Label htmlFor="wiz-term">{tl('organizationSetupWizard.addATerm')}</Label>
                     <div className="flex gap-2">
                       <Input
                         id="wiz-term"
                         autoFocus
-                        placeholder="acme, acme-widgets, roadrunner"
+                        placeholder={tl('organizationSetupWizard.acmeAcmeWidgetsRoadrunner')}
                         value={termInput}
                         onChange={(e) => setTermInput(e.target.value)}
                         onKeyDown={(e) => {
@@ -558,7 +557,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                         onClick={() => addTerms(termInput)}
                         disabled={!termInput.trim()}
                       >
-                        <Plus className="h-4 w-4 mr-1" /> Add
+                        <Plus className="h-4 w-4 mr-1" /> {tl('common.add')}
                       </Button>
                     </div>
                   </div>
@@ -569,7 +568,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                           {t}
                           <button
                             type="button"
-                            aria-label={`Remove ${t}`}
+                            aria-label={tl('organizationSetupWizard.remove', { t })}
                             onClick={() => setTerms(terms.filter((x) => x !== t))}
                             className="rounded-sm hover:bg-background/50"
                           >
@@ -579,11 +578,11 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                       ))}
                     </div>
                   ) : (
-                    <p className="text-sm text-muted-foreground">No search terms yet. This step is optional.</p>
+                    <p className="text-sm text-muted-foreground">{tl('organizationSetupWizard.noSearchTermsYetThis')}</p>
                   )}
                   {suggestions.length > 0 && (
                     <div className="space-y-1.5">
-                      <p className="text-xs text-muted-foreground">Suggested from the name and domains:</p>
+                      <p className="text-xs text-muted-foreground">{tl('organizationSetupWizard.suggestedFromTheNameAnd')}</p>
                       <div className="flex flex-wrap gap-2">
                         {suggestions.map((s) => (
                           <button
@@ -599,7 +598,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                     </div>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    Short or generic words (e.g. &quot;cloud&quot;) match unrelated sites; prefer distinctive terms.
+                    {tl('organizationSetupWizard.shortOrGenericWordsE')}
                   </p>
                 </>
               )}
@@ -608,17 +607,17 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                 <>
                   <div className="flex items-start justify-between gap-4">
                     <StepIntro
-                      title="Port discovery schedule"
-                      text="Recurring port scans across every in-scope domain, IP and netblock, including assets found later by discovery."
+                      title={tl('organizationSetupWizard.portDiscoverySchedule')}
+                      text={tl('organizationSetupWizard.recurringPortScansAcrossEvery')}
                     />
                     <div className="flex items-center gap-2 pt-1">
-                      <Label htmlFor="wiz-sched" className="text-sm">Enabled</Label>
+                      <Label htmlFor="wiz-sched" className="text-sm">{tl('common.enabled')}</Label>
                       <Switch id="wiz-sched" checked={scheduleEnabled} onCheckedChange={setScheduleEnabled} />
                     </div>
                   </div>
 
                   <div className={cn('space-y-4', !scheduleEnabled && 'pointer-events-none opacity-40')}>
-                    <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Scan type">
+                    <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={tl('common.scanType2')}>
                       {SCAN_TYPES.map((t) => (
                         <button
                           key={t.value}
@@ -644,7 +643,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                     <div className="grid gap-4 sm:grid-cols-3">
                       <div className="space-y-2">
-                        <Label>Frequency</Label>
+                        <Label>{tl('common.frequency2')}</Label>
                         <Select value={frequency} onValueChange={setFrequency}>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
@@ -657,12 +656,12 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                       {frequency === 'weekly' && (
                         <div className="space-y-2">
-                          <Label>Day</Label>
+                          <Label>{tl('common.day')}</Label>
                           <Select value={weekday} onValueChange={setWeekday}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
-                              {WEEKDAYS.map((d, i) => (
-                                <SelectItem key={d} value={String(i)}>{d}</SelectItem>
+                              {WEEKDAY_KEYS.map((d, i) => (
+                                <SelectItem key={d} value={String(i)}>{tl(d)}</SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
@@ -671,7 +670,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                       {frequency === 'monthly' && (
                         <div className="space-y-2">
-                          <Label>Day of month</Label>
+                          <Label>{tl('organizationSetupWizard.dayOfMonth')}</Label>
                           <Select value={monthDay} onValueChange={setMonthDay}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -685,7 +684,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                       {['daily', 'weekly', 'monthly'].includes(frequency) && (
                         <div className="space-y-2">
-                          <Label>Time</Label>
+                          <Label>{tl('common.time')}</Label>
                           <Select value={runAtHour} onValueChange={setRunAtHour}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -702,7 +701,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                     {['daily', 'weekly', 'monthly'].includes(frequency) && (
                       <div className="space-y-2 sm:w-1/3">
-                        <Label>Timezone</Label>
+                        <Label>{tl('common.timezone')}</Label>
                         <Select value={timezone} onValueChange={setTimezone}>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
@@ -715,7 +714,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                     )}
 
                     <p className="text-xs text-muted-foreground">
-                      You can change targets, ports and timing later on the Schedules page.
+                      {tl('organizationSetupWizard.youCanChangeTargetsPorts')}
                     </p>
                   </div>
                 </>
@@ -723,39 +722,39 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
               {isReview && (
                 <>
-                  <StepIntro title="Review" text="Check the setup, then create the organization." />
+                  <StepIntro title={tl('common.review')} text={tl('organizationSetupWizard.checkTheSetupThenCreate')} />
                   <dl className="divide-y rounded-lg border text-sm">
-                    <ReviewRow label="Organization" onEdit={() => setStep(0)}>
+                    <ReviewRow label={tl('dashboard.breakdown.group.organization')} onEdit={() => setStep(0)}>
                       <span className="font-medium">{name.trim()}</span>
                       {industry.trim() && <span className="text-muted-foreground"> · {industry.trim()}</span>}
                       {description.trim() && <p className="text-xs text-muted-foreground">{description.trim()}</p>}
                     </ReviewRow>
-                    <ReviewRow label="Domains" onEdit={() => setStep(1)}>
+                    <ReviewRow label={tl('common.domains')} onEdit={() => setStep(1)}>
                       <ChipList items={domains.valid} empty="None" />
                     </ReviewRow>
-                    <ReviewRow label="IPs & ranges" onEdit={() => setStep(2)}>
+                    <ReviewRow label={tl('organizationSetupWizard.ipsRanges')} onEdit={() => setStep(2)}>
                       <ChipList items={ips.valid} empty="None" />
                     </ReviewRow>
-                    <ReviewRow label="Search terms" onEdit={() => setStep(3)}>
+                    <ReviewRow label={tl('common.searchTerms')} onEdit={() => setStep(3)}>
                       <ChipList items={terms} empty="None" />
                     </ReviewRow>
-                    <ReviewRow label="Port scans" onEdit={() => setStep(4)}>
+                    <ReviewRow label={tl('common.portScans')} onEdit={() => setStep(4)}>
                       {scheduleEnabled ? (
                         <>
                           {SCAN_TYPES.find((t) => t.value === scanType)?.title} · {scheduleSummary()}
                         </>
                       ) : (
-                        <span className="text-muted-foreground">No schedule</span>
+                        <span className="text-muted-foreground">{tl('common.noSchedule')}</span>
                       )}
                     </ReviewRow>
                   </dl>
 
                   <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
                     <div>
-                      <Label htmlFor="wiz-discovery" className="text-sm font-medium">Start discovery now</Label>
+                      <Label htmlFor="wiz-discovery" className="text-sm font-medium">{tl('organizationSetupWizard.startDiscoveryNow')}</Label>
                       <p className="text-xs text-muted-foreground">
-                        Queue subdomain enumeration, TLD discovery and CommonCrawl enumeration for each domain
-                        {domains.valid.length > 0 && ` (${domains.valid.length * 3} scans)`}.
+                        {tl('organizationSetupWizard.queueSubdomainEnumerationTldDiscovery')}
+                        {domains.valid.length > 0 && ' ' + tl('organizationSetupWizard.scans', { value: domains.valid.length * 3 })}.
                       </p>
                     </div>
                     <Switch
@@ -768,8 +767,7 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
 
                   {noScope && (
                     <Warning>
-                      No domains or IPs were added. Discovery and port scans will have nothing to start from
-                      until you add assets.
+                      {tl('organizationSetupWizard.noDomainsOrIpsWere')}
                     </Warning>
                   )}
                   {error && (
@@ -791,29 +789,29 @@ export function OrganizationSetupWizard({ open, onOpenChange, onCreated }: Props
                 onClick={() => (step === 0 ? handleOpenChange(false) : setStep(step - 1))}
                 disabled={submitting}
               >
-                {step === 0 ? 'Cancel' : (<><ChevronLeft className="h-4 w-4 mr-1" /> Back</>)}
+                {step === 0 ? tl('common.cancel') : (<><ChevronLeft className="h-4 w-4 mr-1" /> {tl('common.back')}</>)}
               </Button>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground">
-                  Step {step + 1} of {STEPS.length}
+                  {tl('organizationSetupWizard.stepOf', { value: step + 1, STEPSCount: STEPS.length })}
                 </span>
                 {isReview ? (
                   <Button onClick={submit} disabled={submitting}>
                     {submitting ? (
-                      <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Creating…</>
+                      <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {tl('common.creating')}</>
                     ) : (
-                      <><Check className="h-4 w-4 mr-2" /> Create organization</>
+                      <><Check className="h-4 w-4 mr-2" /> {tl('common.createOrganization')}</>
                     )}
                   </Button>
                 ) : (
                   <>
                     {['domains', 'ips', 'terms'].includes(STEPS[step].key) && (
                       <Button variant="outline" onClick={() => setStep(step + 1)} disabled={!canAdvance}>
-                        Skip
+                        {tl('common.skip')}
                       </Button>
                     )}
                     <Button onClick={() => setStep(step + 1)} disabled={!canAdvance}>
-                      Next <ChevronRight className="h-4 w-4 ml-1" />
+                      {tl('common.next')} <ChevronRight className="h-4 w-4 ml-1" />
                     </Button>
                   </>
                 )}
@@ -859,6 +857,7 @@ function ParsedPreview({
   noun: string;
   primaryFirst?: boolean;
 }) {
+  const { t } = useI18n();
   if (!valid.length && !invalid.length) return null;
   return (
     <div className="space-y-2">
@@ -866,7 +865,7 @@ function ParsedPreview({
         {valid.map((v, i) => (
           <Badge key={v} variant="outline" className="font-mono text-xs">
             {v}
-            {primaryFirst && i === 0 && <span className="ml-1 text-[10px] text-primary">primary</span>}
+            {primaryFirst && i === 0 && <span className="ml-1 text-[10px] text-primary">{t('common.primary')}</span>}
           </Badge>
         ))}
         {invalid.map((v) => (
@@ -876,26 +875,28 @@ function ParsedPreview({
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        {valid.length} valid {noun === 'entry' ? (valid.length === 1 ? 'entry' : 'entries') : `${noun}${valid.length !== 1 ? 's' : ''}`}
-        {invalid.length > 0 && <span className="text-destructive"> · {invalid.length} invalid</span>}
+        {noun === 'entry' ? t('organizationSetupWizard.validEntries', { count: valid.length }) : t('organizationSetupWizard.validDomains', { count: valid.length })}
+        {invalid.length > 0 && <span className="text-destructive"> {t('organizationSetupWizard.invalid', { invalidCount: invalid.length })}</span>}
       </p>
     </div>
   );
 }
 
 function ReviewRow({ label, onEdit, children }: { label: string; onEdit: () => void; children: React.ReactNode }) {
+  const { t } = useI18n();
   return (
     <div className="flex items-start gap-4 p-3">
       <dt className="w-28 shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 flex-1">{children}</dd>
       <button type="button" onClick={onEdit} className="text-xs text-primary hover:underline">
-        Edit
+        {t('common.edit')}
       </button>
     </div>
   );
 }
 
 function ChipList({ items, empty }: { items: string[]; empty: string }) {
+  const { t } = useI18n();
   if (!items.length) return <span className="text-muted-foreground">{empty}</span>;
   const shown = items.slice(0, 12);
   return (
@@ -904,19 +905,20 @@ function ChipList({ items, empty }: { items: string[]; empty: string }) {
         <Badge key={i} variant="outline" className="font-mono text-xs">{i}</Badge>
       ))}
       {items.length > shown.length && (
-        <span className="text-xs text-muted-foreground">+{items.length - shown.length} more</span>
+        <span className="text-xs text-muted-foreground">{t('assetsIdDetail.more', { value: items.length - shown.length })}</span>
       )}
     </div>
   );
 }
 
 function SuccessView({ result, onClose }: { result: OnboardResult; onClose: () => void }) {
+  const { t } = useI18n();
   const stats = [
-    { label: 'Domains', value: result.domains_added.length },
-    { label: 'IP addresses', value: result.ips_added.length },
-    { label: 'Netblocks', value: result.netblocks_added.length },
-    { label: 'Search terms', value: result.search_terms.length },
-    { label: 'Scans queued', value: result.scans_queued.length },
+    { label: t('common.domains'), value: result.domains_added.length },
+    { label: t('common.ipAddresses2'), value: result.ips_added.length },
+    { label: t('common.netblocks'), value: result.netblocks_added.length },
+    { label: t('common.searchTerms'), value: result.search_terms.length },
+    { label: t('common.scansQueued'), value: result.scans_queued.length },
   ];
   return (
     <div className="space-y-6 py-2">
@@ -924,11 +926,11 @@ function SuccessView({ result, onClose }: { result: OnboardResult; onClose: () =
         <div className="rounded-full bg-primary/10 p-3">
           <PartyPopper className="h-6 w-6 text-primary" />
         </div>
-        <h2 className="text-lg font-semibold">{result.organization.name} is set up</h2>
+        <h2 className="text-lg font-semibold">{t('organizationSetupWizard.isSetUp', { name: result.organization.name })}</h2>
         <p className="text-sm text-muted-foreground">
           {result.scans_queued.length > 0
-            ? 'Discovery is running. New assets will appear in the inventory as scans finish.'
-            : 'Add assets or start discovery from the organization page.'}
+            ? t('organizationSetupWizard.discoveryIsRunningNewAssets')
+            : t('organizationSetupWizard.addAssetsOrStartDiscovery')}
         </p>
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -940,17 +942,17 @@ function SuccessView({ result, onClose }: { result: OnboardResult; onClose: () =
         ))}
       </div>
       <p className="text-center text-sm text-muted-foreground">
-        {result.schedule_id ? 'Port discovery schedule created.' : 'No port discovery schedule was created.'}
+        {result.schedule_id ? t('organizationSetupWizard.portDiscoveryScheduleCreated') : t('organizationSetupWizard.noPortDiscoveryScheduleWas')}
       </p>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button variant="outline" onClick={onClose}>Close</Button>
+        <Button variant="outline" onClick={onClose}>{t('common.close')}</Button>
         {result.schedule_id && (
           <Button variant="outline" asChild>
-            <Link href="/schedules">View schedules</Link>
+            <Link href="/schedules">{t('common.viewSchedules')}</Link>
           </Button>
         )}
         <Button asChild>
-          <Link href={`/organizations/${result.organization.id}`}>Open organization</Link>
+          <Link href={`/organizations/${result.organization.id}`}>{t('common.openOrganization')}</Link>
         </Button>
       </div>
     </div>

@@ -62,6 +62,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import dynamic from 'next/dynamic';
+import { useI18n } from '@/i18n';
 
 const AppStructureContent = dynamic(() => import('./AppStructureContent'), {
   loading: () => <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>,
@@ -179,6 +180,7 @@ export default function DiscoveryPage() {
 }
 
 function DiscoveryPageContent() {
+  const { t } = useI18n();
   const searchParams = useSearchParams();
   
   // Common state
@@ -267,8 +269,8 @@ function DiscoveryPageContent() {
     } catch (error) {
       console.error('Failed to fetch organizations:', error);
       toast({
-        title: 'Error',
-        description: 'Failed to load organizations. Please check your connection.',
+        title: t('common.error'),
+        description: t('discovery.failedToLoadOrganizationsPlease'),
         variant: 'destructive',
       });
     } finally {
@@ -315,8 +317,8 @@ function DiscoveryPageContent() {
   const handleRunDiscovery = async () => {
     if (!selectedOrg || !domain) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization and enter a domain',
+        title: t('common.error'),
+        description: t('discovery.pleaseSelectAnOrganizationAnd'),
         variant: 'destructive',
       });
       return;
@@ -349,14 +351,14 @@ function DiscoveryPageContent() {
 
       setDiscoveryResults(result);
       toast({
-        title: 'Discovery Complete',
-        description: `Found ${result.total_subdomains} subdomains, ${result.total_ips} IPs. Created ${result.assets_created} new assets.`,
+        title: t('common.discoveryComplete'),
+        description: t('discovery.foundSubdomainsIpsCreatedNew', { total_subdomains: result.total_subdomains, total_ips: result.total_ips, assets_created: result.assets_created }),
       });
     } catch (error: any) {
       console.error('Discovery error:', error);
       toast({
-        title: 'Discovery Failed',
-        description: error.response?.data?.detail || error.message || 'Failed to run discovery. Check API keys in Settings.',
+        title: t('common.discoveryFailed'),
+        description: error.response?.data?.detail || error.message || t('discovery.failedToRunDiscoveryCheck'),
         variant: 'destructive',
       });
     } finally {
@@ -432,8 +434,8 @@ function DiscoveryPageContent() {
   const handleLoadReversePivots = async () => {
     if (!selectedOrg) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization first',
+        title: t('common.error'),
+        description: t('inventoryNetblocksContent.pleaseSelectAnOrganizationFirst'),
         variant: 'destructive',
       });
       return;
@@ -449,14 +451,14 @@ function DiscoveryPageContent() {
       setSelectedMxPivots(new Set((plan.mailserver_pivots || []).map((p: PivotHost) => p.host)));
       const pivotCount = (plan.nameserver_pivots?.length || 0) + (plan.mailserver_pivots?.length || 0);
       toast({
-        title: 'Pivot Preview Ready',
-        description: `${pivotCount} infrastructure pivot${pivotCount === 1 ? '' : 's'} found. No credits were spent.`,
+        title: t('discovery.pivotPreviewReady'),
+        description: t('discovery.infrastructurePivotFoundNoCredits', { pivotCount }),
       });
     } catch (error: any) {
       console.error('Reverse pivot preview error:', error);
       toast({
-        title: 'Preview Failed',
-        description: error.response?.data?.detail || error.message || 'Failed to load reverse-lookup pivots.',
+        title: t('common.previewFailed'),
+        description: error.response?.data?.detail || error.message || t('discovery.failedToLoadReverseLookup'),
         variant: 'destructive',
       });
     } finally {
@@ -487,8 +489,8 @@ function DiscoveryPageContent() {
     const mailservers = Array.from(selectedMxPivots);
     if (nameservers.length === 0 && mailservers.length === 0) {
       toast({
-        title: 'No pivots selected',
-        description: 'Select at least one nameserver or mailserver to run on.',
+        title: t('discovery.noPivotsSelected'),
+        description: t('discovery.selectAtLeastOneNameserver'),
         variant: 'destructive',
       });
       return;
@@ -511,14 +513,14 @@ function DiscoveryPageContent() {
         ? ` +${result.subdomains_enumerated} subdomains enumerated.`
         : '';
       toast({
-        title: 'Reverse Discovery Complete',
-        description: `Found ${result.total_domains_found} domain${result.total_domains_found === 1 ? '' : 's'}. Created ${result.assets_created} new asset${result.assets_created === 1 ? '' : 's'}.${enumNote}`,
+        title: t('discovery.reverseDiscoveryComplete'),
+        description: t('discovery.foundDomainCreatedNewAsset', { total_domains_found: result.total_domains_found, assets_created: result.assets_created, enumNote }),
       });
     } catch (error: any) {
       console.error('Reverse discovery run error:', error);
       toast({
-        title: 'Reverse Discovery Failed',
-        description: error.response?.data?.detail || error.message || 'Failed to run reverse discovery.',
+        title: t('discovery.reverseDiscoveryFailed'),
+        description: error.response?.data?.detail || error.message || t('discovery.failedToRunReverseDiscovery'),
         variant: 'destructive',
       });
     } finally {
@@ -530,8 +532,8 @@ function DiscoveryPageContent() {
   const handleRunWayback = async () => {
     if (waybackMode === 'single' && !domain) {
       toast({
-        title: 'Error',
-        description: 'Please enter a domain',
+        title: t('common.error'),
+        description: t('discovery.pleaseEnterADomain'),
         variant: 'destructive',
       });
       return;
@@ -539,8 +541,8 @@ function DiscoveryPageContent() {
 
     if (waybackMode === 'organization' && !selectedOrg) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization',
+        title: t('common.error'),
+        description: t('discovery.pleaseSelectAnOrganization'),
         variant: 'destructive',
       });
       return;
@@ -573,14 +575,14 @@ function DiscoveryPageContent() {
       const interestingCount = result.total_interesting || result.interesting_count || 0;
       
       toast({
-        title: 'Wayback Scan Complete',
-        description: `Found ${totalUrls} URLs, ${interestingCount} potentially interesting`,
+        title: t('discovery.waybackScanComplete'),
+        description: t('discovery.foundUrlsPotentiallyInteresting', { totalUrls, interestingCount }),
       });
     } catch (error: any) {
       console.error('Wayback error:', error);
       toast({
-        title: 'Wayback Scan Failed',
-        description: error.response?.data?.detail || error.message || 'Failed to run wayback scan',
+        title: t('discovery.waybackScanFailed'),
+        description: error.response?.data?.detail || error.message || t('discovery.failedToRunWaybackScan'),
         variant: 'destructive',
       });
     } finally {
@@ -606,17 +608,17 @@ function DiscoveryPageContent() {
   };
 
   const discoveryMethods = [
-    { name: 'Certificate Transparency (crt.sh)', key: 'crtsh', description: 'SSL/TLS certificate logs', icon: '🔐', free: true },
-    { name: 'crt.name Index', key: 'crt_name', description: 'Aggregated CT/DNS subdomain index + first-seen', icon: '📇', free: true },
-    { name: 'Shodan CTL', key: 'shodan_ctl', description: 'Shodan CT hostname mirror', icon: '🛰️', free: true },
-    { name: 'Wayback Machine', key: 'wayback', description: 'Historical web archives', icon: '📜', free: true },
-    { name: 'RapidDNS', key: 'rapiddns', description: 'DNS enumeration', icon: '🌐', free: true },
-    { name: 'Microsoft 365', key: 'm365', description: 'Federated tenant domains', icon: '☁️', free: true },
-    { name: 'AlienVault OTX', key: 'otx', description: 'Threat intelligence DNS', icon: '👽', free: true },
-    { name: 'VirusTotal', key: 'virustotal', description: 'VT subdomain database', icon: '🦠', free: false },
-    { name: 'WhoisXML API', key: 'whoisxml', description: 'IP ranges by org name', icon: '📋', free: false },
-    { name: 'Whoxy', key: 'whoxy', description: 'Reverse WHOIS by email', icon: '🔍', free: false },
-    { name: 'Chained Subdomain Enum', key: 'chained', description: 'Auto-enum on discovered domains', icon: '🔄', free: true },
+    { name: 'Certificate Transparency (crt.sh)', key: 'crtsh', description: t('discovery.sslTlsCertificateLogs'), icon: '🔐', free: true },
+    { name: 'crt.name Index', key: 'crt_name', description: t('discovery.aggregatedCtDnsSubdomainIndex'), icon: '📇', free: true },
+    { name: 'Shodan CTL', key: 'shodan_ctl', description: t('discovery.shodanCtHostnameMirror'), icon: '🛰️', free: true },
+    { name: 'Wayback Machine', key: 'wayback', description: t('discovery.historicalWebArchives'), icon: '📜', free: true },
+    { name: 'RapidDNS', key: 'rapiddns', description: t('settings.freeSources.rapiddns'), icon: '🌐', free: true },
+    { name: 'Microsoft 365', key: 'm365', description: t('discovery.federatedTenantDomains'), icon: '☁️', free: true },
+    { name: 'AlienVault OTX', key: 'otx', description: t('discovery.threatIntelligenceDns'), icon: '👽', free: true },
+    { name: 'VirusTotal', key: 'virustotal', description: t('discovery.vtSubdomainDatabase'), icon: '🦠', free: false },
+    { name: 'WhoisXML API', key: 'whoisxml', description: t('discovery.ipRangesByOrgName'), icon: '📋', free: false },
+    { name: 'Whoxy', key: 'whoxy', description: t('discovery.reverseWhoisByEmail'), icon: '🔍', free: false },
+    { name: 'Chained Subdomain Enum', key: 'chained', description: t('discovery.autoEnumOnDiscoveredDomains'), icon: '🔄', free: true },
   ];
 
   const getSourceStatus = (sourceKey: string) => {
@@ -629,7 +631,7 @@ function DiscoveryPageContent() {
 
   return (
     <MainLayout>
-      <Header title="Asset Discovery" subtitle="Discover subdomains, IPs, historical URLs, and more from multiple sources" />
+      <Header title={t('dashboard.quick.assetDiscovery')} subtitle={t('discovery.discoverSubdomainsIpsHistoricalUrls')} />
 
       <div className="p-6 space-y-6">
         {/* Organization & Domain Selection - Shared */}
@@ -637,19 +639,19 @@ function DiscoveryPageContent() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Radar className="h-5 w-5" />
-              Discovery Configuration
+              {t('common.discoveryConfiguration')}
             </CardTitle>
             <CardDescription>
-              Select an organization and target domain to begin discovery
+              {t('discovery.selectAnOrganizationAndTarget')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Organization *</Label>
+                <Label>{t('common.organization')}</Label>
                 <Select value={selectedOrg} onValueChange={setSelectedOrg}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Select organization" />
+                    <SelectValue placeholder={t('settings.org.select')} />
                   </SelectTrigger>
                   <SelectContent>
                     {organizations.map((org) => (
@@ -662,7 +664,7 @@ function DiscoveryPageContent() {
               </div>
 
               <div className="space-y-2">
-                <Label>Target Domain *</Label>
+                <Label>{t('discovery.targetDomain')}</Label>
                 <Input
                   placeholder="example.com"
                   value={domain}
@@ -678,15 +680,15 @@ function DiscoveryPageContent() {
           <TabsList className="grid w-full grid-cols-3 lg:w-[600px]">
             <TabsTrigger value="external" className="flex items-center gap-2">
               <Search className="h-4 w-4" />
-              External Discovery
+              {t('common.externalDiscovery2')}
             </TabsTrigger>
             <TabsTrigger value="wayback" className="flex items-center gap-2">
               <History className="h-4 w-4" />
-              Wayback URLs
+              {t('common.waybackUrls')}
             </TabsTrigger>
             <TabsTrigger value="app-structure" className="flex items-center gap-2">
               <FolderTree className="h-4 w-4" />
-              App Structure
+              {t('common.appStructure')}
             </TabsTrigger>
           </TabsList>
 
@@ -697,10 +699,10 @@ function DiscoveryPageContent() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Globe className="h-5 w-5" />
-                  External Asset Discovery
+                  {t('discovery.externalAssetDiscovery')}
                 </CardTitle>
                 <CardDescription>
-                  Discover subdomains, IPs, and related domains using certificate transparency, DNS, and threat intelligence sources
+                  {t('discovery.discoverSubdomainsIpsAndRelated')}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -718,7 +720,7 @@ function DiscoveryPageContent() {
                     ) : (
                       <>
                         <Play className="h-4 w-4 mr-2" />
-                        Start Discovery
+                        {t('common.startDiscovery')}
                       </>
                     )}
                   </Button>
@@ -732,7 +734,7 @@ function DiscoveryPageContent() {
                   className="text-muted-foreground"
                 >
                   {showAdvanced ? <ChevronUp className="h-4 w-4 mr-2" /> : <ChevronDown className="h-4 w-4 mr-2" />}
-                  Advanced Options
+                  {t('common.advancedOptions')}
                 </Button>
 
                 {showAdvanced && (
@@ -740,47 +742,45 @@ function DiscoveryPageContent() {
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                       <div className="flex items-center gap-2">
                         <Switch checked={includeFree} onCheckedChange={setIncludeFree} />
-                        <Label>Free Sources</Label>
+                        <Label>{t('common.freeSources')}</Label>
                       </div>
                       <div className="flex items-center gap-2">
                         <Switch checked={includePaid} onCheckedChange={setIncludePaid} />
-                        <Label>Paid Sources</Label>
+                        <Label>{t('common.paidSources')}</Label>
                       </div>
                       <div className="flex items-center gap-2">
                         <Switch checked={createAssets} onCheckedChange={setCreateAssets} />
-                        <Label>Create Assets</Label>
+                        <Label>{t('common.createAssets')}</Label>
                       </div>
                       <div className="flex items-center gap-2">
                         <Switch checked={enumerateDiscoveredDomains} onCheckedChange={setEnumerateDiscoveredDomains} />
-                        <Label>Auto-Enumerate Subdomains</Label>
+                        <Label>{t('discovery.autoEnumerateSubdomains')}</Label>
                       </div>
                     </div>
                     
                     {enumerateDiscoveredDomains && (
                       <div className="p-3 bg-green-500/10 border border-green-500/30 rounded-lg">
-                        <p className="text-sm text-green-400 font-medium">🔄 Chained Subdomain Enumeration Enabled</p>
+                        <p className="text-sm text-green-400 font-medium">{t('discovery.chainedSubdomainEnumerationEnabled')}</p>
                         <p className="text-xs text-muted-foreground mt-1">
-                          When domains are discovered via Whoxy or other sources, subdomain enumeration (crt.sh, brute-force) 
-                          will automatically run on up to {maxDomainsToEnumerate} discovered domains.
+                          {t('discovery.whenDomainsAreDiscoveredVia', { maxDomainsToEnumerate })}
                         </p>
                       </div>
                     )}
 
                     <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg mb-4">
                       <p className="text-xs text-blue-400">
-                        These settings override your organization defaults from <a href="/settings" className="underline">Settings</a>. 
-                        Leave empty to use saved defaults.
+                        {t('discovery.theseSettingsOverrideYourOrganization')} <a href="/settings" className="underline">{t('nav.settings')}</a>{t('discovery.leaveEmptyToUseSaved')}
                       </p>
                     </div>
 
                     <div className="space-y-2">
                       <Label className="flex items-center gap-2">
                         <Building2 className="h-4 w-4" />
-                        Organization Names (WhoisXML IP Range Discovery)
+                        {t('discovery.organizationNamesWhoisxmlIpRange')}
                       </Label>
                       <div className="flex gap-2">
                         <Input
-                          placeholder="e.g., Acme Corporation (leave empty to use defaults)"
+                          placeholder={t('discovery.eGAcmeCorporationLeave')}
                           value={newOrgName}
                           onChange={(e) => setNewOrgName(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && addOrgName()}
@@ -804,11 +804,11 @@ function DiscoveryPageContent() {
                     <div className="space-y-2">
                       <Label className="flex items-center gap-2">
                         <Mail className="h-4 w-4" />
-                        Registration Emails (Whoxy Reverse WHOIS)
+                        {t('discovery.registrationEmailsWhoxyReverseWhois')}
                       </Label>
                       <div className="flex gap-2">
                         <Input
-                          placeholder="e.g., domains@company.com (leave empty to use defaults)"
+                          placeholder={t('discovery.eGDomainsCompanyCom')}
                           value={newRegEmail}
                           onChange={(e) => setNewRegEmail(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && addRegEmail()}
@@ -833,10 +833,10 @@ function DiscoveryPageContent() {
                     <div className="border-t pt-4 mt-4">
                       <h4 className="font-medium text-sm mb-3 flex items-center gap-2">
                         <Settings className="h-4 w-4" />
-                        Technology Fingerprinting (Wappalyzer)
+                        {t('discovery.technologyFingerprintingWappalyzer')}
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
-                        Automatically scan all discovered domains and subdomains to identify web technologies (CMS, frameworks, servers, etc.) and add technology tags.
+                        {t('discovery.automaticallyScanAllDiscoveredDomains')}
                       </p>
                       
                       <div className="space-y-4">
@@ -847,13 +847,13 @@ function DiscoveryPageContent() {
                               onCheckedChange={setRunTechScan} 
                               id="tech-scan"
                             />
-                            <Label htmlFor="tech-scan">Run Technology Scan on All Hosts</Label>
+                            <Label htmlFor="tech-scan">{t('discovery.runTechnologyScanOnAll')}</Label>
                           </div>
                         </div>
                         
                         {runTechScan && (
                           <div className="space-y-2">
-                            <Label>Maximum Hosts to Scan</Label>
+                            <Label>{t('discovery.maximumHostsToScan')}</Label>
                             <Input
                               type="number"
                               value={maxTechScan}
@@ -862,7 +862,7 @@ function DiscoveryPageContent() {
                               max={2000}
                             />
                             <p className="text-xs text-muted-foreground">
-                              Hosts are scanned in batches in the background. Each host is probed for technologies like WordPress, Nginx, React, etc.
+                              {t('discovery.hostsAreScannedInBatches')}
                             </p>
                           </div>
                         )}
@@ -873,10 +873,10 @@ function DiscoveryPageContent() {
                     <div className="border-t pt-4 mt-4">
                       <h4 className="font-medium text-sm mb-3 flex items-center gap-2">
                         <Camera className="h-4 w-4" />
-                        Screenshot Capture (EyeWitness)
+                        {t('discovery.screenshotCaptureEyewitness')}
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
-                        Automatically capture screenshots of all discovered domains and subdomains for visual monitoring and change detection.
+                        {t('discovery.automaticallyCaptureScreenshotsOfAll')}
                       </p>
                       
                       <div className="space-y-4">
@@ -887,14 +887,14 @@ function DiscoveryPageContent() {
                               onCheckedChange={setRunScreenshots} 
                               id="screenshots"
                             />
-                            <Label htmlFor="screenshots">Capture Screenshots on All Hosts</Label>
+                            <Label htmlFor="screenshots">{t('discovery.captureScreenshotsOnAllHosts')}</Label>
                           </div>
                         </div>
                         
                         {runScreenshots && (
                           <div className="space-y-4">
                             <div className="space-y-2">
-                              <Label>Maximum Hosts to Screenshot</Label>
+                              <Label>{t('discovery.maximumHostsToScreenshot')}</Label>
                               <Input
                                 type="number"
                                 value={maxScreenshots}
@@ -904,7 +904,7 @@ function DiscoveryPageContent() {
                               />
                             </div>
                             <div className="space-y-2">
-                              <Label>Screenshot Timeout (seconds)</Label>
+                              <Label>{t('discovery.screenshotTimeoutSeconds')}</Label>
                               <Input
                                 type="number"
                                 value={screenshotTimeout}
@@ -913,7 +913,7 @@ function DiscoveryPageContent() {
                                 max={120}
                               />
                               <p className="text-xs text-muted-foreground">
-                                Screenshots are captured in batches in the background. View results on the Screenshots page.
+                                {t('discovery.screenshotsAreCapturedInBatches')}
                               </p>
                             </div>
                           </div>
@@ -925,36 +925,35 @@ function DiscoveryPageContent() {
                     <div className="border-t pt-4 mt-4">
                       <h4 className="font-medium text-sm mb-3 flex items-center gap-2">
                         <Radar className="h-4 w-4" />
-                        Common Crawl Deep Search
+                        {t('discovery.commonCrawlDeepSearch')}
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
-                        Search Common Crawl&apos;s billions of URLs for organization-related domains.
-                        Use this to find domains like org.*, *org*, and keyword matches like *rockwell*.
+                        {t('discovery.searchCommonCrawlSBillions')}
                       </p>
                       <div className="p-2 bg-green-500/10 border border-green-500/30 rounded-lg mb-3">
                         <p className="text-xs text-green-400">
-                          ✓ Keywords are automatically saved when you run discovery and will be pre-filled next time.
+                          {t('discovery.keywordsAreAutomaticallySavedWhen')}
                         </p>
                       </div>
                       
                       <div className="space-y-4">
                         <div className="space-y-2">
-                          <Label>Organization Name (for TLD search)</Label>
+                          <Label>{t('discovery.organizationNameForTldSearch')}</Label>
                           <Input
-                            placeholder="e.g., rockwellautomation (finds rockwellautomation.net, .io, .cloud...)"
+                            placeholder={t('discovery.eGRockwellautomationFindsRockwellautomation')}
                             value={ccOrgName}
                             onChange={(e) => setCcOrgName(e.target.value)}
                           />
                           <p className="text-xs text-muted-foreground">
-                            Searches for <code>{ccOrgName || 'orgname'}.*</code> across all TLDs
+                            {t('common.searchesFor')} <code>{ccOrgName || 'orgname'}.*</code> {t('discovery.acrossAllTlds')}
                           </p>
                         </div>
                         
                         <div className="space-y-2">
-                          <Label>Keywords (for wildcard search)</Label>
+                          <Label>{t('discovery.keywordsForWildcardSearch')}</Label>
                           <div className="flex gap-2">
                             <Input
-                              placeholder="e.g., rockwell (finds *rockwell* domains)"
+                              placeholder={t('discovery.eGRockwellFindsRockwell')}
                               value={newCcKeyword}
                               onChange={(e) => setNewCcKeyword(e.target.value)}
                               onKeyDown={(e) => e.key === 'Enter' && addCcKeyword()}
@@ -964,7 +963,7 @@ function DiscoveryPageContent() {
                             </Button>
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            Each keyword searches for <code>*keyword*</code> pattern in domain names
+                            {t('discovery.eachKeywordSearchesFor')} <code>*keyword*</code> {t('discovery.patternInDomainNames')}
                           </p>
                           <div className="flex flex-wrap gap-2">
                             {ccKeywords.map((keyword) => (
@@ -984,24 +983,23 @@ function DiscoveryPageContent() {
                     <div className="p-4 bg-gradient-to-r from-cyan-500/5 to-blue-500/5 rounded-lg border border-cyan-500/20">
                       <h4 className="text-sm font-medium flex items-center gap-2 mb-2">
                         <Cloud className="h-4 w-4 text-cyan-500" />
-                        SNI IP Ranges - Cloud Asset Discovery
+                        {t('discovery.sniIpRangesCloudAsset')}
                       </h4>
                       <p className="text-xs text-muted-foreground mb-3">
-                        Discover cloud-hosted assets by searching SSL/TLS certificate data from AWS, GCP, Azure, Oracle, and DigitalOcean IP ranges.
-                        Source: <a href="https://kaeferjaeger.gay/?dir=sni-ip-ranges" target="_blank" rel="noopener" className="text-primary underline">kaeferjaeger.gay</a>
+                        {t('discovery.discoverCloudHostedAssetsBy')} <a href="https://kaeferjaeger.gay/?dir=sni-ip-ranges" target="_blank" rel="noopener" className="text-primary underline">kaeferjaeger.gay</a>
                       </p>
                       <div className="p-2 bg-cyan-500/10 border border-cyan-500/30 rounded-lg mb-3">
                         <p className="text-xs text-cyan-400">
-                          ✓ SNI keywords are automatically saved when you run discovery and will be pre-filled next time.
+                          {t('discovery.sniKeywordsAreAutomaticallySaved')}
                         </p>
                       </div>
                       
                       <div className="space-y-4">
                         <div className="flex items-center justify-between">
                           <div className="space-y-0.5">
-                            <Label htmlFor="sni-discovery" className="text-sm font-medium">Enable Cloud Asset Discovery</Label>
+                            <Label htmlFor="sni-discovery" className="text-sm font-medium">{t('discovery.enableCloudAssetDiscovery')}</Label>
                             <p className="text-xs text-muted-foreground">
-                              Searches cloud provider IP ranges for your organization&apos;s SSL certificates
+                              {t('discovery.searchesCloudProviderIpRanges')}
                             </p>
                           </div>
                           <Switch
@@ -1013,10 +1011,10 @@ function DiscoveryPageContent() {
                         
                         {includeSniDiscovery && (
                           <div className="space-y-2">
-                            <Label>Additional Keywords (optional)</Label>
+                            <Label>{t('discovery.additionalKeywordsOptional')}</Label>
                             <div className="flex gap-2">
                               <Input
-                                placeholder="e.g., rockwell, allen-bradley (finds additional cloud assets)"
+                                placeholder={t('discovery.eGRockwellAllenBradley')}
                                 value={newSniKeyword}
                                 onChange={(e) => setNewSniKeyword(e.target.value)}
                                 onKeyDown={(e) => e.key === 'Enter' && addSniKeyword()}
@@ -1026,7 +1024,7 @@ function DiscoveryPageContent() {
                               </Button>
                             </div>
                             <p className="text-xs text-muted-foreground">
-                              Keywords to search in addition to the organization name and primary domain
+                              {t('discovery.keywordsToSearchInAddition')}
                             </p>
                             <div className="flex flex-wrap gap-2">
                               {sniKeywords.map((keyword) => (
@@ -1044,8 +1042,7 @@ function DiscoveryPageContent() {
                     </div>
 
                     <p className="text-xs text-muted-foreground">
-                      💡 Configure API keys and default org names/emails in <a href="/settings" className="text-primary underline">Settings</a>. 
-                      Discovery may take several minutes when using Common Crawl or SNI scanning.
+                      {t('discovery.configureApiKeysAndDefault')} <a href="/settings" className="text-primary underline">{t('nav.settings')}</a>{t('discovery.discoveryMayTakeSeveralMinutes')}
                     </p>
                   </div>
                 )}
@@ -1055,12 +1052,12 @@ function DiscoveryPageContent() {
                     <div className="flex items-center gap-3">
                       <Loader2 className="h-5 w-5 animate-spin text-primary" />
                       <div>
-                        <p className="font-medium">Discovery in progress...</p>
+                        <p className="font-medium">{t('discovery.discoveryInProgress')}</p>
                         <p className="text-sm text-muted-foreground">
-                          Querying crt.sh, Wayback, RapidDNS, OTX, and other sources...
+                          {t('discovery.queryingCrtShWaybackRapiddns')}
                         </p>
                         <p className="text-xs text-muted-foreground mt-1">
-                          This may take 1-5 minutes depending on enabled sources. Do not close this page.
+                          {t('discovery.thisMayTake15')}
                         </p>
                       </div>
                     </div>
@@ -1074,13 +1071,11 @@ function DiscoveryPageContent() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Network className="h-5 w-5" />
-                  Reverse-Lookup Pivots
-                  <Badge variant="secondary" className="text-xs font-normal">Preview · no credits</Badge>
+                  {t('common.reverseLookupPivots')}
+                  <Badge variant="secondary" className="text-xs font-normal">{t('discovery.previewNoCredits')}</Badge>
                 </CardTitle>
                 <CardDescription>
-                  See exactly which nameservers, mail servers, and WHOIS terms reverse discovery
-                  would pivot on for this organization — <span className="font-medium">before</span> any run
-                  spends provider credits.
+                  {t('discovery.seeExactlyWhichNameserversMail')} <span className="font-medium">{t('common.before2')}</span> {t('discovery.anyRunSpendsProviderCredits')}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -1093,19 +1088,18 @@ function DiscoveryPageContent() {
                     {reversePivotsLoading ? (
                       <>
                         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                        Building plan...
+                        {t('common.buildingPlan')}
                       </>
                     ) : (
                       <>
                         <RefreshCw className="h-4 w-4 mr-2" />
-                        {reversePivots ? 'Refresh Pivot Plan' : 'Preview Pivots'}
+                        {reversePivots ? t('discovery.refreshPivotPlan') : t('common.previewPivots')}
                       </>
                     )}
                   </Button>
                   {reversePivots && (
                     <span className="text-xs text-muted-foreground">
-                      Sampled {reversePivots.sampled_assets} in-scope asset{reversePivots.sampled_assets === 1 ? '' : 's'} ·
-                      recurrence threshold {reversePivots.min_shared_threshold}
+                      {t('discovery.sampledInScopeAssetRecurrence', { sampled_assets: reversePivots.sampled_assets, min_shared_threshold: reversePivots.min_shared_threshold })}
                     </span>
                   )}
                 </div>
@@ -1125,7 +1119,7 @@ function DiscoveryPageContent() {
                       ) : (
                         <Badge variant="destructive" className="text-xs">
                           <XCircle className="h-3 w-3 mr-1" />
-                          None configured — add keys in Settings
+                          {t('discovery.noneConfiguredAddKeysIn')}
                         </Badge>
                       )}
                       {reversePivots.primary_domain && (
@@ -1138,14 +1132,14 @@ function DiscoveryPageContent() {
                     {/* Nameserver + Mailserver pivots (selectable) */}
                     {(reversePivots.nameserver_pivots.length > 0 || reversePivots.mailserver_pivots.length > 0) && (
                       <p className="text-xs text-muted-foreground -mb-2">
-                        Check the pivots you trust, then run reverse discovery on the selection below.
+                        {t('discovery.checkThePivotsYouTrust')}
                       </p>
                     )}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <div>
                         <h4 className="font-medium text-sm mb-2 flex items-center gap-2">
                           <Server className="h-4 w-4" />
-                          Nameserver Pivots ({selectedNsPivots.size}/{reversePivots.nameserver_pivots.length})
+                          {t('discovery.nameserverPivots', { size: selectedNsPivots.size, nameserver_pivotsCount: reversePivots.nameserver_pivots.length })}
                         </h4>
                         {reversePivots.nameserver_pivots.length > 0 ? (
                           <div className="space-y-1 max-h-64 overflow-y-auto">
@@ -1162,7 +1156,7 @@ function DiscoveryPageContent() {
                                   <span className="font-mono truncate" title={p.host}>{p.host}</span>
                                 </div>
                                 <div className="flex items-center gap-1 flex-shrink-0">
-                                  <Badge variant="secondary" className="text-xs">{p.seen_on_assets} assets</Badge>
+                                  <Badge variant="secondary" className="text-xs">{t('discovery.assets', { seen_on_assets: p.seen_on_assets })}</Badge>
                                   {p.sources.map((s) => (
                                     <Badge key={s} variant="outline" className="text-xs">{s}</Badge>
                                   ))}
@@ -1171,14 +1165,14 @@ function DiscoveryPageContent() {
                             ))}
                           </div>
                         ) : (
-                          <p className="text-sm text-muted-foreground">No org-specific nameserver pivots detected.</p>
+                          <p className="text-sm text-muted-foreground">{t('discovery.noOrgSpecificNameserverPivots')}</p>
                         )}
                       </div>
 
                       <div>
                         <h4 className="font-medium text-sm mb-2 flex items-center gap-2">
                           <Mail className="h-4 w-4" />
-                          Mailserver Pivots ({selectedMxPivots.size}/{reversePivots.mailserver_pivots.length})
+                          {t('discovery.mailserverPivots', { size: selectedMxPivots.size, mailserver_pivotsCount: reversePivots.mailserver_pivots.length })}
                         </h4>
                         {reversePivots.mailserver_pivots.length > 0 ? (
                           <div className="space-y-1 max-h-64 overflow-y-auto">
@@ -1195,7 +1189,7 @@ function DiscoveryPageContent() {
                                   <span className="font-mono truncate" title={p.host}>{p.host}</span>
                                 </div>
                                 <div className="flex items-center gap-1 flex-shrink-0">
-                                  <Badge variant="secondary" className="text-xs">{p.seen_on_assets} assets</Badge>
+                                  <Badge variant="secondary" className="text-xs">{t('discovery.assets', { seen_on_assets: p.seen_on_assets })}</Badge>
                                   {p.sources.map((s) => (
                                     <Badge key={s} variant="outline" className="text-xs">{s}</Badge>
                                   ))}
@@ -1204,7 +1198,7 @@ function DiscoveryPageContent() {
                             ))}
                           </div>
                         ) : (
-                          <p className="text-sm text-muted-foreground">No org-specific mailserver pivots detected.</p>
+                          <p className="text-sm text-muted-foreground">{t('discovery.noOrgSpecificMailserverPivots')}</p>
                         )}
                       </div>
                     </div>
@@ -1223,25 +1217,25 @@ function DiscoveryPageContent() {
                           {reverseRunning ? (
                             <>
                               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                              Running reverse discovery...
+                              {t('discovery.runningReverseDiscovery')}
                             </>
                           ) : (
                             <>
                               <Play className="h-4 w-4 mr-2" />
-                              Run on {selectedNsPivots.size + selectedMxPivots.size} Selected Pivot{selectedNsPivots.size + selectedMxPivots.size === 1 ? '' : 's'}
+                              {t('discovery.runOnSelectedPivot', { value: selectedNsPivots.size + selectedMxPivots.size })}
                             </>
                           )}
                         </Button>
                         <div className="flex items-center gap-2">
                           <Switch checked={reverseEnumerate} onCheckedChange={setReverseEnumerate} id="reverse-enumerate" />
-                          <Label htmlFor="reverse-enumerate" className="text-sm">Auto-enumerate subdomains</Label>
+                          <Label htmlFor="reverse-enumerate" className="text-sm">{t('discovery.autoEnumerateSubdomains2')}</Label>
                         </div>
                         <span className="text-xs text-muted-foreground">
                           {createAssets
-                            ? 'Discovered domains are created as assets'
-                            : 'Preview only — enable "Create Assets" in Advanced Options to import'}
-                          {reverseEnumerate ? `, then subdomains are enumerated (up to ${maxDomainsToEnumerate} domains)` : ''}
-                          . This step spends provider credits.
+                            ? t('discovery.discoveredDomainsAreCreatedAs')
+                            : t('discovery.previewOnlyEnableCreateAssets')}
+                          {reverseEnumerate ? t('discovery.thenSubdomainsAreEnumeratedUp', { maxDomainsToEnumerate }) : ''}
+                          {t('discovery.thisStepSpendsProviderCredits')}
                         </span>
                       </div>
                     )}
@@ -1251,14 +1245,14 @@ function DiscoveryPageContent() {
                       <div className="border-t pt-4 space-y-3">
                         <h4 className="font-medium text-sm flex items-center gap-2">
                           <CheckCircle className="h-4 w-4 text-green-500" />
-                          Reverse Discovery Results
+                          {t('discovery.reverseDiscoveryResults')}
                         </h4>
                         <div className="flex flex-wrap gap-2 text-sm">
-                          <Badge variant="secondary">{reverseRunResult.total_domains_found} domains found</Badge>
-                          <Badge variant="default" className="bg-green-600">{reverseRunResult.assets_created} domain assets</Badge>
+                          <Badge variant="secondary">{t('discovery.domainsFound', { total_domains_found: reverseRunResult.total_domains_found })}</Badge>
+                          <Badge variant="default" className="bg-green-600">{t('discovery.domainAssets', { assets_created: reverseRunResult.assets_created })}</Badge>
                           {reverseRunResult.subdomains_enumerated > 0 && (
                             <Badge variant="default" className="bg-blue-600">
-                              {reverseRunResult.subdomains_enumerated} subdomains ({reverseRunResult.subdomain_assets_created} new)
+                              {t('discovery.subdomainsNew', { subdomains_enumerated: reverseRunResult.subdomains_enumerated, subdomain_assets_created: reverseRunResult.subdomain_assets_created })}
                             </Badge>
                           )}
                           {reverseRunResult.providers.map((p) => (
@@ -1273,14 +1267,13 @@ function DiscoveryPageContent() {
                             ))}
                             {reverseRunResult.domains.length > 150 && (
                               <div className="p-2 text-muted-foreground text-sm col-span-full">
-                                ...and {reverseRunResult.domains.length - 150} more
+                                {t('discovery.andMore', { value: reverseRunResult.domains.length - 150 })}
                               </div>
                             )}
                           </div>
                         ) : (
                           <p className="text-sm text-muted-foreground">
-                            No domains returned for the selected pivots.
-                            {reverseRunResult.error ? ` (${reverseRunResult.error})` : ''}
+                            {t('discovery.noDomainsReturnedForThe', { value: reverseRunResult.error ? ` (${reverseRunResult.error})` : '' })}
                           </p>
                         )}
                       </div>
@@ -1291,13 +1284,13 @@ function DiscoveryPageContent() {
                       <div>
                         <h4 className="font-medium text-sm mb-2 flex items-center gap-2">
                           <Building2 className="h-4 w-4" />
-                          Reverse-WHOIS Estimates
+                          {t('common.reverseWhoisEstimates')}
                         </h4>
                         <Table>
                           <TableHeader>
                             <TableRow>
-                              <TableHead>Search Term</TableHead>
-                              <TableHead className="text-right">Est. Domains Returned</TableHead>
+                              <TableHead>{t('common.searchTerm')}</TableHead>
+                              <TableHead className="text-right">{t('discovery.estDomainsReturned')}</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
@@ -1306,7 +1299,7 @@ function DiscoveryPageContent() {
                                 <TableCell className="font-mono text-sm">{w.term}</TableCell>
                                 <TableCell className="text-right">
                                   {w.would_return_domains < 0 ? (
-                                    <Badge variant="outline" className="text-xs">unknown</Badge>
+                                    <Badge variant="outline" className="text-xs">{t('common.unknown2')}</Badge>
                                   ) : (
                                     <Badge
                                       variant={w.would_return_domains > 5000 ? 'destructive' : 'secondary'}
@@ -1321,8 +1314,7 @@ function DiscoveryPageContent() {
                           </TableBody>
                         </Table>
                         <p className="text-xs text-muted-foreground mt-2">
-                          Estimates come from the provider&apos;s free preview mode. High counts (&gt;5,000)
-                          usually mean a shared/registrar term that will pull in unrelated domains — refine before running.
+                          {t('discovery.estimatesComeFromTheProvider')}
                         </p>
                       </div>
                     )}
@@ -1348,7 +1340,7 @@ function DiscoveryPageContent() {
                         <Globe className="h-8 w-8 text-blue-500" />
                         <div>
                           <p className="text-2xl font-bold">{discoveryResults.total_subdomains}</p>
-                          <p className="text-sm text-muted-foreground">Subdomains</p>
+                          <p className="text-sm text-muted-foreground">{t('common.subdomains')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1360,7 +1352,7 @@ function DiscoveryPageContent() {
                         <Server className="h-8 w-8 text-green-500" />
                         <div>
                           <p className="text-2xl font-bold">{discoveryResults.total_ips}</p>
-                          <p className="text-sm text-muted-foreground">IP Addresses</p>
+                          <p className="text-sm text-muted-foreground">{t('common.ipAddresses')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1372,7 +1364,7 @@ function DiscoveryPageContent() {
                         <Network className="h-8 w-8 text-purple-500" />
                         <div>
                           <p className="text-2xl font-bold">{discoveryResults.total_cidrs}</p>
-                          <p className="text-sm text-muted-foreground">IP Ranges</p>
+                          <p className="text-sm text-muted-foreground">{t('common.ipRanges')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1384,7 +1376,7 @@ function DiscoveryPageContent() {
                         <Shield className="h-8 w-8 text-orange-500" />
                         <div>
                           <p className="text-2xl font-bold">{discoveryResults.assets_created}</p>
-                          <p className="text-sm text-muted-foreground">Assets Created</p>
+                          <p className="text-sm text-muted-foreground">{t('common.assetsCreated')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1396,7 +1388,7 @@ function DiscoveryPageContent() {
                         <Clock className="h-8 w-8 text-gray-500" />
                         <div>
                           <p className="text-2xl font-bold">{discoveryResults.total_elapsed_time.toFixed(1)}s</p>
-                          <p className="text-sm text-muted-foreground">Total Time</p>
+                          <p className="text-sm text-muted-foreground">{t('common.totalTime')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1407,10 +1399,10 @@ function DiscoveryPageContent() {
                 <Card>
                   <CardHeader>
                     <div className="flex justify-between items-center">
-                      <CardTitle>Source Results</CardTitle>
+                      <CardTitle>{t('common.sourceResults')}</CardTitle>
                       <Button variant="outline" size="sm" onClick={downloadDiscoveryResults}>
                         <Download className="h-4 w-4 mr-2" />
-                        Export JSON
+                        {t('common.exportJson')}
                       </Button>
                     </div>
                   </CardHeader>
@@ -1418,12 +1410,12 @@ function DiscoveryPageContent() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Source</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead className="text-right">Subdomains</TableHead>
-                          <TableHead className="text-right">IPs</TableHead>
-                          <TableHead className="text-right">CIDRs</TableHead>
-                          <TableHead className="text-right">Time</TableHead>
+                          <TableHead>{t('common.source')}</TableHead>
+                          <TableHead>{t('common.status')}</TableHead>
+                          <TableHead className="text-right">{t('common.subdomains')}</TableHead>
+                          <TableHead className="text-right">{t('common.ips')}</TableHead>
+                          <TableHead className="text-right">{t('common.cidrs')}</TableHead>
+                          <TableHead className="text-right">{t('common.time')}</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1434,12 +1426,12 @@ function DiscoveryPageContent() {
                               {source.success ? (
                                 <Badge variant="default" className="bg-green-600">
                                   <CheckCircle className="h-3 w-3 mr-1" />
-                                  Success
+                                  {t('common.success')}
                                 </Badge>
                               ) : (
                                 <Badge variant="destructive">
                                   <XCircle className="h-3 w-3 mr-1" />
-                                  {source.error?.substring(0, 30) || 'Failed'}
+                                  {source.error?.substring(0, 30) || t('common.failed')}
                                 </Badge>
                               )}
                             </TableCell>
@@ -1457,19 +1449,19 @@ function DiscoveryPageContent() {
                 {/* Discovered Assets */}
                 <Card>
                   <CardHeader>
-                    <CardTitle>Discovered Assets</CardTitle>
+                    <CardTitle>{t('common.discoveredAssets')}</CardTitle>
                     <div className="flex gap-2 mt-2">
                       <Button variant={discoveryActiveTab === 'subdomains' ? 'default' : 'outline'} size="sm" onClick={() => setDiscoveryActiveTab('subdomains')}>
-                        Subdomains ({discoveryResults.subdomains.length})
+                        {t('discovery.subdomains', { subdomainsCount: discoveryResults.subdomains.length })}
                       </Button>
                       <Button variant={discoveryActiveTab === 'ips' ? 'default' : 'outline'} size="sm" onClick={() => setDiscoveryActiveTab('ips')}>
-                        IPs ({discoveryResults.ip_addresses.length})
+                        {t('discovery.ips', { ip_addressesCount: discoveryResults.ip_addresses.length })}
                       </Button>
                       <Button variant={discoveryActiveTab === 'domains' ? 'default' : 'outline'} size="sm" onClick={() => setDiscoveryActiveTab('domains')}>
-                        Domains ({discoveryResults.domains.length})
+                        {t('discovery.domains', { domainsCount: discoveryResults.domains.length })}
                       </Button>
                       <Button variant={discoveryActiveTab === 'ranges' ? 'default' : 'outline'} size="sm" onClick={() => setDiscoveryActiveTab('ranges')}>
-                        Ranges ({discoveryResults.ip_ranges.length})
+                        {t('discovery.ranges', { ip_rangesCount: discoveryResults.ip_ranges.length })}
                       </Button>
                     </div>
                   </CardHeader>
@@ -1482,7 +1474,7 @@ function DiscoveryPageContent() {
                           ))}
                           {discoveryResults.subdomains.length > 100 && (
                             <div className="p-2 text-muted-foreground text-sm col-span-full">
-                              ...and {discoveryResults.subdomains.length - 100} more
+                              {t('discovery.andMore', { value: discoveryResults.subdomains.length - 100 })}
                             </div>
                           )}
                         </div>
@@ -1494,7 +1486,7 @@ function DiscoveryPageContent() {
                           ))}
                           {discoveryResults.ip_addresses.length > 100 && (
                             <div className="p-2 text-muted-foreground text-sm col-span-full">
-                              ...and {discoveryResults.ip_addresses.length - 100} more
+                              {t('discovery.andMore', { value: discoveryResults.ip_addresses.length - 100 })}
                             </div>
                           )}
                         </div>
@@ -1507,7 +1499,7 @@ function DiscoveryPageContent() {
                             ))}
                           </div>
                         ) : (
-                          <p className="text-muted-foreground">No additional domains discovered</p>
+                          <p className="text-muted-foreground">{t('discovery.noAdditionalDomainsDiscovered')}</p>
                         )
                       )}
                       {discoveryActiveTab === 'ranges' && (
@@ -1518,7 +1510,7 @@ function DiscoveryPageContent() {
                             ))}
                           </div>
                         ) : (
-                          <p className="text-muted-foreground">No IP ranges discovered (requires WhoisXML API key + organization names)</p>
+                          <p className="text-muted-foreground">{t('discovery.noIpRangesDiscoveredRequires')}</p>
                         )
                       )}
                     </div>
@@ -1529,7 +1521,7 @@ function DiscoveryPageContent() {
 
             {/* Discovery Sources Grid */}
             <div>
-              <h2 className="text-lg font-semibold mb-4">Available Discovery Sources</h2>
+              <h2 className="text-lg font-semibold mb-4">{t('discovery.availableDiscoverySources')}</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 {discoveryMethods.map((method) => {
                   const status = getSourceStatus(method.key);
@@ -1549,7 +1541,7 @@ function DiscoveryPageContent() {
                               )
                             )}
                             <Badge variant={method.free ? 'secondary' : 'outline'} className="text-xs">
-                              {method.free ? 'Free' : <Key className="h-3 w-3" />}
+                              {method.free ? t('common.free') : <Key className="h-3 w-3" />}
                             </Badge>
                           </div>
                         </div>
@@ -1569,26 +1561,26 @@ function DiscoveryPageContent() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <History className="h-5 w-5" />
-                  Wayback URL Scanner
+                  {t('discovery.waybackUrlScanner')}
                 </CardTitle>
                 <CardDescription>
-                  Fetch all historical URLs from the Wayback Machine to find old endpoints, APIs, and sensitive files
+                  {t('discovery.fetchAllHistoricalUrlsFrom')}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex gap-4">
                   <Button variant={waybackMode === 'single' ? 'default' : 'outline'} onClick={() => setWaybackMode('single')}>
-                    Single Domain
+                    {t('common.singleDomain')}
                   </Button>
                   <Button variant={waybackMode === 'organization' ? 'default' : 'outline'} onClick={() => setWaybackMode('organization')}>
-                    Organization Assets
+                    {t('common.organizationAssets')}
                   </Button>
                 </div>
 
                 <div className="flex items-center gap-4">
                   <div className="flex items-center gap-2">
                     <Switch checked={includeSubdomains} onCheckedChange={setIncludeSubdomains} />
-                    <Label>Include Subdomains</Label>
+                    <Label>{t('common.includeSubdomains')}</Label>
                   </div>
 
                   <Button
@@ -1603,7 +1595,7 @@ function DiscoveryPageContent() {
                     ) : (
                       <>
                         <Play className="h-4 w-4 mr-2" />
-                        Fetch URLs
+                        {t('common.fetchUrls')}
                       </>
                     )}
                   </Button>
@@ -1614,8 +1606,8 @@ function DiscoveryPageContent() {
                     <div className="flex items-center gap-3">
                       <Loader2 className="h-5 w-5 animate-spin text-primary" />
                       <div>
-                        <p className="font-medium">Fetching historical URLs...</p>
-                        <p className="text-sm text-muted-foreground">This may take a while for domains with many URLs.</p>
+                        <p className="font-medium">{t('discovery.fetchingHistoricalUrls')}</p>
+                        <p className="text-sm text-muted-foreground">{t('discovery.thisMayTakeAWhile')}</p>
                       </div>
                     </div>
                   </div>
@@ -1634,7 +1626,7 @@ function DiscoveryPageContent() {
                         <Link className="h-8 w-8 text-blue-500" />
                         <div>
                           <p className="text-2xl font-bold">{totalWaybackUrls.toLocaleString()}</p>
-                          <p className="text-sm text-muted-foreground">Total URLs</p>
+                          <p className="text-sm text-muted-foreground">{t('common.totalUrls')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1646,7 +1638,7 @@ function DiscoveryPageContent() {
                         <FileWarning className="h-8 w-8 text-orange-500" />
                         <div>
                           <p className="text-2xl font-bold">{interestingCount.toLocaleString()}</p>
-                          <p className="text-sm text-muted-foreground">Interesting</p>
+                          <p className="text-sm text-muted-foreground">{t('common.interesting')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1658,7 +1650,7 @@ function DiscoveryPageContent() {
                         <FileText className="h-8 w-8 text-green-500" />
                         <div>
                           <p className="text-2xl font-bold">{(waybackResults.unique_paths_count || waybackResults.unique_paths?.length || 0).toLocaleString()}</p>
-                          <p className="text-sm text-muted-foreground">Unique Paths</p>
+                          <p className="text-sm text-muted-foreground">{t('common.uniquePaths')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1670,7 +1662,7 @@ function DiscoveryPageContent() {
                         <Clock className="h-8 w-8 text-gray-500" />
                         <div>
                           <p className="text-2xl font-bold">{(waybackResults.elapsed_time || 0).toFixed(1)}s</p>
-                          <p className="text-sm text-muted-foreground">Elapsed</p>
+                          <p className="text-sm text-muted-foreground">{t('common.elapsed')}</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1681,17 +1673,17 @@ function DiscoveryPageContent() {
                 {waybackResults.domain_results && waybackResults.domain_results.length > 0 && (
                   <Card>
                     <CardHeader>
-                      <CardTitle>Domain Results</CardTitle>
+                      <CardTitle>{t('common.domainResults')}</CardTitle>
                     </CardHeader>
                     <CardContent>
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead>Domain</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead className="text-right">URLs</TableHead>
-                            <TableHead className="text-right">Interesting</TableHead>
-                            <TableHead className="text-right">Time</TableHead>
+                            <TableHead>{t('common.domain')}</TableHead>
+                            <TableHead>{t('common.status')}</TableHead>
+                            <TableHead className="text-right">{t('common.urls')}</TableHead>
+                            <TableHead className="text-right">{t('common.interesting')}</TableHead>
+                            <TableHead className="text-right">{t('common.time')}</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -1702,12 +1694,12 @@ function DiscoveryPageContent() {
                                 {dr.success ? (
                                   <Badge variant="default" className="bg-green-600">
                                     <CheckCircle className="h-3 w-3 mr-1" />
-                                    Success
+                                    {t('common.success')}
                                   </Badge>
                                 ) : (
                                   <Badge variant="destructive">
                                     <XCircle className="h-3 w-3 mr-1" />
-                                    {dr.error?.substring(0, 20) || 'Failed'}
+                                    {dr.error?.substring(0, 20) || t('common.failed')}
                                   </Badge>
                                 )}
                               </TableCell>
@@ -1726,7 +1718,7 @@ function DiscoveryPageContent() {
                 {Object.keys(waybackResults.file_extensions || {}).length > 0 && (
                   <Card>
                     <CardHeader>
-                      <CardTitle>File Extensions Found</CardTitle>
+                      <CardTitle>{t('discoveryAppStructureContent.fileExtensionsFound')}</CardTitle>
                     </CardHeader>
                     <CardContent>
                       <div className="flex flex-wrap gap-2">
@@ -1745,19 +1737,19 @@ function DiscoveryPageContent() {
                 <Card>
                   <CardHeader>
                     <div className="flex justify-between items-center">
-                      <CardTitle>Discovered URLs</CardTitle>
+                      <CardTitle>{t('common.discoveredUrls')}</CardTitle>
                       <Button variant="outline" size="sm" onClick={downloadWaybackResults}>
                         <Download className="h-4 w-4 mr-2" />
-                        Export JSON
+                        {t('common.exportJson')}
                       </Button>
                     </div>
                     <div className="flex gap-2 mt-2">
                       <Button variant={waybackActiveTab === 'interesting' ? 'default' : 'outline'} size="sm" onClick={() => setWaybackActiveTab('interesting')}>
                         <AlertTriangle className="h-4 w-4 mr-1" />
-                        Interesting ({waybackResults.interesting_urls?.length || 0})
+                        {t('discovery.interesting', { value: waybackResults.interesting_urls?.length || 0 })}
                       </Button>
                       <Button variant={waybackActiveTab === 'all' ? 'default' : 'outline'} size="sm" onClick={() => setWaybackActiveTab('all')}>
-                        All URLs ({waybackResults.urls?.length || 0})
+                        {t('discovery.allUrls', { value: waybackResults.urls?.length || 0 })}
                       </Button>
                     </div>
                   </CardHeader>
@@ -1774,7 +1766,7 @@ function DiscoveryPageContent() {
                             </div>
                           ))
                         ) : (
-                          <p className="text-muted-foreground">No interesting URLs found</p>
+                          <p className="text-muted-foreground">{t('discovery.noInterestingUrlsFound')}</p>
                         )
                       )}
                       {waybackActiveTab === 'all' && (
@@ -1788,13 +1780,13 @@ function DiscoveryPageContent() {
                             </div>
                           ))
                         ) : (
-                          <p className="text-muted-foreground">No URLs found</p>
+                          <p className="text-muted-foreground">{t('discovery.noUrlsFound')}</p>
                         )
                       )}
                       {((waybackActiveTab === 'interesting' && (waybackResults.interesting_urls?.length || 0) > 200) ||
                         (waybackActiveTab === 'all' && (waybackResults.urls?.length || 0) > 500)) && (
                         <p className="text-sm text-muted-foreground p-2">
-                          Showing first {waybackActiveTab === 'interesting' ? 200 : 500} URLs. Export JSON for full list.
+                          {t('common.showingFirst')} {waybackActiveTab === 'interesting' ? 200 : 500} {t('discovery.urlsExportJsonForFull')}
                         </p>
                       )}
                     </div>
@@ -1806,23 +1798,23 @@ function DiscoveryPageContent() {
             {/* Help Section */}
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">About Wayback URLs</CardTitle>
+                <CardTitle className="text-sm">{t('discovery.aboutWaybackUrls')}</CardTitle>
               </CardHeader>
               <CardContent className="text-sm text-muted-foreground space-y-2">
                 <p>
-                  <strong>What is waybackurls?</strong> Fetches all URLs the Wayback Machine has archived for a domain.
+                  <strong>{t('discovery.whatIsWaybackurls')}</strong> {t('discovery.fetchesAllUrlsTheWayback')}
                 </p>
                 <p>
-                  <strong>Why is this useful?</strong> Historical URLs can reveal:
+                  <strong>{t('discovery.whyIsThisUseful')}</strong> {t('discovery.historicalUrlsCanReveal')}
                 </p>
                 <ul className="list-disc pl-6 space-y-1">
-                  <li>Old/forgotten endpoints that may still be accessible</li>
-                  <li>API endpoints with parameters</li>
-                  <li>Backup files, config files, and sensitive data</li>
-                  <li>Admin panels and login pages</li>
+                  <li>{t('discovery.oldForgottenEndpointsThatMay')}</li>
+                  <li>{t('discovery.apiEndpointsWithParameters')}</li>
+                  <li>{t('discovery.backupFilesConfigFilesAnd')}</li>
+                  <li>{t('discovery.adminPanelsAndLoginPages')}</li>
                 </ul>
                 <p>
-                  <strong>Interesting patterns:</strong> URLs containing admin, api, backup, config, .sql, .bak, .env are highlighted.
+                  <strong>{t('common.interestingPatterns')}</strong> {t('discovery.urlsContainingAdminApiBackup')}
                 </p>
               </CardContent>
             </Card>

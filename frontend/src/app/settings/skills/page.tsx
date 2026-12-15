@@ -28,6 +28,7 @@ import {
   type SkillUsageRow,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface Draft extends OrgSkillInput {
   id?: number;
@@ -55,6 +56,7 @@ function saveBlob(blob: Blob, name: string) {
 }
 
 export default function SkillsPage() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [library, setLibrary] = useState<SkillLibrary | null>(null);
   const [agents, setAgents] = useState<AgentRoleInfo[]>([]);
@@ -79,11 +81,11 @@ export default function SkillsPage() {
       setUsage(used.skills);
       setGaps(missing.gaps);
     } catch (error) {
-      toast({ title: 'Could not load skills', description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: t('settingsSkills.couldNotLoadSkills'), description: getApiErrorMessage(error, t('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [days, toast]);
+  }, [days, toast, t]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -91,7 +93,7 @@ export default function SkillsPage() {
     try {
       setEditing(draftFrom(await api.getOrgSkill(skill.id)));
     } catch (error) {
-      toast({ title: 'Could not open skill', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('settingsSkills.couldNotOpenSkill'), description: getApiErrorMessage(error), variant: 'destructive' });
     }
   };
 
@@ -109,10 +111,10 @@ export default function SkillsPage() {
     try {
       const saved = editing.id ? await api.updateOrgSkill(editing.id, body) : await api.createOrgSkill(body);
       setEditing(null);
-      toast({ title: 'Saved', description: `Skill "${saved.name}" saved` });
+      toast({ title: t('common.saved'), description: t('settingsSkills.skillSaved', { name: saved.name }) });
       load();
     } catch (error) {
-      toast({ title: 'Could not save', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
@@ -127,17 +129,17 @@ export default function SkillsPage() {
       });
       load();
     } catch (error) {
-      toast({ title: 'Could not update', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotUpdate'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
   const remove = async (skill: OrgSkill) => {
-    if (!window.confirm(`Delete skill "${skill.name}"?`)) return;
+    if (!window.confirm(t('settingsSkills.deleteSkill', { name: skill.name }))) return;
     try {
       await api.deleteOrgSkill(skill.id);
       load();
     } catch (error) {
-      toast({ title: 'Could not delete', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -145,10 +147,10 @@ export default function SkillsPage() {
     if (!file) return;
     try {
       const saved = await api.importOrgSkill(file, replaceOnImport);
-      toast({ title: 'Imported', description: `Skill "${saved.name}" with ${saved.file_count} file(s)` });
+      toast({ title: t('common.imported3'), description: t('settingsSkills.skillWithFileS', { name: saved.name, file_count: saved.file_count }) });
       load();
     } catch (error) {
-      toast({ title: 'Import refused', description: getApiErrorMessage(error, 'Invalid skill zip'), variant: 'destructive' });
+      toast({ title: t('common.importRefused'), description: getApiErrorMessage(error, t('errors.invalidSkillZip')), variant: 'destructive' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
     }
@@ -158,7 +160,7 @@ export default function SkillsPage() {
     try {
       saveBlob(await api.exportSkill(target), `${name}.zip`);
     } catch (error) {
-      toast({ title: 'Export failed', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('common.exportFailed'), description: getApiErrorMessage(error), variant: 'destructive' });
     }
   };
 
@@ -166,7 +168,7 @@ export default function SkillsPage() {
     try {
       setViewing(await api.getBundledSkill(name));
     } catch (error) {
-      toast({ title: 'Could not open skill', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('settingsSkills.couldNotOpenSkill'), description: getApiErrorMessage(error), variant: 'destructive' });
     }
   };
 
@@ -180,51 +182,49 @@ export default function SkillsPage() {
 
   return (
     <MainLayout>
-      <Header title="Agent skills" subtitle="SKILL.md playbooks the agent and its specialists can load" />
+      <Header title={t('common.agentSkills')} subtitle={t('settingsSkills.skillMdPlaybooksTheAgent')} />
       <div className="p-6 space-y-6">
         <Link href="/settings" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Settings
+          <ArrowLeft className="h-4 w-4" /> {t('nav.settings')}
         </Link>
 
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><BookOpen className="h-5 w-5" /> Organization skills</CardTitle>
+              <CardTitle className="flex items-center gap-2"><BookOpen className="h-5 w-5" /> {t('common.organizationSkills')}</CardTitle>
               <CardDescription>
-                Skills you add are offered to the agents listed in their visibility (commander, a specialist, or * for all).
-                The commander loads them with load_skill; specialists listed by name get the body in their prompt.
-                A bundled skill of the same name wins unless you mark the org skill as an override.
-                {limits && ` Zip import: at most ${Math.round(limits.max_zip_bytes / 1048576)} MB, ${limits.max_files} text files, ${Math.round(limits.max_file_bytes / 1024)} KB each; a SKILL.md with name/description frontmatter is required.`}
+                {t('settingsSkills.skillsYouAddAreOffered')}
+                {limits && ' ' + t('settingsSkills.zipImportAtMostMb', { value: Math.round(limits.max_zip_bytes / 1048576), max_files: limits.max_files, value2: Math.round(limits.max_file_bytes / 1024) })}
               </CardDescription>
             </div>
             <div className="flex gap-2 items-center">
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Switch checked={replaceOnImport} onCheckedChange={setReplaceOnImport} /> replace on import
+                <Switch checked={replaceOnImport} onCheckedChange={setReplaceOnImport} /> {t('settingsSkills.replaceOnImport')}
               </label>
               <input ref={fileInput} type="file" accept=".zip,application/zip" className="hidden"
                 onChange={(e) => importZip(e.target.files?.[0])} />
-              <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4 mr-2" />Import zip</Button>
+              <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload className="h-4 w-4 mr-2" />{t('common.importZip')}</Button>
               <Button variant="outline" onClick={load} disabled={loading}>
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               </Button>
-              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />New skill</Button>
+              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />{t('common.newSkill')}</Button>
             </div>
           </CardHeader>
           <CardContent>
             {library && !library.enabled && (
-              <p className="text-sm text-destructive mb-3">Org skills are disabled on this deployment (AGENT_ORG_SKILLS_ENABLED).</p>
+              <p className="text-sm text-destructive mb-3">{t('settingsSkills.orgSkillsAreDisabledOn')}</p>
             )}
             {!library?.org_skills.length ? (
-              <p className="text-sm text-muted-foreground py-4">No organization skills yet.</p>
+              <p className="text-sm text-muted-foreground py-4">{t('settingsSkills.noOrganizationSkillsYet')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Description</TableHead>
-                    <TableHead>Visible to</TableHead>
-                    <TableHead>Enabled</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead>{t('common.name')}</TableHead>
+                    <TableHead>{t('common.description')}</TableHead>
+                    <TableHead>{t('common.visibleTo')}</TableHead>
+                    <TableHead>{t('common.enabled')}</TableHead>
+                    <TableHead className="text-right">{t('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -234,17 +234,17 @@ export default function SkillsPage() {
                         {s.name}
                         {s.shadows_bundled && (
                           <Badge variant={s.override_bundled ? 'default' : 'outline'} className="ml-2">
-                            {s.override_bundled ? 'overrides bundled' : 'bundled wins'}
+                            {s.override_bundled ? t('common.overridesBundled') : t('common.bundledWins')}
                           </Badge>
                         )}
                       </TableCell>
                       <TableCell className="text-xs max-w-md">{s.description}</TableCell>
-                      <TableCell className="text-xs">{s.visibility.join(', ') || 'nobody'}</TableCell>
+                      <TableCell className="text-xs">{s.visibility.join(', ') || t('common.nobody')}</TableCell>
                       <TableCell><Switch checked={s.enabled} onCheckedChange={(v) => toggle(s, v)} /></TableCell>
                       <TableCell className="text-right whitespace-nowrap">
-                        <Button size="sm" variant="ghost" onClick={() => exportSkill({ id: s.id }, s.name)} title="Export zip"><Download className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => edit(s)} title="Edit"><Pencil className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" onClick={() => remove(s)} title="Delete"><Trash2 className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => exportSkill({ id: s.id }, s.name)} title={t('common.exportZip')}><Download className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => edit(s)} title={t('common.edit')}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" onClick={() => remove(s)} title={t('common.delete')}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -257,26 +257,25 @@ export default function SkillsPage() {
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><SearchX className="h-5 w-5" /> Skill gaps and usage</CardTitle>
+              <CardTitle className="flex items-center gap-2"><SearchX className="h-5 w-5" /> {t('settingsSkills.skillGapsAndUsage')}</CardTitle>
               <CardDescription>
-                Gaps are skills or methodology procedures the agent asked for that do not exist (load_skill and
-                lookup_methodology_procedure misses, unknown /skill names in chat). Write the most-requested ones first.
+                {t('settingsSkills.gapsAreSkillsOrMethodology')}
               </CardDescription>
             </div>
             <Select value={days} onValueChange={setDays}>
               <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {['7', '30', '90', '365'].map((d) => <SelectItem key={d} value={d}>Last {d} days</SelectItem>)}
+                {['7', '30', '90', '365'].map((d) => <SelectItem key={d} value={d}>{t('settingsSkills.lastDays', { d })}</SelectItem>)}
               </SelectContent>
             </Select>
           </CardHeader>
           <CardContent className="grid gap-6 lg:grid-cols-2">
             <div>
-              <h3 className="text-sm font-medium mb-2">Most-requested missing skills</h3>
-              {gaps.length === 0 ? <p className="text-sm text-muted-foreground">No misses recorded.</p> : (
+              <h3 className="text-sm font-medium mb-2">{t('settingsSkills.mostRequestedMissingSkills')}</h3>
+              {gaps.length === 0 ? <p className="text-sm text-muted-foreground">{t('settingsSkills.noMissesRecorded')}</p> : (
                 <Table>
                   <TableHeader>
-                    <TableRow><TableHead>Name</TableHead><TableHead>Kind</TableHead><TableHead>Misses</TableHead><TableHead>Agents</TableHead><TableHead /></TableRow>
+                    <TableRow><TableHead>{t('common.name')}</TableHead><TableHead>{t('common.kind')}</TableHead><TableHead>{t('common.misses')}</TableHead><TableHead>{t('nav.agents')}</TableHead><TableHead /></TableRow>
                   </TableHeader>
                   <TableBody>
                     {gaps.map((g) => (
@@ -287,7 +286,7 @@ export default function SkillsPage() {
                         <TableCell className="text-xs">{g.agents.join(', ')}</TableCell>
                         <TableCell>
                           {g.category === 'skill' && (
-                            <Button size="sm" variant="ghost" title="Write this skill"
+                            <Button size="sm" variant="ghost" title={t('settingsSkills.writeThisSkill')}
                               onClick={() => setEditing({ ...emptyDraft(), name: g.skill_name.replace(/[^a-z0-9_-]/g, '-').slice(0, 64) })}>
                               <Plus className="h-4 w-4" />
                             </Button>
@@ -300,11 +299,11 @@ export default function SkillsPage() {
               )}
             </div>
             <div>
-              <h3 className="text-sm font-medium mb-2">Most-loaded skills</h3>
-              {usage.length === 0 ? <p className="text-sm text-muted-foreground">No loads recorded.</p> : (
+              <h3 className="text-sm font-medium mb-2">{t('common.mostLoadedSkills')}</h3>
+              {usage.length === 0 ? <p className="text-sm text-muted-foreground">{t('settingsSkills.noLoadsRecorded')}</p> : (
                 <Table>
                   <TableHeader>
-                    <TableRow><TableHead>Name</TableHead><TableHead>Source</TableHead><TableHead>Loads</TableHead><TableHead>Agents</TableHead></TableRow>
+                    <TableRow><TableHead>{t('common.name')}</TableHead><TableHead>{t('common.source')}</TableHead><TableHead>{t('common.loads')}</TableHead><TableHead>{t('nav.agents')}</TableHead></TableRow>
                   </TableHeader>
                   <TableBody>
                     {usage.map((u) => (
@@ -324,20 +323,20 @@ export default function SkillsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Bundled skills</CardTitle>
-            <CardDescription>Shipped with the platform (read-only). Export one as a starting point for your own.</CardDescription>
+            <CardTitle>{t('common.bundledSkills')}</CardTitle>
+            <CardDescription>{t('settingsSkills.shippedWithThePlatformRead')}</CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
-              <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Description</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>{t('common.name')}</TableHead><TableHead>{t('common.description')}</TableHead><TableHead className="text-right">{t('common.actions')}</TableHead></TableRow></TableHeader>
               <TableBody>
                 {(library?.bundled || []).map((b) => (
                   <TableRow key={b.name}>
                     <TableCell className="font-medium">{b.name}</TableCell>
                     <TableCell className="text-xs max-w-xl">{b.description}</TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      <Button size="sm" variant="ghost" onClick={() => viewBundled(b.name)} title="View"><Eye className="h-4 w-4" /></Button>
-                      <Button size="sm" variant="ghost" onClick={() => exportSkill({ bundled: b.name }, b.name)} title="Export zip"><Download className="h-4 w-4" /></Button>
+                      <Button size="sm" variant="ghost" onClick={() => viewBundled(b.name)} title={t('common.view')}><Eye className="h-4 w-4" /></Button>
+                      <Button size="sm" variant="ghost" onClick={() => exportSkill({ bundled: b.name }, b.name)} title={t('common.exportZip')}><Download className="h-4 w-4" /></Button>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -351,32 +350,32 @@ export default function SkillsPage() {
         <Dialog open onOpenChange={(o) => { if (!o) setEditing(null); }}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editing.id ? `Edit ${editing.name}` : 'New skill'}</DialogTitle>
-              <DialogDescription>The body is the SKILL.md instructions (markdown, no frontmatter). Companion files are text only.</DialogDescription>
+              <DialogTitle>{editing.id ? t('scanProfiles.edit', { name: editing.name }) : t('common.newSkill')}</DialogTitle>
+              <DialogDescription>{t('settingsSkills.theBodyIsTheSkill')}</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <Label>Name</Label>
+                  <Label>{t('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="graphql-batching" />
                 </div>
                 <div className="flex items-end gap-6">
-                  <label className="flex items-center gap-2 text-sm"><Switch checked={editing.enabled} onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /> Enabled</label>
-                  <label className="flex items-center gap-2 text-sm"><Switch checked={editing.override_bundled} onCheckedChange={(v) => setEditing({ ...editing, override_bundled: v })} /> Override bundled</label>
+                  <label className="flex items-center gap-2 text-sm"><Switch checked={editing.enabled} onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /> {t('common.enabled')}</label>
+                  <label className="flex items-center gap-2 text-sm"><Switch checked={editing.override_bundled} onCheckedChange={(v) => setEditing({ ...editing, override_bundled: v })} /> {t('common.overrideBundled')}</label>
                 </div>
               </div>
               <div className="space-y-1">
-                <Label>Description</Label>
-                <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="When to use this skill" />
+                <Label>{t('common.description')}</Label>
+                <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder={t('settingsSkills.whenToUseThisSkill')} />
               </div>
               <div className="space-y-1">
-                <Label>Instructions (SKILL.md body)</Label>
+                <Label>{t('settingsSkills.instructionsSkillMdBody')}</Label>
                 <Textarea className="font-mono text-xs min-h-[220px]" value={editing.body} onChange={(e) => setEditing({ ...editing, body: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label>Visible to</Label>
+                <Label>{t('common.visibleTo')}</Label>
                 <div className="flex flex-wrap gap-1">
-                  {[{ name: '*', label: 'all agents' }, ...agents].map((a) => (
+                  {[{ name: '*', label: t('common.allAgents') }, ...agents].map((a) => (
                     <Badge key={a.name} variant={editing.visibility.includes(a.name) ? 'default' : 'outline'}
                       className="cursor-pointer" title={a.label} onClick={() => toggleVisibility(a.name)}>
                       {a.name}
@@ -386,9 +385,9 @@ export default function SkillsPage() {
               </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <Label>Companion files</Label>
+                  <Label>{t('common.companionFiles')}</Label>
                   <Button size="sm" variant="outline" onClick={() => setEditing({ ...editing, fileRows: [...editing.fileRows, { path: 'references/', content: '' }] })}>
-                    <Plus className="h-4 w-4 mr-1" />File
+                    <Plus className="h-4 w-4 mr-1" />{t('common.file2')}
                   </Button>
                 </div>
                 {editing.fileRows.map((row, index) => (
@@ -413,8 +412,8 @@ export default function SkillsPage() {
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>{t('common.cancel')}</Button>
+              <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{t('common.save')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

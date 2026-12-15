@@ -1,0 +1,28 @@
+{
+  "global": [],
+  "files": {
+    "src/app/agent/automation/page.tsx": [
+      "{\"oob_callbacks_allowed\": false, \"max_target_requests\": 5000}",
+      "[{\"tool\": \"execute_nuclei\", \"action\": \"deny\"}]"
+    ],
+    "src/components/assets/SitemapInventory.tsx": [
+      "{\"requests\": [...]}"
+    ],
+    "src/app/scans/page.tsx": [
+      "example.com&#10;sub.example.com&#10;192.168.1.1"
+    ],
+    "src/app/schedules/page.tsx": [
+      "192.168.1.0/24&#10;10.0.0.1&#10;example.com"
+    ],
+    "src/app/settings/llm/page.tsx": [
+      "{\n  \"access_programs\": { \"cyber\": \"daybreak_blue\" }\n}"
+    ],
+    "src/app/settings/notifications/page.tsx": [
+      "{\"summary\": \"{{title}}\", \"severity\": \"{{severity}}\", \"event\": {{event}}}"
+    ],
+    "src/components/settings/TrafficRulesCards.tsx": [
+      "{method} {host} {path} {query} {sorted_query} {path_query} {body} {body_sha256} {body_md5} {header:Name}"
+    ]
+  },
+  "pending": []
+}

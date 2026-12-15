@@ -15,6 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useI18n } from '@/i18n';
 
 type TechnologyAsset = {
   id: number;
@@ -43,6 +44,7 @@ export function TechnologyAssetPivot({
   liveFilter: string;
   onSelectAsset: (assetId: number) => void;
 }) {
+  const { t } = useI18n();
   const [groups, setGroups] = useState<TechnologyGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -95,8 +97,8 @@ export function TechnologyAssetPivot({
       <Card>
         <CardContent className="flex min-h-64 flex-col items-center justify-center text-center">
           <Cpu className="mb-3 h-9 w-9 text-muted-foreground" />
-          <div className="font-medium">No technologies detected</div>
-          <div className="mt-1 text-sm text-muted-foreground">Run technology detection or adjust the current filters.</div>
+          <div className="font-medium">{t('assetDetailDrawer.noTechnologiesDetected')}</div>
+          <div className="mt-1 text-sm text-muted-foreground">{t('technologyAssetPivot.runTechnologyDetectionOrAdjust')}</div>
         </CardContent>
       </Card>
     );
@@ -107,9 +109,9 @@ export function TechnologyAssetPivot({
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Technology</TableHead>
-            <TableHead>Category</TableHead>
-            <TableHead className="text-right">Matching assets</TableHead>
+            <TableHead>{t('common.technology')}</TableHead>
+            <TableHead>{t('common.category')}</TableHead>
+            <TableHead className="text-right">{t('common.matchingAssets')}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

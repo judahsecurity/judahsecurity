@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { SitemapNode } from '@/components/assets/SitemapInventory';
+import { useI18n, tr } from '@/i18n';
 
 type FormField = {
   name: string;
@@ -108,23 +109,23 @@ type CapturedRequest = {
 };
 
 export const PAGE_TYPE_LABEL: Record<string, string> = {
-  login: 'Login',
-  registration: 'Sign-up',
-  password_reset: 'Password reset',
+  get login() { return tr('common.login'); },
+  get registration() { return tr('common.signUp'); },
+  get password_reset() { return tr('common.passwordReset'); },
   mfa: 'MFA',
   sso: 'SSO',
 };
 
 const ROLE_LABEL: Record<string, string> = {
-  email: 'Email',
-  email_confirm: 'Email confirmation',
-  username: 'Username',
-  password: 'Password',
-  password_confirm: 'Password confirmation',
-  otp: 'One-time code',
-  name: 'Name',
-  choice: 'Choice',
-  other: 'Other',
+  get email() { return tr('common.email'); },
+  get email_confirm() { return tr('common.emailConfirmation'); },
+  get username() { return tr('login.username'); },
+  get password() { return tr('login.password'); },
+  get password_confirm() { return tr('common.passwordConfirmation'); },
+  get otp() { return tr('common.oneTimeCode'); },
+  get name() { return tr('common.name'); },
+  get choice() { return tr('common.choice'); },
+  get other() { return tr('common.other'); },
 };
 
 const SEVERITY_CLASS: Record<string, string> = {
@@ -177,8 +178,9 @@ function KV({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
 }
 
 function HeaderList({ headers }: { headers?: Record<string, string[]> }) {
+  const { t } = useI18n();
   const entries = Object.entries(headers || {});
-  if (!entries.length) return <p className="text-xs text-muted-foreground">No headers</p>;
+  if (!entries.length) return <p className="text-xs text-muted-foreground">{t('common.noHeaders')}</p>;
   return (
     <div className="font-mono text-[11px] leading-5">
       {entries.map(([k, vals]) =>
@@ -193,8 +195,9 @@ function HeaderList({ headers }: { headers?: Record<string, string[]> }) {
 }
 
 function BodyBlock({ body }: { body?: string }) {
+  const { t } = useI18n();
   const [full, setFull] = useState(false);
-  if (!body) return <p className="text-xs text-muted-foreground">Empty body</p>;
+  if (!body) return <p className="text-xs text-muted-foreground">{t('common.emptyBody')}</p>;
   const limit = 20000;
   const shown = full ? body : body.slice(0, limit);
   return (
@@ -204,7 +207,7 @@ function BodyBlock({ body }: { body?: string }) {
       </pre>
       {body.length > limit && (
         <Button variant="link" size="sm" className="h-6 px-0 text-xs" onClick={() => setFull((v) => !v)}>
-          {full ? 'Show less' : `Show all ${fmtBytes(body.length)}`}
+          {full ? t('common.showLess') : t('sitemapEntryDetail.showAll', { bodyCount: fmtBytes(body.length) })}
         </Button>
       )}
     </div>
@@ -212,6 +215,7 @@ function BodyBlock({ body }: { body?: string }) {
 }
 
 function RequestRow({ req }: { req: CapturedRequest }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const status = req.response?.status_code;
   const redirected = req.requested_url !== req.resolved_url;
@@ -238,13 +242,13 @@ function RequestRow({ req }: { req: CapturedRequest }) {
           <TableCell colSpan={5} className="space-y-3 bg-muted/20">
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-2">
-                <p className="text-xs font-semibold">Request</p>
+                <p className="text-xs font-semibold">{t('common.request')}</p>
                 <HeaderList headers={req.headers} />
                 {req.body && <BodyBlock body={req.body} />}
                 {req.notes && <p className="text-xs text-muted-foreground">{req.notes}</p>}
               </div>
               <div className="space-y-2">
-                <p className="text-xs font-semibold">Response</p>
+                <p className="text-xs font-semibold">{t('common.response')}</p>
                 <HeaderList headers={req.response?.headers} />
                 {req.response?.notes && <p className="text-xs text-muted-foreground">{req.response.notes}</p>}
               </div>
@@ -258,6 +262,7 @@ function RequestRow({ req }: { req: CapturedRequest }) {
 }
 
 function EvidenceViewer({ ev }: { ev: EvidenceSummary }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [reqs, setReqs] = useState<CapturedRequest[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -272,7 +277,7 @@ function EvidenceViewer({ ev }: { ev: EvidenceSummary }) {
       setReqs(data.requests || []);
       return data.requests || [];
     } catch {
-      setError('Could not load this evidence file');
+      setError(t('sitemapEntryDetail.couldNotLoadThisEvidence'));
       return null;
     } finally {
       setLoading(false);
@@ -312,13 +317,11 @@ function EvidenceViewer({ ev }: { ev: EvidenceSummary }) {
           <div className="min-w-0">
             <div className="truncate font-mono text-xs" title={ev.page_url}>{ev.page_url}</div>
             <div className="text-xs text-muted-foreground">
-              Content Length: {ev.content_length.toLocaleString()} · {ev.request_count} request
-              {ev.request_count === 1 ? '' : 's'} · {fmtDate(ev.captured_at)}
-              {ev.source ? ` · ${ev.source}` : ''}
+              {t('sitemapEntryDetail.contentLengthRequest', { content_length: ev.content_length.toLocaleString(), request_count: ev.request_count, captured_at: fmtDate(ev.captured_at), value2: ev.source ? ` · ${ev.source}` : '' })}
             </div>
           </div>
         </button>
-        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={download} title="Download JSON">
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={download} title={t('common.downloadJson')}>
           <Download className="h-4 w-4" />
         </Button>
       </div>
@@ -329,10 +332,10 @@ function EvidenceViewer({ ev }: { ev: EvidenceSummary }) {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-6 px-2" />
-                <TableHead className="w-16">Method</TableHead>
+                <TableHead className="w-16">{t('common.method')}</TableHead>
                 <TableHead>URL</TableHead>
-                <TableHead className="w-14">Status</TableHead>
-                <TableHead className="w-20 text-right">Size</TableHead>
+                <TableHead className="w-14">{t('common.status')}</TableHead>
+                <TableHead className="w-20 text-right">{t('common.size')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -346,38 +349,39 @@ function EvidenceViewer({ ev }: { ev: EvidenceSummary }) {
 }
 
 function LoginSection({ login }: { login: LoginAnalysis }) {
+  const { t } = useI18n();
   return (
     <Section
-      title="Login page"
+      title={t('common.loginPage')}
       icon={LogIn}
       right={login.page_type ? <Badge variant="secondary">{PAGE_TYPE_LABEL[login.page_type] || login.page_type}</Badge> : null}
     >
       <div className="space-y-1">
-        {login.title && <KV k="Page title" v={login.title} />}
-        <KV k="CAPTCHA" v={login.captcha ? (
+        {login.title && <KV k={t('sitemapEntryDetail.pageTitle')} v={login.title} />}
+        <KV k={t('sitemapEntryDetail.captcha')} v={login.captcha ? (
           <span>
             {login.captcha.provider}
             {login.captcha.site_key && <span className="ml-2 font-mono text-muted-foreground">{login.captcha.site_key}</span>}
           </span>
-        ) : 'None detected'} />
-        <KV k="SSO providers" v={login.sso_providers.length ? login.sso_providers.join(', ') : 'None detected'} />
+        ) : t('sitemapEntryDetail.noneDetected')} />
+        <KV k={t('sitemapEntryDetail.ssoProviders')} v={login.sso_providers.length ? login.sso_providers.join(', ') : t('sitemapEntryDetail.noneDetected')} />
       </div>
       {login.forms.map((form, idx) => (
         <div key={idx} className="space-y-2 rounded-md border border-border p-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Badge variant="outline">{PAGE_TYPE_LABEL[form.purpose] || form.purpose}</Badge>
             <span className="font-mono">{form.method}</span>
-            <span className="min-w-0 break-all font-mono text-muted-foreground">{form.action || '(same page)'}</span>
+            <span className="min-w-0 break-all font-mono text-muted-foreground">{form.action || t('common.samePage')}</span>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
             <Badge variant="outline" className={form.has_csrf_token ? 'text-emerald-400' : 'text-amber-400'}>
-              {form.has_csrf_token ? 'CSRF token present' : 'No CSRF token'}
+              {form.has_csrf_token ? t('sitemapEntryDetail.csrfTokenPresent') : t('sitemapEntryDetail.noCsrfToken')}
             </Badge>
             {form.insecure_action && (
-              <Badge variant="outline" className="text-red-400">Posts over HTTP</Badge>
+              <Badge variant="outline" className="text-red-400">{t('sitemapEntryDetail.postsOverHttp')}</Badge>
             )}
             {form.cross_origin_action && (
-              <Badge variant="outline" className="text-amber-400">Cross-origin action</Badge>
+              <Badge variant="outline" className="text-amber-400">{t('common.crossOriginAction')}</Badge>
             )}
             {form.submit_text && <Badge variant="outline">Submit: {form.submit_text}</Badge>}
           </div>
@@ -385,9 +389,9 @@ function LoginSection({ login }: { login: LoginAnalysis }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Field</TableHead>
-                  <TableHead className="w-24">Type</TableHead>
-                  <TableHead className="w-36">Role</TableHead>
+                  <TableHead>{t('common.field')}</TableHead>
+                  <TableHead className="w-24">{t('common.type')}</TableHead>
+                  <TableHead className="w-36">{t('common.role')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -416,28 +420,29 @@ function LoginSection({ login }: { login: LoginAnalysis }) {
 }
 
 function SecretCard({ s }: { s: SecretFinding }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-2 rounded-md border border-border p-3">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline" className={cn('capitalize', SEVERITY_CLASS[s.severity] || '')}>{s.severity}</Badge>
         <span className="text-sm font-medium">{s.rule_name || s.title}</span>
-        {s.public && <Badge variant="secondary">Public by design</Badge>}
+        {s.public && <Badge variant="secondary">{t('sitemapEntryDetail.publicByDesign')}</Badge>}
         <Link href={`/findings?id=${s.id}`} className="ml-auto text-xs text-primary hover:underline">
-          Open finding
+          {t('common.openFinding')}
         </Link>
       </div>
       <div className="space-y-1">
-        {s.rule_id && <KV k="Rule ID" v={s.rule_id} mono />}
-        {s.finding && <KV k="Finding" v={s.finding} mono />}
+        {s.rule_id && <KV k={t('sitemapEntryDetail.ruleId')} v={s.rule_id} mono />}
+        {s.finding && <KV k={t('common.finding')} v={s.finding} mono />}
         {s.source_url && (
-          <KV k="Source" mono v={
+          <KV k={t('common.source')} mono v={
             <a href={s.source_url} target="_blank" rel="noopener noreferrer" className="hover:underline">
               {s.source_url}{s.line ? `:${s.line}` : ''}
             </a>
           } />
         )}
-        <KV k="First seen" v={fmtDate(s.first_seen)} />
-        <KV k="Last seen" v={fmtDate(s.last_seen)} />
+        <KV k={t('sitemapEntryDetail.firstSeen')} v={fmtDate(s.first_seen)} />
+        <KV k={t('sitemapEntryDetail.lastSeen')} v={fmtDate(s.last_seen)} />
       </div>
       {s.snippet && (
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-2 font-mono text-[11px]">
@@ -457,6 +462,7 @@ export function SitemapEntryDetail({
   row: SitemapNode | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [detail, setDetail] = useState<EntryDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -470,10 +476,10 @@ export function SitemapEntryDetail({
     api
       .getSitemapEntryDetail(assetId, row.id)
       .then((d) => { if (!cancelled) setDetail(d); })
-      .catch(() => { if (!cancelled) setError('Could not load details for this path'); })
+      .catch(() => { if (!cancelled) setError(t('sitemapEntryDetail.couldNotLoadDetailsFor')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [assetId, row?.id]);
+  }, [assetId, row?.id, t]);
 
   const entry = detail?.entry || row;
 
@@ -496,22 +502,22 @@ export function SitemapEntryDetail({
               </SheetDescription>
             </SheetHeader>
 
-            <Section title="Overview" icon={FileText}>
+            <Section title={t('nav.group.overview')} icon={FileText}>
               <div className="space-y-1">
-                <KV k="Response" v={entry.http_status ?? '—'} mono />
-                {entry.response_title && <KV k="Title" v={entry.response_title} />}
-                <KV k="Discovered by" v={(entry.sources || []).join(', ') || entry.source || '—'} />
+                <KV k={t('common.response')} v={entry.http_status ?? '—'} mono />
+                {entry.response_title && <KV k={t('common.title')} v={entry.response_title} />}
+                <KV k={t('sitemapEntryDetail.discoveredBy')} v={(entry.sources || []).join(', ') || entry.source || '—'} />
                 {entry.parameters && entry.parameters.length > 0 && (
                   <KV k={`Parameters (${entry.parameters.length})`} v={entry.parameters.join(', ')} mono />
                 )}
-                <KV k="First seen" v={fmtDate(detail?.entry.first_seen)} />
-                <KV k="Last seen" v={fmtDate(detail?.entry.last_seen)} />
+                <KV k={t('sitemapEntryDetail.firstSeen')} v={fmtDate(detail?.entry.first_seen)} />
+                <KV k={t('sitemapEntryDetail.lastSeen')} v={fmtDate(detail?.entry.last_seen)} />
               </div>
             </Section>
 
             {loading && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" /> Loading evidence…
+                <Loader2 className="h-4 w-4 animate-spin" /> {t('common.loadingEvidence')}
               </div>
             )}
             {error && (
@@ -521,14 +527,14 @@ export function SitemapEntryDetail({
             )}
             {!row?.id && (
               <p className="text-sm text-muted-foreground">
-                This row comes from legacy scan output and has no stored evidence.
+                {t('sitemapEntryDetail.thisRowComesFromLegacy')}
               </p>
             )}
 
             {detail?.login?.has_login && <LoginSection login={detail.login} />}
 
             {detail && detail.secrets.length > 0 && (
-              <Section title={`Secrets (${detail.secrets.length})`} icon={KeyRound}>
+              <Section title={t('sitemapEntryDetail.secrets', { secretsCount: detail.secrets.length })} icon={KeyRound}>
                 <div className="space-y-3">
                   {detail.secrets.map((s) => <SecretCard key={s.id} s={s} />)}
                 </div>
@@ -536,19 +542,19 @@ export function SitemapEntryDetail({
             )}
 
             {detail?.screenshot && (
-              <Section title="Screenshot" icon={ShieldCheck}>
+              <Section title={t('common.screenshot')} icon={ShieldCheck}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={api.getScreenshotImageUrl(detail.screenshot.id)}
-                  alt={`Screenshot of ${detail.screenshot.url}`}
+                  alt={t('sitemapEntryDetail.screenshotOf', { url: detail.screenshot.url })}
                   className="w-full rounded-md border border-border"
                 />
-                <p className="text-xs text-muted-foreground">Captured {fmtDate(detail.screenshot.captured_at)}</p>
+                <p className="text-xs text-muted-foreground">{t('sitemapEntryDetail.captured', { captured_at: fmtDate(detail.screenshot.captured_at) })}</p>
               </Section>
             )}
 
             {detail && detail.redirects.length > 0 && (
-              <Section title="Redirects" icon={ChevronRight}>
+              <Section title={t('common.redirects')} icon={ChevronRight}>
                 <div className="space-y-1 font-mono text-xs">
                   {detail.redirects.map((r, i) => (
                     <div key={i} className="break-all">
@@ -560,10 +566,10 @@ export function SitemapEntryDetail({
             )}
 
             {detail && (
-              <Section title={`Evidence files (${detail.evidence.length})`} icon={FileText}>
+              <Section title={t('sitemapEntryDetail.evidenceFiles', { evidenceCount: detail.evidence.length })} icon={FileText}>
                 {detail.evidence.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
-                    No captured responses yet. Screenshots and imported captures add evidence here.
+                    {t('sitemapEntryDetail.noCapturedResponsesYetScreenshots')}
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -574,7 +580,7 @@ export function SitemapEntryDetail({
             )}
 
             {detail && detail.third_party_hosts.length > 0 && (
-              <Section title={`Third-party hosts (${detail.third_party_hosts.length})`} icon={ExternalLink}>
+              <Section title={t('sitemapEntryDetail.thirdPartyHosts', { third_party_hostsCount: detail.third_party_hosts.length })} icon={ExternalLink}>
                 <div className="flex flex-wrap gap-1.5">
                   {detail.third_party_hosts.map((h) => (
                     <Badge key={h} variant="outline" className="font-mono text-[11px]">{h}</Badge>

@@ -9,15 +9,16 @@ import {
 } from '@/components/ui/dialog';
 import { api, getApiErrorMessage, type BbotImportResult } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, type MessageKey } from '@/i18n';
 
-const COUNTS: [keyof BbotImportResult, string][] = [
-  ['assets_created', 'Hosts created'],
-  ['assets_updated', 'Hosts merged'],
-  ['ports_created', 'Ports created'],
-  ['urls_created', 'URLs created'],
-  ['technologies_linked', 'Technologies linked'],
-  ['findings_created', 'Findings created'],
-  ['findings_duplicate', 'Findings already known'],
+const COUNTS: [keyof BbotImportResult, MessageKey][] = [
+  ['assets_created', 'bbotImportButton.hostsCreated'],
+  ['assets_updated', 'bbotImportButton.hostsMerged'],
+  ['ports_created', 'bbotImportButton.portsCreated'],
+  ['urls_created', 'bbotImportButton.urlsCreated'],
+  ['technologies_linked', 'bbotImportButton.technologiesLinked'],
+  ['findings_created', 'bbotImportButton.findingsCreated'],
+  ['findings_duplicate', 'bbotImportButton.findingsAlreadyKnown'],
 ];
 
 /**
@@ -26,6 +27,7 @@ const COUNTS: [keyof BbotImportResult, string][] = [
  * written. Imported text is rendered as plain text.
  */
 export function BbotImportButton({ organizationId, onImported }: { organizationId?: number; onImported: () => void }) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -38,11 +40,11 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
       const data = await api.importBbot(selected, { dryRun, organizationId });
       setResult(data);
       if (!dryRun) {
-        toast({ title: 'bbot output imported', description: `${data.imported} events imported, ${data.out_of_scope_count} out of scope` });
+        toast({ title: tl('bbotImportButton.bbotOutputImported'), description: tl('bbotImportButton.eventsImportedOutOfScope', { imported: data.imported, out_of_scope_count: data.out_of_scope_count }) });
         onImported();
       }
     } catch (error) {
-      toast({ title: 'bbot import failed', description: getApiErrorMessage(error, 'Import failed'), variant: 'destructive' });
+      toast({ title: tl('bbotImportButton.bbotImportFailed'), description: getApiErrorMessage(error, tl('errors.importFailed')), variant: 'destructive' });
       if (dryRun) setFile(null);
     } finally {
       setBusy(false);
@@ -54,7 +56,7 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
   return (
     <>
       <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={busy}>
-        <Upload className="h-4 w-4 mr-1" /> Import bbot
+        <Upload className="h-4 w-4 mr-1" /> {tl('common.importBbot')}
       </Button>
       <input
         ref={fileRef}
@@ -74,33 +76,31 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
       <Dialog open={!!file} onOpenChange={(open) => { if (!open) close(); }}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><FileJson className="h-5 w-5" /> Import {file?.name}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><FileJson className="h-5 w-5" /> {tl('assetInventoryToolbar.import', { name: file?.name })}</DialogTitle>
             <DialogDescription>
-              bbot DNS_NAME, IP_ADDRESS, OPEN_TCP_PORT, URL, TECHNOLOGY, FINDING and VULNERABILITY events.
-              Only events bbot marked in scope (scope distance 0) that also match this organization&apos;s
-              scope are imported; the rest are listed below and skipped.
+              {tl('bbotImportButton.bbotDnsNameIpAddress')}
             </DialogDescription>
           </DialogHeader>
           {busy && !result && (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Reading file...</div>
+            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> {tl('common.readingFile')}</div>
           )}
           {result && (
             <div className="space-y-3 text-sm">
               <div className="flex flex-wrap gap-2">
-                <Badge variant="secondary">{result.events_total} events</Badge>
-                <Badge variant="secondary">{result.imported} {result.dry_run ? 'would import' : 'imported'}</Badge>
-                <Badge variant={result.out_of_scope_count ? 'destructive' : 'outline'}>{result.out_of_scope_count} out of scope</Badge>
-                {result.invalid_lines > 0 && <Badge variant="outline">{result.invalid_lines} unreadable</Badge>}
-                {result.truncated && <Badge variant="destructive">truncated at the event limit</Badge>}
+                <Badge variant="secondary">{tl('bbotImportButton.events', { events_total: result.events_total })}</Badge>
+                <Badge variant="secondary">{result.imported} {result.dry_run ? tl('common.wouldImport') : tl('common.imported')}</Badge>
+                <Badge variant={result.out_of_scope_count ? 'destructive' : 'outline'}>{tl('bbotImportButton.outOfScope', { out_of_scope_count: result.out_of_scope_count })}</Badge>
+                {result.invalid_lines > 0 && <Badge variant="outline">{tl('bbotImportButton.unreadable', { invalid_lines: result.invalid_lines })}</Badge>}
+                {result.truncated && <Badge variant="destructive">{tl('bbotImportButton.truncatedAtTheEventLimit')}</Badge>}
               </div>
               <div className="grid grid-cols-2 gap-x-6 gap-y-1">
                 {COUNTS.map(([key, label]) => (
-                  <div key={key} className="flex justify-between"><span className="text-muted-foreground">{label}</span><span>{String(result[key] ?? 0)}</span></div>
+                  <div key={key} className="flex justify-between"><span className="text-muted-foreground">{tl(label)}</span><span>{String(result[key] ?? 0)}</span></div>
                 ))}
               </div>
               {Object.keys(result.unsupported).length > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  Skipped event types: {Object.entries(result.unsupported).map(([t, n]) => `${t} (${n})`).join(', ')}
+                  {tl('bbotImportButton.skippedEventTypes', { value: Object.entries(result.unsupported).map(([t, n]) => `${t} (${n})`).join(', ') })}
                 </p>
               )}
               {result.out_of_scope.length > 0 && (
@@ -117,10 +117,10 @@ export function BbotImportButton({ organizationId, onImported }: { organizationI
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={close}>{result && !result.dry_run ? 'Close' : 'Cancel'}</Button>
+            <Button variant="outline" onClick={close}>{result && !result.dry_run ? tl('common.close') : tl('common.cancel')}</Button>
             {result?.dry_run && (
               <Button onClick={() => file && run(file, false)} disabled={busy || result.imported === 0}>
-                {busy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Import {result.imported} events
+                {busy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} {tl('bbotImportButton.importEvents', { imported: result.imported })}
               </Button>
             )}
           </DialogFooter>

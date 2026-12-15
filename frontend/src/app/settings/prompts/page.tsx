@@ -16,8 +16,10 @@ import {
 } from '@/components/ui/select';
 import { api, getApiErrorMessage, type PromptDetail, type PromptRole } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 export default function PromptsPage() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [roles, setRoles] = useState<PromptRole[]>([]);
   const [variables, setVariables] = useState<Record<string, string>>({});
@@ -36,9 +38,9 @@ export default function PromptsPage() {
       setVariables(data.variables);
       setEnabled(data.enabled);
     } catch (error) {
-      toast({ title: 'Could not load prompts', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsPrompts.couldNotLoadPrompts'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     }
-  }, [toast]);
+  }, [toast, t]);
 
   const loadRole = useCallback(async (name: string) => {
     try {
@@ -48,9 +50,9 @@ export default function PromptsPage() {
       setText(data.override?.text || '');
       setPreview(data.effective);
     } catch (error) {
-      toast({ title: 'Could not load prompt', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('settingsPrompts.couldNotLoadPrompt'), description: getApiErrorMessage(error), variant: 'destructive' });
     }
-  }, [toast]);
+  }, [toast, t]);
 
   useEffect(() => { loadRoles(); }, [loadRoles]);
   useEffect(() => { loadRole(role); }, [role, loadRole]);
@@ -60,7 +62,7 @@ export default function PromptsPage() {
     try {
       setPreview((await api.previewPrompt(role, mode, text, variables)).effective);
     } catch (error) {
-      toast({ title: 'Preview failed', description: getApiErrorMessage(error), variant: 'destructive' });
+      toast({ title: t('common.previewFailed2'), description: getApiErrorMessage(error), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
@@ -68,29 +70,28 @@ export default function PromptsPage() {
 
   const save = async () => {
     if (mode === 'replace' && !window.confirm(
-      'Replace mode swaps the built-in instructions for this role. Code-owned safety and proof rules still apply, '
-      + 'but the agent may lose its decision format or methodology. Continue?')) return;
+      t('settingsPrompts.confirmReplaceMode'))) return;
     setBusy(true);
     try {
       await api.savePrompt(role, mode, text);
-      toast({ title: 'Override saved', description: `${role}: ${mode}` });
+      toast({ title: t('common.overrideSaved'), description: `${role}: ${mode}` });
       await Promise.all([loadRoles(), loadRole(role)]);
     } catch (error) {
-      toast({ title: 'Could not save', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
   };
 
   const reset = async () => {
-    if (!window.confirm(`Reset ${role} to the default prompt?`)) return;
+    if (!window.confirm(t('settingsPrompts.resetToTheDefaultPrompt', { role }))) return;
     setBusy(true);
     try {
       await api.resetPrompt(role);
-      toast({ title: 'Reset', description: `${role} uses the default prompt` });
+      toast({ title: t('common.reset'), description: t('settingsPrompts.usesTheDefaultPrompt', { role }) });
       await Promise.all([loadRoles(), loadRole(role)]);
     } catch (error) {
-      toast({ title: 'Could not reset', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: t('settingsPrompts.couldNotReset'), description: getApiErrorMessage(error, t('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
@@ -98,26 +99,23 @@ export default function PromptsPage() {
 
   return (
     <MainLayout>
-      <Header title="Agent prompts" subtitle="View and override the commander and specialist prompts" />
+      <Header title={t('common.agentPrompts')} subtitle={t('settingsPrompts.viewAndOverrideTheCommander')} />
       <div className="p-6 space-y-6">
         <Link href="/settings" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Settings
+          <ArrowLeft className="h-4 w-4" /> {t('nav.settings')}
         </Link>
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2"><MessageSquareCode className="h-5 w-5" /> Role prompt</CardTitle>
+            <CardTitle className="flex items-center gap-2"><MessageSquareCode className="h-5 w-5" /> {t('common.rolePrompt')}</CardTitle>
             <CardDescription>
-              Append adds organization instructions after the default; replace swaps the role&apos;s instruction block.
-              Proof rules, authorization notes, tool docs and the per-step state are always added by code, and the
-              bounded pilot is never overridden. Placeholders such as {'{current_phase}'} or {'{target}'} are filled in;
-              other braces stay as written. Admin only; every change is audited.
-              {!enabled && ' Overrides are disabled on this deployment (AGENT_CUSTOM_PROMPTS_ENABLED).'}
+              {t('settingsPrompts.appendAddsOrganizationInstructionsAfter', { value: '{current_phase}', value2: '{target}' })}
+              {!enabled && ' ' + t('settingsPrompts.overridesAreDisabledOnThis')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="flex flex-wrap gap-4 items-end">
               <div className="space-y-1">
-                <Label>Role</Label>
+                <Label>{t('common.role')}</Label>
                 <Select value={role} onValueChange={setRole}>
                   <SelectTrigger className="w-80"><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -130,40 +128,40 @@ export default function PromptsPage() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label>Mode</Label>
+                <Label>{t('common.mode')}</Label>
                 <Select value={mode} onValueChange={(v) => setMode(v as 'replace' | 'append')}>
                   <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="append">append</SelectItem>
-                    <SelectItem value="replace">replace</SelectItem>
+                    <SelectItem value="append">{t('common.append')}</SelectItem>
+                    <SelectItem value="replace">{t('common.replace')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               {detail?.override && (
                 <Badge variant="outline">
-                  overridden{detail.override.updated_by ? ` by ${detail.override.updated_by}` : ''}
+                  {t('common.overridden')}{detail.override.updated_by ? ` by ${detail.override.updated_by}` : ''}
                   {detail.override.updated_at ? ` · ${new Date(detail.override.updated_at).toLocaleString()}` : ''}
                 </Badge>
               )}
             </div>
             <div className="grid gap-4 lg:grid-cols-2">
               <div className="space-y-1">
-                <Label>Override text</Label>
+                <Label>{t('common.overrideText')}</Label>
                 <Textarea className="font-mono text-xs min-h-[320px]" value={text} onChange={(e) => setText(e.target.value)}
-                  placeholder={mode === 'append' ? 'Extra instructions for this role' : 'Full replacement instructions'} />
+                  placeholder={mode === 'append' ? t('settingsPrompts.extraInstructionsForThisRole') : t('settingsPrompts.fullReplacementInstructions')} />
                 <div className="flex gap-2">
-                  <Button onClick={save} disabled={busy || !text.trim()}>{busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}Save override</Button>
-                  <Button variant="outline" onClick={runPreview} disabled={busy}><Eye className="h-4 w-4 mr-2" />Preview</Button>
-                  <Button variant="outline" onClick={reset} disabled={busy || !detail?.override}><RotateCcw className="h-4 w-4 mr-2" />Reset to default</Button>
+                  <Button onClick={save} disabled={busy || !text.trim()}>{busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}{t('common.saveOverride')}</Button>
+                  <Button variant="outline" onClick={runPreview} disabled={busy}><Eye className="h-4 w-4 mr-2" />{t('common.preview')}</Button>
+                  <Button variant="outline" onClick={reset} disabled={busy || !detail?.override}><RotateCcw className="h-4 w-4 mr-2" />{t('settingsPrompts.resetToDefault')}</Button>
                 </div>
               </div>
               <div className="space-y-1">
-                <Label>Effective prompt (preview with sample variables)</Label>
+                <Label>{t('settingsPrompts.effectivePromptPreviewWithSample')}</Label>
                 <pre className="text-xs whitespace-pre-wrap bg-muted p-3 rounded min-h-[320px] max-h-[480px] overflow-y-auto">{preview}</pre>
               </div>
             </div>
             <div className="space-y-1">
-              <Label>Preview variables</Label>
+              <Label>{t('common.previewVariables')}</Label>
               <div className="grid gap-2 md:grid-cols-3">
                 {Object.entries(variables).map(([key, value]) => (
                   <div key={key} className="flex items-center gap-2">
@@ -175,7 +173,7 @@ export default function PromptsPage() {
             </div>
             {detail && (
               <details>
-                <summary className="text-sm cursor-pointer text-muted-foreground">Default prompt ({detail.default.length} characters)</summary>
+                <summary className="text-sm cursor-pointer text-muted-foreground">{t('settingsPrompts.defaultPromptCharacters', { defaultCount: detail.default.length })}</summary>
                 <pre className="text-xs whitespace-pre-wrap bg-muted p-3 rounded mt-2 max-h-[480px] overflow-y-auto">{detail.default}</pre>
               </details>
             )}

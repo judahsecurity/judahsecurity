@@ -22,6 +22,7 @@ import {
 import { LessonUsageCard } from '@/components/agent/LessonUsageCard';
 import { useAuth } from '@/store/auth';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 const PAGE = 100;
 const STATUSES = ['all', 'completed', 'failed', 'running', 'interrupted', 'skipped'];
@@ -33,6 +34,7 @@ const statusVariant = (status: string) =>
   status === 'completed' ? 'secondary' : status === 'failed' ? 'destructive' : 'outline';
 
 export default function AgentAnalyticsPage() {
+  const { t: tl } = useI18n();
   const { user } = useAuth();
   const { toast } = useToast();
   const [days, setDays] = useState('30');
@@ -55,11 +57,11 @@ export default function AgentAnalyticsPage() {
     try {
       setStats(await api.getAgentToolStats({ days: Number(days), period, all_orgs: allOrgs || undefined }));
     } catch (error) {
-      toast({ title: 'Could not load tool stats', description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('agentAnalytics.couldNotLoadToolStats'), description: getApiErrorMessage(error, tl('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [days, period, allOrgs, toast]);
+  }, [days, period, allOrgs, toast, tl]);
 
   const loadHistory = useCallback(async (nextOffset = 0) => {
     try {
@@ -73,9 +75,9 @@ export default function AgentAnalyticsPage() {
       setHistoryTools(data.tools);
       setOffset(nextOffset);
     } catch (error) {
-      toast({ title: 'Could not load command history', description: getApiErrorMessage(error, 'Failed'), variant: 'destructive' });
+      toast({ title: tl('agentAnalytics.couldNotLoadCommandHistory'), description: getApiErrorMessage(error, tl('errors.failed')), variant: 'destructive' });
     }
-  }, [days, tool, status, target, sessionId, allOrgs, toast]);
+  }, [days, tool, status, target, sessionId, allOrgs, toast, tl]);
 
   useEffect(() => { loadStats(); }, [days, period, allOrgs]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadHistory(0); }, [days, tool, status, allOrgs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -84,26 +86,26 @@ export default function AgentAnalyticsPage() {
 
   return (
     <MainLayout>
-      <Header title="Agent Tool Analytics" subtitle="Tool calls, errors and latency across runs, from the action ledger" />
+      <Header title={tl('agentAnalytics.agentToolAnalytics')} subtitle={tl('agentAnalytics.toolCallsErrorsAndLatency')} />
       <div className="p-6 space-y-4">
         <div className="flex flex-wrap gap-2 items-center">
-          <Link href="/agent"><Button variant="ghost" size="sm"><ArrowLeft className="h-4 w-4 mr-1" /> Agents</Button></Link>
+          <Link href="/agent"><Button variant="ghost" size="sm"><ArrowLeft className="h-4 w-4 mr-1" /> {tl('nav.agents')}</Button></Link>
           <Select value={days} onValueChange={setDays}>
             <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {['1', '7', '30', '90', '365'].map((d) => <SelectItem key={d} value={d}>Last {d} day{d === '1' ? '' : 's'}</SelectItem>)}
+              {['1', '7', '30', '90', '365'].map((d) => <SelectItem key={d} value={d}>{tl('agentAnalytics.lastDay', { d })}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={period} onValueChange={(v) => setPeriod(v as 'hour' | 'day' | 'week')}>
             <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="hour">Per hour</SelectItem>
-              <SelectItem value="day">Per day</SelectItem>
-              <SelectItem value="week">Per week</SelectItem>
+              <SelectItem value="hour">{tl('common.perHour')}</SelectItem>
+              <SelectItem value="day">{tl('common.perDay')}</SelectItem>
+              <SelectItem value="week">{tl('common.perWeek')}</SelectItem>
             </SelectContent>
           </Select>
           {user?.is_superuser && (
-            <label className="flex items-center gap-2 text-sm"><Switch checked={allOrgs} onCheckedChange={setAllOrgs} /> All organizations</label>
+            <label className="flex items-center gap-2 text-sm"><Switch checked={allOrgs} onCheckedChange={setAllOrgs} /> {tl('common.allOrganizations')}</label>
           )}
           <Button variant="outline" size="sm" onClick={() => { loadStats(); loadHistory(offset); }} disabled={loading}>
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
@@ -112,7 +114,7 @@ export default function AgentAnalyticsPage() {
 
         {stats && (
           <div className="grid gap-4 md:grid-cols-4">
-            {[['Tool calls', stats.totals.calls], ['Errors', stats.totals.errors], ['Distinct tools', stats.totals.tools], ['Runs', stats.totals.runs]].map(([label, value]) => (
+            {[[tl('agentAnalytics.toolCalls'), stats.totals.calls], [tl('agentAnalytics.errors'), stats.totals.errors], [tl('agentAnalytics.distinctTools'), stats.totals.tools], [tl('agentAnalytics.runs'), stats.totals.runs]].map(([label, value]) => (
               <Card key={String(label)} className="p-4"><p className="text-2xl font-bold">{value}</p><p className="text-xs text-muted-foreground">{label}</p></Card>
             ))}
           </div>
@@ -120,11 +122,11 @@ export default function AgentAnalyticsPage() {
 
         {stats && stats.timeline.length > 0 && (
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Calls per {period}</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">{tl('agentAnalytics.callsPer', { period })}</CardTitle></CardHeader>
             <CardContent>
               <div className="flex items-end gap-1 h-32">
                 {stats.timeline.map((t) => (
-                  <div key={t.period} className="flex-1 flex flex-col justify-end min-w-[4px]" title={`${t.period}: ${t.calls} calls, ${t.errors} errors`}>
+                  <div key={t.period} className="flex-1 flex flex-col justify-end min-w-[4px]" title={tl('agentAnalytics.callsErrors', { period: t.period, calls: t.calls, errors: t.errors })}>
                     <div className="bg-destructive/70" style={{ height: `${(t.errors / maxCalls) * 100}%` }} />
                     <div className="bg-primary/60" style={{ height: `${((t.calls - t.errors) / maxCalls) * 100}%` }} />
                   </div>
@@ -138,15 +140,15 @@ export default function AgentAnalyticsPage() {
         )}
 
         <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm">Per tool</CardTitle></CardHeader>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">{tl('common.perTool')}</CardTitle></CardHeader>
           <CardContent className="p-0">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Tool</TableHead><TableHead className="text-right">Calls</TableHead>
-                  <TableHead className="text-right">Errors</TableHead><TableHead className="text-right">Error rate</TableHead>
+                  <TableHead>{tl('common.tool')}</TableHead><TableHead className="text-right">{tl('common.calls')}</TableHead>
+                  <TableHead className="text-right">{tl('common.errors')}</TableHead><TableHead className="text-right">{tl('common.errorRate')}</TableHead>
                   <TableHead className="text-right">p50</TableHead><TableHead className="text-right">p95</TableHead>
-                  <TableHead className="text-right">Max</TableHead><TableHead className="text-right">Interrupted / running</TableHead>
+                  <TableHead className="text-right">{tl('common.max')}</TableHead><TableHead className="text-right">{tl('agentAnalytics.interruptedRunning')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -163,7 +165,7 @@ export default function AgentAnalyticsPage() {
                   </TableRow>
                 ))}
                 {stats && stats.tools.length === 0 && (
-                  <TableRow><TableCell colSpan={8} className="text-muted-foreground">No tool calls in this period.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={8} className="text-muted-foreground">{tl('agentAnalytics.noToolCallsInThis')}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -172,10 +174,10 @@ export default function AgentAnalyticsPage() {
 
         {stats && stats.organizations.length > 0 && (
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Per organization</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">{tl('common.perOrganization')}</CardTitle></CardHeader>
             <CardContent className="flex flex-wrap gap-2">
               {stats.organizations.map((o) => (
-                <Badge key={o.organization_id} variant="secondary">org {o.organization_id}: {o.calls} calls, {o.errors} errors</Badge>
+                <Badge key={o.organization_id} variant="secondary">{tl('agentAnalytics.orgCallsErrors', { organization_id: o.organization_id, calls: o.calls, errors: o.errors })}</Badge>
               ))}
             </CardContent>
           </Card>
@@ -184,32 +186,32 @@ export default function AgentAnalyticsPage() {
         <LessonUsageCard />
 
         <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm">Command history</CardTitle></CardHeader>
+          <CardHeader className="pb-2"><CardTitle className="text-sm">{tl('common.commandHistory')}</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             <div className="flex flex-wrap gap-2">
               <Select value={tool} onValueChange={setTool}>
-                <SelectTrigger className="w-56"><SelectValue placeholder="Tool" /></SelectTrigger>
+                <SelectTrigger className="w-56"><SelectValue placeholder={tl('common.tool')} /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All tools</SelectItem>
+                  <SelectItem value="all">{tl('common.allTools')}</SelectItem>
                   {Array.from(new Set([...(tool !== 'all' ? [tool] : []), ...historyTools])).map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Select value={status} onValueChange={setStatus}>
                 <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
-                <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s}>{s === 'all' ? 'Any outcome' : s}</SelectItem>)}</SelectContent>
+                <SelectContent>{STATUSES.map((s) => <SelectItem key={s} value={s}>{s === 'all' ? tl('common.anyOutcome') : s}</SelectItem>)}</SelectContent>
               </Select>
-              <Input className="w-56" placeholder="Target contains" value={target}
+              <Input className="w-56" placeholder={tl('common.targetContains')} value={target}
                 onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && loadHistory(0)} />
-              <Input className="w-56" placeholder="Session id" value={sessionId}
+              <Input className="w-56" placeholder={tl('common.sessionId')} value={sessionId}
                 onChange={(e) => setSessionId(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && loadHistory(0)} />
-              <span className="ml-auto self-center text-xs text-muted-foreground">{historyTotal} actions</span>
+              <span className="ml-auto self-center text-xs text-muted-foreground">{tl('agentAnalytics.actions', { historyTotal })}</span>
             </div>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Started</TableHead><TableHead>Tool</TableHead><TableHead>Target</TableHead>
-                  <TableHead>Phase</TableHead><TableHead>Outcome</TableHead><TableHead className="text-right">Duration</TableHead>
-                  <TableHead>Session</TableHead><TableHead>Detail</TableHead>
+                  <TableHead>{tl('common.started')}</TableHead><TableHead>{tl('common.tool')}</TableHead><TableHead>{tl('common.target')}</TableHead>
+                  <TableHead>{tl('common.phase')}</TableHead><TableHead>{tl('common.outcome')}</TableHead><TableHead className="text-right">{tl('common.duration')}</TableHead>
+                  <TableHead>{tl('common.session')}</TableHead><TableHead>{tl('common.detail')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -221,7 +223,7 @@ export default function AgentAnalyticsPage() {
                     <TableCell className="text-xs">{row.phase || '—'}</TableCell>
                     <TableCell><Badge variant={statusVariant(row.status)}>{row.status}</Badge></TableCell>
                     <TableCell className="text-right text-xs">{ms(row.duration_ms)}</TableCell>
-                    <TableCell className="font-mono text-xs cursor-pointer" title={`Filter by session ${row.session_id}`}
+                    <TableCell className="font-mono text-xs cursor-pointer" title={tl('agentAnalytics.filterBySession', { session_id: row.session_id })}
                       onClick={() => setSessionId(row.session_id)}>{row.session_id.slice(0, 10)}</TableCell>
                     <TableCell className="max-w-[18rem] truncate text-xs text-muted-foreground" title={row.detail}>{row.detail}</TableCell>
                   </TableRow>
@@ -229,8 +231,8 @@ export default function AgentAnalyticsPage() {
               </TableBody>
             </Table>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => loadHistory(Math.max(0, offset - PAGE))}>Previous</Button>
-              <Button variant="outline" size="sm" disabled={offset + PAGE >= historyTotal} onClick={() => loadHistory(offset + PAGE)}>Next</Button>
+              <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => loadHistory(Math.max(0, offset - PAGE))}>{tl('common.previous')}</Button>
+              <Button variant="outline" size="sm" disabled={offset + PAGE >= historyTotal} onClick={() => loadHistory(offset + PAGE)}>{tl('common.next')}</Button>
             </div>
           </CardContent>
         </Card>

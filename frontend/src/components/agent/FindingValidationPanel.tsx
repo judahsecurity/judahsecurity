@@ -5,39 +5,40 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
 import type { AgentCandidate } from "@/components/agent/ReviewQueuePanel";
+import { useI18n, tr } from '@/i18n';
 
 type Verdict = "confirmed" | "refuted" | "inconclusive" | "pending";
 
 const VERDICTS: { key: Verdict; label: string; meaning: string; className: string }[] = [
   {
     key: "confirmed",
-    label: "True positive",
-    meaning: "The independent verifier reproduced it with fresh requests.",
+    get label() { return tr('common.truePositive'); },
+    get meaning() { return tr('findingValidationPanel.meaningConfirmed'); },
     className: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
   },
   {
     key: "refuted",
-    label: "False positive",
-    meaning: "The verifier's controls showed the signal was not a vulnerability.",
+    get label() { return tr('common.falsePositive'); },
+    get meaning() { return tr('findingValidationPanel.meaningRefuted'); },
     className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   },
   {
     key: "inconclusive",
-    label: "Inconclusive",
-    meaning: "Verification could not prove or disprove it.",
+    get label() { return tr('common.inconclusive'); },
+    get meaning() { return tr('findingValidationPanel.meaningInconclusive'); },
     className: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   },
   {
     key: "pending",
-    label: "Not yet verified",
-    meaning: "Waiting for the verifier; a lead, not a finding.",
+    get label() { return tr('findingValidationPanel.notYetVerified'); },
+    get meaning() { return tr('findingValidationPanel.meaningPending'); },
     className: "border-border bg-muted text-muted-foreground",
   },
 ];
 
 const SOURCE_LABELS: Record<string, string> = {
-  budget_settlement: "Saved at budget end",
-  vanguard_external: "External lead",
+  get budget_settlement() { return tr('findingValidationPanel.savedAtBudgetEnd'); },
+  get vanguard_external() { return tr('common.externalLead'); },
 };
 
 function verdictOf(row: AgentCandidate): Verdict {
@@ -50,6 +51,7 @@ function verdictOf(row: AgentCandidate): Verdict {
  * verifier's verdict, so true and false positives are visible side by side.
  */
 export function FindingValidationPanel({ sessionId, refreshKey }: { sessionId: string; refreshKey?: unknown }) {
+  const { t } = useI18n();
   const [rows, setRows] = useState<AgentCandidate[]>([]);
   const [filter, setFilter] = useState<Verdict | "all">("all");
   const [open, setOpen] = useState<string | null>(null);
@@ -76,19 +78,19 @@ export function FindingValidationPanel({ sessionId, refreshKey }: { sessionId: s
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-sm">
-          Findings and validation
+          {t('findingValidationPanel.findingsAndValidation')}
           <Badge variant="outline" className="ml-auto">{rows.length}</Badge>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-xs">
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by verdict">
+        <div className="flex flex-wrap gap-2" role="group" aria-label={t('findingValidationPanel.filterByVerdict')}>
           <button
             type="button"
             onClick={() => setFilter("all")}
             aria-pressed={filter === "all"}
             className={`rounded border px-2 py-1 ${filter === "all" ? "border-foreground" : "border-border"}`}
           >
-            All {rows.length}
+            {t('findingValidationPanel.all', { rowsCount: rows.length })}
           </button>
           {VERDICTS.map((v) => (
             <button
@@ -105,8 +107,7 @@ export function FindingValidationPanel({ sessionId, refreshKey }: { sessionId: s
         </div>
         {decided > 0 && (
           <p className="text-muted-foreground">
-            Of {decided} candidates the verifier decided, {counts.confirmed} were true positives and{" "}
-            {counts.refuted} were false positives it caught before publication.
+            {t('findingValidationPanel.ofCandidatesTheVerifierDecided', { decided, confirmed: counts.confirmed, refuted: counts.refuted })}
           </p>
         )}
         {shown.map((row) => {
@@ -138,10 +139,10 @@ export function FindingValidationPanel({ sessionId, refreshKey }: { sessionId: s
                       <span className="text-muted-foreground">Verifier: </span>{row.verifier_summary}
                     </p>
                   ) : (
-                    <p className="text-muted-foreground">No verifier result yet.</p>
+                    <p className="text-muted-foreground">{t('findingValidationPanel.noVerifierResultYet')}</p>
                   )}
                   {row.proof_gap?.reason && (
-                    <p><span className="text-muted-foreground">Proof gap: </span>{row.proof_gap.reason}</p>
+                    <p><span className="text-muted-foreground">{t('common.proofGap')} </span>{row.proof_gap.reason}</p>
                   )}
                 </div>
               )}

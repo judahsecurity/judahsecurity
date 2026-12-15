@@ -27,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { useI18n } from '@/i18n';
 
 type Playbook = { id: string; name: string; description: string };
 
@@ -51,6 +52,7 @@ export function LaunchAssessmentDialog({
   defaultPlaybookId = CUSTOM,
   trigger,
 }: LaunchAssessmentDialogProps) {
+  const { t: tl } = useI18n();
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [playbooks, setPlaybooks] = React.useState<Playbook[]>([]);
@@ -147,29 +149,28 @@ export function LaunchAssessmentDialog({
         {trigger ?? (
           <Button>
             <Rocket className="mr-2 h-4 w-4" />
-            Launch assessment
+            {tl('common.launchAssessment')}
           </Button>
         )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Launch assessment</DialogTitle>
+          <DialogTitle>{tl('common.launchAssessment')}</DialogTitle>
           <DialogDescription>
-            Point Aegis at a target. Pick a playbook for a structured run, or choose
-            &quot;Custom objective&quot; to let the agent decide everything.
+            {tl('launchAssessmentDialog.pointAegisAtATarget')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
           {templates.length > 0 && (
             <div className="space-y-2">
-              <Label htmlFor="launch-template">Template</Label>
+              <Label htmlFor="launch-template">{tl('common.template')}</Label>
               <Select value={templateId} onValueChange={applyTemplate}>
                 <SelectTrigger id="launch-template">
-                  <SelectValue placeholder="No template" />
+                  <SelectValue placeholder={tl('common.noTemplate')} />
                 </SelectTrigger>
                 <SelectContent className="max-h-72">
-                  <SelectItem value="none">No template</SelectItem>
+                  <SelectItem value="none">{tl('common.noTemplate')}</SelectItem>
                   {templates.map((t) => (
                     <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>
                   ))}
@@ -178,20 +179,20 @@ export function LaunchAssessmentDialog({
               {templateId !== 'none' && (
                 <p className="text-xs text-muted-foreground">
                   {templates.find((t) => String(t.id) === templateId)?.description
-                    || 'Fields below come from the template. Its interception rules and category apply to the new run.'}
+                    || tl('launchAssessmentDialog.fieldsBelowComeFromThe')}
                 </p>
               )}
             </div>
           )}
 
           <div className="space-y-2">
-            <Label htmlFor="launch-playbook">Playbook</Label>
+            <Label htmlFor="launch-playbook">{tl('common.playbook')}</Label>
             <Select value={playbookId} onValueChange={setPlaybookId}>
               <SelectTrigger id="launch-playbook">
-                <SelectValue placeholder="Choose a playbook" />
+                <SelectValue placeholder={tl('launchAssessmentDialog.chooseAPlaybook')} />
               </SelectTrigger>
               <SelectContent className="max-h-72">
-                <SelectItem value={CUSTOM}>Custom objective (agent decides)</SelectItem>
+                <SelectItem value={CUSTOM}>{tl('launchAssessmentDialog.customObjectiveAgentDecides')}</SelectItem>
                 {playbooks.map((p) => (
                   <SelectItem key={p.id} value={p.id}>
                     {p.name}
@@ -205,7 +206,7 @@ export function LaunchAssessmentDialog({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="launch-target">Target</Label>
+            <Label htmlFor="launch-target">{tl('common.target')}</Label>
             <Input
               id="launch-target"
               placeholder="https://app.example.com  ·  host  ·  repo path"
@@ -216,10 +217,10 @@ export function LaunchAssessmentDialog({
 
           {isCustom && (
             <div className="space-y-2">
-              <Label htmlFor="launch-objective">Objective</Label>
+              <Label htmlFor="launch-objective">{tl('common.objective')}</Label>
               <Textarea
                 id="launch-objective"
-                placeholder="e.g. Find IDORs and broken object-level auth in the /api/orders endpoints."
+                placeholder={tl('launchAssessmentDialog.eGFindIdorsAnd')}
                 rows={3}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
@@ -228,14 +229,14 @@ export function LaunchAssessmentDialog({
           )}
 
           <div className="space-y-2">
-            <Label htmlFor="launch-mode">Mode</Label>
+            <Label htmlFor="launch-mode">{tl('common.mode')}</Label>
             <Select value={mode} onValueChange={(v) => setMode(v as 'assist' | 'agent')}>
               <SelectTrigger id="launch-mode">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="agent">Autonomous (agent)</SelectItem>
-                <SelectItem value="assist">Step-by-step (assist)</SelectItem>
+                <SelectItem value="agent">{tl('common.autonomousAgent')}</SelectItem>
+                <SelectItem value="assist">{tl('common.stepByStepAssist')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -244,17 +245,16 @@ export function LaunchAssessmentDialog({
             <div className="flex items-center gap-2">
               <Checkbox id="launch-targetless" checked={targetless} onCheckedChange={(v) => setTargetless(v === true)} />
               <Label htmlFor="launch-targetless" className="text-xs font-normal">
-                This run has no target (analysis only). Autonomous runs otherwise need a URL, host, IP or asset id.
+                {tl('launchAssessmentDialog.thisRunHasNoTarget')}
               </Label>
             </div>
           )}
 
           {profiles.length > 0 && (
             <div className="space-y-2">
-              <Label>Model chain</Label>
+              <Label>{tl('common.modelChain')}</Label>
               <p className="text-xs text-muted-foreground">
-                Optional. Tick LLM profiles in the order to use them; later ones take over when an
-                earlier one is out of quota or failing. Leave empty for the organization default.
+                {tl('launchAssessmentDialog.optionalTickLlmProfilesIn')}
               </p>
               <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 p-2">
                 {orderedProfiles.map((p) => {
@@ -273,11 +273,11 @@ export function LaunchAssessmentDialog({
                       {pos >= 0 && (
                         <>
                           <Button type="button" variant="ghost" size="icon" className="h-6 w-6"
-                            disabled={pos === 0} onClick={() => moveProfile(p.id, -1)} aria-label="Move up">
+                            disabled={pos === 0} onClick={() => moveProfile(p.id, -1)} aria-label={tl('common.moveUp')}>
                             <ArrowUp className="h-3 w-3" />
                           </Button>
                           <Button type="button" variant="ghost" size="icon" className="h-6 w-6"
-                            disabled={pos === chain.length - 1} onClick={() => moveProfile(p.id, 1)} aria-label="Move down">
+                            disabled={pos === chain.length - 1} onClick={() => moveProfile(p.id, 1)} aria-label={tl('common.moveDown')}>
                             <ArrowDown className="h-3 w-3" />
                           </Button>
                         </>
@@ -290,7 +290,7 @@ export function LaunchAssessmentDialog({
                 <div className="flex items-center gap-2">
                   <Switch id="chain-rotate" checked={rotate} onCheckedChange={setRotate} />
                   <Label htmlFor="chain-rotate" className="text-xs font-normal">
-                    Rotate: successive specialist runs start on the next model in the chain
+                    {tl('launchAssessmentDialog.rotateSuccessiveSpecialistRunsStart')}
                   </Label>
                 </div>
               )}
@@ -298,8 +298,7 @@ export function LaunchAssessmentDialog({
                 <div className="flex items-center gap-2">
                   <Switch id="chain-round-robin" checked={roundRobin} onCheckedChange={setRoundRobin} />
                   <Label htmlFor="chain-round-robin" className="text-xs font-normal">
-                    Round robin: spread calls over profiles of equal priority (least recently used first);
-                    profiles whose context window cannot hold a request are skipped either way
+                    {tl('launchAssessmentDialog.roundRobinSpreadCallsOver')}
                   </Label>
                 </div>
               )}
@@ -309,11 +308,11 @@ export function LaunchAssessmentDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
-            Cancel
+            {tl('common.cancel')}
           </Button>
           <Button onClick={launch} disabled={!canLaunch}>
             <Rocket className="mr-2 h-4 w-4" />
-            Launch
+            {tl('common.launch')}
           </Button>
         </DialogFooter>
       </DialogContent>

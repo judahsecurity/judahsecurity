@@ -7,6 +7,7 @@ import { Header } from '@/components/layout/Header';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Network, Globe, Loader2, Building2 } from 'lucide-react';
 import dynamic from 'next/dynamic';
+import { useI18n } from '@/i18n';
 
 // Dynamically import content components
 const NetblocksContent = dynamic(() => import('./NetblocksContent'), {
@@ -22,6 +23,7 @@ const AcquisitionsContent = dynamic(() => import('./AcquisitionsContent'), {
 });
 
 function InventoryPageContent() {
+  const { t } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedTab = searchParams.get('tab');
@@ -43,8 +45,8 @@ function InventoryPageContent() {
   return (
     <MainLayout>
       <Header 
-        title="Asset Inventory" 
-        subtitle="Manage CIDR blocks, domains, and M&A acquisitions"
+        title={t('common.assetInventory')} 
+        subtitle={t('inventory.manageCidrBlocksDomainsAnd')}
       />
 
       <div className="p-6">
@@ -52,11 +54,11 @@ function InventoryPageContent() {
           <TabsList className="grid w-full max-w-2xl grid-cols-3">
             <TabsTrigger value="netblocks" className="flex items-center gap-2">
               <Network className="h-4 w-4" />
-              CIDR Blocks
+              {t('common.cidrBlocks')}
             </TabsTrigger>
             <TabsTrigger value="domains" className="flex items-center gap-2">
               <Globe className="h-4 w-4" />
-              Domains
+              {t('common.domains')}
             </TabsTrigger>
             <TabsTrigger value="acquisitions" className="flex items-center gap-2">
               <Building2 className="h-4 w-4" />

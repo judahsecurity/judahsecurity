@@ -5,6 +5,7 @@ import { Finding, Asset, SeverityLevel } from '@/types/asm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatDistanceToNow } from 'date-fns';
+import { dateFnsLocale } from '@/lib/utils';
 import {
   Table,
   TableBody,
@@ -23,6 +24,7 @@ import {
 import { ShieldAlert, CheckCircle, XCircle, Globe, ArrowUpDown, ExternalLink, Copy } from 'lucide-react';
 import { TableCustomization } from '@/components/table/TableCustomization';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface FindingsTableProps {
   findings: Finding[];
@@ -39,6 +41,7 @@ const severityColors: Record<SeverityLevel, string> = {
 };
 
 export function FindingsTable({ findings, assets, onStatusChange }: FindingsTableProps) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [sortColumn, setSortColumn] = useState<string>('severity');
@@ -48,12 +51,12 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [columns, setColumns] = useState([
-    { key: 'severity', label: 'Severity', visible: true },
-    { key: 'asset', label: 'Asset', visible: true },
-    { key: 'title', label: 'Title', visible: true },
-    { key: 'category', label: 'Category', visible: true },
-    { key: 'status', label: 'Status', visible: true },
-    { key: 'discovered', label: 'Discovered', visible: true },
+    { key: 'severity', label: t('dashboard.breakdown.group.severity'), visible: true },
+    { key: 'asset', label: t('common.asset'), visible: true },
+    { key: 'title', label: t('common.title'), visible: true },
+    { key: 'category', label: t('common.category'), visible: true },
+    { key: 'status', label: t('common.status'), visible: true },
+    { key: 'discovered', label: t('common.discovered'), visible: true },
   ]);
 
   const getAssetForFinding = (finding: Finding) => {
@@ -145,7 +148,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
 
   const handleCopy = (text: string) => {
     navigator.clipboard.writeText(text);
-    toast({ title: 'Copied to clipboard' });
+    toast({ title: t('assetsIdDetail.copiedToClipboard') });
   };
 
   const handleStatusChange = (findingId: number, newStatus: string) => {
@@ -190,23 +193,23 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
         filters={[
           {
             key: 'severity',
-            label: 'Severity',
+            label: t('dashboard.breakdown.group.severity'),
             options: [
-              { label: 'Critical', value: 'critical' },
-              { label: 'High', value: 'high' },
-              { label: 'Medium', value: 'medium' },
-              { label: 'Low', value: 'low' },
-              { label: 'Info', value: 'info' },
+              { label: t('severity.critical'), value: 'critical' },
+              { label: t('severity.high'), value: 'high' },
+              { label: t('severity.medium'), value: 'medium' },
+              { label: t('severity.low'), value: 'low' },
+              { label: t('severity.info'), value: 'info' },
             ],
           },
           {
             key: 'status',
-            label: 'Status',
+            label: t('common.status'),
             options: [
-              { label: 'Open', value: 'open' },
-              { label: 'Resolved', value: 'resolved' },
-              { label: 'Ignored', value: 'ignored' },
-              { label: 'False Positive', value: 'false_positive' },
+              { label: t('common.open'), value: 'open' },
+              { label: t('dashboard.remediation.resolved'), value: 'resolved' },
+              { label: t('common.ignored'), value: 'ignored' },
+              { label: t('common.falsePositive2'), value: 'false_positive' },
             ],
           },
         ]}
@@ -237,7 +240,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
               {displayedFindings.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={visibleColumns.length} className="text-center py-8 text-muted-foreground">
-                    No findings match your filters
+                    {t('findingsTable.noFindingsMatchYourFilters')}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -304,7 +307,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                       )}
                       {columns.find(c => c.key === 'discovered')?.visible && (
                         <TableCell className="text-muted-foreground text-sm">
-                          {formatDistanceToNow(new Date(finding.discoveredAt), { addSuffix: true })}
+                          {formatDistanceToNow(new Date(finding.discoveredAt), { addSuffix: true, locale: dateFnsLocale() })}
                         </TableCell>
                       )}
                     </TableRow>
@@ -347,7 +350,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
               <div className="space-y-4 mt-4">
                 {/* Asset Info */}
                 <div className="rounded-lg bg-secondary/50 p-4">
-                  <h4 className="text-sm font-medium text-foreground mb-2">Affected Asset</h4>
+                  <h4 className="text-sm font-medium text-foreground mb-2">{t('common.affectedAsset')}</h4>
                   <div className="flex items-center gap-2">
                     <Globe className="h-4 w-4 text-muted-foreground" />
                     <code className="font-mono text-sm">
@@ -366,12 +369,12 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                 {/* Category & Template */}
                 <div className="grid grid-cols-2 gap-4">
                   <div className="rounded-lg bg-secondary/50 p-4">
-                    <h4 className="text-sm font-medium text-foreground mb-2">Category</h4>
+                    <h4 className="text-sm font-medium text-foreground mb-2">{t('common.category')}</h4>
                     <code className="font-mono text-sm">{selectedFinding.category}</code>
                   </div>
                   {selectedFinding.templateId && (
                     <div className="rounded-lg bg-secondary/50 p-4">
-                      <h4 className="text-sm font-medium text-foreground mb-2">Template ID</h4>
+                      <h4 className="text-sm font-medium text-foreground mb-2">{t('common.templateId')}</h4>
                       <code className="font-mono text-sm">{selectedFinding.templateId}</code>
                     </div>
                   )}
@@ -380,7 +383,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                 {/* Matched At / Evidence */}
                 {selectedFinding.matchedAt && (
                   <div className="rounded-lg bg-secondary/50 p-4">
-                    <h4 className="text-sm font-medium text-foreground mb-2">Matched At</h4>
+                    <h4 className="text-sm font-medium text-foreground mb-2">{t('common.matchedAt')}</h4>
                     <code className="font-mono text-xs break-all">{selectedFinding.matchedAt}</code>
                   </div>
                 )}
@@ -388,7 +391,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                 {/* Details */}
                 {selectedFinding.details && Object.keys(selectedFinding.details).length > 0 && (
                   <div className="rounded-lg bg-secondary/50 p-4">
-                    <h4 className="text-sm font-medium text-foreground mb-2">Details</h4>
+                    <h4 className="text-sm font-medium text-foreground mb-2">{t('common.details')}</h4>
                     <pre className="text-xs font-mono text-muted-foreground overflow-x-auto whitespace-pre-wrap">
                       {JSON.stringify(selectedFinding.details, null, 2)}
                     </pre>
@@ -398,7 +401,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                 {/* References */}
                 {selectedFinding.reference && selectedFinding.reference.length > 0 && (
                   <div className="rounded-lg bg-secondary/50 p-4">
-                    <h4 className="text-sm font-medium text-foreground mb-2">References</h4>
+                    <h4 className="text-sm font-medium text-foreground mb-2">{t('common.references')}</h4>
                     <ul className="space-y-1">
                       {selectedFinding.reference.map((ref, idx) => (
                         <li key={idx}>
@@ -421,7 +424,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                 {selectedFinding.remediation && (
                   <div className="rounded-lg bg-green-500/10 border border-green-500/20 p-4">
                     <h4 className="text-sm font-medium text-green-600 dark:text-green-400 mb-2">
-                      Remediation
+                      {t('nav.remediation')}
                     </h4>
                     <p className="text-sm text-foreground whitespace-pre-wrap">
                       {selectedFinding.remediation}
@@ -431,7 +434,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
 
                 {/* Discovery Info */}
                 <div className="text-xs text-muted-foreground">
-                  Discovered {formatDistanceToNow(new Date(selectedFinding.discoveredAt), { addSuffix: true })}
+                  {t('findingsTable.discovered', { value: formatDistanceToNow(new Date(selectedFinding.discoveredAt), { addSuffix: true, locale: dateFnsLocale() }) })}
                 </div>
 
                 {/* Actions */}
@@ -443,7 +446,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                     disabled={selectedFinding.status === 'resolved'}
                   >
                     <CheckCircle className="h-4 w-4 mr-2" />
-                    Mark as Resolved
+                    {t('findingsTable.markAsResolved')}
                   </Button>
                   <Button 
                     variant="outline" 
@@ -451,7 +454,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                     onClick={() => handleStatusChange(selectedFinding.id, 'false_positive')}
                     disabled={selectedFinding.status === 'false_positive'}
                   >
-                    False Positive
+                    {t('common.falsePositive2')}
                   </Button>
                   <Button 
                     variant="outline" 
@@ -459,7 +462,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                     onClick={() => handleStatusChange(selectedFinding.id, 'ignored')}
                     disabled={selectedFinding.status === 'ignored'}
                   >
-                    Ignore
+                    {t('common.ignore')}
                   </Button>
                 </div>
               </div>

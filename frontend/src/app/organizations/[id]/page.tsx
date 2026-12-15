@@ -35,6 +35,7 @@ import { api, type JiraIntegration } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import Link from 'next/link';
+import { useI18n } from '@/i18n';
 
 interface Organization {
   id: number;
@@ -65,6 +66,7 @@ interface Asset {
 
 
 export default function OrganizationDetailPage() {
+  const { t } = useI18n();
   const params = useParams();
   const router = useRouter();
   const orgId = Number(params.id);
@@ -103,15 +105,15 @@ export default function OrganizationDetailPage() {
     } catch (error: any) {
       if (error.response?.status === 404) {
         toast({
-          title: 'Not Found',
-          description: 'Organization not found',
+          title: t('common.notFound'),
+          description: t('organizationsIdDetail.organizationNotFound'),
           variant: 'destructive',
         });
         router.push('/organizations');
       } else {
         toast({
-          title: 'Error',
-          description: 'Failed to fetch organization',
+          title: t('common.error'),
+          description: t('organizationsIdDetail.failedToFetchOrganization'),
           variant: 'destructive',
         });
       }
@@ -171,13 +173,13 @@ export default function OrganizationDetailPage() {
       await fetchOrganization();
       setEditing(false);
       toast({
-        title: 'Success',
-        description: 'Organization updated successfully',
+        title: t('common.success'),
+        description: t('organizationsIdDetail.organizationUpdatedSuccessfully'),
       });
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to update organization',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('organizationsIdDetail.failedToUpdateOrganization'),
         variant: 'destructive',
       });
     } finally {
@@ -203,11 +205,11 @@ export default function OrganizationDetailPage() {
 
   const handleJiraSave = async () => {
     if (!jiraForm.hostname || !jiraForm.email) {
-      toast({ title: 'Hostname and email are required.', variant: 'destructive' });
+      toast({ title: t('integrations.hostnameAndEmailAreRequired'), variant: 'destructive' });
       return;
     }
     if (!jiraIntegration && !jiraForm.api_token) {
-      toast({ title: 'API token is required when creating the integration.', variant: 'destructive' });
+      toast({ title: t('integrations.apiTokenIsRequiredWhen2'), variant: 'destructive' });
       return;
     }
     setJiraSaving(true);
@@ -221,15 +223,15 @@ export default function OrganizationDetailPage() {
       };
       if (jiraIntegration) {
         await api.updateJiraIntegration(payload, orgId);
-        toast({ title: 'Jira integration updated.' });
+        toast({ title: t('integrations.jiraIntegrationUpdated') });
       } else {
         await api.createJiraIntegration({ ...payload, api_token: jiraForm.api_token }, orgId);
-        toast({ title: 'Jira integration configured.' });
+        toast({ title: t('integrations.jiraIntegrationConfigured') });
       }
       setJiraFormOpen(false);
       await fetchJiraIntegration();
     } catch (err: any) {
-      toast({ title: 'Failed to save', description: err.response?.data?.detail || 'Unknown error', variant: 'destructive' });
+      toast({ title: t('integrations.failedToSave'), description: err.response?.data?.detail || t('common.unknownError'), variant: 'destructive' });
     } finally {
       setJiraSaving(false);
     }
@@ -243,7 +245,7 @@ export default function OrganizationDetailPage() {
       setJiraTestResult(result);
       await fetchJiraIntegration();
     } catch (err: any) {
-      setJiraTestResult({ ok: false, message: err.response?.data?.detail || 'Test failed' });
+      setJiraTestResult({ ok: false, message: err.response?.data?.detail || t('common.testFailed') });
     } finally {
       setJiraTesting(false);
     }
@@ -263,7 +265,7 @@ export default function OrganizationDetailPage() {
     return (
       <MainLayout>
         <div className="p-6">
-          <p>Organization not found</p>
+          <p>{t('organizationsIdDetail.organizationNotFound')}</p>
         </div>
       </MainLayout>
     );
@@ -273,7 +275,7 @@ export default function OrganizationDetailPage() {
     <MainLayout>
       <Header 
         title={organization.name} 
-        subtitle={organization.description || 'Organization details and asset discovery'} 
+        subtitle={organization.description || t('organizationsIdDetail.organizationDetailsAndAssetDiscovery')} 
       />
 
       <div className="p-6 space-y-6">
@@ -282,7 +284,7 @@ export default function OrganizationDetailPage() {
           <Link href="/organizations">
             <Button variant="ghost" size="sm">
               <ArrowLeft className="h-4 w-4 mr-2" />
-              Back to Organizations
+              {t('organizationsIdDetail.backToOrganizations')}
             </Button>
           </Link>
         </div>
@@ -293,18 +295,18 @@ export default function OrganizationDetailPage() {
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2">
                 <Building2 className="h-5 w-5" />
-                Organization Details
+                {t('common.organizationDetails')}
               </CardTitle>
               {!editing ? (
                 <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                   <Edit className="h-4 w-4 mr-2" />
-                  Edit
+                  {t('common.edit')}
                 </Button>
               ) : (
                 <div className="flex gap-2">
                   <Button variant="outline" size="sm" onClick={() => setEditing(false)}>
                     <X className="h-4 w-4 mr-2" />
-                    Cancel
+                    {t('common.cancel')}
                   </Button>
                   <Button size="sm" onClick={handleSave} disabled={saving}>
                     {saving ? (
@@ -312,7 +314,7 @@ export default function OrganizationDetailPage() {
                     ) : (
                       <Save className="h-4 w-4 mr-2" />
                     )}
-                    Save
+                    {t('common.save')}
                   </Button>
                 </div>
               )}
@@ -322,21 +324,21 @@ export default function OrganizationDetailPage() {
             {editing ? (
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <Label>Name</Label>
+                  <Label>{t('common.name')}</Label>
                   <Input
                     value={editData.name}
                     onChange={(e) => setEditData({ ...editData, name: e.target.value })}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>Description</Label>
+                  <Label>{t('common.description')}</Label>
                   <Input
                     value={editData.description}
                     onChange={(e) => setEditData({ ...editData, description: e.target.value })}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>Primary Domain</Label>
+                  <Label>{t('common.primaryDomain')}</Label>
                   <Input
                     value={editData.domain}
                     onChange={(e) => setEditData({ ...editData, domain: e.target.value })}
@@ -347,11 +349,11 @@ export default function OrganizationDetailPage() {
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
-                  <p className="text-sm text-muted-foreground">Name</p>
+                  <p className="text-sm text-muted-foreground">{t('common.name')}</p>
                   <p className="font-medium">{organization.name}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Primary Domain</p>
+                  <p className="text-sm text-muted-foreground">{t('common.primaryDomain')}</p>
                   <p className="font-medium">
                     {organization.domain ? (
                       <Badge variant="outline" className="font-mono">
@@ -359,18 +361,18 @@ export default function OrganizationDetailPage() {
                         {organization.domain}
                       </Badge>
                     ) : (
-                      <span className="text-muted-foreground italic">Not set</span>
+                      <span className="text-muted-foreground italic">{t('common.notSet')}</span>
                     )}
                   </p>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Status</p>
+                  <p className="text-sm text-muted-foreground">{t('common.status')}</p>
                   <Badge variant={organization.is_active ? 'default' : 'secondary'}>
-                    {organization.is_active ? 'Active' : 'Inactive'}
+                    {organization.is_active ? t('common.active') : t('common.inactive')}
                   </Badge>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Created</p>
+                  <p className="text-sm text-muted-foreground">{t('common.created')}</p>
                   <p className="font-medium">{formatDate(organization.created_at)}</p>
                 </div>
               </div>
@@ -383,18 +385,17 @@ export default function OrganizationDetailPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Globe className="h-5 w-5" />
-              Asset Discovery
+              {t('dashboard.quick.assetDiscovery')}
             </CardTitle>
             <CardDescription>
-              Discover subdomains, IPs, and related assets using external sources
+              {t('organizationsIdDetail.discoverSubdomainsIpsAndRelated')}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
               <div className="flex-1">
                 <p className="text-sm text-muted-foreground">
-                  Run a comprehensive discovery scan to find subdomains, IP addresses, technologies, 
-                  and capture screenshots across all your assets.
+                  {t('organizationsIdDetail.runAComprehensiveDiscoveryScan')}
                 </p>
               </div>
               <Link 
@@ -402,7 +403,7 @@ export default function OrganizationDetailPage() {
               >
                 <Button className="whitespace-nowrap">
                   <Play className="h-4 w-4 mr-2" />
-                  Run Full Discovery
+                  {t('organizationsIdDetail.runFullDiscovery')}
                 </Button>
               </Link>
             </div>
@@ -419,7 +420,7 @@ export default function OrganizationDetailPage() {
                     <path d="M11.571 11.429 6.286 6.143A.857.857 0 0 0 5.07 7.357l4.071 4.072-4.07 4.071a.857.857 0 0 0 1.213 1.214l5.285-5.286a.857.857 0 0 0 0-1.214zm4.286 0-5.286-5.286a.857.857 0 0 0-1.214 1.214l4.072 4.072-4.072 4.071a.857.857 0 0 0 1.214 1.214l5.286-5.286a.857.857 0 0 0 0-1.214z" />
                   </svg>
                 </div>
-                Jira Integration
+                {t('common.jiraIntegration')}
               </CardTitle>
               <div className="flex items-center gap-2">
                 {jiraLoading ? (
@@ -431,51 +432,50 @@ export default function OrganizationDetailPage() {
                       : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30'
                   }>
                     {jiraIntegration.last_test_ok !== false
-                      ? <><CheckCircle2 className="h-3 w-3 mr-1" />Connected</>
-                      : <><AlertCircle className="h-3 w-3 mr-1" />Check config</>
+                      ? <><CheckCircle2 className="h-3 w-3 mr-1" />{t('common.connected')}</>
+                      : <><AlertCircle className="h-3 w-3 mr-1" />{t('common.checkConfig')}</>
                     }
                   </Badge>
                 ) : (
-                  <Badge variant="outline" className="text-muted-foreground">Not configured</Badge>
+                  <Badge variant="outline" className="text-muted-foreground">{t('common.notConfigured')}</Badge>
                 )}
                 <Button variant="outline" size="sm" onClick={handleOpenJiraForm}>
                   <Edit className="h-4 w-4 mr-2" />
-                  {jiraIntegration ? 'Edit' : 'Configure'}
+                  {jiraIntegration ? t('common.edit') : t('common.configure')}
                 </Button>
                 {jiraIntegration && (
                   <Button variant="outline" size="sm" onClick={handleJiraTest} disabled={jiraTesting}>
-                    {jiraTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Test'}
+                    {jiraTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : t('common.test')}
                   </Button>
                 )}
               </div>
             </div>
             <CardDescription>
-              Configure Jira credentials so findings for this org can be pushed as tickets.
-              For advanced settings (auto-create, bidirectional sync) use the{' '}
-              <Link href="/integrations" className="underline text-primary">Integrations page</Link>.
+              {t('organizationsIdDetail.configureJiraCredentialsSoFindings')}
+              <Link href="/integrations" className="underline text-primary">{t('common.integrationsPage')}</Link>.
             </CardDescription>
           </CardHeader>
           {jiraIntegration && !jiraFormOpen && (
             <CardContent>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                 <div>
-                  <p className="text-xs text-muted-foreground mb-1">Hostname</p>
+                  <p className="text-xs text-muted-foreground mb-1">{t('common.hostname')}</p>
                   <p className="font-mono text-xs">{jiraIntegration.hostname}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground mb-1">Auth email</p>
+                  <p className="text-xs text-muted-foreground mb-1">{t('common.authEmail')}</p>
                   <p className="text-xs truncate">{jiraIntegration.email}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground mb-1">Default project</p>
-                  <p className="text-xs font-mono">{jiraIntegration.default_project_key || <span className="text-muted-foreground italic">none</span>}</p>
+                  <p className="text-xs text-muted-foreground mb-1">{t('common.defaultProject')}</p>
+                  <p className="text-xs font-mono">{jiraIntegration.default_project_key || <span className="text-muted-foreground italic">{t('findingEvidencePanel.poeNone')}</span>}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground mb-1">Auto-create</p>
+                  <p className="text-xs text-muted-foreground mb-1">{t('common.autoCreate')}</p>
                   <Badge variant="outline" className="text-xs">
                     {jiraIntegration.auto_create_enabled
                       ? `On ≥ ${jiraIntegration.auto_create_min_severity}`
-                      : 'Off'}
+                      : t('common.off')}
                   </Badge>
                 </div>
               </div>
@@ -489,7 +489,7 @@ export default function OrganizationDetailPage() {
                 <Link href="/integrations">
                   <Button variant="ghost" size="sm" className="text-xs text-muted-foreground h-7">
                     <ExternalLink className="h-3 w-3 mr-1" />
-                    Advanced settings
+                    {t('common.advancedSettings')}
                   </Button>
                 </Link>
               </div>
@@ -499,7 +499,7 @@ export default function OrganizationDetailPage() {
             <CardContent className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <Label className="text-sm">Hostname <span className="text-red-400">*</span></Label>
+                  <Label className="text-sm">{t('common.hostname')} <span className="text-red-400">*</span></Label>
                   <Input
                     placeholder="yourorg.atlassian.net"
                     value={jiraForm.hostname}
@@ -507,7 +507,7 @@ export default function OrganizationDetailPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-sm">Auth email <span className="text-red-400">*</span></Label>
+                  <Label className="text-sm">{t('common.authEmail')} <span className="text-red-400">*</span></Label>
                   <Input
                     placeholder="you@company.com"
                     value={jiraForm.email}
@@ -515,18 +515,18 @@ export default function OrganizationDetailPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-sm">API token {jiraIntegration && <span className="text-muted-foreground">(leave blank to keep existing)</span>}</Label>
+                  <Label className="text-sm">{t('common.apiToken2')} {jiraIntegration && <span className="text-muted-foreground">{t('integrations.leaveBlankToKeepExisting')}</span>}</Label>
                   <Input
                     type="password"
-                    placeholder={jiraIntegration ? '••••••••' : 'Atlassian API token'}
+                    placeholder={jiraIntegration ? '••••••••' : t('organizationsIdDetail.atlassianApiToken')}
                     value={jiraForm.api_token}
                     onChange={(e) => setJiraForm(f => ({ ...f, api_token: e.target.value }))}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-sm">Default project key</Label>
+                  <Label className="text-sm">{t('organizationsIdDetail.defaultProjectKey')}</Label>
                   <Input
-                    placeholder="e.g. SEC"
+                    placeholder={t('common.eGSec')}
                     value={jiraForm.default_project_key}
                     onChange={(e) => setJiraForm(f => ({ ...f, default_project_key: e.target.value }))}
                   />
@@ -540,15 +540,15 @@ export default function OrganizationDetailPage() {
               )}
               <div className="flex justify-end gap-2">
                 <Button variant="outline" size="sm" onClick={() => setJiraFormOpen(false)}>
-                  <X className="h-4 w-4 mr-1" /> Cancel
+                  <X className="h-4 w-4 mr-1" /> {t('common.cancel')}
                 </Button>
                 <Button variant="outline" size="sm" onClick={handleJiraTest} disabled={jiraTesting || !jiraIntegration}>
                   {jiraTesting ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                  Test connection
+                  {t('common.testConnection')}
                 </Button>
                 <Button size="sm" onClick={handleJiraSave} disabled={jiraSaving}>
                   {jiraSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Save className="h-4 w-4 mr-1" />}
-                  Save
+                  {t('common.save')}
                 </Button>
               </div>
             </CardContent>
@@ -561,42 +561,40 @@ export default function OrganizationDetailPage() {
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2">
                 <Server className="h-5 w-5" />
-                Asset Inventory
+                {t('common.assetInventory')}
               </CardTitle>
               <Link href="/assets">
                 <Button variant="outline" size="sm">
-                  View Live Assets
+                  {t('organizationsIdDetail.viewLiveAssets')}
                 </Button>
               </Link>
             </div>
           </CardHeader>
           <CardContent>
             <p className="mb-4 text-sm text-muted-foreground">
-              <strong>{assetTotal ?? '—'} inventory records</strong>
+              <strong>{t('organizationsIdDetail.inventoryRecords', { value: assetTotal ?? '—' })}</strong>
               {' · '}
-              <strong>{liveAssetTotal ?? '—'} in Live Assets</strong>.
-              {' '}Live Assets includes only active records marked live, after related IPs are grouped.
-              Discovery status and live status are separate.
+              <strong>{t('organizationsIdDetail.inLiveAssets', { value: liveAssetTotal ?? '—' })}</strong>{t('organizationsIdDetail.liveAssetsIncludesOnlyActive')}
             </p>
             {assetsLoading ? (
-              <p role="status" className="text-sm text-muted-foreground">Loading inventory…</p>
+              <p role="status" className="text-sm text-muted-foreground">{t('common.loadingInventory')}</p>
             ) : assetTotal === null ? (
-              <p role="alert" className="text-sm text-muted-foreground">Could not load the inventory total.</p>
+              <p role="alert" className="text-sm text-muted-foreground">{t('organizationsIdDetail.couldNotLoadTheInventory')}</p>
             ) : assets.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <Server className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                <p>No assets discovered yet.</p>
-                <p className="text-sm">Run a discovery scan to find subdomains and IPs.</p>
+                <p>{t('organizationsIdDetail.noAssetsDiscoveredYet')}</p>
+                <p className="text-sm">{t('organizationsIdDetail.runADiscoveryScanTo')}</p>
               </div>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Asset</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Discovery status</TableHead>
-                    <TableHead>Live status</TableHead>
-                    <TableHead>First recorded</TableHead>
+                    <TableHead>{t('common.asset')}</TableHead>
+                    <TableHead>{t('common.type')}</TableHead>
+                    <TableHead>{t('common.discoveryStatus')}</TableHead>
+                    <TableHead>{t('common.liveStatus')}</TableHead>
+                    <TableHead>{t('common.firstRecorded')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -615,7 +613,7 @@ export default function OrganizationDetailPage() {
                       </TableCell>
                       <TableCell>
                         <Badge variant={asset.is_live ? 'default' : 'outline'}>
-                          {asset.is_live === true ? 'Marked live' : 'Not marked live'}
+                          {asset.is_live === true ? t('common.markedLive') : t('organizationsIdDetail.notMarkedLive')}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-muted-foreground">
@@ -628,7 +626,7 @@ export default function OrganizationDetailPage() {
             )}
             {assetTotal !== null && assetTotal > assets.length && (
               <p className="text-sm text-muted-foreground mt-4 text-center">
-                Showing the first {assets.length} of {assetTotal} inventory records.
+                {t('organizationsIdDetail.showingTheFirstOfInventory', { assetsCount: assets.length, assetTotal })}
               </p>
             )}
           </CardContent>

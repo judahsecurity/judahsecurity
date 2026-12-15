@@ -15,6 +15,7 @@ import {
   api, getApiErrorMessage, type TargetGateExemption, type TargetGateExemptionChange, type TargetGatePosture,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 function when(value: string | null): string {
   return value ? new Date(value).toLocaleString() : '';
@@ -35,6 +36,7 @@ function PostureTile({ label, value, warn, hint }: { label: string; value: numbe
  * unfinished runs.
  */
 export function TargetGateCard() {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [rows, setRows] = useState<TargetGateExemption[]>([]);
   const [enabled, setEnabled] = useState(true);
@@ -54,11 +56,11 @@ export function TargetGateCard() {
       setEnabled(list.enabled);
       setPosture(gate);
     } catch (err) {
-      toast({ title: 'Could not load the target gate', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('targetGateCard.couldNotLoadTheTarget'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -66,21 +68,21 @@ export function TargetGateCard() {
     setBusy(true);
     try {
       const row = await api.addTargetGateExemption({ host: host.trim(), reason: reason.trim(), allow_private: allowPrivate });
-      toast({ title: `${row.host} is exempt`, description: row.notes?.length ? row.notes.join(' ') : undefined });
+      toast({ title: t('targetGateCard.isExempt', { host: row.host }), description: row.notes?.length ? row.notes.join(' ') : undefined });
       setHost('');
       setReason('');
       setAllowPrivate(false);
       await load();
       if (history) setHistory((await api.getTargetGateHistory()).changes);
     } catch (err) {
-      toast({ title: 'Exemption refused', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.exemptionRefused'), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setBusy(false);
     }
   };
 
   const remove = async (row: TargetGateExemption) => {
-    const why = window.prompt(`Why remove the exemption for ${row.host}?`);
+    const why = window.prompt(t('targetGateCard.whyRemoveTheExemptionFor', { host: row.host }));
     if (!why || why.trim().length < 3) return;
     try {
       await api.removeTargetGateExemption(row.id, why.trim());
@@ -88,7 +90,7 @@ export function TargetGateCard() {
       await load();
       if (history) setHistory((await api.getTargetGateHistory()).changes);
     } catch (err) {
-      toast({ title: 'Could not remove', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('settingsMcpServers.couldNotRemove'), description: getApiErrorMessage(err), variant: 'destructive' });
     }
   };
 
@@ -100,7 +102,7 @@ export function TargetGateCard() {
     try {
       setHistory((await api.getTargetGateHistory()).changes);
     } catch (err) {
-      toast({ title: 'History unavailable', description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('common.historyUnavailable'), description: getApiErrorMessage(err), variant: 'destructive' });
     }
   };
 
@@ -108,15 +110,12 @@ export function TargetGateCard() {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
         <div className="space-y-1.5">
-          <CardTitle className="flex items-center gap-2"><ShieldAlert className="h-5 w-5" /> Target gate: exemptions and posture</CardTitle>
+          <CardTitle className="flex items-center gap-2"><ShieldAlert className="h-5 w-5" /> {t('targetGateCard.targetGateExemptionsAndPosture')}</CardTitle>
           <CardDescription>
-            Hosts listed here join the scope of every agent run in this organization without a network-access
-            approval. Loopback, link-local, cloud metadata, wildcards broader than a registrable domain and hosts the
-            Rules of Engagement exclude are always refused; private addresses only when flagged. Every change needs a
-            reason and is kept in the history and the audit log.
+            {t('targetGateCard.hostsListedHereJoinThe')}
           </CardDescription>
         </div>
-        <Button variant="ghost" size="icon" onClick={() => void load()} aria-label="Refresh target gate">
+        <Button variant="ghost" size="icon" onClick={() => void load()} aria-label={t('targetGateCard.refreshTargetGate')}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
         </Button>
       </CardHeader>
@@ -124,62 +123,62 @@ export function TargetGateCard() {
         {posture && (
           <div className="space-y-2">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-              <PostureTile label="Unfinished runs" value={posture.unfinished_runs} warn={false}
-                hint="Runs still running and inside their deadline" />
-              <PostureTile label="Ungated" value={posture.ungated_unfinished_runs} warn
-                hint={`Tool approvals off: ${posture.ungated_reasons.approvals_off}; autonomous auto-approve: ${posture.ungated_reasons.autonomous_auto_approve}`} />
-              <PostureTile label="Outside the RoE" value={posture.roe_opt_out_unfinished_runs} warn
-                hint={posture.roe.enabled ? 'RoE on without agent confirmation' : 'Rules of Engagement are off'} />
-              <PostureTile label="In turbo" value={posture.turbo_unfinished_runs} warn
-                hint="Sessions whose approval requests are accepted automatically" />
+              <PostureTile label={t('common.unfinishedRuns')} value={posture.unfinished_runs} warn={false}
+                hint={t('targetGateCard.runsStillRunningAndInside')} />
+              <PostureTile label={t('common.ungated')} value={posture.ungated_unfinished_runs} warn
+                hint={t('targetGateCard.toolApprovalsOffAutonomousAuto', { approvals_off: posture.ungated_reasons.approvals_off, autonomous_auto_approve: posture.ungated_reasons.autonomous_auto_approve })} />
+              <PostureTile label={t('targetGateCard.outsideTheRoe')} value={posture.roe_opt_out_unfinished_runs} warn
+                hint={posture.roe.enabled ? t('targetGateCard.roeOnWithoutAgentConfirmation') : t('targetGateCard.rulesOfEngagementAreOff')} />
+              <PostureTile label={t('common.inTurbo')} value={posture.turbo_unfinished_runs} warn
+                hint={t('targetGateCard.sessionsWhoseApprovalRequestsAre')} />
             </div>
             <p className="text-xs text-muted-foreground">
-              RoE {posture.roe.enabled ? 'on' : 'off'}
-              {posture.roe.enabled ? (posture.roe.requires_agent_confirmation ? ', agent confirmation required' : ', agent confirmation not required') : ''}
-              {' · '}{posture.active_exemptions} active exemption{posture.active_exemptions === 1 ? '' : 's'}
-              {posture.stale_running_rows ? ` · ${posture.stale_running_rows} running rows past their deadline` : ''}
-              {' · '}observed {when(posture.observed_at)}
+              {t('common.roe')} {posture.roe.enabled ? t('common.on2') : t('common.off2')}
+              {posture.roe.enabled ? (posture.roe.requires_agent_confirmation ? t('targetGateCard.agentConfirmationRequired') : t('targetGateCard.agentConfirmationNotRequired')) : ''}
+              {' · ' + t('targetGateCard.activeExemption', { active_exemptions: posture.active_exemptions })}
+              {posture.stale_running_rows ? ' ' + t('targetGateCard.runningRowsPastTheirDeadline', { stale_running_rows: posture.stale_running_rows }) : ''}
+              {' · ' + t('targetGateCard.observed', { observed_at: when(posture.observed_at) })}
             </p>
           </div>
         )}
         {!enabled && (
-          <p className="text-sm text-amber-600">Exemptions are switched off on this deployment (AGENT_TARGET_GATE_EXEMPTIONS); the list is kept but not applied.</p>
+          <p className="text-sm text-amber-600">{t('targetGateCard.exemptionsAreSwitchedOffOn')}</p>
         )}
         <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
-          <div className="space-y-1 md:col-span-2"><Label>Host</Label>
-            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="status.example.com or *.example.co.uk" /></div>
-          <div className="space-y-1 md:col-span-3"><Label>Reason</Label>
-            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Who needs it and why" /></div>
+          <div className="space-y-1 md:col-span-2"><Label>{t('common.host')}</Label>
+            <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder={t('targetGateCard.statusExampleComOrExample')} /></div>
+          <div className="space-y-1 md:col-span-3"><Label>{t('common.reason')}</Label>
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('targetGateCard.whoNeedsItAndWhy')} /></div>
           <Button onClick={() => void add()} disabled={busy || !host.trim() || reason.trim().length < 3}>
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} Add
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} {t('common.add')}
           </Button>
         </div>
         <div className="flex items-center gap-2">
           <Switch checked={allowPrivate} onCheckedChange={setAllowPrivate} />
-          <Label>Allow a private address (RFC 1918 / ULA / CGNAT) for this entry</Label>
+          <Label>{t('targetGateCard.allowAPrivateAddressRfc')}</Label>
         </div>
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Host</TableHead>
-              <TableHead>Reason</TableHead>
-              <TableHead>Added</TableHead>
+              <TableHead>{t('common.host')}</TableHead>
+              <TableHead>{t('common.reason')}</TableHead>
+              <TableHead>{t('common.added')}</TableHead>
               <TableHead className="w-10" />
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.length === 0 ? (
-              <TableRow><TableCell colSpan={4} className="text-muted-foreground">No exemptions: every host needs a scope entry or an approval.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={4} className="text-muted-foreground">{t('targetGateCard.noExemptionsEveryHostNeeds')}</TableCell></TableRow>
             ) : rows.map((row) => (
               <TableRow key={row.id}>
                 <TableCell className="font-mono text-xs">
-                  {row.host} {row.allow_private && <Badge variant="outline" className="ml-1">private</Badge>}
+                  {row.host} {row.allow_private && <Badge variant="outline" className="ml-1">{t('common.private2')}</Badge>}
                   {row.resolved.length > 0 && <span className="block text-muted-foreground">{row.resolved.slice(0, 3).join(', ')}</span>}
                 </TableCell>
                 <TableCell className="text-xs">{row.reason}</TableCell>
                 <TableCell className="text-xs">{row.created_by}<span className="block text-muted-foreground">{when(row.created_at)}</span></TableCell>
                 <TableCell>
-                  <Button variant="ghost" size="icon" onClick={() => void remove(row)} aria-label={`Remove ${row.host}`}>
+                  <Button variant="ghost" size="icon" onClick={() => void remove(row)} aria-label={t('targetGateCard.remove', { host: row.host })}>
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </TableCell>
@@ -188,11 +187,11 @@ export function TargetGateCard() {
           </TableBody>
         </Table>
         <Button variant="outline" size="sm" onClick={() => void toggleHistory()}>
-          <History className="h-4 w-4 mr-1" /> {history ? 'Hide history' : 'Show history'}
+          <History className="h-4 w-4 mr-1" /> {history ? t('common.hideHistory') : t('common.showHistory')}
         </Button>
         {history && (
           <div className="max-h-64 overflow-auto rounded-md border text-xs">
-            {history.length === 0 ? <p className="p-2 text-muted-foreground">No changes yet.</p> : history.map((change) => (
+            {history.length === 0 ? <p className="p-2 text-muted-foreground">{t('targetGateCard.noChangesYet')}</p> : history.map((change) => (
               <div key={change.id} className="flex gap-2 border-b p-2 last:border-b-0">
                 <Badge variant={change.action === 'add' ? 'secondary' : 'outline'}>{change.action}</Badge>
                 <span className="font-mono">{change.host}</span>

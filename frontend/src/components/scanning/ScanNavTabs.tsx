@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { ScanLine, CalendarClock, SlidersHorizontal } from 'lucide-react';
+import { useI18n, tr } from '@/i18n';
 
 interface NavTab {
   name: string;
@@ -17,28 +18,29 @@ const tabs: NavTab[] = [
     name: 'Scans',
     href: '/scans',
     icon: ScanLine,
-    description: 'Active and completed scans',
+    get description() { return tr('scanNavTabs.activeAndCompletedScans'); },
   },
   {
     name: 'Schedules',
     href: '/schedules',
     icon: CalendarClock,
-    description: 'Recurring scan schedules',
+    get description() { return tr('scanNavTabs.recurringScanSchedules'); },
   },
   {
     name: 'Profiles',
     href: '/scan-profiles',
     icon: SlidersHorizontal,
-    description: 'Reusable scan settings',
+    get description() { return tr('scanNavTabs.reusableScanSettings'); },
   },
 ];
 
 export function ScanNavTabs() {
+  const { t } = useI18n();
   const pathname = usePathname();
 
   return (
     <div className="border-b border-border/50 bg-card/30">
-      <nav className="flex gap-1 px-6 py-2" aria-label="Scan navigation">
+      <nav className="flex gap-1 px-6 py-2" aria-label={t('common.scanNavigation')}>
         {tabs.map((tab) => {
           const isActive = pathname.startsWith(tab.href);
           const Icon = tab.icon;

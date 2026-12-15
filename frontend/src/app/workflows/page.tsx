@@ -27,8 +27,10 @@ import { Loader2, Plus, RefreshCw, Workflow, Library } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import type { WorkflowSummary } from '@/components/workflows/types';
+import { useI18n } from '@/i18n';
 
 export default function WorkflowsPage() {
+  const { t } = useI18n();
   const router = useRouter();
   const { toast } = useToast();
   const [orgs, setOrgs] = useState<{ id: number; name: string }[]>([]);
@@ -49,7 +51,7 @@ export default function WorkflowsPage() {
       });
       setWorkflows(rows || []);
     } catch (e: any) {
-      toast({ title: 'Failed to load workflows', description: e?.message, variant: 'destructive' });
+      toast({ title: t('workflows.failedToLoadWorkflows'), description: e?.message, variant: 'destructive' });
     } finally {
       setLoading(false);
     }
@@ -82,12 +84,12 @@ export default function WorkflowsPage() {
         organization_id: orgId,
         graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
       });
-      toast({ title: 'Workflow created' });
+      toast({ title: t('common.workflowCreated') });
       setCreateOpen(false);
       setName('');
       router.push(`/workflows/${wf.id}`);
     } catch (e: any) {
-      toast({ title: 'Create failed', description: e?.message, variant: 'destructive' });
+      toast({ title: t('common.createFailed'), description: e?.message, variant: 'destructive' });
     } finally {
       setCreating(false);
     }
@@ -98,15 +100,15 @@ export default function WorkflowsPage() {
     try {
       await api.seedWorkflowLibrary(orgId);
       await load(orgId);
-      toast({ title: 'Library templates ready' });
+      toast({ title: t('workflows.libraryTemplatesReady') });
     } catch (e: any) {
-      toast({ title: 'Seed failed', description: e?.message, variant: 'destructive' });
+      toast({ title: t('common.seedFailed'), description: e?.message, variant: 'destructive' });
     }
   };
 
   return (
     <MainLayout>
-      <Header title="Loom" subtitle="Judah Loom — design and run attack-surface workflows" />
+      <Header title={t('nav.loom')} subtitle={t('workflows.judahLoomDesignAndRun')} />
       <div className="p-6 space-y-4">
         <div className="flex flex-wrap items-center gap-3 justify-between">
           <div className="flex items-center gap-3">
@@ -119,7 +121,7 @@ export default function WorkflowsPage() {
               }}
             >
               <SelectTrigger className="w-56">
-                <SelectValue placeholder="Organization" />
+                <SelectValue placeholder={t('dashboard.breakdown.group.organization')} />
               </SelectTrigger>
               <SelectContent>
                 {orgs.map((o) => (
@@ -130,20 +132,20 @@ export default function WorkflowsPage() {
               </SelectContent>
             </Select>
             <Button variant="outline" size="sm" onClick={() => orgId && load(orgId)}>
-              <RefreshCw className="h-4 w-4 mr-1" /> Refresh
+              <RefreshCw className="h-4 w-4 mr-1" /> {t('common.refresh')}
             </Button>
             <Button variant="outline" size="sm" onClick={seed}>
-              <Library className="h-4 w-4 mr-1" /> Seed library
+              <Library className="h-4 w-4 mr-1" /> {t('common.seedLibrary')}
             </Button>
           </div>
           <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4 mr-1" /> New Loom workflow
+            <Plus className="h-4 w-4 mr-1" /> {t('workflows.newLoomWorkflow')}
           </Button>
         </div>
 
         {loading ? (
           <div className="flex items-center gap-2 text-muted-foreground py-12 justify-center">
-            <Loader2 className="h-5 w-5 animate-spin" /> Loading…
+            <Loader2 className="h-5 w-5 animate-spin" /> {t('common.loading')}
           </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -160,24 +162,24 @@ export default function WorkflowsPage() {
                       {wf.name}
                     </CardTitle>
                     <div className="flex gap-1">
-                      {wf.is_library && <Badge variant="secondary">Library</Badge>}
+                      {wf.is_library && <Badge variant="secondary">{t('common.library')}</Badge>}
                       <Badge variant="outline" className="capitalize">
                         {wf.kind}
                       </Badge>
                     </div>
                   </div>
                   <CardDescription className="line-clamp-2">
-                    {wf.description || 'No description'}
+                    {wf.description || t('common.noDescription')}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="text-xs text-muted-foreground">
-                  Updated {wf.updated_at ? new Date(wf.updated_at).toLocaleString() : '—'}
+                  {t('workflows.updated', { value: wf.updated_at ? new Date(wf.updated_at).toLocaleString() : '—' })}
                 </CardContent>
               </Card>
             ))}
             {workflows.length === 0 && (
               <div className="col-span-full text-center text-muted-foreground py-16">
-                No Loom workflows yet. Create one or seed the library.
+                {t('workflows.noLoomWorkflowsYetCreate')}
               </div>
             )}
           </div>
@@ -187,32 +189,32 @@ export default function WorkflowsPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Create Loom workflow</DialogTitle>
+            <DialogTitle>{t('workflows.createLoomWorkflow')}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1">
-              <Label>Name</Label>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="External recon" />
+              <Label>{t('common.name')}</Label>
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('common.externalRecon')} />
             </div>
             <div className="space-y-1">
-              <Label>Kind</Label>
+              <Label>{t('common.kind')}</Label>
               <Select value={kind} onValueChange={(v) => setKind(v as any)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="workflow">Workflow</SelectItem>
-                  <SelectItem value="module">Module</SelectItem>
+                  <SelectItem value="workflow">{t('common.workflow')}</SelectItem>
+                  <SelectItem value="module">{t('common.module')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button onClick={create} disabled={creating || !name.trim()}>
-              Create
+              {t('common.create')}
             </Button>
           </DialogFooter>
         </DialogContent>

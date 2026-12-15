@@ -5,6 +5,8 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import { Bot, Clock, Crosshair, Layers, Radar, Server, ShieldCheck } from 'lucide-react';
 import { SeverityChip, normalizeSeverity } from '@/components/ui/severity-chip';
 import { SeverityBar } from './SeverityBar';
+import { useI18n } from '@/i18n';
+import { dateFnsLocale } from '@/lib/utils';
 
 /** Subset of an attack-workspace path the dashboard needs. */
 export interface PriorityPath {
@@ -60,7 +62,7 @@ export function rankPaths(paths: PriorityPath[]): PriorityPath[] {
 function ago(iso?: string | null): string {
   if (!iso) return '';
   const t = Date.parse(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
-  return Number.isFinite(t) ? `${formatDistanceToNowStrict(t)} ago` : '';
+  return Number.isFinite(t) ? formatDistanceToNowStrict(t, { addSuffix: true, locale: dateFnsLocale() }) : '';
 }
 
 function Chip({ icon: Icon, children }: { icon: typeof Layers; children: React.ReactNode }) {
@@ -73,15 +75,16 @@ function Chip({ icon: Icon, children }: { icon: typeof Layers; children: React.R
 }
 
 function ProofTag({ path }: { path: PriorityPath }) {
+  const { t } = useI18n();
   if (path.verified)
     return (
       <span className="inline-flex shrink-0 items-center gap-1 text-xs text-red-400">
         <ShieldCheck className="h-3 w-3" />
-        Proven
+        {t('common.proven')}
       </span>
     );
   if (path.demonstrated)
-    return <span className="shrink-0 text-xs text-amber-400/90">Demonstrated</span>;
+    return <span className="shrink-0 text-xs text-amber-400/90">{t('common.demonstrated')}</span>;
   return null;
 }
 
@@ -121,6 +124,7 @@ export function WhatMattersNow({
   counts: { critical: number; high: number; medium: number; low: number };
   loading?: boolean;
 }) {
+  const { t } = useI18n();
   const top = rankPaths(paths).slice(0, 6);
   const openTotal = counts.critical + counts.high + counts.medium + counts.low;
 
@@ -133,9 +137,9 @@ export function WhatMattersNow({
         <Link href={`/findings?id=${f.id}`} className="group flex items-center gap-3 py-2">
           <SeverityChip severity={f.severity} />
           <span className="min-w-0 flex-1 truncate text-sm group-hover:text-primary">
-            {f.title || f.name || 'Finding'}
+            {f.title || f.name || t('common.finding')}
           </span>
-          {f.detected_by === 'agent' ? <Chip icon={Bot}>Agent</Chip> : null}
+          {f.detected_by === 'agent' ? <Chip icon={Bot}>{t('common.agent')}</Chip> : null}
           {f.host ? (
             <span className="hidden max-w-[10rem] shrink-0 truncate text-xs text-muted-foreground lg:inline">{f.host}</span>
           ) : null}
@@ -158,7 +162,7 @@ export function WhatMattersNow({
             {e.name} <span className="text-muted-foreground">· {e.phase}</span>
           </span>
           {e.total_exploits_confirmed ? (
-            <span className="shrink-0 text-xs text-red-400">{e.total_exploits_confirmed} confirmed</span>
+            <span className="shrink-0 text-xs text-red-400">{t('pentest.confirmed', { total_exploits_confirmed: e.total_exploits_confirmed })}</span>
           ) : null}
           <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             <Clock className="h-3 w-3" />
@@ -175,14 +179,14 @@ export function WhatMattersNow({
     <section className="rounded-lg border border-border bg-card p-5">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-base font-semibold">What matters now</h2>
+          <h2 className="text-base font-semibold">{t('whatMattersNow.whatMattersNow')}</h2>
           <p className="text-xs text-muted-foreground">
-            Ranked by proof, what each path reaches, exposure and known exploitation.
+            {t('whatMattersNow.rankedByProofWhatEach')}
           </p>
         </div>
         <div className="w-full max-w-md">
           <p className="mb-2 text-xs text-muted-foreground">
-            Open findings <span className="tabular-nums text-foreground">{openTotal.toLocaleString()}</span>
+            {t('dashboard.delphi.openFindings')} <span className="tabular-nums text-foreground">{openTotal.toLocaleString()}</span>
           </p>
           <SeverityBar counts={counts} />
         </div>
@@ -190,12 +194,12 @@ export function WhatMattersNow({
 
       <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
         <div>
-          <SectionTitle icon={Radar} title="Top attack paths" hint="by proof and impact" href="/attacks" cta="All paths" />
+          <SectionTitle icon={Radar} title={t('whatMattersNow.topAttackPaths')} hint={t('whatMattersNow.byProofAndImpact')} href="/attacks" cta={t('whatMattersNow.allPaths')} />
           {loading ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">Loading…</p>
+            <p className="py-6 text-center text-xs text-muted-foreground">{t('common.loading')}</p>
           ) : top.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              No attack paths yet. Launch an engagement to have Aegis test your exposure.
+              {t('whatMattersNow.noAttackPathsYetLaunch')}
             </p>
           ) : (
             <ul className="divide-y divide-border/60">
@@ -208,10 +212,10 @@ export function WhatMattersNow({
                     </span>
                     <ProofTag path={p} />
                     <Chip icon={Server}>
-                      {p.hosts.length} host{p.hosts.length === 1 ? '' : 's'}
+                      {t('whatMattersNow.host', { hostsCount: p.hosts.length })}
                     </Chip>
                     <Chip icon={Layers}>
-                      {p.finding_ids.length} finding{p.finding_ids.length === 1 ? '' : 's'}
+                      {t('whatMattersNow.finding', { finding_idsCount: p.finding_ids.length })}
                     </Chip>
                   </Link>
                 </li>
@@ -221,11 +225,11 @@ export function WhatMattersNow({
         </div>
 
         <div>
-          <SectionTitle icon={Clock} title="Happening now" hint="new findings and engagements" href="/findings" cta="All findings" />
+          <SectionTitle icon={Clock} title={t('common.happeningNow')} hint={t('whatMattersNow.newFindingsAndEngagements')} href="/findings" cta={t('whatMattersNow.allFindings')} />
           {loading ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">Loading…</p>
+            <p className="py-6 text-center text-xs text-muted-foreground">{t('common.loading')}</p>
           ) : feed.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">Nothing new yet.</p>
+            <p className="py-6 text-center text-xs text-muted-foreground">{t('whatMattersNow.nothingNewYet')}</p>
           ) : (
             <ul className="divide-y divide-border/60">
               {feed.map((item) => (

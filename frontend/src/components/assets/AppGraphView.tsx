@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { layoutAttackGraph } from '@/components/attacks/layout';
 import { SeverityChip, normalizeSeverity, type Severity } from '@/components/ui/severity-chip';
+import { useI18n, tr } from '@/i18n';
 
 export interface AppGraphTest {
   test: string;
@@ -78,14 +79,14 @@ export interface AppGraphData {
 }
 
 const REL_META: Record<string, { label: string; color: string; dashed?: boolean }> = {
-  links_to: { label: 'Links to', color: '#64748b' },
-  submits: { label: 'Form submits', color: '#d97706' },
-  calls: { label: 'Page calls', color: '#0284c7' },
-  loads_script: { label: 'Loads script', color: '#94a3b8', dashed: true },
-  defines: { label: 'Named in JS', color: '#7c3aed', dashed: true },
-  flows_value: { label: 'Id flows to', color: '#059669' },
-  redirects_to: { label: 'Redirects to', color: '#ea580c' },
-  renders: { label: 'Stored input shown', color: '#e11d48' },
+  links_to: { get label() { return tr('common.linksTo'); }, color: '#64748b' },
+  submits: { get label() { return tr('common.formSubmits'); }, color: '#d97706' },
+  calls: { get label() { return tr('common.pageCalls'); }, color: '#0284c7' },
+  loads_script: { get label() { return tr('common.loadsScript'); }, color: '#94a3b8', dashed: true },
+  defines: { get label() { return tr('appGraphView.namedInJs'); }, color: '#7c3aed', dashed: true },
+  flows_value: { get label() { return tr('appGraphView.idFlowsTo'); }, color: '#059669' },
+  redirects_to: { get label() { return tr('common.redirectsTo'); }, color: '#ea580c' },
+  renders: { get label() { return tr('appGraphView.storedInputShown'); }, color: '#e11d48' },
 };
 
 const METHOD_CLASS: Record<string, string> = {
@@ -115,6 +116,7 @@ function denied(statuses: Record<string, number>): boolean {
 }
 
 function AppNode({ data, selected }: NodeProps) {
+  const { t } = useI18n();
   const d = data as unknown as FlowNodeData;
   const tested = d.tests?.length || 0;
   const candidates = d.candidates?.length || 0;
@@ -145,7 +147,7 @@ function AppNode({ data, selected }: NodeProps) {
         )}
       </div>
       <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-        <span>{d.placeholder ? 'named in JS only' : d.kind}</span>
+        <span>{d.placeholder ? t('appGraphView.namedInJsOnly') : d.kind}</span>
         {tested > 0 && (
           <span className="flex items-center gap-0.5" aria-label={`${tested} tests`}>
             <TestTube2 className="h-3 w-3" />
@@ -158,7 +160,7 @@ function AppNode({ data, selected }: NodeProps) {
             {candidates}
           </span>
         )}
-        {denied(d.statuses) && <Lock className="h-3 w-3" aria-label="Returned 401/403 for an identity" />}
+        {denied(d.statuses) && <Lock className="h-3 w-3" aria-label={t('appGraphView.returned401403ForAn')} />}
       </div>
     </div>
   );
@@ -280,6 +282,7 @@ export function AppGraphView({
   /** Reload when this changes (e.g. the run's status or finding count). */
   refreshKey?: string;
 }) {
+  const { t } = useI18n();
   const [graph, setGraph] = useState<AppGraphData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -295,11 +298,11 @@ export function AppGraphView({
       setGraph(data);
       setFocus((current) => (current && data.nodes.some((n) => n.id === current) ? current : pickStart(data)));
     } catch {
-      setError('The application graph could not be loaded.');
+      setError(t('appGraphView.theApplicationGraphCouldNot'));
     } finally {
       setLoading(false);
     }
-  }, [assetId]);
+  }, [assetId, t]);
 
   useEffect(() => {
     void load();
@@ -342,15 +345,15 @@ export function AppGraphView({
         <div>
           <CardTitle className="flex items-center gap-2 text-base">
             <Network className="h-4 w-4" />
-            Application graph
+            {t('common.applicationGraph')}
           </CardTitle>
           {!compact && (
             <CardDescription>
-              How pages and endpoints connect, what was tested and found on each, and the leads Prowl&apos;s planner sees.
+              {t('appGraphView.howPagesAndEndpointsConnect')}
             </CardDescription>
           )}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} aria-label="Reload graph">
+        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading} aria-label={t('common.reloadGraph')}>
           <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
         </Button>
       </CardHeader>
@@ -358,25 +361,25 @@ export function AppGraphView({
         {error && <p className="text-sm text-destructive">{error}</p>}
         {!error && !loading && graph && graph.nodes.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            No graph yet. It is built when Prowl crawls and tests this host.
+            {t('appGraphView.noGraphYetItIs')}
           </p>
         )}
         {graph && graph.nodes.length > 0 && (
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant="secondary">{graph.summary.nodes} endpoints</Badge>
-              <Badge variant="secondary">{graph.summary.edges} connections</Badge>
-              <Badge variant="secondary">{graph.summary.nodes_with_tests} tested</Badge>
+              <Badge variant="secondary">{t('appGraphView.endpoints', { nodes: graph.summary.nodes })}</Badge>
+              <Badge variant="secondary">{t('appGraphView.connections', { edges: graph.summary.edges })}</Badge>
+              <Badge variant="secondary">{t('appGraphView.tested', { nodes_with_tests: graph.summary.nodes_with_tests })}</Badge>
               {findingNodes.length > 0 && (
                 <Badge variant="secondary" className="gap-1">
                   <Bug className="h-3 w-3" />
-                  {graph.summary.findings ?? findingNodes.length} findings on {findingNodes.length} endpoints
+                  {t('appGraphView.findingsOnEndpoints', { value: graph.summary.findings ?? findingNodes.length, findingNodesCount: findingNodes.length })}
                 </Badge>
               )}
-              {graph.summary.truncated && <Badge variant="outline">Showing the first 1,500 endpoints</Badge>}
+              {graph.summary.truncated && <Badge variant="outline">{t('appGraphView.showingTheFirst1500')}</Badge>}
             </div>
 
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Connection types">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('common.connectionTypes')}>
               {Object.entries(REL_META).map(([rel, meta]) => (
                 <button
                   key={rel}
@@ -402,9 +405,9 @@ export function AppGraphView({
                   <Input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Find an endpoint, e.g. /api/orders"
+                    placeholder={t('appGraphView.findAnEndpointEG')}
                     className="pl-8"
-                    aria-label="Find an endpoint"
+                    aria-label={t('appGraphView.findAnEndpoint')}
                   />
                   {matches.length > 0 && (
                     <div className="absolute z-10 mt-1 w-full rounded-md border bg-popover p-1 shadow-md">
@@ -447,7 +450,7 @@ export function AppGraphView({
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Click an endpoint to move to it. Left of the focus: what reaches it. Right: what it leads to.
+                  {t('appGraphView.clickAnEndpointToMove')}
                 </p>
               </div>
 
@@ -457,7 +460,7 @@ export function AppGraphView({
                   <div>
                     <h4 className="mb-2 flex items-center gap-1.5 text-sm font-medium">
                       <Bug className="h-4 w-4" />
-                      Endpoints with findings
+                      {t('appGraphView.endpointsWithFindings')}
                     </h4>
                     <ul className="max-h-56 space-y-1 overflow-auto pr-1">
                       {findingNodes.map((n) => {
@@ -486,10 +489,10 @@ export function AppGraphView({
                 <div>
                   <h4 className="mb-2 flex items-center gap-1.5 text-sm font-medium">
                     <Lightbulb className="h-4 w-4" />
-                    Leads for the planner
+                    {t('appGraphView.leadsForThePlanner')}
                   </h4>
                   {graph.facts.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">None yet.</p>
+                    <p className="text-xs text-muted-foreground">{t('common.noneYet')}</p>
                   ) : (
                     <ul className="max-h-72 space-y-1.5 overflow-auto pr-1">
                       {graph.facts.map((fact) => (
@@ -526,6 +529,7 @@ function NodeDetail({
   onFocus: (id: string) => void;
   sessionId?: string;
 }) {
+  const { t: tl } = useI18n();
   const incoming = edges.filter((e) => e.target === node.id);
   const outgoing = edges.filter((e) => e.source === node.id);
   return (
@@ -540,21 +544,21 @@ function NodeDetail({
         <p className="mt-1 text-muted-foreground">{node.kind}</p>
       </div>
       {(node.findings?.length || 0) > 0 && (
-        <Section title={`Findings (${node.findings!.length})`}>
+        <Section title={tl('attackScenarioPanel.findings2', { findingsCount: node.findings!.length })}>
           <ul className="space-y-1">
             {node.findings!.map((f) => (
               <li key={f.id}>
                 <Link
                   href={`/findings?id=${f.id}`}
                   className="flex items-center gap-2 rounded px-1 py-0.5 hover:bg-accent"
-                  title="Open the finding"
+                  title={tl('appGraphView.openTheFinding')}
                 >
                   <SeverityChip severity={f.severity} className="h-4 w-4 text-[9px]" />
                   <span className={cn('min-w-0 flex-1 truncate', f.status === 'resolved' && 'text-muted-foreground line-through')}>
                     {f.title}
                   </span>
                   {sessionId && f.session_id === sessionId && (
-                    <Badge variant="outline" className="shrink-0 px-1 py-0 text-[10px]">this run</Badge>
+                    <Badge variant="outline" className="shrink-0 px-1 py-0 text-[10px]">{tl('common.thisRun')}</Badge>
                   )}
                 </Link>
               </li>
@@ -563,7 +567,7 @@ function NodeDetail({
         </Section>
       )}
       {node.parameters.length > 0 && (
-        <Section title="Parameters">
+        <Section title={tl('common.parameters')}>
           <div className="flex flex-wrap gap-1">
             {node.parameters.map((p) => (
               <Badge key={p} variant="outline" className="font-mono text-[10px]">
@@ -574,7 +578,7 @@ function NodeDetail({
         </Section>
       )}
       {Object.keys(node.statuses).length > 0 && (
-        <Section title="Responses by identity">
+        <Section title={tl('appGraphView.responsesByIdentity')}>
           <ul className="space-y-0.5">
             {Object.entries(node.statuses).map(([identity, status]) => (
               <li key={identity} className="flex justify-between gap-2">
@@ -585,9 +589,9 @@ function NodeDetail({
           </ul>
         </Section>
       )}
-      <Section title={`Tests (${node.tests.length})`}>
+      <Section title={tl('appGraphView.tests', { testsCount: node.tests.length })}>
         {node.tests.length === 0 ? (
-          <p className="text-muted-foreground">Nothing tested yet.</p>
+          <p className="text-muted-foreground">{tl('appGraphView.nothingTestedYet')}</p>
         ) : (
           <ul className="max-h-32 space-y-0.5 overflow-auto">
             {node.tests.map((t) => (
@@ -600,19 +604,19 @@ function NodeDetail({
         )}
       </Section>
       {node.candidates.length > 0 && (
-        <Section title="Candidates">
+        <Section title={tl('common.candidates')}>
           <ul className="space-y-0.5">
             {node.candidates.map((c, i) => (
               <li key={c.id || i} className="flex justify-between gap-2">
-                <span>{c.class || 'finding'}{c.parameter ? ` · ${c.parameter}` : ''}</span>
+                <span>{c.class || tl('common.finding2')}{c.parameter ? ` · ${c.parameter}` : ''}</span>
                 <span className="text-muted-foreground">{c.status}</span>
               </li>
             ))}
           </ul>
         </Section>
       )}
-      <EdgeList title="Reached from" edges={incoming} pick={(e) => e.source} onFocus={onFocus} />
-      <EdgeList title="Leads to" edges={outgoing} pick={(e) => e.target} onFocus={onFocus} />
+      <EdgeList title={tl('common.reachedFrom')} edges={incoming} pick={(e) => e.source} onFocus={onFocus} />
+      <EdgeList title={tl('common.leadsTo')} edges={outgoing} pick={(e) => e.target} onFocus={onFocus} />
     </div>
   );
 }

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 interface DomainResult {
   domain: string;
@@ -69,6 +70,7 @@ interface WaybackResult {
 }
 
 export default function WaybackPage() {
+  const { t } = useI18n();
   const [organizations, setOrganizations] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -104,8 +106,8 @@ export default function WaybackPage() {
   const handleRunWayback = async () => {
     if (mode === 'single' && !domain) {
       toast({
-        title: 'Error',
-        description: 'Please enter a domain',
+        title: t('common.error'),
+        description: t('discovery.pleaseEnterADomain'),
         variant: 'destructive',
       });
       return;
@@ -113,8 +115,8 @@ export default function WaybackPage() {
 
     if (mode === 'organization' && !selectedOrg) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization',
+        title: t('common.error'),
+        description: t('discovery.pleaseSelectAnOrganization'),
         variant: 'destructive',
       });
       return;
@@ -147,13 +149,13 @@ export default function WaybackPage() {
       const interestingCount = result.total_interesting || result.interesting_count || 0;
       
       toast({
-        title: 'Wayback Scan Complete',
-        description: `Found ${totalUrls} URLs, ${interestingCount} potentially interesting`,
+        title: t('discovery.waybackScanComplete'),
+        description: t('discovery.foundUrlsPotentiallyInteresting', { totalUrls, interestingCount }),
       });
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to run wayback scan',
+        title: t('common.error'),
+        description: error.response?.data?.detail || t('discovery.failedToRunWaybackScan'),
         variant: 'destructive',
       });
     } finally {
@@ -184,7 +186,7 @@ export default function WaybackPage() {
 
   return (
     <MainLayout>
-      <Header title="Wayback URLs" subtitle="Fetch historical URLs from the Wayback Machine" />
+      <Header title={t('common.waybackUrls')} subtitle={t('wayback.fetchHistoricalUrlsFromThe')} />
 
       <div className="p-6 space-y-6">
         {/* Tool Status */}
@@ -193,7 +195,7 @@ export default function WaybackPage() {
             <CardContent className="p-4">
               <div className="flex items-center gap-2 text-destructive">
                 <AlertTriangle className="h-5 w-5" />
-                <span>waybackurls tool is not installed. Please rebuild the backend container.</span>
+                <span>{t('wayback.waybackurlsToolIsNotInstalled')}</span>
               </div>
             </CardContent>
           </Card>
@@ -204,11 +206,10 @@ export default function WaybackPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <History className="h-5 w-5" />
-              Wayback URL Scanner
+              {t('discovery.waybackUrlScanner')}
             </CardTitle>
             <CardDescription>
-              Fetch all historical URLs known to the Wayback Machine for domains and subdomains.
-              Useful for finding old endpoints, APIs, and sensitive files.
+              {t('wayback.fetchAllHistoricalUrlsKnown')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -218,20 +219,20 @@ export default function WaybackPage() {
                 variant={mode === 'single' ? 'default' : 'outline'}
                 onClick={() => setMode('single')}
               >
-                Single Domain
+                {t('common.singleDomain')}
               </Button>
               <Button
                 variant={mode === 'organization' ? 'default' : 'outline'}
                 onClick={() => setMode('organization')}
               >
-                Organization Assets
+                {t('common.organizationAssets')}
               </Button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {mode === 'single' ? (
                 <div className="space-y-2">
-                  <Label>Domain</Label>
+                  <Label>{t('common.domain')}</Label>
                   <Input
                     placeholder="example.com"
                     value={domain}
@@ -240,10 +241,10 @@ export default function WaybackPage() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <Label>Organization</Label>
+                  <Label>{t('dashboard.breakdown.group.organization')}</Label>
                   <Select value={selectedOrg} onValueChange={setSelectedOrg}>
                     <SelectTrigger>
-                      <SelectValue placeholder="Select organization" />
+                      <SelectValue placeholder={t('settings.org.select')} />
                     </SelectTrigger>
                     <SelectContent>
                       {organizations.map((org) => (
@@ -261,7 +262,7 @@ export default function WaybackPage() {
                   checked={includeSubdomains}
                   onCheckedChange={setIncludeSubdomains}
                 />
-                <Label>Include Subdomains</Label>
+                <Label>{t('common.includeSubdomains')}</Label>
               </div>
 
               <div className="flex items-end">
@@ -278,7 +279,7 @@ export default function WaybackPage() {
                   ) : (
                     <>
                       <Play className="h-4 w-4 mr-2" />
-                      Fetch URLs
+                      {t('common.fetchUrls')}
                     </>
                   )}
                 </Button>
@@ -290,9 +291,9 @@ export default function WaybackPage() {
                 <div className="flex items-center gap-3">
                   <Loader2 className="h-5 w-5 animate-spin text-primary" />
                   <div>
-                    <p className="font-medium">Fetching historical URLs...</p>
+                    <p className="font-medium">{t('discovery.fetchingHistoricalUrls')}</p>
                     <p className="text-sm text-muted-foreground">
-                      Querying the Wayback Machine. This may take a while for domains with many URLs.
+                      {t('wayback.queryingTheWaybackMachineThis')}
                     </p>
                   </div>
                 </div>
@@ -312,7 +313,7 @@ export default function WaybackPage() {
                     <Link className="h-8 w-8 text-blue-500" />
                     <div>
                       <p className="text-2xl font-bold">{totalUrls.toLocaleString()}</p>
-                      <p className="text-sm text-muted-foreground">Total URLs</p>
+                      <p className="text-sm text-muted-foreground">{t('common.totalUrls')}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -324,7 +325,7 @@ export default function WaybackPage() {
                     <FileWarning className="h-8 w-8 text-orange-500" />
                     <div>
                       <p className="text-2xl font-bold">{interestingCount.toLocaleString()}</p>
-                      <p className="text-sm text-muted-foreground">Interesting</p>
+                      <p className="text-sm text-muted-foreground">{t('common.interesting')}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -336,7 +337,7 @@ export default function WaybackPage() {
                     <FileText className="h-8 w-8 text-green-500" />
                     <div>
                       <p className="text-2xl font-bold">{uniquePathsCount.toLocaleString()}</p>
-                      <p className="text-sm text-muted-foreground">Unique Paths</p>
+                      <p className="text-sm text-muted-foreground">{t('common.uniquePaths')}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -350,7 +351,7 @@ export default function WaybackPage() {
                       <p className="text-2xl font-bold">
                         {(results.elapsed_time || 0).toFixed(1)}s
                       </p>
-                      <p className="text-sm text-muted-foreground">Elapsed</p>
+                      <p className="text-sm text-muted-foreground">{t('common.elapsed')}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -361,17 +362,17 @@ export default function WaybackPage() {
             {results.domain_results && results.domain_results.length > 0 && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Domain Results</CardTitle>
+                  <CardTitle>{t('common.domainResults')}</CardTitle>
                 </CardHeader>
                 <CardContent>
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Domain</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">URLs</TableHead>
-                        <TableHead className="text-right">Interesting</TableHead>
-                        <TableHead className="text-right">Time</TableHead>
+                        <TableHead>{t('common.domain')}</TableHead>
+                        <TableHead>{t('common.status')}</TableHead>
+                        <TableHead className="text-right">{t('common.urls')}</TableHead>
+                        <TableHead className="text-right">{t('common.interesting')}</TableHead>
+                        <TableHead className="text-right">{t('common.time')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -382,12 +383,12 @@ export default function WaybackPage() {
                             {dr.success ? (
                               <Badge variant="default" className="bg-green-600">
                                 <CheckCircle className="h-3 w-3 mr-1" />
-                                Success
+                                {t('common.success')}
                               </Badge>
                             ) : (
                               <Badge variant="destructive">
                                 <XCircle className="h-3 w-3 mr-1" />
-                                {dr.error?.substring(0, 20) || 'Failed'}
+                                {dr.error?.substring(0, 20) || t('common.failed')}
                               </Badge>
                             )}
                           </TableCell>
@@ -406,7 +407,7 @@ export default function WaybackPage() {
             {Object.keys(results.file_extensions).length > 0 && (
               <Card>
                 <CardHeader>
-                  <CardTitle>File Extensions Found</CardTitle>
+                  <CardTitle>{t('discoveryAppStructureContent.fileExtensionsFound')}</CardTitle>
                 </CardHeader>
                 <CardContent>
                   <div className="flex flex-wrap gap-2">
@@ -425,10 +426,10 @@ export default function WaybackPage() {
             <Card>
               <CardHeader>
                 <div className="flex justify-between items-center">
-                  <CardTitle>Discovered URLs</CardTitle>
+                  <CardTitle>{t('common.discoveredUrls')}</CardTitle>
                   <Button variant="outline" size="sm" onClick={downloadResults}>
                     <Download className="h-4 w-4 mr-2" />
-                    Export JSON
+                    {t('common.exportJson')}
                   </Button>
                 </div>
                 <div className="flex gap-2 mt-2">
@@ -438,14 +439,14 @@ export default function WaybackPage() {
                     onClick={() => setActiveTab('interesting')}
                   >
                     <AlertTriangle className="h-4 w-4 mr-1" />
-                    Interesting ({results.interesting_urls.length})
+                    {t('wayback.interesting', { interesting_urlsCount: results.interesting_urls.length })}
                   </Button>
                   <Button
                     variant={activeTab === 'all' ? 'default' : 'outline'}
                     size="sm"
                     onClick={() => setActiveTab('all')}
                   >
-                    All URLs ({results.urls.length})
+                    {t('wayback.allUrls', { urlsCount: results.urls.length })}
                   </Button>
                 </div>
               </CardHeader>
@@ -467,7 +468,7 @@ export default function WaybackPage() {
                         </div>
                       ))
                     ) : (
-                      <p className="text-muted-foreground">No interesting URLs found</p>
+                      <p className="text-muted-foreground">{t('discovery.noInterestingUrlsFound')}</p>
                     )
                   )}
                   {activeTab === 'all' && (
@@ -486,13 +487,13 @@ export default function WaybackPage() {
                         </div>
                       ))
                     ) : (
-                      <p className="text-muted-foreground">No URLs found</p>
+                      <p className="text-muted-foreground">{t('discovery.noUrlsFound')}</p>
                     )
                   )}
                   {((activeTab === 'interesting' && results.interesting_urls.length > 200) ||
                     (activeTab === 'all' && results.urls.length > 500)) && (
                     <p className="text-sm text-muted-foreground p-2">
-                      Showing first {activeTab === 'interesting' ? 200 : 500} URLs. Export JSON for full list.
+                      {t('common.showingFirst')} {activeTab === 'interesting' ? 200 : 500} {t('discovery.urlsExportJsonForFull')}
                     </p>
                   )}
                 </div>
@@ -504,28 +505,27 @@ export default function WaybackPage() {
         {/* Help Section */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">About Wayback URLs</CardTitle>
+            <CardTitle className="text-sm">{t('discovery.aboutWaybackUrls')}</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground space-y-2">
             <p>
-              <strong>What is waybackurls?</strong> A tool by{' '}
+              <strong>{t('discovery.whatIsWaybackurls')}</strong> {t('wayback.aToolBy')}
               <a href="https://github.com/tomnomnom/waybackurls" target="_blank" rel="noopener noreferrer" className="text-primary underline">
-                tomnomnom
-              </a>{' '}
-              that fetches all URLs the Wayback Machine has archived for a domain.
+                {t('common.tomnomnom')}
+              </a>{t('wayback.thatFetchesAllUrlsThe')}
             </p>
             <p>
-              <strong>Why is this useful?</strong> Historical URLs can reveal:
+              <strong>{t('discovery.whyIsThisUseful')}</strong> {t('discovery.historicalUrlsCanReveal')}
             </p>
             <ul className="list-disc pl-6 space-y-1">
-              <li>Old/forgotten endpoints that may still be accessible</li>
-              <li>API endpoints with parameters</li>
-              <li>Backup files, config files, and sensitive data</li>
-              <li>Admin panels and login pages</li>
-              <li>Development/staging environments</li>
+              <li>{t('discovery.oldForgottenEndpointsThatMay')}</li>
+              <li>{t('discovery.apiEndpointsWithParameters')}</li>
+              <li>{t('discovery.backupFilesConfigFilesAnd')}</li>
+              <li>{t('discovery.adminPanelsAndLoginPages')}</li>
+              <li>{t('wayback.developmentStagingEnvironments')}</li>
             </ul>
             <p>
-              <strong>Interesting patterns:</strong> URLs containing admin, api, backup, config, .sql, .bak, .env, etc. are automatically highlighted.
+              <strong>{t('common.interestingPatterns')}</strong> {t('wayback.urlsContainingAdminApiBackup')}
             </p>
           </CardContent>
         </Card>

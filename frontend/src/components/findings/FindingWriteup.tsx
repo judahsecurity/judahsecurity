@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FindingProse } from './FindingProse';
+import { useI18n } from '@/i18n';
 
 interface FindingWriteupProps {
   description?: string | null;
@@ -52,6 +53,7 @@ export function FindingWriteup({
   notDemonstrated,
   className,
 }: FindingWriteupProps) {
+  const { t } = useI18n();
   const assetList = [
     ...(assets || []),
     ...(host && !(assets || []).some((a) => a.includes(host)) ? [host] : []),
@@ -74,19 +76,19 @@ export function FindingWriteup({
   return (
     <div className={cn('space-y-5', className)}>
       {description && (
-        <WriteupSection title="Vulnerability Description">
+        <WriteupSection title={t('findingWriteup.vulnerabilityDescription')}>
           <Prose text={description} />
         </WriteupSection>
       )}
 
       {impact && (
-        <WriteupSection title="Impact">
+        <WriteupSection title={t('common.impact')}>
           <Prose text={impact} />
         </WriteupSection>
       )}
 
       {(assetList.length > 0 || affectedComponent) && (
-        <WriteupSection title="Assets Affected">
+        <WriteupSection title={t('common.assetsAffected')}>
           <ul className="space-y-1">
             {assetList.map((asset) => (
               <li key={asset}>
@@ -109,13 +111,13 @@ export function FindingWriteup({
       )}
 
       {recommendation && (
-        <WriteupSection title="Recommendation">
+        <WriteupSection title={t('common.recommendation')}>
           <Prose text={recommendation} />
         </WriteupSection>
       )}
 
       {refs.length > 0 && (
-        <WriteupSection title="References">
+        <WriteupSection title={t('common.references')}>
           <ul className="space-y-1">
             {refs.map((url) => (
               <li key={url}>
@@ -135,7 +137,7 @@ export function FindingWriteup({
       )}
 
       {notDemonstrated && (
-        <WriteupSection title="Not demonstrated">
+        <WriteupSection title={t('common.notDemonstrated')}>
           <Prose text={notDemonstrated} />
         </WriteupSection>
       )}

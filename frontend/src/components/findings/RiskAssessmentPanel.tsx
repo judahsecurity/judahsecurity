@@ -3,6 +3,7 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Loader2 } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 export interface RiskAssessment {
   status?: string;
@@ -57,6 +58,7 @@ export function RiskAssessmentPanel({
   asking,
   onAskLeo,
 }: RiskAssessmentPanelProps) {
+  const { t } = useI18n();
   const status = (assessment?.status || '').toLowerCase();
   const complete = status === 'complete';
   const inFlight = asking || status === 'queued' || status === 'in_progress';
@@ -64,7 +66,7 @@ export function RiskAssessmentPanel({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <p className="text-sm font-medium">Risk assessment</p>
+        <p className="text-sm font-medium">{t('common.riskAssessment')}</p>
         <div className="flex items-center gap-2">
           {status && (
             <Badge variant="outline" className="capitalize">
@@ -81,7 +83,7 @@ export function RiskAssessmentPanel({
               {inFlight ? (
                 <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
               ) : null}
-              Ask Leo
+              {t('common.askLeo')}
             </Button>
           )}
         </div>
@@ -90,8 +92,8 @@ export function RiskAssessmentPanel({
       {!complete && (
         <p className="text-sm text-muted-foreground">
           {status === 'failed'
-            ? assessment?.error || 'Leo could not complete the risk assessment.'
-            : 'Leo assesses the collected evidence without a live retest. It recommends severity and CVSS, identifies possible overstatement or understatement, and defines the criteria for closing the finding.'}
+            ? assessment?.error || t('riskAssessmentPanel.leoCouldNotCompleteThe')
+            : t('riskAssessmentPanel.leoAssessesTheCollectedEvidence')}
         </p>
       )}
 
@@ -121,28 +123,28 @@ export function RiskAssessmentPanel({
             </p>
           )}
           {assessment?.why_this_severity && (
-            <Section title="Why this severity">
+            <Section title={t('riskAssessmentPanel.whyThisSeverity')}>
               <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
                 {assessment.why_this_severity}
               </p>
             </Section>
           )}
           {assessment?.why_not_higher && (
-            <Section title="Why not higher">
+            <Section title={t('riskAssessmentPanel.whyNotHigher')}>
               <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
                 {assessment.why_not_higher}
               </p>
             </Section>
           )}
           {assessment?.why_not_lower && (
-            <Section title="Why not lower">
+            <Section title={t('riskAssessmentPanel.whyNotLower')}>
               <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
                 {assessment.why_not_lower}
               </p>
             </Section>
           )}
           {!!assessment?.demonstrated?.length && (
-            <Section title="Demonstrated">
+            <Section title={t('common.demonstrated')}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {assessment.demonstrated.map((row, i) => (
                   <li key={`${row.asset}-${i}`}>
@@ -154,7 +156,7 @@ export function RiskAssessmentPanel({
             </Section>
           )}
           {!!assessment?.not_demonstrated?.length && (
-            <Section title="Not demonstrated">
+            <Section title={t('common.notDemonstrated')}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {assessment.not_demonstrated.map((row, i) => (
                   <li key={`${row.target}-${i}`}>
@@ -166,7 +168,7 @@ export function RiskAssessmentPanel({
             </Section>
           )}
           {!!assessment?.control_failures?.length && (
-            <Section title="Control failures">
+            <Section title={t('common.controlFailures')}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {assessment.control_failures.map((row, i) => (
                   <li key={`${row.control}-${i}`}>
@@ -178,21 +180,21 @@ export function RiskAssessmentPanel({
             </Section>
           )}
           {assessment?.business_risk && (
-            <Section title="Business risk">
+            <Section title={t('common.businessRisk')}>
               <p className="text-sm text-muted-foreground whitespace-pre-wrap leading-relaxed">
                 {assessment.business_risk}
               </p>
             </Section>
           )}
           {!!assessment?.remediation_sequence?.length && (
-            <Section title="Remediation sequence">
+            <Section title={t('common.remediationSequence')}>
               <ol className="list-decimal pl-5 space-y-2 text-sm text-muted-foreground">
                 {assessment.remediation_sequence.map((row, i) => (
                   <li key={i}>
                     {row.when ? <span className="text-foreground">{row.when}: </span> : null}
                     {row.action}
                     {row.done_when ? (
-                      <span className="block text-xs mt-0.5">Done when: {row.done_when}</span>
+                      <span className="block text-xs mt-0.5">{t('riskAssessmentPanel.doneWhen', { done_when: row.done_when })}</span>
                     ) : null}
                   </li>
                 ))}
@@ -200,7 +202,7 @@ export function RiskAssessmentPanel({
             </Section>
           )}
           {!!assessment?.retest_criteria?.length && (
-            <Section title="Close only if">
+            <Section title={t('riskAssessmentPanel.closeOnlyIf')}>
               <ol className="list-decimal pl-5 space-y-1 text-sm text-muted-foreground">
                 {assessment.retest_criteria.map((item, i) => (
                   <li key={i}>{item}</li>
@@ -209,7 +211,7 @@ export function RiskAssessmentPanel({
             </Section>
           )}
           {assessment?.ra_note && (
-            <Section title="Ticket note">
+            <Section title={t('common.ticketNote')}>
               {assessment.ticket_title && (
                 <p className="text-sm font-medium mb-1">{assessment.ticket_title}</p>
               )}

@@ -27,6 +27,7 @@ import {
   api, getApiErrorMessage, type CustomTool, type CustomToolInput, type ToolCatalog, type ToolCatalogEntry,
 } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n, tr } from '@/i18n';
 
 interface Draft {
   id?: number;
@@ -48,7 +49,7 @@ interface Draft {
 
 const SAMPLE_SCHEMA = JSON.stringify({
   type: 'object',
-  properties: { order_id: { type: 'string', pattern: '[0-9]+', description: 'Order to fetch' } },
+  properties: { order_id: { type: 'string', pattern: '[0-9]+', get description() { return tr('settingsTools.orderToFetch'); } } },
   required: ['order_id'],
 }, null, 2);
 
@@ -76,6 +77,7 @@ const CLASS_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'o
 };
 
 export default function ToolsPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [tools, setTools] = useState<CustomTool[]>([]);
   const [catalog, setCatalog] = useState<ToolCatalog | null>(null);
@@ -93,11 +95,11 @@ export default function ToolsPage() {
       setTools(list);
       setCatalog(cat);
     } catch (error) {
-      toast({ title: 'Could not load tools', description: getApiErrorMessage(error, 'Analyst access required'), variant: 'destructive' });
+      toast({ title: tl('settingsTools.couldNotLoadTools'), description: getApiErrorMessage(error, tl('errors.analystAccessRequired')), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, tl]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -128,29 +130,29 @@ export default function ToolsPage() {
         allowed_specialists: editing.specialistsText.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean),
       };
     } catch (error) {
-      toast({ title: 'Invalid input', description: (error as Error).message, variant: 'destructive' });
+      toast({ title: tl('common.invalidInput'), description: (error as Error).message, variant: 'destructive' });
       return;
     }
     setSaving(true);
     try {
       const saved = editing.id ? await api.updateCustomTool(editing.id, body) : await api.createCustomTool(body);
       setEditing(null);
-      toast({ title: 'Saved', description: `Tool "${saved.name}" saved` });
+      toast({ title: tl('common.saved'), description: tl('settingsTools.toolSaved', { name: saved.name }) });
       load();
     } catch (error) {
-      toast({ title: 'Could not save', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsMcpServers.couldNotSave'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async (tool: CustomTool) => {
-    if (!window.confirm(`Delete tool "${tool.name}"?`)) return;
+    if (!window.confirm(tl('settingsTools.deleteTool', { name: tool.name }))) return;
     try {
       await api.deleteCustomTool(tool.id);
       load();
     } catch (error) {
-      toast({ title: 'Could not delete', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('workspacePanel.couldNotDelete'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -160,7 +162,7 @@ export default function ToolsPage() {
     try {
       params = testing.params.trim() ? JSON.parse(testing.params) : {};
     } catch {
-      toast({ title: 'Params are not valid JSON', variant: 'destructive' });
+      toast({ title: tl('settingsTools.paramsAreNotValidJson'), variant: 'destructive' });
       return;
     }
     setSaving(true);
@@ -169,7 +171,7 @@ export default function ToolsPage() {
       setTesting({ ...testing, result: JSON.stringify(result, null, 2) });
       load();
     } catch (error) {
-      setTesting({ ...testing, result: getApiErrorMessage(error, 'Test failed') });
+      setTesting({ ...testing, result: getApiErrorMessage(error, tl('errors.testFailed')) });
     } finally {
       setSaving(false);
     }
@@ -178,10 +180,10 @@ export default function ToolsPage() {
   const setPolicy = async (entry: ToolCatalogEntry, value: string) => {
     try {
       await api.setToolPolicy(entry.name, value === 'default' ? null : value as 'auto' | 'confirm' | 'deny');
-      toast({ title: 'Policy updated', description: `${entry.name}: ${value === 'default' ? 'pattern default' : value}` });
+      toast({ title: tl('common.policyUpdated'), description: `${entry.name}: ${value === 'default' ? 'pattern default' : value}` });
       load();
     } catch (error) {
-      toast({ title: 'Could not update policy', description: getApiErrorMessage(error, 'Admin access required'), variant: 'destructive' });
+      toast({ title: tl('settingsTools.couldNotUpdatePolicy'), description: getApiErrorMessage(error, tl('errors.adminAccessRequired')), variant: 'destructive' });
     }
   };
 
@@ -192,43 +194,40 @@ export default function ToolsPage() {
 
   return (
     <MainLayout>
-      <Header title="Agent tools" subtitle="Custom tools and the confirmation policy for every agent tool" />
+      <Header title={tl('common.agentTools')} subtitle={tl('settingsTools.customToolsAndTheConfirmation')} />
       <div className="p-6 space-y-6">
         <Link href="/settings" className="text-sm text-muted-foreground inline-flex items-center gap-1 hover:underline">
-          <ArrowLeft className="h-4 w-4" /> Settings
+          <ArrowLeft className="h-4 w-4" /> {tl('nav.settings')}
         </Link>
 
         <Card>
           <CardHeader className="flex flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="flex items-center gap-2"><Wrench className="h-5 w-5" /> Custom tools</CardTitle>
+              <CardTitle className="flex items-center gap-2"><Wrench className="h-5 w-5" /> {tl('common.customTools')}</CardTitle>
               <CardDescription>
-                HTTP tools send a templated request through the assessment transport, only to hosts in the run&apos;s scope
-                (use {'{{target}}'}, {'{{param}}'} and {'{{secret.NAME}}'} in headers or body). Script tools run in the
-                isolated probe runner and are refused when it is unavailable. Every agent call waits for approval unless
-                the policy key custom:&lt;name&gt; says otherwise. Specialists may use a tool only if listed (* = all).
+                {tl('settingsTools.httpToolsSendATemplated', { value: '{{target}}', value2: '{{param}}', value3: '{{secret.NAME}}' })}
               </CardDescription>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" onClick={load} disabled={loading}>
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               </Button>
-              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />New tool</Button>
+              <Button onClick={() => setEditing(emptyDraft())}><Plus className="h-4 w-4 mr-2" />{tl('common.newTool')}</Button>
             </div>
           </CardHeader>
           <CardContent>
             {tools.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">No custom tools registered.</p>
+              <p className="text-sm text-muted-foreground py-4">{tl('settingsTools.noCustomToolsRegistered')}</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Description</TableHead>
-                    <TableHead>Specialists</TableHead>
-                    <TableHead>Policy</TableHead>
-                    <TableHead>Last test</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead>{tl('common.name')}</TableHead>
+                    <TableHead>{tl('common.description')}</TableHead>
+                    <TableHead>{tl('common.specialists')}</TableHead>
+                    <TableHead>{tl('common.policy')}</TableHead>
+                    <TableHead>{tl('common.lastTest')}</TableHead>
+                    <TableHead className="text-right">{tl('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -236,16 +235,16 @@ export default function ToolsPage() {
                     <TableRow key={t.id}>
                       <TableCell className="font-medium whitespace-nowrap">
                         {t.name} <Badge variant="outline">{t.kind}</Badge>
-                        {!t.enabled && <Badge variant="secondary" className="ml-1">disabled</Badge>}
+                        {!t.enabled && <Badge variant="secondary" className="ml-1">{tl('common.disabled2')}</Badge>}
                       </TableCell>
                       <TableCell className="text-xs max-w-md">{t.description}</TableCell>
-                      <TableCell className="text-xs">{t.allowed_specialists.join(', ') || 'main agent only'}</TableCell>
+                      <TableCell className="text-xs">{t.allowed_specialists.join(', ') || tl('settingsMcpServers.mainAgentOnly')}</TableCell>
                       <TableCell><Badge variant={CLASS_VARIANT[t.policy]}>{t.policy}</Badge></TableCell>
                       <TableCell className="text-xs">{t.last_test_status || '—'}</TableCell>
                       <TableCell className="text-right whitespace-nowrap">
-                        <Button size="sm" variant="ghost" title="Test" onClick={() => setTesting({ tool: t, target: '', params: '{}' })}><FlaskConical className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" title="Edit" onClick={() => setEditing(draftFrom(t))}><Pencil className="h-4 w-4" /></Button>
-                        <Button size="sm" variant="ghost" title="Delete" onClick={() => remove(t)}><Trash2 className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title={tl('common.test')} onClick={() => setTesting({ tool: t, target: '', params: '{}' })}><FlaskConical className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title={tl('common.edit')} onClick={() => setEditing(draftFrom(t))}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title={tl('common.delete')} onClick={() => remove(t)}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -257,15 +256,13 @@ export default function ToolsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Tool catalog</CardTitle>
+            <CardTitle>{tl('common.toolCatalog')}</CardTitle>
             <CardDescription>
-              Every tool the agent can call and what the organization policy does with it. Read-only and light recon
-              tools run without approval (an explicit deny still wins). Changing a policy writes the organization&apos;s
-              tool_confirmation_policy (admin only, audited).
-              {catalog && !catalog.confirmation_enabled && ' Confirmations are switched off for this organization: only deny, custom tools and always-human actions still apply.'}
+              {tl('settingsTools.everyToolTheAgentCan')}
+              {catalog && !catalog.confirmation_enabled && ' ' + tl('settingsTools.confirmationsAreSwitchedOffFor')}
             </CardDescription>
             <div className="flex gap-2 pt-2">
-              <Input placeholder="Filter tools" value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-xs" />
+              <Input placeholder={tl('common.filterTools')} value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-xs" />
               <Select value={classFilter} onValueChange={setClassFilter}>
                 <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -283,26 +280,26 @@ export default function ToolsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Tool</TableHead>
-                  <TableHead>Description</TableHead>
-                  <TableHead>Class</TableHead>
-                  <TableHead>Policy</TableHead>
+                  <TableHead>{tl('common.tool')}</TableHead>
+                  <TableHead>{tl('common.description')}</TableHead>
+                  <TableHead>{tl('common.class')}</TableHead>
+                  <TableHead>{tl('common.policy')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {shown.map((t) => (
                   <TableRow key={t.name}>
-                    <TableCell className="font-mono text-xs whitespace-nowrap">{t.name}{t.source === 'custom' && <Badge variant="outline" className="ml-1">custom</Badge>}</TableCell>
+                    <TableCell className="font-mono text-xs whitespace-nowrap">{t.name}{t.source === 'custom' && <Badge variant="outline" className="ml-1">{tl('common.custom2')}</Badge>}</TableCell>
                     <TableCell className="text-xs max-w-xl">{t.description}</TableCell>
                     <TableCell><Badge variant={CLASS_VARIANT[t.classification]}>{t.classification.replace('_', ' ')}</Badge></TableCell>
                     <TableCell>
                       <Select value={t.policy || 'default'} onValueChange={(v) => setPolicy(t, v)}>
                         <SelectTrigger className="w-36 h-8 text-xs"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="default">{t.source === 'custom' ? 'default (confirm)' : `default (${t.effective})`}</SelectItem>
-                          <SelectItem value="auto">auto</SelectItem>
-                          <SelectItem value="confirm">confirm</SelectItem>
-                          <SelectItem value="deny">deny</SelectItem>
+                          <SelectItem value="default">{t.source === 'custom' ? tl('common.defaultConfirm') : tl('settingsTools.default', { effective: t.effective })}</SelectItem>
+                          <SelectItem value="auto">{tl('common.auto')}</SelectItem>
+                          <SelectItem value="confirm">{tl('common.confirm')}</SelectItem>
+                          <SelectItem value="deny">{tl('common.deny2')}</SelectItem>
                         </SelectContent>
                       </Select>
                     </TableCell>
@@ -318,39 +315,39 @@ export default function ToolsPage() {
         <Dialog open onOpenChange={(o) => { if (!o) setEditing(null); }}>
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editing.id ? `Edit ${editing.name}` : 'New custom tool'}</DialogTitle>
-              <DialogDescription>Masked secrets sent back unchanged keep their stored value.</DialogDescription>
+              <DialogTitle>{editing.id ? tl('scanProfiles.edit', { name: editing.name }) : tl('settingsTools.newCustomTool')}</DialogTitle>
+              <DialogDescription>{tl('settingsTools.maskedSecretsSentBackUnchanged')}</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="grid grid-cols-3 gap-4">
                 <div className="space-y-1 col-span-2">
-                  <Label>Name</Label>
+                  <Label>{tl('common.name')}</Label>
                   <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="acme_order_lookup" />
                 </div>
                 <div className="space-y-1">
-                  <Label>Kind</Label>
+                  <Label>{tl('common.kind')}</Label>
                   <Select value={editing.kind} onValueChange={(v) => setEditing({ ...editing, kind: v as Draft['kind'] })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="http">http</SelectItem>
+                      <SelectItem value="http">{tl('common.http2')}</SelectItem>
                       <SelectItem value="sandbox_script">sandbox_script</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
               <div className="space-y-1">
-                <Label>Description (what the agent sees)</Label>
+                <Label>{tl('settingsTools.descriptionWhatTheAgentSees')}</Label>
                 <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label>Parameter schema (JSON object schema)</Label>
+                <Label>{tl('settingsTools.parameterSchemaJsonObjectSchema')}</Label>
                 <Textarea className="font-mono text-xs min-h-[120px]" value={editing.schemaText} onChange={(e) => setEditing({ ...editing, schemaText: e.target.value })} />
               </div>
               {editing.kind === 'http' ? (
                 <>
                   <div className="grid grid-cols-4 gap-4">
                     <div className="space-y-1">
-                      <Label>Method</Label>
+                      <Label>{tl('common.method')}</Label>
                       <Select value={editing.method} onValueChange={(v) => setEditing({ ...editing, method: v })}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -359,17 +356,17 @@ export default function ToolsPage() {
                       </Select>
                     </div>
                     <div className="space-y-1 col-span-3">
-                      <Label>URL template</Label>
+                      <Label>{tl('common.urlTemplate')}</Label>
                       <Input className="font-mono text-xs" value={editing.url} onChange={(e) => setEditing({ ...editing, url: e.target.value })} />
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label>Headers (JSON)</Label>
+                    <Label>{tl('common.headersJson')}</Label>
                     <Textarea className="font-mono text-xs" value={editing.headersText} onChange={(e) => setEditing({ ...editing, headersText: e.target.value })} />
                   </div>
                   <div className="grid grid-cols-4 gap-4">
                     <div className="space-y-1">
-                      <Label>Body</Label>
+                      <Label>{tl('common.body')}</Label>
                       <Select value={editing.bodyType} onValueChange={(v) => setEditing({ ...editing, bodyType: v })}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -379,7 +376,7 @@ export default function ToolsPage() {
                     </div>
                     {editing.bodyType !== 'none' && (
                       <div className="space-y-1 col-span-3">
-                        <Label>Body template</Label>
+                        <Label>{tl('common.bodyTemplate')}</Label>
                         <Textarea className="font-mono text-xs" value={editing.bodyText} onChange={(e) => setEditing({ ...editing, bodyText: e.target.value })} />
                       </div>
                     )}
@@ -387,29 +384,29 @@ export default function ToolsPage() {
                 </>
               ) : (
                 <div className="space-y-1">
-                  <Label>Script (Python; PARAMS and SECRETS are dicts; json/re/httpx/hashlib/base64 only; print results)</Label>
+                  <Label>{tl('settingsTools.scriptPythonParamsAndSecrets')}</Label>
                   <Textarea className="font-mono text-xs min-h-[180px]" value={editing.script} onChange={(e) => setEditing({ ...editing, script: e.target.value })} />
                 </div>
               )}
               <div className="grid grid-cols-3 gap-4">
                 <div className="space-y-1">
-                  <Label>Timeout (s)</Label>
+                  <Label>{tl('common.timeoutS')}</Label>
                   <Input value={editing.timeout} onChange={(e) => setEditing({ ...editing, timeout: e.target.value })} />
                 </div>
                 <div className="space-y-1 col-span-2">
-                  <Label>Specialists (comma separated, * = all)</Label>
-                  <Input value={editing.specialistsText} onChange={(e) => setEditing({ ...editing, specialistsText: e.target.value })} placeholder="api_authz, auth_logic" />
+                  <Label>{tl('settingsTools.specialistsCommaSeparatedAll')}</Label>
+                  <Input value={editing.specialistsText} onChange={(e) => setEditing({ ...editing, specialistsText: e.target.value })} placeholder={tl('common.apiAuthzAuthLogic')} />
                 </div>
               </div>
               <div className="space-y-1">
-                <Label>Secrets (JSON name → value; stored encrypted)</Label>
+                <Label>{tl('settingsTools.secretsJsonNameValueStored')}</Label>
                 <Textarea className="font-mono text-xs" value={editing.secretsText} onChange={(e) => setEditing({ ...editing, secretsText: e.target.value })} />
               </div>
-              <label className="flex items-center gap-2 text-sm"><Switch checked={editing.enabled} onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /> Enabled</label>
+              <label className="flex items-center gap-2 text-sm"><Switch checked={editing.enabled} onCheckedChange={(v) => setEditing({ ...editing, enabled: v })} /> {tl('common.enabled')}</label>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Save</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>{tl('common.cancel')}</Button>
+              <Button onClick={save} disabled={saving}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{tl('common.save')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -419,23 +416,23 @@ export default function ToolsPage() {
         <Dialog open onOpenChange={(o) => { if (!o) setTesting(null); }}>
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Test {testing.tool.name}</DialogTitle>
-              <DialogDescription>Runs once against an in-scope asset of this organization. Audited.</DialogDescription>
+              <DialogTitle>{tl('settingsTools.test', { name: testing.tool.name })}</DialogTitle>
+              <DialogDescription>{tl('settingsTools.runsOnceAgainstAnIn')}</DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
               <div className="space-y-1">
-                <Label>Target (in-scope host or URL)</Label>
+                <Label>{tl('settingsTools.targetInScopeHostOr')}</Label>
                 <Input value={testing.target} onChange={(e) => setTesting({ ...testing, target: e.target.value })} placeholder="https://app.example.com" />
               </div>
               <div className="space-y-1">
-                <Label>Params (JSON)</Label>
+                <Label>{tl('common.paramsJson')}</Label>
                 <Textarea className="font-mono text-xs" value={testing.params} onChange={(e) => setTesting({ ...testing, params: e.target.value })} />
               </div>
               {testing.result && <pre className="text-xs whitespace-pre-wrap bg-muted p-3 rounded max-h-80 overflow-y-auto">{testing.result}</pre>}
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setTesting(null)}>Close</Button>
-              <Button onClick={runTest} disabled={saving || !testing.target.trim()}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Run test</Button>
+              <Button variant="outline" onClick={() => setTesting(null)}>{tl('common.close')}</Button>
+              <Button onClick={runTest} disabled={saving || !testing.target.trim()}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}{tl('common.runTest')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

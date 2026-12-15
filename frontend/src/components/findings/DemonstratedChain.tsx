@@ -9,6 +9,7 @@ import {
   ChevronsUpDown,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 export interface DemonstratedChainStep {
   step: number;
@@ -67,6 +68,7 @@ function StepCard({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useI18n();
   const alias = toolAlias(step);
   const showArgs = Array.isArray(step.args) && step.args.length > 0 && isCliResult(step.result);
   const jsonBody = showArgs
@@ -102,7 +104,7 @@ function StepCard({
       {expanded && (
         <div className="border-t border-border/60 px-3 py-3 space-y-3">
           <div className="space-y-1">
-            <p className="text-xs font-medium text-muted-foreground">tool call</p>
+            <p className="text-xs font-medium text-muted-foreground">{t('common.toolCall')}</p>
             {showArgs ? (
               <pre className="text-xs font-mono whitespace-pre-wrap break-all rounded-md bg-black/40 border border-border/50 p-3 overflow-x-auto">
                 {prettyJson({ args: step.args })}
@@ -112,7 +114,7 @@ function StepCard({
             )}
           </div>
           <div className="space-y-1">
-            <p className="text-xs font-medium text-muted-foreground">json</p>
+            <p className="text-xs font-medium text-muted-foreground">{t('common.json')}</p>
             <pre className="text-xs font-mono whitespace-pre-wrap break-all rounded-md bg-black/40 border border-border/50 p-3 overflow-x-auto max-h-96 overflow-y-auto">
               {prettyJson(jsonBody)}
             </pre>
@@ -124,6 +126,7 @@ function StepCard({
 }
 
 export function DemonstratedChain({ detection, className }: DemonstratedChainProps) {
+  const { t } = useI18n();
   const steps = useMemo(
     () => (Array.isArray(detection?.chain) ? detection!.chain : []),
     [detection],
@@ -156,9 +159,9 @@ export function DemonstratedChain({ detection, className }: DemonstratedChainPro
     <div className={cn('space-y-3', className)}>
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-semibold">
-          Detection Claims
+          {t('common.detectionClaims')}
           <span className="ml-2 text-xs font-normal text-muted-foreground">
-            {steps.length} step{steps.length === 1 ? '' : 's'}
+            {t('demonstratedChain.step', { stepsCount: steps.length })}
           </span>
         </p>
         <Button
@@ -171,12 +174,12 @@ export function DemonstratedChain({ detection, className }: DemonstratedChainPro
           {allOpen ? (
             <>
               <ChevronsDownUp className="h-3.5 w-3.5 mr-1" />
-              Collapse all
+              {t('common.collapseAll')}
             </>
           ) : (
             <>
               <ChevronsUpDown className="h-3.5 w-3.5 mr-1" />
-              Expand all
+              {t('common.expandAll')}
             </>
           )}
         </Button>

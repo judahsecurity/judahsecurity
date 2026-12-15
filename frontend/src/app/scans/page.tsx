@@ -51,6 +51,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatDate } from '@/lib/utils';
 import { ScanNavTabs } from '@/components/scanning/ScanNavTabs';
 import { NmapScanConfigurator, DEFAULT_NMAP_CONFIG } from '@/components/scanning/NmapScanConfigurator';
+import { useI18n } from '@/i18n';
 
 interface Scan {
   id: number;
@@ -103,6 +104,7 @@ interface QueueStatus {
 }
 
 export default function ScansPage() {
+  const { t: tl } = useI18n();
   const router = useRouter();
   const [scans, setScans] = useState<Scan[]>([]);
   const [loading, setLoading] = useState(true);
@@ -168,8 +170,8 @@ export default function ScansPage() {
       }
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to fetch scans',
+        title: tl('common.error'),
+        description: tl('scans.failedToFetchScans'),
         variant: 'destructive',
       });
     } finally {
@@ -196,8 +198,8 @@ export default function ScansPage() {
   const handleCreateScan = async () => {
     if (!formData.organization_id) {
       toast({
-        title: 'Error',
-        description: 'Please select an organization',
+        title: tl('common.error'),
+        description: tl('discovery.pleaseSelectAnOrganization'),
         variant: 'destructive',
       });
       return;
@@ -205,8 +207,8 @@ export default function ScansPage() {
 
     if (!formData.name.trim()) {
       toast({
-        title: 'Error',
-        description: 'Please enter a scan name',
+        title: tl('common.error'),
+        description: tl('scans.pleaseEnterAScanName'),
         variant: 'destructive',
       });
       return;
@@ -275,7 +277,7 @@ export default function ScansPage() {
 
       const selectedScanType = scanTypes[formData.scan_type];
       if (selectedScanType?.requires_targets && targets.length === 0) {
-        throw new Error(`${selectedScanType.name} requires at least one target.`);
+        throw new Error(tl('scans.requiresAtLeastOneTarget', { name: selectedScanType.name }));
       }
       const requestData = {
         name: formData.name.trim(),
@@ -296,8 +298,8 @@ export default function ScansPage() {
       }
 
       toast({
-        title: 'Scan Started',
-        description: 'The scan has been queued and will start shortly.',
+        title: tl('common.scanStarted2'),
+        description: tl('scans.theScanHasBeenQueued'),
       });
 
       setCreateDialogOpen(false);
@@ -328,10 +330,10 @@ export default function ScansPage() {
     } catch (error: any) {
       const detail = error.response?.data?.detail;
       toast({
-        title: 'Error',
+        title: tl('common.error'),
         description: typeof detail === 'string'
           ? detail
-          : detail?.reason || error.message || 'Failed to start scan',
+          : detail?.reason || error.message || tl('assetsIdDetail.failedToStartScan'),
         variant: 'destructive',
       });
     } finally {
@@ -344,14 +346,14 @@ export default function ScansPage() {
     try {
       await api.cancelScan(scanId);
       toast({
-        title: 'Cancellation Requested',
-        description: 'The worker is stopping this scan and its active scanner processes.',
+        title: tl('common.cancellationRequested'),
+        description: tl('scans.theWorkerIsStoppingThis'),
       });
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to cancel scan',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('scansIdDetail.failedToCancelScan'),
         variant: 'destructive',
       });
     }
@@ -362,14 +364,14 @@ export default function ScansPage() {
     try {
       await api.retryScan(scanId);
       toast({
-        title: 'Scan Retry Started',
-        description: 'The scan has been reset and will be processed shortly.',
+        title: tl('scansIdDetail.scanRetryStarted'),
+        description: tl('scans.theScanHasBeenReset'),
       });
       fetchData();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.response?.data?.detail || 'Failed to retry scan',
+        title: tl('common.error'),
+        description: error.response?.data?.detail || tl('scansIdDetail.failedToRetryScan'),
         variant: 'destructive',
       });
     }
@@ -411,7 +413,7 @@ export default function ScansPage() {
 
   return (
     <MainLayout>
-      <Header title="Scanning" subtitle="Manage scans and schedules" />
+      <Header title={tl('common.scanning')} subtitle={tl('scans.manageScansAndSchedules')} />
       <ScanNavTabs />
 
       <div className="p-6">
@@ -423,7 +425,7 @@ export default function ScansPage() {
                 <div className="flex items-center gap-2">
                   <div className={`h-2 w-2 rounded-full ${queueStatus.can_start_immediately ? 'bg-green-500' : 'bg-amber-500'} animate-pulse`} />
                   <span className="text-sm text-muted-foreground">
-                    {queueStatus.can_start_immediately ? 'Ready for scans' : 'Queue busy'}
+                    {queueStatus.can_start_immediately ? tl('scans.readyForScans') : tl('common.queueBusy')}
                   </span>
                 </div>
                 <div className="flex items-center gap-4 text-sm">
@@ -435,7 +437,7 @@ export default function ScansPage() {
                   </span>
                   <span className="text-muted-foreground">
                     Available: <span className={`font-medium ${queueStatus.available_slots > 0 ? 'text-green-500' : 'text-amber-500'}`}>
-                      {queueStatus.available_slots} slot{queueStatus.available_slots !== 1 ? 's' : ''}
+                      {tl('scans.slot', { available_slots: queueStatus.available_slots })}
                     </span>
                   </span>
                 </div>
@@ -453,7 +455,7 @@ export default function ScansPage() {
           <div className="flex items-center gap-4">
             <Button variant="outline" size="sm" onClick={fetchData}>
               <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              {tl('common.refresh')}
             </Button>
           </div>
 
@@ -461,29 +463,29 @@ export default function ScansPage() {
             <DialogTrigger asChild>
               <Button>
                 <Play className="h-4 w-4 mr-2" />
-                New Scan
+                {tl('common.newScan')}
               </Button>
             </DialogTrigger>
             <DialogContent className="max-h-[90vh] overflow-y-auto">
               <DialogHeader>
-                <DialogTitle>Start New Scan</DialogTitle>
+                <DialogTitle>{tl('scans.startNewScan')}</DialogTitle>
                 <DialogDescription>
-                  Configure and start a new vulnerability or discovery scan.
+                  {tl('scans.configureAndStartANew')}
                 </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4 py-4">
                 <div className="space-y-2">
-                  <Label>Scan Name</Label>
+                  <Label>{tl('common.scanName')}</Label>
                   <Input
-                    placeholder="e.g., Weekly vulnerability scan"
+                    placeholder={tl('scans.eGWeeklyVulnerabilityScan')}
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   />
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Organization</Label>
+                  <Label>{tl('dashboard.breakdown.group.organization')}</Label>
                   <Select
                     value={formData.organization_id}
                     onValueChange={(value) =>
@@ -491,7 +493,7 @@ export default function ScansPage() {
                     }
                   >
                     <SelectTrigger>
-                      <SelectValue placeholder="Select organization" />
+                      <SelectValue placeholder={tl('settings.org.select')} />
                     </SelectTrigger>
                     <SelectContent>
                       {organizations.map((org) => (
@@ -504,7 +506,7 @@ export default function ScansPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label>Scan Type</Label>
+                  <Label>{tl('common.scanType')}</Label>
                   <Select
                     value={formData.scan_type}
                     onValueChange={(value) => setFormData({ ...formData, scan_type: value, profile_id: '' })}
@@ -527,14 +529,14 @@ export default function ScansPage() {
 
                 {compatibleProfiles.length > 0 && formData.scan_type !== 'themis_cspm' && (
                   <div className="space-y-2">
-                    <Label>Scan Profile</Label>
+                    <Label>{tl('common.scanProfile')}</Label>
                     <Select
                       value={formData.profile_id || '__none__'}
                       onValueChange={(value) => setFormData({ ...formData, profile_id: value === '__none__' ? '' : value })}
                     >
-                      <SelectTrigger><SelectValue placeholder="Use scan-type defaults" /></SelectTrigger>
+                      <SelectTrigger><SelectValue placeholder={tl('scans.useScanTypeDefaults')} /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="__none__">Scan-type defaults</SelectItem>
+                        <SelectItem value="__none__">{tl('common.scanTypeDefaults')}</SelectItem>
                         {compatibleProfiles.map((profile) => (
                           <SelectItem key={profile.id} value={profile.id.toString()}>
                             {profile.name}{profile.is_default ? ' (Default)' : ''}
@@ -555,15 +557,14 @@ export default function ScansPage() {
                   <div className="space-y-4 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-4">
                     <div className="flex items-center gap-2">
                       <Cloud className="h-4 w-4 text-cyan-400" />
-                      <p className="text-sm font-medium">Themis — Cloud Security Posture Management</p>
+                      <p className="text-sm font-medium">{tl('scans.themisCloudSecurityPostureManagement')}</p>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Runs Prowler against your cloud provider and ingests every misconfiguration as a finding.
-                      Targets are ignored — provider credentials must be available to the worker container.
+                      {tl('scans.runsProwlerAgainstYourCloud')}
                     </p>
 
                     <div className="space-y-2">
-                      <Label>Cloud Provider</Label>
+                      <Label>{tl('common.cloudProvider')}</Label>
                       <Select
                         value={formData.themis_provider}
                         onValueChange={(value) => setFormData({ ...formData, themis_provider: value })}
@@ -573,15 +574,15 @@ export default function ScansPage() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="aws">AWS</SelectItem>
-                          <SelectItem value="azure">Azure</SelectItem>
+                          <SelectItem value="azure">{tl('common.azure')}</SelectItem>
                           <SelectItem value="gcp">GCP</SelectItem>
-                          <SelectItem value="kubernetes">Kubernetes</SelectItem>
+                          <SelectItem value="kubernetes">{tl('common.kubernetes')}</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
                     <div className="space-y-2">
-                      <Label>Compliance framework (optional)</Label>
+                      <Label>{tl('scans.complianceFrameworkOptional')}</Label>
                       <Select
                         value={formData.themis_compliance || '__none__'}
                         onValueChange={(value) =>
@@ -589,31 +590,31 @@ export default function ScansPage() {
                         }
                       >
                         <SelectTrigger>
-                          <SelectValue placeholder="All checks" />
+                          <SelectValue placeholder={tl('common.allChecks')} />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="__none__">All checks (default)</SelectItem>
-                          <SelectItem value="cis_1.5_aws">CIS AWS Foundations 1.5</SelectItem>
-                          <SelectItem value="cis_2.0_aws">CIS AWS Foundations 2.0</SelectItem>
-                          <SelectItem value="cis_1.5_azure">CIS Azure 1.5</SelectItem>
-                          <SelectItem value="cis_2.0_gcp">CIS GCP 2.0</SelectItem>
-                          <SelectItem value="cis_1.8_kubernetes">CIS Kubernetes 1.8</SelectItem>
-                          <SelectItem value="pci_3.2.1_aws">PCI DSS 3.2.1 (AWS)</SelectItem>
-                          <SelectItem value="soc2_aws">SOC 2 (AWS)</SelectItem>
-                          <SelectItem value="hipaa_aws">HIPAA (AWS)</SelectItem>
-                          <SelectItem value="iso27001_2013_aws">ISO 27001:2013 (AWS)</SelectItem>
-                          <SelectItem value="nist_800_53_revision_5_aws">NIST 800-53 r5 (AWS)</SelectItem>
+                          <SelectItem value="__none__">{tl('scans.allChecksDefault')}</SelectItem>
+                          <SelectItem value="cis_1.5_aws">{tl('scans.cisAwsFoundations15')}</SelectItem>
+                          <SelectItem value="cis_2.0_aws">{tl('scans.cisAwsFoundations20')}</SelectItem>
+                          <SelectItem value="cis_1.5_azure">{tl('scans.cisAzure15')}</SelectItem>
+                          <SelectItem value="cis_2.0_gcp">{tl('scans.cisGcp20')}</SelectItem>
+                          <SelectItem value="cis_1.8_kubernetes">{tl('scans.cisKubernetes18')}</SelectItem>
+                          <SelectItem value="pci_3.2.1_aws">{tl('scans.pciDss321')}</SelectItem>
+                          <SelectItem value="soc2_aws">{tl('scans.soc2Aws')}</SelectItem>
+                          <SelectItem value="hipaa_aws">{tl('common.hipaaAws')}</SelectItem>
+                          <SelectItem value="iso27001_2013_aws">{tl('scans.iso270012013Aws')}</SelectItem>
+                          <SelectItem value="nist_800_53_revision_5_aws">{tl('scans.nist80053R5Aws')}</SelectItem>
                         </SelectContent>
                       </Select>
                       <p className="text-xs text-muted-foreground">
-                        Pass any Prowler-supported compliance ID. Common ones are listed above.
+                        {tl('scans.passAnyProwlerSupportedCompliance')}
                       </p>
                     </div>
 
                     {formData.themis_provider === 'aws' && (
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-2">
-                          <Label>AWS Profile (optional)</Label>
+                          <Label>{tl('scans.awsProfileOptional')}</Label>
                           <Input
                             placeholder="default"
                             value={formData.themis_aws_profile}
@@ -621,7 +622,7 @@ export default function ScansPage() {
                           />
                         </div>
                         <div className="space-y-2">
-                          <Label>AWS Region (optional)</Label>
+                          <Label>{tl('scans.awsRegionOptional')}</Label>
                           <Input
                             placeholder="us-east-1"
                             value={formData.themis_aws_region}
@@ -633,7 +634,7 @@ export default function ScansPage() {
 
                     {formData.themis_provider === 'azure' && (
                       <div className="space-y-2">
-                        <Label>Azure Subscription ID (optional)</Label>
+                        <Label>{tl('scans.azureSubscriptionIdOptional')}</Label>
                         <Input
                           placeholder="00000000-0000-0000-0000-000000000000"
                           value={formData.themis_azure_subscription}
@@ -646,7 +647,7 @@ export default function ScansPage() {
 
                     {formData.themis_provider === 'gcp' && (
                       <div className="space-y-2">
-                        <Label>GCP Project ID</Label>
+                        <Label>{tl('scans.gcpProjectId')}</Label>
                         <Input
                           placeholder="my-gcp-project-123"
                           value={formData.themis_gcp_project}
@@ -658,7 +659,7 @@ export default function ScansPage() {
                     {formData.themis_provider === 'kubernetes' && (
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-2">
-                          <Label>Kubeconfig path (optional)</Label>
+                          <Label>{tl('scans.kubeconfigPathOptional')}</Label>
                           <Input
                             placeholder="/root/.kube/config"
                             value={formData.themis_kubeconfig}
@@ -666,7 +667,7 @@ export default function ScansPage() {
                           />
                         </div>
                         <div className="space-y-2">
-                          <Label>Context (optional)</Label>
+                          <Label>{tl('common.contextOptional')}</Label>
                           <Input
                             placeholder="my-cluster"
                             value={formData.themis_kube_context}
@@ -677,14 +678,14 @@ export default function ScansPage() {
                     )}
 
                     <div className="space-y-2">
-                      <Label>Services filter (optional, comma-separated)</Label>
+                      <Label>{tl('scans.servicesFilterOptionalCommaSeparated')}</Label>
                       <Input
-                        placeholder="iam,s3,ec2"
+                        placeholder={tl('common.iamS3Ec2')}
                         value={formData.themis_services}
                         onChange={(e) => setFormData({ ...formData, themis_services: e.target.value })}
                       />
                       <p className="text-xs text-muted-foreground">
-                        Limit Prowler to specific services. Leave empty to scan everything.
+                        {tl('scans.limitProwlerToSpecificServices')}
                       </p>
                     </div>
                   </div>
@@ -693,14 +694,14 @@ export default function ScansPage() {
                 {/* Vulnerability Scan - Severity Selection */}
                 {formData.scan_type === 'nuclei' && (
                   <div className="space-y-3">
-                    <Label>Severity Levels</Label>
+                    <Label>{tl('common.severityLevels')}</Label>
                     <div className="grid grid-cols-3 gap-3">
                       {[
-                        { id: 'critical', label: 'Critical', color: 'text-red-500' },
-                        { id: 'high', label: 'High', color: 'text-orange-500' },
-                        { id: 'medium', label: 'Medium', color: 'text-yellow-500' },
-                        { id: 'low', label: 'Low', color: 'text-blue-500' },
-                        { id: 'info', label: 'Info', color: 'text-gray-500' },
+                        { id: 'critical', label: tl('severity.critical'), color: 'text-red-500' },
+                        { id: 'high', label: tl('severity.high'), color: 'text-orange-500' },
+                        { id: 'medium', label: tl('severity.medium'), color: 'text-yellow-500' },
+                        { id: 'low', label: tl('severity.low'), color: 'text-blue-500' },
+                        { id: 'info', label: tl('severity.info'), color: 'text-gray-500' },
                       ].map((sev) => (
                         <div key={sev.id} className="flex items-center space-x-2">
                           <Checkbox
@@ -730,7 +731,7 @@ export default function ScansPage() {
                       ))}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Fewer severities = faster scan. Critical & High recommended for quick scans.
+                      {tl('scans.fewerSeveritiesFasterScanCritical')}
                     </p>
                   </div>
                 )}
@@ -747,18 +748,18 @@ export default function ScansPage() {
                         }
                       />
                       <label htmlFor="katana_batch_stdin" className="text-sm font-medium cursor-pointer">
-                        Collect all JS in one run (for AI / sensitive-data assessment)
+                        {tl('scans.collectAllJsInOne')}
                       </label>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      One Katana process with URLs on stdin; outputs a single list of JS URLs for review.
+                      {tl('scans.oneKatanaProcessWithUrls')}
                     </p>
                   </div>
                 )}
 
                 {(formData.scan_type === 'full' || formData.scan_type === 'js_recon') && (
                   <div className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
-                    <p className="text-sm font-medium">JavaScript security coverage</p>
+                    <p className="text-sm font-medium">{tl('scans.javascriptSecurityCoverage')}</p>
                     {formData.scan_type === 'full' && (
                       <div className="flex items-center space-x-2">
                         <Checkbox
@@ -769,7 +770,7 @@ export default function ScansPage() {
                           }
                         />
                         <label htmlFor="extensive_js_detection" className="text-sm cursor-pointer">
-                          Require Gitleaks, regex, structural-secret, source-map, endpoint, and DOM-sink analysis
+                          {tl('scans.requireGitleaksRegexStructuralSecret')}
                         </label>
                       </div>
                     )}
@@ -782,23 +783,20 @@ export default function ScansPage() {
                         }
                       />
                       <label htmlFor="verify_secrets" className="text-sm cursor-pointer">
-                        Verify supported credentials with read-only provider calls
+                        {tl('scans.verifySupportedCredentialsWithRead')}
                       </label>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Secret values are fingerprinted and redacted before storage. The agent can build Intruder-style
-                      differential queues from captured APIs; execution remains scope-checked and operator-confirmed.
+                      {tl('scans.secretValuesAreFingerprintedAnd')}
                     </p>
                   </div>
                 )}
 
                 {formData.scan_type === 'trufflehog_scan' && (
                   <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
-                    <p className="text-sm font-medium">Verified repository secret scanning</p>
+                    <p className="text-sm font-medium">{tl('scans.verifiedRepositorySecretScanning')}</p>
                     <p className="text-xs text-muted-foreground">
-                      Enter authorized Git repository URLs or GitHub owner/repository slugs as targets. TruffleHog
-                      scans history and reports verified credentials with redacted evidence. Cloud/object-store
-                      sources can be supplied through the API when credentials and rules of engagement permit.
+                      {tl('scans.enterAuthorizedGitRepositoryUrls')}
                     </p>
                   </div>
                 )}
@@ -806,17 +804,15 @@ export default function ScansPage() {
                 {/* LLM Red Team Options */}
                 {formData.scan_type === 'llm_red_team' && (
                   <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-950 p-3">
-                    <p className="text-sm font-medium">AI/LLM Red Team Assessment</p>
+                    <p className="text-sm font-medium">{tl('scans.aiLlmRedTeamAssessment')}</p>
                     <p className="text-xs text-muted-foreground">
-                      Tests chatbot and AI endpoints for prompt injection, jailbreak, data exfiltration, SSRF,
-                      system prompt leakage, excessive agency, hallucination, and harmful content generation.
+                      {tl('scans.testsChatbotAndAiEndpoints')}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      <strong>Targets:</strong> Enter full URLs (e.g. https://example.com). The scanner will auto-discover
-                      chatbot API endpoints (/api/chat, /api/message, etc.) and test them against OWASP Top 10 for LLMs.
+                      <strong>Targets:</strong> {tl('scans.enterFullUrlsEG')}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Findings are mapped to CWE IDs and created automatically in the findings table.
+                      {tl('scans.findingsAreMappedToCwe')}
                     </p>
                   </div>
                 )}
@@ -825,7 +821,7 @@ export default function ScansPage() {
                 {formData.scan_type === 'port_scan' && (
                   <>
                     <div className="space-y-2">
-                      <Label>Scanner Tool</Label>
+                      <Label>{tl('common.scannerTool')}</Label>
                       <Select
                         value={formData.scanner}
                         onValueChange={(value) => setFormData({ ...formData, scanner: value })}
@@ -836,20 +832,20 @@ export default function ScansPage() {
                         <SelectContent>
                           <SelectItem value="naabu">
                             <div className="flex flex-col">
-                              <span>Naabu (Recommended)</span>
-                              <span className="text-xs text-muted-foreground">Fast, reliable port scanner</span>
+                              <span>{tl('common.naabuRecommended')}</span>
+                              <span className="text-xs text-muted-foreground">{tl('scans.fastReliablePortScanner')}</span>
                             </div>
                           </SelectItem>
                           <SelectItem value="masscan">
                             <div className="flex flex-col">
-                              <span>Masscan</span>
-                              <span className="text-xs text-muted-foreground">Fastest scanner, good for large ranges</span>
+                              <span>{tl('common.masscan')}</span>
+                              <span className="text-xs text-muted-foreground">{tl('scans.fastestScannerGoodForLarge')}</span>
                             </div>
                           </SelectItem>
                           <SelectItem value="nmap">
                             <div className="flex flex-col">
-                              <span>Nmap</span>
-                              <span className="text-xs text-muted-foreground">Most accurate, includes service detection</span>
+                              <span>{tl('common.nmap')}</span>
+                              <span className="text-xs text-muted-foreground">{tl('scans.mostAccurateIncludesServiceDetection')}</span>
                             </div>
                           </SelectItem>
                         </SelectContent>
@@ -860,14 +856,14 @@ export default function ScansPage() {
                       <NmapScanConfigurator value={nmapConfig} onChange={setNmapConfig} />
                     ) : (
                       <div className="space-y-2">
-                        <Label>Ports (optional)</Label>
+                        <Label>{tl('common.portsOptional')}</Label>
                         <Input
-                          placeholder="80,443,8080 or 1-1000 or - for all"
+                          placeholder={tl('scans.n804438080Or1')}
                           value={formData.ports}
                           onChange={(e) => setFormData({ ...formData, ports: e.target.value })}
                         />
                         <p className="text-xs text-muted-foreground">
-                          Leave empty to scan top 100 common ports
+                          {tl('scans.leaveEmptyToScanTop')}
                         </p>
                       </div>
                     )}
@@ -876,7 +872,7 @@ export default function ScansPage() {
 
                 {formData.scan_type !== 'themis_cspm' && (
                   <div className="space-y-2">
-                    <Label>Targets (optional, one per line)</Label>
+                    <Label>{tl('scans.targetsOptionalOnePerLine')}</Label>
                     <textarea
                       className="flex min-h-[100px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       placeholder="example.com&#10;sub.example.com&#10;192.168.1.1"
@@ -884,7 +880,7 @@ export default function ScansPage() {
                       onChange={(e) => setFormData({ ...formData, targets: e.target.value })}
                     />
                     <p className="text-xs text-muted-foreground">
-                      Leave empty to scan all assets in the organization
+                      {tl('scans.leaveEmptyToScanAll')}
                     </p>
                   </div>
                 )}
@@ -892,7 +888,7 @@ export default function ScansPage() {
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>
-                  Cancel
+                  {tl('common.cancel')}
                 </Button>
                 <Button onClick={handleCreateScan} disabled={submitting}>
                   {submitting ? (
@@ -903,7 +899,7 @@ export default function ScansPage() {
                   ) : (
                     <>
                       <Play className="h-4 w-4 mr-2" />
-                      Start Scan
+                      {tl('common.startScan')}
                     </>
                   )}
                 </Button>
@@ -916,17 +912,17 @@ export default function ScansPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Organization</TableHead>
-                <TableHead>Targets</TableHead>
-                <TableHead>Live Assets</TableHead>
-                <TableHead>Ports</TableHead>
-                <TableHead>Findings</TableHead>
-                <TableHead>Started</TableHead>
-                <TableHead>Duration</TableHead>
-                <TableHead className="w-[80px]">Actions</TableHead>
+                <TableHead>{tl('common.name')}</TableHead>
+                <TableHead>{tl('common.status')}</TableHead>
+                <TableHead>{tl('common.type')}</TableHead>
+                <TableHead>{tl('dashboard.breakdown.group.organization')}</TableHead>
+                <TableHead>{tl('common.targets')}</TableHead>
+                <TableHead>{tl('common.liveAssets')}</TableHead>
+                <TableHead>{tl('nav.ports')}</TableHead>
+                <TableHead>{tl('nav.findings')}</TableHead>
+                <TableHead>{tl('common.started')}</TableHead>
+                <TableHead>{tl('common.duration')}</TableHead>
+                <TableHead className="w-[80px]">{tl('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -939,7 +935,7 @@ export default function ScansPage() {
               ) : scans.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={11} className="text-center py-8 text-muted-foreground">
-                    No scans yet. Start a new scan to begin discovering vulnerabilities.
+                    {tl('scans.noScansYetStartA')}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -1043,7 +1039,7 @@ export default function ScansPage() {
                               1000
                           )}s`
                         : scan.status?.toLowerCase() === 'running'
-                        ? 'In progress...'
+                        ? tl('common.inProgress2')
                         : scan.status?.toLowerCase() === 'pending'
                         ? 'Waiting...'
                         : '—'}
@@ -1056,7 +1052,7 @@ export default function ScansPage() {
                             size="sm"
                             className="h-8 w-8 p-0 text-red-500 hover:text-red-600 hover:bg-red-500/10"
                             onClick={(e) => handleCancelScan(scan.id, e)}
-                            title="Cancel scan"
+                            title={tl('common.cancelScan')}
                           >
                             <StopCircle className="h-4 w-4" />
                           </Button>
@@ -1067,7 +1063,7 @@ export default function ScansPage() {
                             size="sm"
                             className="h-8 w-8 p-0 text-blue-500 hover:text-blue-600 hover:bg-blue-500/10"
                             onClick={(e) => handleRetryScan(scan.id, e)}
-                            title="Retry scan"
+                            title={tl('common.retryScan')}
                           >
                             <RefreshCw className="h-4 w-4" />
                           </Button>

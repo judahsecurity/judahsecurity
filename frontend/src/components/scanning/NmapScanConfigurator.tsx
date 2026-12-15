@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { AlertTriangle, Save, Trash2, Terminal } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 interface NmapOption {
   value: string;
@@ -84,6 +85,7 @@ interface Props {
 }
 
 export function NmapScanConfigurator({ value, onChange }: Props) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [techniques, setTechniques] = useState<NmapOption[]>([]);
   const [timings, setTimings] = useState<TimingOption[]>([]);
@@ -123,8 +125,8 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
         setPortLists(lists as PortList[]);
       } catch {
         toast({
-          title: 'Could not load nmap options',
-          description: 'Using built-in defaults. Check that the backend is reachable.',
+          title: tl('nmapScanConfigurator.couldNotLoadNmapOptions'),
+          description: tl('nmapScanConfigurator.usingBuiltInDefaultsCheck'),
           variant: 'destructive',
         });
       }
@@ -168,20 +170,20 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
   const handleSaveProfile = async () => {
     const name = profileName.trim();
     if (!name) {
-      toast({ title: 'Name required', description: 'Enter a name to save this profile.', variant: 'destructive' });
+      toast({ title: tl('common.nameRequired'), description: tl('nmapScanConfigurator.enterANameToSave'), variant: 'destructive' });
       return;
     }
     setSaving(true);
     try {
       await api.saveNmapProfile({ name, config: value });
-      toast({ title: 'Profile saved', description: `"${name}" is now reusable.` });
+      toast({ title: tl('common.profileSaved'), description: tl('nmapScanConfigurator.isNowReusable', { name }) });
       setProfileName('');
       await loadProfiles();
       setSelectedProfile(name);
     } catch (error: any) {
       toast({
-        title: 'Could not save profile',
-        description: error?.response?.data?.detail || 'Save failed.',
+        title: tl('nmapScanConfigurator.couldNotSaveProfile'),
+        description: error?.response?.data?.detail || tl('common.saveFailed2'),
         variant: 'destructive',
       });
     } finally {
@@ -192,13 +194,13 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
   const handleDeleteProfile = async (name: string) => {
     try {
       await api.deleteNmapProfile(name);
-      toast({ title: 'Profile deleted', description: `"${name}" removed.` });
+      toast({ title: tl('common.profileDeleted'), description: tl('nmapScanConfigurator.removed', { name }) });
       if (selectedProfile === name) setSelectedProfile('');
       await loadProfiles();
     } catch (error: any) {
       toast({
-        title: 'Could not delete profile',
-        description: error?.response?.data?.detail || 'Delete failed.',
+        title: tl('nmapScanConfigurator.couldNotDeleteProfile'),
+        description: error?.response?.data?.detail || tl('common.deleteFailed2'),
         variant: 'destructive',
       });
     }
@@ -216,17 +218,17 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
     <div className="space-y-4 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4">
       <div className="flex items-center gap-2">
         <Terminal className="h-4 w-4 text-emerald-400" />
-        <p className="text-sm font-medium">Custom Nmap Configuration</p>
+        <p className="text-sm font-medium">{tl('nmapScanConfigurator.customNmapConfiguration')}</p>
       </div>
 
       {/* Saved profiles */}
       {profiles.length > 0 && (
         <div className="space-y-2">
-          <Label>Start from a saved profile</Label>
+          <Label>{tl('nmapScanConfigurator.startFromASavedProfile')}</Label>
           <div className="flex items-center gap-2">
             <Select value={selectedProfile} onValueChange={loadProfile}>
               <SelectTrigger className="flex-1">
-                <SelectValue placeholder="Select a profile to load…" />
+                <SelectValue placeholder={tl('nmapScanConfigurator.selectAProfileToLoad')} />
               </SelectTrigger>
               <SelectContent>
                 {profiles.map((p) => (
@@ -251,7 +253,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
                 size="sm"
                 className="text-red-500 hover:text-red-600 hover:bg-red-500/10"
                 onClick={() => handleDeleteProfile(selectedProfileObj.name)}
-                title="Delete profile"
+                title={tl('common.deleteProfile')}
               >
                 <Trash2 className="h-4 w-4" />
               </Button>
@@ -263,7 +265,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
       {/* Technique + timing */}
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-2">
-          <Label>Scan technique</Label>
+          <Label>{tl('common.scanTechnique')}</Label>
           <Select value={value.nmap_scan_type} onValueChange={(v) => update({ nmap_scan_type: v })}>
             <SelectTrigger>
               <SelectValue />
@@ -281,7 +283,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
           </Select>
         </div>
         <div className="space-y-2">
-          <Label>Timing template</Label>
+          <Label>{tl('common.timingTemplate')}</Label>
           <Select
             value={String(value.timing)}
             onValueChange={(v) => update({ timing: parseInt(v, 10) })}
@@ -307,8 +309,8 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
       <div className="grid grid-cols-2 gap-3">
         <div className="flex items-center justify-between rounded-md border p-3">
           <div>
-            <Label className="cursor-pointer">Service / version detection</Label>
-            <p className="text-xs text-muted-foreground font-mono">-sV</p>
+            <Label className="cursor-pointer">{tl('nmapScanConfigurator.serviceVersionDetection')}</Label>
+            <p className="text-xs text-muted-foreground font-mono">{tl('common.sv')}</p>
           </div>
           <Switch
             checked={value.service_detection}
@@ -317,8 +319,8 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
         </div>
         <div className="flex items-center justify-between rounded-md border p-3">
           <div>
-            <Label className="cursor-pointer">OS detection</Label>
-            <p className="text-xs text-muted-foreground font-mono">-O (needs root)</p>
+            <Label className="cursor-pointer">{tl('common.osDetection')}</Label>
+            <p className="text-xs text-muted-foreground font-mono">{tl('nmapScanConfigurator.oNeedsRoot')}</p>
           </div>
           <Switch
             checked={value.os_detection}
@@ -329,7 +331,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
 
       {/* Ports */}
       <div className="space-y-2">
-        <Label>Ports</Label>
+        <Label>{tl('nav.ports')}</Label>
         <div className="flex items-center gap-2">
           <Select
             value=""
@@ -339,7 +341,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
             }}
           >
             <SelectTrigger className="w-[200px]">
-              <SelectValue placeholder="Use a preset…" />
+              <SelectValue placeholder={tl('nmapScanConfigurator.useAPreset')} />
             </SelectTrigger>
             <SelectContent>
               {portLists.map((l) => (
@@ -351,19 +353,19 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
           </Select>
           <Input
             className="flex-1 font-mono"
-            placeholder="80,443,8080 or 1-1000 or - for all"
+            placeholder={tl('scans.n804438080Or1')}
             value={value.ports || ''}
             onChange={(e) => update({ ports: e.target.value || null })}
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          Pick a preset to fill the box, then edit freely. Leave empty for nmap&apos;s top ports.
+          {tl('nmapScanConfigurator.pickAPresetToFill')}
         </p>
       </div>
 
       {/* NSE scripts */}
       <div className="space-y-2">
-        <Label>NSE scripts</Label>
+        <Label>{tl('common.nseScripts')}</Label>
         <div className="space-y-3">
           {nseGroups.map((group) => (
             <div key={group.group} className="space-y-2">
@@ -389,7 +391,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
         <div className="flex items-center gap-2 pt-1">
           <Input
             className="flex-1 font-mono"
-            placeholder="Add custom scripts, comma-separated (e.g. http-enum,smb-vuln*)"
+            placeholder={tl('nmapScanConfigurator.addCustomScriptsCommaSeparated')}
             value={customScripts}
             onChange={(e) => setCustomScripts(e.target.value)}
             onKeyDown={(e) => {
@@ -400,7 +402,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
             }}
           />
           <Button type="button" variant="outline" size="sm" onClick={applyCustomScripts}>
-            Add
+            {tl('common.add')}
           </Button>
         </div>
         {value.nse_scripts.length > 0 && (
@@ -411,7 +413,7 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
                 variant="secondary"
                 className="cursor-pointer font-mono"
                 onClick={() => toggleScript(s, false)}
-                title="Click to remove"
+                title={tl('nmapScanConfigurator.clickToRemove')}
               >
                 {s} ✕
               </Badge>
@@ -425,15 +427,14 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
         <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5">
           <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
           <p className="text-xs text-muted-foreground">
-            SYN/UDP/ACK techniques and OS detection need raw-socket (root) privileges on the scanner.
-            If the scanner runs unprivileged, nmap falls back to a TCP connect scan.
+            {tl('nmapScanConfigurator.synUdpAckTechniquesAnd')}
           </p>
         </div>
       )}
 
       {/* Command preview */}
       <div className="space-y-1">
-        <Label>Command preview</Label>
+        <Label>{tl('common.commandPreview')}</Label>
         <div className="rounded-md border bg-background p-3 font-mono text-xs overflow-x-auto">
           <code className="text-emerald-400 whitespace-nowrap">{commandPreview}</code>
         </div>
@@ -443,13 +444,13 @@ export function NmapScanConfigurator({ value, onChange }: Props) {
       <div className="flex items-center gap-2 border-t pt-3">
         <Input
           className="flex-1"
-          placeholder="Save this configuration as… (profile name)"
+          placeholder={tl('nmapScanConfigurator.saveThisConfigurationAsProfile')}
           value={profileName}
           onChange={(e) => setProfileName(e.target.value)}
         />
         <Button type="button" variant="outline" size="sm" onClick={handleSaveProfile} disabled={saving}>
           <Save className="h-4 w-4 mr-2" />
-          {saving ? 'Saving…' : 'Save profile'}
+          {saving ? tl('common.saving') : tl('common.saveProfile')}
         </Button>
       </div>
     </div>

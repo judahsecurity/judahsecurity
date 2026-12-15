@@ -12,10 +12,12 @@ import {
 } from '@/components/ui/select';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useI18n } from '@/i18n';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
+  const { t } = useI18n();
   const { toast } = useToast();
   const [loaded, setLoaded] = useState(false);
   const [enabled, setEnabled] = useState(false);
@@ -52,9 +54,9 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
         min_severity: minSeverity,
       });
       setChatIds((data.telegram_chat_ids || []).join(', '));
-      toast({ title: 'Saved', description: 'Notification settings updated' });
+      toast({ title: t('common.saved'), description: t('telegramNotificationsCard.notificationSettingsUpdated') });
     } catch (error) {
-      toast({ title: 'Error', description: getApiErrorMessage(error, 'Failed to save notification settings'), variant: 'destructive' });
+      toast({ title: t('common.error'), description: getApiErrorMessage(error, t('errors.failedToSaveNotificationSettings')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -67,10 +69,10 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
       const { results } = await api.sendTestNotification(orgId);
       const failed = Object.entries(results).filter(([, status]) => status !== 'sent');
       toast(failed.length
-        ? { title: 'Some chats failed', description: failed.map(([id, why]) => `${id}: ${why}`).join('; '), variant: 'destructive' }
-        : { title: 'Test sent', description: `Delivered to ${Object.keys(results).length} chat(s)` });
+        ? { title: t('telegramNotificationsCard.someChatsFailed'), description: failed.map(([id, why]) => `${id}: ${why}`).join('; '), variant: 'destructive' }
+        : { title: t('common.testSent'), description: t('telegramNotificationsCard.deliveredToChatS', { resultsCount: Object.keys(results).length }) });
     } catch (error) {
-      toast({ title: 'Test failed', description: getApiErrorMessage(error, 'Could not send a test message'), variant: 'destructive' });
+      toast({ title: t('common.testFailed'), description: getApiErrorMessage(error, t('errors.couldNotSendATestMessage')), variant: 'destructive' });
     } finally {
       setBusy(null);
     }
@@ -81,42 +83,40 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Bell className="h-5 w-5" />
-          Telegram Notifications
+          {t('common.telegramNotifications')}
         </CardTitle>
         <CardDescription>
-          Send a short summary to Telegram when an agent run ends or the agent files a finding.
-          Messages contain the title, severity and asset only, never evidence. Admins only.
+          {t('telegramNotificationsCard.sendAShortSummaryTo')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         {!loaded ? (
           <div className="flex items-center gap-2 text-muted-foreground text-sm py-4">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading settings…
+            <Loader2 className="h-4 w-4 animate-spin" /> {t('settings.commonCrawl.loading')}
           </div>
         ) : (
           <>
             <div className="flex items-center justify-between">
               <div>
-                <p className="font-medium">Enable Telegram</p>
-                <p className="text-sm text-muted-foreground">Requires TELEGRAM_BOT_TOKEN on the server.</p>
+                <p className="font-medium">{t('common.enableTelegram')}</p>
+                <p className="text-sm text-muted-foreground">{t('telegramNotificationsCard.requiresTelegramBotTokenOn')}</p>
               </div>
               <Switch checked={enabled} onCheckedChange={setEnabled} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="tg-chats">Chat IDs</Label>
+              <Label htmlFor="tg-chats">{t('common.chatIds')}</Label>
               <Input id="tg-chats" value={chatIds} onChange={(e) => setChatIds(e.target.value)}
-                     placeholder="-1001234567890, @your_channel" />
+                     placeholder={t('telegramNotificationsCard.n1001234567890YourChannel')} />
               <p className="text-xs text-muted-foreground">
-                Add the bot to a group or channel, send it a message, then use that chat&apos;s numeric ID
-                (groups start with -100). Up to 10, comma separated.
+                {t('telegramNotificationsCard.addTheBotToA')}
               </p>
             </div>
             <div className="flex items-center justify-between">
-              <p className="font-medium">New findings</p>
+              <p className="font-medium">{t('common.newFindings')}</p>
               <Switch checked={notifyFindings} onCheckedChange={setNotifyFindings} />
             </div>
             <div className="space-y-2">
-              <Label>Minimum finding severity</Label>
+              <Label>{t('telegramNotificationsCard.minimumFindingSeverity')}</Label>
               <Select value={minSeverity} onValueChange={setMinSeverity}>
                 <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -125,17 +125,17 @@ export function TelegramNotificationsCard({ orgId }: { orgId: number | null }) {
               </Select>
             </div>
             <div className="flex items-center justify-between">
-              <p className="font-medium">Agent run finished</p>
+              <p className="font-medium">{t('telegramNotificationsCard.agentRunFinished')}</p>
               <Switch checked={notifyRuns} onCheckedChange={setNotifyRuns} />
             </div>
             <div className="flex gap-2 pt-4 border-t">
               <Button onClick={save} disabled={busy !== null || !orgId}>
                 {busy === 'save' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
-                Save Notification Settings
+                {t('telegramNotificationsCard.saveNotificationSettings')}
               </Button>
               <Button variant="outline" onClick={sendTest} disabled={busy !== null || !orgId}>
                 {busy === 'test' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
-                Send test message
+                {t('telegramNotificationsCard.sendTestMessage')}
               </Button>
             </div>
           </>
