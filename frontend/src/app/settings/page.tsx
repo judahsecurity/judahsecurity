@@ -638,6 +638,12 @@ export default function SettingsPage() {
             <Button asChild variant="outline">
               <a href="/settings/prompts">{t('settings.agent.prompts')}</a>
             </Button>
+            <Button asChild variant="outline">
+              <a href="/settings/agents">{t('settings.agent.agents')}</a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href="/agent/assistants">{t('settings.agent.assistants')}</a>
+            </Button>
           </CardContent>
         </Card>
 

@@ -2494,6 +2494,10 @@ class AgentOrchestrator:
                     from app.services.agent.prompt_overrides import commander_extras
 
                     extra_docs, commander_override = await asyncio.to_thread(commander_extras, org_id)
+                    # Tool catalog overrides (f5, P24): descriptions, hidden tools.
+                    from app.services.agent.tool_overrides import apply_to_docs
+
+                    available_tools = await asyncio.to_thread(apply_to_docs, available_tools, org_id)
                     available_tools += extra_docs
                 except Exception:
                     logger.debug("org prompt extras skipped", exc_info=True)
@@ -4786,17 +4790,37 @@ class AgentOrchestrator:
                 and state.get("execution_trace")):
             return None, ""
         try:
+            # Commander wrap-up from the org's agent definition (f5, E21):
+            # editable instructions, code-owned output contract; extra turns
+            # re-ask only when a reply has no parseable lead list.
+            instructions, turns = None, 1
+            try:
+                from app.services.agent.agent_definitions import commander_wrapup
+
+                instructions, turns = await asyncio.to_thread(
+                    commander_wrapup, state.get("organization_id"))
+            except Exception:
+                logger.debug("commander wrap-up definition skipped", exc_info=True)
             llm = self._resolve_llm(state, LLMTask.REPORT)
-            response = await _ledger_llm_call(
-                llm, [HumanMessage(content=settlement.build_settlement_prompt(dict(state)))],
-                kind="agent_settlement",
-                target=(state.get("target_info") or {}).get("primary_target") or "",
-                phase=state.get("current_phase", "informational"),
-                timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
-            )
             from app.services.agent.observability import model_id, record_llm_usage
-            record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
-            leads = settlement.parse_settlement_leads(llm_text(response.content))
+
+            convo = [HumanMessage(content=settlement.build_settlement_prompt(
+                dict(state), instructions=instructions))]
+            leads = []
+            for attempt in range(max(1, turns)):
+                response = await _ledger_llm_call(
+                    llm, convo,
+                    kind="agent_settlement",
+                    target=(state.get("target_info") or {}).get("primary_target") or "",
+                    phase=state.get("current_phase", "informational"),
+                    timeout=float(getattr(settings, "AGENT_SETTLEMENT_TIMEOUT_SECONDS", 45)),
+                )
+                record_llm_usage(state, response, task=LLMTask.REPORT, model=model_id(llm))
+                reply = llm_text(response.content)
+                leads = settlement.parse_settlement_leads(reply)
+                if leads or settlement.has_lead_array(reply) or attempt + 1 >= turns:
+                    break
+                convo = convo + [AIMessage(content=reply), HumanMessage(content=settlement.RETRY_NOTE)]
             brain, outcomes = settlement.apply_settlement_leads(dict(state), leads)
         except Exception as exc:
             logger.warning("Budget settlement skipped: %s", type(exc).__name__)

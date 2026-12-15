@@ -124,8 +124,16 @@ def run_report_review(vuln_id: int, body: ReportReviewRequest, request: Request,
         raise HTTPException(status_code=404, detail="Finding has no organization")
 
     asset = db.query(Asset).filter(Asset.id == vuln.asset_id).first()
-    draft = (body.draft or "").strip() or report_review.build_draft_from_finding(
-        vuln, asset.value if asset else None)
+    # A reporter-agent draft (f5) is reviewed when the analyst sent no draft
+    # and has not discarded it; its model then counts as the subject model.
+    stored_draft = (vuln.metadata_ or {}).get("report_draft") if isinstance(vuln.metadata_, dict) else None
+    if not isinstance(stored_draft, dict) or stored_draft.get("status") == "discarded":
+        stored_draft = None
+    draft = (body.draft or "").strip() or (
+        str(stored_draft.get("markdown") or "").strip() if stored_draft else "") or \
+        report_review.build_draft_from_finding(vuln, asset.value if asset else None)
+    if stored_draft and not (body.draft or "").strip() and not body.subject_model:
+        body.subject_model = str(stored_draft.get("model") or "") or None
     if not draft:
         raise HTTPException(status_code=422, detail="The finding has no content to review")
     rules = body.program_rules.strip()

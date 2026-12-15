@@ -960,6 +960,14 @@ class Settings(BaseSettings):
     # person (or the AI reviewer). Default on; false restores the old behaviour.
     AGENT_AUTONOMOUS_NEVER_AUTO_HUMAN: bool = True
     AGENT_CUSTOM_PROMPTS_ENABLED: bool = True
+    # f5 (docs/parity/f5-agent-definitions.md): org agent definitions
+    # (built-in role changes, custom specialists, wrap-up) and tool catalog
+    # overrides. Additive: nothing changes until an admin saves one.
+    AGENT_DEFINITIONS_ENABLED: bool = True
+    AGENT_TOOL_OVERRIDES_ENABLED: bool = True
+    # User-created chat assistants (read-only tools; start_run only when an
+    # admin grants it). Off by default.
+    AGENT_CUSTOM_ASSISTANTS: bool = False
     # Workspace browser on top of the P13b session workspace
     # (AGENT_WORKSPACE_DIR, services/agent/workspace.py): chat attachments,
     # scripts the agent ran, mirrored sandbox task files, saved artifacts

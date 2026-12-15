@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { ReportDraftPanel } from '@/components/findings/ReportDraftPanel';
 import { cn, formatDate } from '@/lib/utils';
 
 const ROLES = ['proof', 'baseline', 'verification', 'retest', 'supporting'] as const;
@@ -355,6 +356,7 @@ export function FindingEvidencePanel({ findingId, canEdit = true }: { findingId:
       </li>)}</ol>
     </details>
 
+    <ReportDraftPanel findingId={findingId} canEdit={canEdit} />
     <ReportReviewPanel findingId={findingId} canEdit={canEdit} />
 
     {(view.history.length > 0 || view.report_state_history.length > 0) && <details className="rounded-md border p-3">
