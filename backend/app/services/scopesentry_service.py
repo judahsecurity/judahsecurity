@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from app.services.asset_import_merge import (
     MergeStats, inert_text, link_technology, upsert_host, upsert_port, upsert_url,
 )
+from app.services.asset_scope_rules import UNAVAILABLE_MESSAGE, AssetRulesUnavailable
 from app.services.import_scope import ImportScope, is_ip, normalize_host
 
 logger = logging.getLogger(__name__)
@@ -377,6 +378,9 @@ def sync_integration(db: Session, integration: Any, *, client: Optional[ScopeSen
     except ScopeSentryError as exc:
         db.rollback()
         report["error"] = str(exc)
+    except AssetRulesUnavailable:
+        db.rollback()
+        report["error"] = UNAVAILABLE_MESSAGE
     except Exception as exc:  # never leak a traceback to the API caller
         db.rollback()
         logger.exception("ScopeSentry sync failed for integration %s", getattr(integration, "id", "?"))

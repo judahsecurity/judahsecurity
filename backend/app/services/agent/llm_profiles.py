@@ -344,6 +344,65 @@ def extra_body_supported(provider_format: str) -> bool:
     return provider_format in OPENAI_WIRE_FORMATS
 
 
+# ── f6: rate limits and reasoning controls ─────────────────────────────────
+
+REASONING_EFFORTS = ("minimal", "low", "medium", "high")
+THINKING_MIN, THINKING_MAX = 1024, 128_000
+
+
+def thinking_supported(provider_format: str) -> bool:
+    """Anthropic extended thinking (``thinking.budget_tokens``)."""
+    return provider_format == "anthropic"
+
+
+def reasoning_effort_supported(provider_format: str) -> bool:
+    """OpenAI ``reasoning_effort`` (OpenAI and OpenAI-compatible endpoints)."""
+    return provider_format in ("openai", "openai_compatible")
+
+
+def validate_reasoning_fields(provider_format: str, *, rate_per_second: Any = None,
+                              rate_per_minute: Any = None, thinking_budget_tokens: Any = None,
+                              reasoning_effort: Any = None,
+                              max_output_tokens: Any = None) -> dict:
+    """Normalised values; ValueError with an operator-readable reason."""
+    out: dict = {}
+    if rate_per_second in ("", None):
+        out["rate_per_second"] = None
+    else:
+        rps = float(rate_per_second)
+        if not 0 < rps <= 1000:
+            raise ValueError("rate_per_second must be greater than 0 and at most 1000")
+        out["rate_per_second"] = rps
+    if rate_per_minute in ("", None):
+        out["rate_per_minute"] = None
+    else:
+        rpm = int(rate_per_minute)
+        if not 1 <= rpm <= 100_000:
+            raise ValueError("rate_per_minute must be between 1 and 100000")
+        out["rate_per_minute"] = rpm
+    if thinking_budget_tokens in ("", None, 0):
+        out["thinking_budget_tokens"] = None
+    else:
+        budget = int(thinking_budget_tokens)
+        if not thinking_supported(provider_format):
+            raise ValueError("thinking_budget_tokens is only sent for Anthropic profiles")
+        if not THINKING_MIN <= budget <= THINKING_MAX:
+            raise ValueError(f"thinking_budget_tokens must be between {THINKING_MIN} and {THINKING_MAX}")
+        if max_output_tokens and int(max_output_tokens) <= budget:
+            raise ValueError("max_output_tokens must be larger than thinking_budget_tokens")
+        out["thinking_budget_tokens"] = budget
+    effort = str(reasoning_effort or "").strip().lower()
+    if not effort:
+        out["reasoning_effort"] = None
+    else:
+        if not reasoning_effort_supported(provider_format):
+            raise ValueError("reasoning_effort is only sent for OpenAI and OpenAI-compatible profiles")
+        if effort not in REASONING_EFFORTS:
+            raise ValueError(f"reasoning_effort must be one of {', '.join(REASONING_EFFORTS)}")
+        out["reasoning_effort"] = effort
+    return out
+
+
 def same_origin(a: Optional[str], b: Optional[str]) -> bool:
     """True if two URLs send to the same scheme, host and port.
 
@@ -492,6 +551,10 @@ def build_profile_chat_model(
         pinner=pinner,
         extra_body=((profile.get_extra_body() if hasattr(profile, "get_extra_body") else None)
                     if extra_body_supported(fmt) else None),
+        thinking_budget_tokens=(getattr(profile, "thinking_budget_tokens", None)
+                                if thinking_supported(fmt) else None),
+        reasoning_effort=((getattr(profile, "reasoning_effort", "") or None)
+                          if reasoning_effort_supported(fmt) else None),
     )
 
 
@@ -520,6 +583,10 @@ class ProfileRef:
     extra_body_: dict = None  # type: ignore[assignment]
     posture_status: str = "unknown"
     updated_at: Any = None
+    rate_per_second: Optional[float] = None
+    rate_per_minute: Optional[int] = None
+    thinking_budget_tokens: Optional[int] = None
+    reasoning_effort: str = ""
 
     def get_api_key(self) -> Optional[str]:
         return self.api_key
@@ -555,6 +622,10 @@ def detach(row: Any) -> ProfileRef:
         extra_body_=row.get_extra_body() if hasattr(row, "get_extra_body") else {},
         posture_status=getattr(row, "posture_status", "unknown") or "unknown",
         updated_at=row.updated_at,
+        rate_per_second=getattr(row, "rate_per_second", None),
+        rate_per_minute=getattr(row, "rate_per_minute", None),
+        thinking_budget_tokens=getattr(row, "thinking_budget_tokens", None),
+        reasoning_effort=getattr(row, "reasoning_effort", "") or "",
     )
 
 

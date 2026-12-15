@@ -497,10 +497,15 @@ def import_bbot_from_workspace(organization_id: int, session_id: str, rel: str, 
     if found["truncated"]:
         raise ValueError(f"file is larger than the {limit // (1024 * 1024)} MiB import limit")
     with SessionLocal() as db:
+        from app.services.asset_scope_rules import UNAVAILABLE_MESSAGE, AssetRulesUnavailable
+
         try:
-            result = import_bbot_file(db, organization_id, found["data"], dry_run=dry_run)
+            result = import_bbot_file(db, organization_id, found["data"], dry_run=dry_run,
+                                      session_id=session_id)
         except BbotParseError as exc:
             raise ValueError(str(exc)) from exc
+        except AssetRulesUnavailable as exc:
+            raise ValueError(UNAVAILABLE_MESSAGE) from exc
     counts = {k: v for k, v in result.items() if isinstance(v, int) and not isinstance(v, bool)}
     platform_audit.record("asset.import_bbot", organization_id=organization_id,
                           actor=f"agent:session:{session_id}"[:200], target=found["path"],

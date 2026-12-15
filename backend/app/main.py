@@ -47,6 +47,8 @@ from app.api.routes import github_secrets as github_secrets_router
 from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
+from app.api.routes import asset_scope_rules as asset_scope_rules_router
+from app.api.routes import agent_integrations as agent_integrations_router
 from app.api.routes import agent_run_work as agent_run_work_router
 from app.api.routes import agent_orchestrator_chat as agent_orchestrator_chat_router
 from app.api.routes import agent_target_gate as agent_target_gate_router
@@ -96,6 +98,7 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts
+from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — asset block/allow rules, OOB pin + enrichment settings (f6)
 from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
 from app.models.agent_target_gate import AgentTargetExemption, AgentTargetExemptionEvent  # noqa: F401 — target-gate exemptions + history (n5)
 from app.models.agent_adb import AgentAdbEndpoint  # noqa: F401 — registered ADB device endpoints (n7)
@@ -289,6 +292,8 @@ app.include_router(github_secrets_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
+app.include_router(asset_scope_rules_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_integrations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_work_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_orchestrator_chat_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_target_gate_router.router, prefix=settings.API_PREFIX)
@@ -955,6 +960,11 @@ def apply_oracle_migrations():
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_status VARCHAR(16) NOT NULL DEFAULT 'unknown'",
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_checked_at TIMESTAMP",
         "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS posture_result JSON",
+        # f6: per-profile shared rate limit and reasoning controls.
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS rate_per_second DOUBLE PRECISION",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS rate_per_minute INTEGER",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS thinking_budget_tokens INTEGER",
+        "ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS reasoning_effort VARCHAR(16)",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS category_id INTEGER",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP",

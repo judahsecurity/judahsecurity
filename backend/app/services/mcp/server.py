@@ -1407,7 +1407,7 @@ class MCPServer:
                 "confusion (RS256->HS256), weak HMAC secret cracking, 'jku'/'kid' injection, "
                 "and claim tampering. Pass the raw JWT plus jwt_tool flags. "
                 "Examples: '<JWT>' (decode + scan), '<JWT> -X a' (alg:none exploit), "
-                "'<JWT> -C -d /usr/share/wordlists/rockyou.txt' (crack HMAC secret), "
+                "'<JWT> -C -d /opt/wordlists/jwt-secrets-common.txt' (crack HMAC secret), "
                 "'<JWT> -T' (interactive tamper — avoid in agent mode), "
                 "'<JWT> -X k -pk public.pem' (RS256->HS256 key confusion). "
                 "Use after you capture a JWT from a cookie, Authorization header, or JS bundle."
@@ -2614,6 +2614,10 @@ class MCPServer:
         try:
             if sub == "health":
                 result = await asyncio.to_thread(ish.health)
+                # f6 (T47): the org's pinned OOB server / SSRF URL (never the token).
+                from app.services.agent.integration_settings import agent_oob_context
+
+                result = {**result, **await asyncio.to_thread(agent_oob_context)}
             elif sub == "register":
                 server, token = _server_token(parts[1:])
                 result = await asyncio.to_thread(ish.register, server, token)

@@ -442,6 +442,57 @@ export interface AdbEndpointInput {
   enabled?: boolean;
 }
 
+/** f6: asset block/allow rule (org-wide, or one agent run when session_id is set). */
+export interface AssetScopeRule {
+  id: number;
+  organization_id: number;
+  session_id: string | null;
+  action: 'block' | 'allow';
+  kind: 'domain_suffix' | 'exact_host' | 'cidr' | 'regex';
+  pattern: string;
+  note: string;
+  enabled: boolean;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export type AssetScopeRuleInput = Pick<AssetScopeRule, 'action' | 'kind' | 'pattern'> & {
+  note?: string;
+  enabled?: boolean;
+  session_id?: string | null;
+};
+
+export interface AssetScopeRuleTest {
+  host: string;
+  allowed: boolean;
+  reason: string;
+  rule_id: number | null;
+  org_scope?: { in_scope: boolean; reason: string } | null;
+}
+
+/** f6: pinned OOB server, SSRF verification URL and asset enrichment switch. */
+export interface AgentIntegrationSettings {
+  oob_server: string;
+  oob_token: string;
+  has_oob_token: boolean;
+  oob_pinned: boolean;
+  ssrf_verification_url: string;
+  asset_enrichment: 'on' | 'off';
+  asset_enrichment_available: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface OobTestResult {
+  ok: boolean;
+  server: string;
+  pinned: boolean;
+  payload_domain?: string;
+  interactions?: number;
+  error?: string;
+}
+
 export interface TargetGateExemption {
   id: number;
   organization_id: number;
@@ -2643,6 +2694,12 @@ export interface LlmProfile {
   posture_status: 'unknown' | 'pass' | 'fail';
   posture_checked_at: string | null;
   posture_result: LlmPostureResult | null;
+  /** f6: shared request rate limit (null = unlimited). */
+  rate_per_second: number | null;
+  rate_per_minute: number | null;
+  /** f6: Anthropic extended thinking budget; OpenAI reasoning_effort ('' = off). */
+  thinking_budget_tokens: number | null;
+  reasoning_effort: '' | 'minimal' | 'low' | 'medium' | 'high';
   created_at: string | null;
   updated_at: string | null;
 }
@@ -3450,6 +3507,45 @@ class ApiClient {
 
   async removeTargetGateExemption(id: number, reason: string): Promise<TargetGateExemption> {
     const response = await this.client.delete(`/agent/target-gate/exemptions/${id}`, { params: { reason } });
+    return response.data;
+  }
+
+  async getAssetScopeRules(sessionId?: string): Promise<{ rules: AssetScopeRule[]; kinds: string[]; actions: string[] }> {
+    const response = await this.client.get('/asset-rules', { params: sessionId ? { session_id: sessionId } : {} });
+    return response.data;
+  }
+
+  async createAssetScopeRule(body: AssetScopeRuleInput): Promise<AssetScopeRule> {
+    const response = await this.client.post('/asset-rules', body);
+    return response.data;
+  }
+
+  async updateAssetScopeRule(id: number, body: Partial<AssetScopeRuleInput>): Promise<AssetScopeRule> {
+    const response = await this.client.put(`/asset-rules/${id}`, body);
+    return response.data;
+  }
+
+  async deleteAssetScopeRule(id: number): Promise<void> {
+    await this.client.delete(`/asset-rules/${id}`);
+  }
+
+  async testAssetScopeRules(host: string, sessionId?: string): Promise<AssetScopeRuleTest> {
+    const response = await this.client.post('/asset-rules/test', { host, session_id: sessionId || null });
+    return response.data;
+  }
+
+  async getAgentIntegrationSettings(): Promise<AgentIntegrationSettings> {
+    const response = await this.client.get('/agent/integrations');
+    return response.data;
+  }
+
+  async updateAgentIntegrationSettings(body: Partial<Pick<AgentIntegrationSettings, 'oob_server' | 'oob_token' | 'ssrf_verification_url' | 'asset_enrichment'>>): Promise<AgentIntegrationSettings> {
+    const response = await this.client.put('/agent/integrations', body);
+    return response.data;
+  }
+
+  async testOobServer(): Promise<OobTestResult> {
+    const response = await this.client.post('/agent/integrations/oob/test');
     return response.data;
   }
 

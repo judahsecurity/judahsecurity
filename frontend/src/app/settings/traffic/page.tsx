@@ -25,6 +25,8 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { RewriteRulesCard, SigningHooksCard } from '@/components/settings/TrafficRulesCards';
 import { TargetGateCard } from '@/components/settings/TargetGateCard';
+import { AssetScopeRulesCard } from '@/components/settings/AssetScopeRulesCard';
+import { OobIntegrationCard } from '@/components/settings/OobIntegrationCard';
 
 const SELECT = 'h-9 rounded-md border bg-background px-2 text-sm';
 const HOUR = 3600;
@@ -377,7 +379,9 @@ function ProxyPoolCard({ settings, onSave }: {
   );
 }
 
-const SEARCH_LABELS: Record<string, string> = { tavily: 'Tavily', brave: 'Brave Search' };
+const SEARCH_LABELS: Record<string, string> = { tavily: 'Tavily', brave: 'Brave Search', duckduckgo: 'DuckDuckGo (no key)' };
+// f6 (P43): keyless backends are only used when selected; they have no key field.
+const KEYLESS_SEARCH = new Set(['duckduckgo']);
 
 function WebSearchCard({ settings, onSave }: {
   settings: AgentTrafficSettings; onSave: (patch: Partial<AgentTrafficSettings>) => Promise<void>;
@@ -421,7 +425,7 @@ function WebSearchCard({ settings, onSave }: {
             {Object.keys(SEARCH_LABELS).map((name) => <option key={name} value={name}>{SEARCH_LABELS[name]}</option>)}
           </select></div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {Object.keys(SEARCH_LABELS).map((name) => (
+          {Object.keys(SEARCH_LABELS).filter((name) => !KEYLESS_SEARCH.has(name)).map((name) => (
             <div key={name} className="space-y-1"><Label>{SEARCH_LABELS[name]} API key</Label>
               <Input type="password" value={keys[name] || ''} onChange={(e) => setKeys({ ...keys, [name]: e.target.value })} /></div>
           ))}
@@ -515,6 +519,8 @@ export default function TrafficSettingsPage() {
             <IdentificationCard key={`id-${settings.identification_user_agent}-${settings.retention_seconds}`} settings={settings} onSave={save} />
             <EgressAndEvidenceCard key={`eg-${settings.egress_profile}-${settings.full_body_max_bytes}`} settings={settings} onSave={save} />
             <TargetGateCard />
+            <AssetScopeRulesCard />
+            <OobIntegrationCard />
             <RewriteRulesCard />
             <SigningHooksCard />
             <ProxyPoolCard settings={settings} onSave={save} />

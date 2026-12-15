@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from app.api.deps import require_analyst
 from app.models.user import User
 from app.services import bbot_ingest
+from app.services.asset_scope_rules import UNAVAILABLE_MESSAGE, AssetRulesUnavailable
 from app.services.platform_audit import record as audit
 
 router = APIRouter(prefix="/imports", tags=["Asset imports"])
@@ -49,6 +50,8 @@ async def import_bbot(
         result = await asyncio.to_thread(_run_import, org_id, content, dry_run)
     except bbot_ingest.BbotParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    except AssetRulesUnavailable:
+        raise HTTPException(status_code=503, detail=UNAVAILABLE_MESSAGE) from None
     if not dry_run:
         audit("asset.import_bbot", user=current_user, organization_id=org_id,
               target=(file.filename or "")[:200], request=request,

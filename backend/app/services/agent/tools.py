@@ -4112,6 +4112,9 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             elif tool_name == "adb":
                 from app.services.agent.adb_access import gate_view as _adb_gate_view
                 _gate_name, _gate_args = _adb_gate_view(tool_name, tool_args)
+            # f6: add_asset outside the run's declared scope is confirmed by default.
+            elif tool_name == "add_asset":
+                _gate_name, _gate_args = await self._add_asset_gate_view(tool_args or {})
             gate_result = (await _gate_tool(_gate_name, _gate_args, org_id, _sess)
                            if _gate_name else {"decision": "auto"})
             if gate_result.get("decision") == "deny":
@@ -5890,6 +5893,10 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         if len(parts) > 2:
             root = ".".join(parts[-2:])
 
+        # f6: an asset created for a finding is monitored only when it is in
+        # the run's declared scope.
+        from app.services.agent.agent_assets import in_run_scope
+
         new_asset = Asset(
             organization_id=org_id,
             name=target_clean,
@@ -5898,11 +5905,41 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             root_domain=root,
             discovery_source="agent",
             status=AssetStatus.DISCOVERED,
-            is_monitored=True,
+            is_monitored=in_run_scope(target_clean, self._run_scope_hosts()),
         )
         db.add(new_asset)
         db.flush()
         return new_asset
+
+    def _run_scope_hosts(self) -> List[str]:
+        """The run's declared scope: session scope, seed target, identities, exemptions."""
+        try:
+            from app.services.agent.assessment_scope import allowed_hosts
+
+            return sorted(allowed_hosts(self))
+        except Exception:
+            logger.debug("run scope unavailable for add_asset", exc_info=True)
+            return []
+
+    async def _add_asset_gate_view(self, tool_args: Dict[str, Any]) -> tuple:
+        """f6: an add_asset outside the run's declared scope is gated under its own
+        policy name (``add_asset_out_of_run_scope``, confirm by default)."""
+        from app.core.config import settings as _settings
+        from app.services.agent.agent_assets import OUT_OF_RUN_SCOPE_POLICY, classify_standalone
+
+        args = tool_args or {}
+        if not getattr(_settings, "AGENT_ADD_ASSET_SCOPE_CHECK", True):
+            return "add_asset", args
+        _, org_id = get_tenant_context()
+        value = str(args.get("value") or "")
+        if not org_id or not value.strip():
+            return "add_asset", args
+        verdict = await asyncio.to_thread(
+            classify_standalone, int(org_id), value, session_id=current_session_id.get(),
+            run_hosts=self._run_scope_hosts())
+        if verdict.get("decision") == "org_scope":
+            return OUT_OF_RUN_SCOPE_POLICY, {**args, "scope_reason": verdict.get("reason", "")}
+        return "add_asset", args
 
     @_in_worker_thread
     def add_asset(
@@ -5912,17 +5949,22 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         description: Optional[str] = None,
         **kwargs: Any,
     ) -> str:
-        """Add a target to the asset inventory so it can be scanned and receive findings.
+        """Add an in-scope target to the asset inventory so it can be scanned and receive findings.
 
-        Use this when a target URL/domain/IP is not yet in the database. The asset
-        will be created with status=discovered and can then be used with create_finding,
-        query_assets, and scan tools.
+        Use this when a target URL/domain/IP is not yet in the database. Only
+        hosts in the organization's scope are added (asset block/allow rules
+        and the Rules of Engagement apply). A host outside this run's declared
+        scope needs an operator's approval and is added unmonitored. A host
+        outside the organization's scope is recorded as a fact, not an asset.
 
         Args:
             value: The hostname, domain, IP, or URL to add (e.g. "test-git.glensserver.com")
             asset_type: Optional override — DOMAIN, SUBDOMAIN, IP_ADDRESS, URL, etc. Auto-detected if omitted.
             description: Optional description of the asset.
         """
+        from app.core.config import settings as _settings
+        from app.services.agent.agent_assets import classify, record_refused
+
         _, org_id = get_tenant_context()
         if not org_id:
             return "Error: No organization context."
@@ -5930,9 +5972,31 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             return "Error: 'value' is required (hostname, domain, IP, or URL)."
 
         target_clean = self._extract_hostname(value.strip())
+        session_id = current_session_id.get()
+        scope_check = bool(getattr(_settings, "AGENT_ADD_ASSET_SCOPE_CHECK", True))
 
         db = SessionLocal()
         try:
+            verdict = {"decision": "run_scope", "host": target_clean, "reason": "scope check off"}
+            if scope_check:
+                verdict = classify(db, int(org_id), value.strip(), session_id=session_id,
+                                   run_hosts=self._run_scope_hosts())
+                decision = verdict["decision"]
+                if decision == "rules_unavailable":
+                    from app.services.asset_scope_rules import UNAVAILABLE_MESSAGE
+
+                    return f"Error: {UNAVAILABLE_MESSAGE}"
+                if decision in ("blocked", "out_of_scope"):
+                    host = verdict.get("host") or target_clean
+                    kind = record_refused(int(org_id), session_id, host, verdict["reason"],
+                                          description=description or "")
+                    stored = {"fact": "recorded as a fact", "note": "recorded as a note"}.get(
+                        kind, "already recorded")
+                    return (f"Not added: {host} is {decision.replace('_', ' ')} "
+                            f"({verdict['reason']}). {stored.capitalize()}; it is not an asset "
+                            "and must not be tested. If it should be in scope, ask the operator.")
+                target_clean = verdict.get("host") or target_clean
+
             existing = (
                 db.query(Asset)
                 .filter(Asset.organization_id == org_id, Asset.value.ilike(target_clean))
@@ -5957,6 +6021,7 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             if len(parts) > 2:
                 root = ".".join(parts[-2:])
 
+            in_run = verdict["decision"] == "run_scope"
             new_asset = Asset(
                 organization_id=org_id,
                 name=target_clean,
@@ -5965,15 +6030,30 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 root_domain=root,
                 discovery_source="agent",
                 status=AssetStatus.DISCOVERED,
-                is_monitored=True,
+                in_scope=True,
+                # Monitored only inside the run's declared scope; an approved
+                # host outside it waits for an operator to opt it in.
+                is_monitored=in_run,
+                association_reason=(f"Added by agent run {session_id}: {verdict['reason']}"[:500]
+                                    if session_id else None),
                 description=(description or "")[:2000] if description else None,
             )
             db.add(new_asset)
             db.commit()
             db.refresh(new_asset)
+            enrichment = ""
+            try:
+                from app.services.agent.asset_enrichment import enqueue
+
+                queued = enqueue(int(org_id), new_asset.id, target_clean, session_id=session_id)
+                if queued.get("queued"):
+                    enrichment = f" DNS/HTTP enrichment queued (scans {queued['scan_ids']})."
+            except Exception:
+                logger.debug("add_asset enrichment failed", exc_info=True)
             return (
                 f"Asset added: id={new_asset.id}, value={new_asset.value}, "
-                f"type={new_asset.asset_type.value}. "
+                f"type={new_asset.asset_type.value}, monitored={'yes' if in_run else 'no'}."
+                f"{enrichment} "
                 f"You can now scan it and use create_finding with target='{new_asset.value}'."
             )
         except Exception as e:

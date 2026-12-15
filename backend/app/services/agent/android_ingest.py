@@ -31,10 +31,11 @@ MAX_NEW_ASSETS = 200
 MAX_HOST_RECORDS = 150
 
 
-def _scope(db: Any, organization_id: int, session_hosts: Iterable[str]):
+def _scope(db: Any, organization_id: int, session_hosts: Iterable[str], session_id: str = ""):
     from app.services.import_scope import ImportScope, normalize_host
 
-    scope = ImportScope.load(db, int(organization_id))
+    # f6: asset block/allow rules (org + this run) apply; fail closed.
+    scope = ImportScope.load(db, int(organization_id), session_id or None)
     for raw in session_hosts or []:
         host = normalize_host(str(raw or "").lstrip("*."))
         if not host:
@@ -135,7 +136,7 @@ def ingest_surface(organization_id: int, session_id: str, surface: Dict[str, Any
                 "min_sdk": app.get("min_sdk"), "target_sdk": app.get("target_sdk"),
                 "session_id": session_id,
             }})
-        scope = _scope(db, organization_id, session_hosts)
+        scope = _scope(db, organization_id, session_hosts, session_id)
         for host in surface.get("hosts") or []:
             name = str(host.get("host") or "")
             if not name:
