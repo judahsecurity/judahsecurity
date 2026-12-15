@@ -2588,7 +2588,9 @@ class AgentOrchestrator:
                 if step.get("tool_name") == "discover_parameters" and step.get("success"):
                     try:
                         import json as _json
-                        param_data = _json.loads(step.get("tool_output") or "{}")
+                        from app.services.agent.content_shield import unframe as _unframe
+
+                        param_data = _json.loads(_unframe(step.get("tool_output") or "{}"))
                         discovered_params = param_data.get("parameters", {})
                     except Exception:
                         pass
@@ -2660,6 +2662,11 @@ class AgentOrchestrator:
                 tool_recommendations=tool_recommendations,
                 pilot_web_only=bool((state.get("pilot_policy") or {}).get("web_only")),
             )
+            # Code-owned untrusted-data rule (E34, f3): appended after the
+            # rendered (possibly org-overridden) body so no override drops it.
+            from app.services.agent.content_shield import with_untrusted_rule
+
+            prompt_static = with_untrusted_rule(prompt_static)
 
             # Get LLM decision
             if getattr(settings, "AGENT_NATIVE_DECISION", False):
@@ -3394,7 +3401,9 @@ class AgentOrchestrator:
             for step in reversed(state.get("execution_trace") or []):
                 if step.get("tool_name") == "discover_parameters" and step.get("success"):
                     try:
-                        param_data = json.loads(step.get("tool_output", "{}"))
+                        from app.services.agent.content_shield import unframe as _unframe
+
+                        param_data = json.loads(_unframe(step.get("tool_output", "{}")))
                         tool_args["_parameters"] = param_data.get("parameters", {})
                     except Exception:
                         pass
@@ -3764,6 +3773,14 @@ class AgentOrchestrator:
         # and personal data are redacted and injected instructions are fenced.
         # Raw exchanges remain in the evidence store for verifier replay.
         try:
+            # E18 (f3): note what discovery this call did (raw output).
+            from app.services.agent.discovery_gate import observe_tool_call
+
+            observe_tool_call(self.tool_manager, tool_name, tool_args, bool(step_data.get("success")),
+                              step_data.get("tool_output") or "")
+        except Exception:
+            logger.debug("discovery ledger skipped", exc_info=True)
+        try:
             from app.services.agent.content_shield import shield_tool_output
 
             raw_output = step_data.get("tool_output") or ""
@@ -3786,11 +3803,14 @@ class AgentOrchestrator:
 
         logger.info(f"[{user_id}] Tool result: success={step_data['success']}")
 
+        from app.services.agent.content_shield import unframe as _unframe
+
         await self._emit_status({
             "type": "tool_complete",
             "tool_name": tool_name,
             "success": step_data["success"],
-            "output_summary": (step_data["tool_output"] or "")[:300],
+            # The UI shows the data, not the model-facing frame notice.
+            "output_summary": str(_unframe(step_data["tool_output"] or ""))[:300],
             "iteration": iteration,
         })
 
@@ -3804,7 +3824,7 @@ class AgentOrchestrator:
             phase=phase,
             tool_name=tool_name,
             tool_args=safe_args,
-            tool_output_summary=(step_data["tool_output"] or "")[:500],
+            tool_output_summary=str(_unframe(step_data["tool_output"] or ""))[:500],
             success=step_data["success"],
             thought=step_data.get("thought", ""),
         )
@@ -4155,7 +4175,9 @@ class AgentOrchestrator:
             "get_coverage",
         ) and "engagement_brain" in raw_out:
             try:
-                parsed = json.loads(raw_out)
+                from app.services.agent.content_shield import unframe
+
+                parsed = json.loads(unframe(raw_out))
                 if isinstance(parsed, dict) and parsed.get("engagement_brain"):
                     brain_update = parsed["engagement_brain"]
             except Exception:
@@ -4189,6 +4211,7 @@ class AgentOrchestrator:
         ):
             try:
                 from app.services.agent.assessment_scope import observation_scope_hosts
+                from app.services.agent.content_shield import unframe
                 from app.services.agent.engagement_brain import engagement_brain_from_dict
                 from app.services.agent.recon_observation_adapter import (
                     ingest_capability_observations, ingest_dnsx_cnames,
@@ -4202,19 +4225,19 @@ class AgentOrchestrator:
                 added = 0
                 if tool_name == "execute_subfinder":
                     added += ingest_subfinder_hosts(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )
                 if tool_name == "execute_dnsx":
                     added += ingest_dnsx_cnames(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )
                 if tool_name == "execute_httpx":
                     added += ingest_httpx_observations(
-                        recon_brain, str(step_data.get("tool_output") or ""),
+                        recon_brain, str(unframe(step_data.get("tool_output") or "")),
                         scope_hosts=scope_hosts,
                         evidence_ref=str(step_data.get("artifact_id") or ""),
                     )

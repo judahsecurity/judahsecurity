@@ -52,6 +52,7 @@ class SpecialistHandle:
     coverage_cell_id: str = ""
     hypothesis_ids: List[str] = field(default_factory=list)
     target: str = ""
+    goal: str = ""  # the directive's goal line (task brief, f3 E28)
     started_at: float = field(default_factory=time.time)
     tool_count: int = 0
     status: str = STATUS_RUNNING
@@ -76,6 +77,7 @@ class SpecialistHandle:
             "coverage_cell_id": self.coverage_cell_id,
             "hypothesis_ids": list(self.hypothesis_ids),
             "target": self.target,
+            "goal": self.goal,
             "started_at": self.started_at,
             "running_seconds": round(max(0.0, time.time() - self.started_at), 1),
             "tool_count": self.tool_count,
@@ -120,6 +122,7 @@ def register(*, session_id: Optional[str], organization_id: Optional[int], speci
         coverage_cell_id=str(getattr(directive, "coverage_cell_id", "") or ""),
         hypothesis_ids=[str(h) for h in (getattr(directive, "hypothesis_ids", None) or [])][:10],
         target=target,
+        goal=str(getattr(directive, "goal", "") or "")[:240],
         task=task,
     )
     try:

@@ -35,8 +35,9 @@ def _first_hunt_memory():
     engine.intents.append(intent)
     intent.status, intent.verdict = "done", "killed"
     engine._record_worker_facts(intent, {"facts": [
+        # f3: an observed negative needs recorded evidence (else it is inferred).
         {"summary": "category is escaped; boolean pairs identical", "negative": True,
-         "confidence": "observed"}]})
+         "confidence": "observed", "evidence_ids": ["ev-pairs"]}]})
     engine.todo = [{"step": "try the search box for XSS", "done": False},
                    {"step": "map the catalog", "done": True}]
     return engine.memory()

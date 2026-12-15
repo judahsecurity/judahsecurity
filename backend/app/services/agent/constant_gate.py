@@ -29,7 +29,12 @@ gate. The key is the exact route, so 404s for distinct paths never add up,
 and a call with a named identity or its own auth/cookie header is not refused
 (changing identity is a change of approach).
 
-Behind ``AGENT_CONSTANT_RESPONSE_GATE`` (default off). Idea from ARTEX's
+Modes (f3): ``AGENT_CONSTANT_GATE_MODE`` is ``off``, ``shadow`` (default) or
+``enforce``; ``AGENT_CONSTANT_RESPONSE_GATE=true`` (the older switch) means
+``enforce``. In shadow mode detection runs and the gate is recorded in the
+brain and shown to the planner as a warning, but nothing is refused and no
+coverage cell or hypothesis is blocked; calls that enforce mode would have
+refused are counted on the gate (``would_refuse``). Idea from ARTEX's
 gate_constant; independent implementation.
 """
 
@@ -75,10 +80,27 @@ PROBING_TOOLS = frozenset({
 _PROBING_PREFIXES = ("scoped_assessment_", "execute_")
 
 
-def gate_enabled() -> bool:
+MODES = ("off", "shadow", "enforce")
+
+
+def gate_mode() -> str:
+    """off | shadow | enforce (see module docstring)."""
     from app.core.config import settings
 
-    return bool(getattr(settings, "AGENT_CONSTANT_RESPONSE_GATE", False))
+    if bool(getattr(settings, "AGENT_CONSTANT_RESPONSE_GATE", False)):
+        return "enforce"
+    mode = str(getattr(settings, "AGENT_CONSTANT_GATE_MODE", "shadow") or "off").strip().lower()
+    return mode if mode in MODES else "off"
+
+
+def gate_enabled() -> bool:
+    """True when the gate enforces (refuses calls, blocks cells)."""
+    return gate_mode() == "enforce"
+
+
+def gate_observing() -> bool:
+    """True when routes are watched and gates recorded (shadow or enforce)."""
+    return gate_mode() != "off"
 
 
 def gate_threshold() -> int:
@@ -346,8 +368,11 @@ def _blocked_reason(entry: dict) -> str:
     )
 
 
-def apply_event_to_brain(brain: Any, event: GateEvent) -> Optional[dict]:
-    """Record or clear a gate on an ``EngagementBrain``. Returns the entry."""
+def apply_event_to_brain(brain: Any, event: GateEvent, *, enforce: bool = True) -> Optional[dict]:
+    """Record or clear a gate on an ``EngagementBrain``. Returns the entry.
+
+    With ``enforce`` False (shadow mode) the gate is recorded but no coverage
+    cell or hypothesis is blocked."""
     from app.services.agent.coverage_cells import CELL_OPEN
 
     gates = list(getattr(brain, "gate_constants", None) or [])
@@ -385,9 +410,15 @@ def apply_event_to_brain(brain: Any, event: GateEvent) -> Optional[dict]:
         "sample_count": event.sample_count,
         "evidence_ids": list(event.evidence_ids),
         "recorded_at": now,
+        "mode": "enforce" if enforce else "shadow",
     })
     reason = _blocked_reason(entry)
     entry["reason"] = reason
+    if not enforce:
+        entry.setdefault("blocked_cells", {})
+        entry.setdefault("blocked_hypotheses", [])
+        brain.gate_constants = gates[-200:]
+        return entry
     blocked_cells: dict = dict(entry.get("blocked_cells") or {})
     for cell in brain.coverage_cells:
         if (str(cell.get("method") or "GET").upper() == event.method
@@ -439,7 +470,7 @@ def _apply_to_manager(manager: Any, event: GateEvent) -> None:
     from app.services.agent.engagement_brain import engagement_brain_from_dict
 
     brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
-    entry = apply_event_to_brain(brain, event)
+    entry = apply_event_to_brain(brain, event, enforce=gate_enabled())
     if entry is None:
         return
     manager._engagement_brain = brain.to_dict()
@@ -468,7 +499,7 @@ def _on_loop() -> bool:
 
 def observe_exchange(store: Any, payload: Any, *, evidence_id: str = "") -> Optional[GateEvent]:
     """Called by ``EvidenceStore.record`` for every ``http_exchange``."""
-    if not gate_enabled() or not isinstance(payload, dict):
+    if not gate_observing() or not isinstance(payload, dict):
         return None
     request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
     response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
@@ -540,9 +571,26 @@ def _requested_method(args: dict) -> str:
 
 
 def refusal_for(manager: Any, tool_name: str, args: Any) -> Optional[dict]:
-    """A refusal result when ``tool_name`` would probe a gated route."""
-    if not gate_enabled() or not _is_probing_tool(tool_name or ""):
+    """A refusal result when ``tool_name`` would probe a gated route.
+
+    In shadow mode it never refuses: a call enforce mode would have refused
+    is counted on the gate entry (``would_refuse``) and logged."""
+    mode = gate_mode()
+    if mode == "off" or not _is_probing_tool(tool_name or ""):
         return None
+    refusal = _refusal(manager, tool_name, args)
+    if refusal is None or mode == "enforce":
+        return refusal
+    gate_id = (refusal.get("gate") or {}).get("id")
+    brain = getattr(manager, "_engagement_brain", None)
+    for gate in (brain or {}).get("gate_constants") or [] if isinstance(brain, dict) else []:
+        if isinstance(gate, dict) and gate.get("id") == gate_id:
+            gate["would_refuse"] = int(gate.get("would_refuse") or 0) + 1
+    logger.info("constant gate (shadow) would refuse %s on %s", tool_name, gate_id)
+    return None
+
+
+def _refusal(manager: Any, tool_name: str, args: Any) -> Optional[dict]:
     try:
         from app.services.agent.evidence_store import verification_run
 
@@ -585,10 +633,20 @@ def format_gates_for_prompt(brain_dict: Any, limit: int = 8) -> str:
     rows = active_gates(brain_dict)[-limit:]
     if not rows:
         return ""
-    lines = ["Constant-response routes (probing refused; change approach):"]
-    for g in rows:
-        lines.append(f"- {g.get('method')} {g.get('host')}{g.get('path')}: HTTP "
-                     f"{g.get('http_status')} for {g.get('sample_count')} inputs")
+    enforced = [g for g in rows if g.get("mode", "enforce") == "enforce"]
+    shadow = [g for g in rows if g.get("mode") == "shadow"]
+    lines = []
+    if enforced:
+        lines.append("Constant-response routes (probing refused; change approach):")
+        for g in enforced:
+            lines.append(f"- {g.get('method')} {g.get('host')}{g.get('path')}: HTTP "
+                         f"{g.get('http_status')} for {g.get('sample_count')} inputs")
+    if shadow:
+        lines.append("Constant-response routes (warning: every input got the same answer; "
+                     "more payload variations are unlikely to help, change approach):")
+        for g in shadow:
+            lines.append(f"- {g.get('method')} {g.get('host')}{g.get('path')}: HTTP "
+                         f"{g.get('http_status')} for {g.get('sample_count')} inputs")
     return "\n".join(lines)
 
 

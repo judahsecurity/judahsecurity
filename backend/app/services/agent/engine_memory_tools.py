@@ -58,6 +58,130 @@ def _maybe_json(value: Any) -> Any:
     return value
 
 
+def _record_text(record: Any, limit: int = 400_000) -> str:
+    """Searchable text of one evidence record: its string leaves (raw bodies,
+    headers, URLs) plus the redacted view the model was shown."""
+    payload = record.get("payload") if isinstance(record, dict) else record
+    leaves: list = []
+
+    def walk(value: Any, depth: int = 0) -> None:
+        if depth > 8 or sum(len(x) for x in leaves) > limit:
+            return
+        if isinstance(value, dict):
+            for item in value.values():
+                walk(item, depth + 1)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item, depth + 1)
+        elif isinstance(value, str):
+            leaves.append(value)
+        elif value is not None and not isinstance(value, bool):
+            leaves.append(str(value))
+
+    walk(payload)
+    text = "\n".join(leaves)[:limit]
+    try:
+        from app.services.agent.content_shield import redact_sensitive
+
+        redacted, counts = redact_sensitive(text)
+        if counts:
+            text = text + "\n" + redacted
+    except Exception:
+        pass
+    return text
+
+
+def evidence_lookup_for(manager: Any, organization_id: Any, session_id: str):
+    """``lookup(evidence_id)`` over this session's evidence store and action
+    receipts: None when unknown, "" when only a receipt names it, else the
+    record's text (f3, E13). Blocking: call it from a worker thread."""
+    store = None
+    if manager is not None:
+        try:
+            from app.services.agent.evidence_store import evidence_store
+
+            store = evidence_store(manager)
+        except Exception:
+            store = None
+    receipt_ids: Dict[str, set] = {}
+
+    def _receipts() -> set:
+        if "ids" not in receipt_ids:
+            ids: set = set()
+            try:
+                from app.models.agent_run_ledger import AgentActionReceipt, AgentRunLedger
+
+                with engine_store.session() as db:
+                    rows = (db.query(AgentActionReceipt.evidence_ids)
+                            .join(AgentRunLedger, AgentRunLedger.id == AgentActionReceipt.run_id)
+                            .filter(AgentRunLedger.organization_id == int(organization_id or 0),
+                                    AgentRunLedger.session_id == str(session_id))
+                            .limit(20000).all())
+                for (values,) in rows:
+                    for value in values or []:
+                        ids.add(str(value))
+            except Exception:
+                logger.debug("receipt evidence ids unavailable", exc_info=True)
+            receipt_ids["ids"] = ids
+        return receipt_ids["ids"]
+
+    def lookup(evidence_id: str):
+        eid = str(evidence_id or "").strip()
+        if not eid:
+            return None
+        if store is not None:
+            try:
+                record = store.records.get(eid)
+            except Exception:
+                record = None
+            if record:
+                return _record_text(record)
+        return "" if eid in _receipts() else None
+
+    return lookup
+
+
+def operator_texts_for(manager: Any, organization_id: Any, session_id: str) -> list:
+    """What the operator actually wrote in this session: user messages, run
+    objectives, human constraints and hints, deepen requests. Blocking."""
+    texts: list = []
+    objective = getattr(manager, "_original_objective", "") if manager is not None else ""
+    if objective:
+        texts.append(str(objective))
+    if not organization_id or not session_id:
+        return texts
+    try:
+        with engine_store.session() as db:
+            from app.models.agent_conversation import AgentConversation
+
+            conv = (db.query(AgentConversation)
+                    .filter(AgentConversation.session_id == str(session_id),
+                            AgentConversation.organization_id == int(organization_id)).first())
+            for msg in (getattr(conv, "messages", None) or []) if conv is not None else []:
+                if isinstance(msg, dict) and msg.get("role") in ("user", "operator", "human"):
+                    texts.append(str(msg.get("content") or ""))
+            from app.models.agent_run_ledger import AgentRunLedger
+
+            for (text,) in (db.query(AgentRunLedger.objective)
+                            .filter(AgentRunLedger.organization_id == int(organization_id),
+                                    AgentRunLedger.session_id == str(session_id)).all()):
+                texts.append(str(text or ""))
+            from app.models.agent_operator_control import AgentDeepenRequest, AgentOperatorConstraint
+
+            for (text,) in (db.query(AgentOperatorConstraint.text)
+                            .filter(AgentOperatorConstraint.organization_id == int(organization_id),
+                                    AgentOperatorConstraint.session_id == str(session_id),
+                                    AgentOperatorConstraint.origin == "human").all()):
+                texts.append(str(text or ""))
+            for title, note in (db.query(AgentDeepenRequest.title, AgentDeepenRequest.note)
+                                .filter(AgentDeepenRequest.organization_id == int(organization_id),
+                                        AgentDeepenRequest.session_id == str(session_id)).all()):
+                texts.extend([str(title or ""), str(note or "")])
+    except Exception:
+        logger.debug("operator texts unavailable", exc_info=True)
+    return [t for t in texts if t.strip()]
+
+
 class EngineMemoryTools:
     def _memory_context(self):
         org_id, session_id = engine_store.run_context()
@@ -122,13 +246,16 @@ class EngineMemoryTools:
                           outcome: str = "neutral", detail: str = "", confidence: str = "",
                           observation_scope: Any = None, evidence_ids: Any = None,
                           asset_ids: Any = None, intent_id: str = "", facts: Any = None,
-                          **_: Any) -> str:
+                          quote: str = "", **_: Any) -> str:
         """Record one or more conclusions with provenance and observation scope.
 
         source: target_response | tool_output | third_party_intel | operator_input | inference.
         outcome: positive | negative | neutral. observation_scope: {host, path, method,
         actor, status_code, untested_dimensions} — required in practice for negatives
         (a 403 as anonymous on GET is not "closed" for other identities or methods).
+        quote: a line copied from the cited evidence (tool_output/target_response facts
+        are stored as inferred without one) or from the operator's message
+        (operator_input facts are refused without one).
         Pass facts=[{...}, ...] to record several at once.
         """
         from app.services.agent.fact_store import FactError, record_fact
@@ -141,14 +268,34 @@ class EngineMemoryTools:
             items = [{"summary": summary, "source": source, "outcome": outcome, "detail": detail,
                       "confidence": confidence, "observation_scope": observation_scope,
                       "evidence_ids": evidence_ids, "asset_ids": asset_ids,
-                      "intent_id": intent_id}]
+                      "intent_id": intent_id, "quote": quote}]
         specialist = engine_store.current_specialist()
         origin = "specialist" if specialist else "agent"
+        # f3 (E13): provenance is checked against this session's evidence and
+        # the operator's own messages, built lazily off the event loop.
+        lookup = evidence_lookup_for(self, org_id, session_id)
+        operator_cache: Dict[str, list] = {}
+
+        def _operator_texts() -> list:
+            if "texts" not in operator_cache:
+                operator_cache["texts"] = operator_texts_for(self, org_id, session_id)
+            return operator_cache["texts"]
+
         results = []
         for index, item in enumerate(items[:10]):
             if not isinstance(item, dict):
                 results.append({"index": index, "error": "each fact must be an object"})
                 continue
+            # E18 (f3): "route space exhausted" needs discovery first.
+            from app.services.agent.discovery_gate import refusal_for_claim
+
+            claim = refusal_for_claim(self, f"{item.get('summary') or ''} {item.get('detail') or ''}")
+            if claim:
+                results.append({"index": index, "error": claim})
+                continue
+            operator_texts = None
+            if str(item.get("source") or "").strip().lower() == "operator_input":
+                operator_texts = await asyncio.to_thread(_operator_texts)
             try:
                 out = await asyncio.to_thread(
                     record_fact, int(org_id), session_id,
@@ -159,12 +306,15 @@ class EngineMemoryTools:
                     evidence_ids=item.get("evidence_ids"), asset_ids=item.get("asset_ids"),
                     intent_ref=(f"hyp:{item['intent_id']}" if item.get("intent_id")
                                 and ":" not in str(item["intent_id"]) else item.get("intent_id") or ""),
-                    origin=origin, origin_detail=specialist)
+                    origin=origin, origin_detail=specialist,
+                    quote=str(item.get("quote") or ""), evidence_lookup=lookup,
+                    operator_texts=operator_texts)
             except FactError as exc:
                 results.append({"index": index, "error": str(exc)})
                 continue
             self._remember_fact_in_brain(out["fact"])
             results.append({"index": index, "id": out["fact"]["id"], "duplicate": out["duplicate"],
+                            "confidence": out["fact"]["confidence"],
                             "scope": out["fact"]["scope"], "warnings": out["warnings"]})
         return _dump({"ok": all("error" not in r for r in results), "results": results})
 
@@ -177,18 +327,33 @@ class EngineMemoryTools:
             return _NO_SESSION
         rows = await asyncio.to_thread(list_facts, int(org_id), session_id, outcome=outcome, q=q,
                                        limit=max(1, min(int(limit or 30), 100)))
-        from app.services.agent.content_shield import frame_untrusted
+        from app.services.agent.content_shield import DataEnvelope
 
+        # list_facts is exempt from the whole-output frame (E34, f3) because
+        # ids, outcome, provenance and scope are platform fields. Every
+        # free-text field a model or a target wrote (summary, detail) is
+        # framed here instead; only human-origin facts stay plain.
+        env = DataEnvelope()
         compact = []
+        framed_any = False
         for r in rows:
-            item = {k: r[k] for k in ("id", "summary", "outcome", "source", "origin",
+            item = {k: r[k] for k in ("id", "outcome", "source", "origin",
                                       "confidence", "scope", "evidence_ids")}
+            if r.get("origin") == "human":
+                item["summary"] = r["summary"]
+            else:
+                item["summary"] = env.wrap(r["summary"], "summary")
+                framed_any = True
             if r.get("origin") == "ingest" and r.get("detail"):
                 # Scanner rows keep target-controlled text (titles, banners,
                 # matched URLs) only as quoted detail, framed as untrusted.
-                item["target_text"] = frame_untrusted(str(r["detail"])[:1500])
+                item["target_text"] = env.wrap(str(r["detail"])[:1500], "target_text")
+                framed_any = True
             compact.append(item)
-        return _dump({"ok": True, "count": len(compact), "facts": compact})
+        out: Dict[str, Any] = {"ok": True, "count": len(compact), "facts": compact}
+        if framed_any:
+            out["untrusted_data"] = env.intro()
+        return _dump(out)
 
     # ------------------------------------------------------------------ graph
 
