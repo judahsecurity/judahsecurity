@@ -135,25 +135,30 @@ def test_live_finished_job_leaves_no_setsid_or_nohup_children(monkeypatch):
 def test_live_cancel_kills_a_setsid_grandchild(monkeypatch):
     runner = _load_runner(monkeypatch, alias="probe_runner_reaper_live2")
     result = {}
+    # Unique durations per invocation: concurrent test runs on one machine must
+    # not see (and wait on, or miscount) each other's sleepers.
+    base = 40_000_000 + (os.getpid() % 900_000) * 10
+    a, b = base, base + 1
+    tag = f"sleep {str(a)[:-1]}"
 
     def job():
         result.update(runner.run_script(
             "", 60, "http://127.0.0.1:9",
-            command="sh -c 'setsid sleep 3181 >/dev/null 2>&1 </dev/null &' ; sleep 3182",
+            command=f"sh -c 'setsid sleep {a} >/dev/null 2>&1 </dev/null &' ; sleep {b}",
             job_id="job-reap-live-02", session_key="s-reap-live"))
 
     thread = threading.Thread(target=job)
     thread.start()
     for _ in range(100):
-        if len(_sleepers("sleep 318")) >= 2:
+        if len(_sleepers(tag)) >= 2:
             break
         time.sleep(0.05)
-    assert len(_sleepers("sleep 318")) >= 2
+    assert len(_sleepers(tag)) >= 2
     assert runner.cancel_jobs([], ["s-reap-live"]) == 1
     thread.join(10)
     assert result["cancelled"] is True
     time.sleep(0.2)
-    assert _sleepers("sleep 318") == []
+    assert _sleepers(tag) == []
 
 
 def test_kill_all_as_refuses_root_and_own_uid(monkeypatch):
