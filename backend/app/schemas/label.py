@@ -13,8 +13,12 @@ class LabelBase(BaseModel):
 
 
 class LabelCreate(LabelBase):
-    """Schema for creating a new label."""
-    organization_id: int
+    """Schema for creating a new label.
+
+    ``organization_id`` defaults to the caller's organization; only a
+    superuser may name another one.
+    """
+    organization_id: Optional[int] = None
 
 
 class LabelUpdate(BaseModel):
