@@ -21,7 +21,7 @@ Endpoints:
 import hashlib
 import logging
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_active_user, get_db
+from app.api.tenancy import get_scoped_or_404, resolve_org_id
 from app.core.config import settings
 from app.models.custom_nuclei_template import CustomNucleiTemplate
 from app.models.api_config import ExternalService, resolve_api_key
@@ -57,7 +58,7 @@ def _record_lifecycle(template: CustomNucleiTemplate, *, becoming_active: bool =
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
 class TemplateCreate(BaseModel):
-    organization_id: int
+    organization_id: Optional[int] = None  # defaults to the caller's org
     template_id: str
     name: str
     description: Optional[str] = None
@@ -82,7 +83,7 @@ class TemplateUpdate(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    organization_id: int
+    organization_id: Optional[int] = None  # defaults to the caller's org
     # Provide ONE of: cve_id or description
     cve_id: Optional[str] = None
     vulnerability_description: Optional[str] = None
@@ -103,7 +104,7 @@ class RefineRequest(BaseModel):
     Aegis Vanguard validator) plus either the original `template_yaml` or a `template_id`
     that can be resolved to its YAML (custom DB template or local official catalog).
     """
-    organization_id: int
+    organization_id: Optional[int] = None  # defaults to the caller's org
     template_logic_issue: str
     template_id: Optional[str] = None
     original_yaml: Optional[str] = None
@@ -113,6 +114,11 @@ class RefineRequest(BaseModel):
     cve_ids: Optional[list[str]] = None
     vulnerability_id: Optional[int] = None      # example finding that mis-fired
     recheck: bool = True                        # re-run the refined template against target
+
+
+def _get_template(db: Session, template_id: int, user) -> CustomNucleiTemplate:
+    """Template by id; 404 when missing or owned by another organization."""
+    return get_scoped_or_404(db, CustomNucleiTemplate, template_id, user, detail="Template not found")
 
 
 def _template_response(t: CustomNucleiTemplate) -> dict:
@@ -146,15 +152,16 @@ def _template_response(t: CustomNucleiTemplate) -> dict:
 
 @router.get("")
 def list_templates(
-    organization_id: int = Query(...),
+    organization_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
     cve_id: Optional[str] = Query(None),
     source: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    user=Depends(get_current_active_user),
 ):
+    org_id = resolve_org_id(user, organization_id)
     q = db.query(CustomNucleiTemplate).filter(
-        CustomNucleiTemplate.organization_id == organization_id
+        CustomNucleiTemplate.organization_id == org_id
     )
     if status:
         q = q.filter(CustomNucleiTemplate.status == status)
@@ -179,10 +186,7 @@ def template_manifest(
     """
     from app.services.custom_template_store import catalog_manifest, verify_org_templates
 
-    org_id = organization_id if (organization_id and getattr(user, "is_superuser", False)) \
-        else getattr(user, "organization_id", None)
-    if not org_id:
-        raise HTTPException(status_code=400, detail="organization required")
+    org_id = resolve_org_id(user, organization_id)
     manifest = catalog_manifest(db, int(org_id))
     manifest["materialized"] = verify_org_templates(int(org_id))
     return manifest
@@ -195,7 +199,7 @@ def create_template(
     user=Depends(get_current_active_user),
 ):
     t = CustomNucleiTemplate(
-        organization_id=payload.organization_id,
+        organization_id=resolve_org_id(user, payload.organization_id),
         template_id=payload.template_id,
         name=payload.name,
         description=payload.description,
@@ -220,11 +224,9 @@ def create_template(
 def get_template(
     template_id: int,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    user=Depends(get_current_active_user),
 ):
-    t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
-    if not t:
-        raise HTTPException(status_code=404, detail="Template not found")
+    t = _get_template(db, template_id, user)
     return _template_response(t)
 
 
@@ -235,9 +237,7 @@ def update_template(
     db: Session = Depends(get_db),
     user=Depends(get_current_active_user),
 ):
-    t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
-    if not t:
-        raise HTTPException(status_code=404, detail="Template not found")
+    t = _get_template(db, template_id, user)
 
     becoming_active = payload.status == "active" and t.status != "active"
     for field, val in payload.model_dump(exclude_none=True).items():
@@ -260,11 +260,9 @@ def update_template(
 def delete_template(
     template_id: int,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    user=Depends(get_current_active_user),
 ):
-    t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
-    if not t:
-        raise HTTPException(status_code=404, detail="Template not found")
+    t = _get_template(db, template_id, user)
     org_id, tid = t.organization_id, t.template_id
     db.delete(t)
     db.commit()
@@ -277,7 +275,7 @@ async def activate_template(
     template_id: int,
     skip_validation: bool = False,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    user=Depends(get_current_active_user),
 ):
     """Activate a template so it is materialized to disk and run by the scanner.
 
@@ -286,9 +284,7 @@ async def activate_template(
     nuclei is unavailable in this environment and you accept the risk). If the
     nuclei binary is not installed, validation fails open with a warning.
     """
-    t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
-    if not t:
-        raise HTTPException(status_code=404, detail="Template not found")
+    t = _get_template(db, template_id, user)
 
     if not skip_validation:
         v = await ai.validate_template_yaml(t.template_yaml)
@@ -320,11 +316,9 @@ async def activate_template(
 def disable_template(
     template_id: int,
     db: Session = Depends(get_db),
-    _user=Depends(get_current_active_user),
+    user=Depends(get_current_active_user),
 ):
-    t = db.query(CustomNucleiTemplate).filter(CustomNucleiTemplate.id == template_id).first()
-    if not t:
-        raise HTTPException(status_code=404, detail="Template not found")
+    t = _get_template(db, template_id, user)
     t.status = "disabled"
     t.updated_at = datetime.utcnow()
     db.commit()
@@ -362,7 +356,7 @@ def _build_generation_prompt(req: GenerateRequest, cve_ctx: dict) -> str:
         parts.append("Generate a Nuclei detection template for the following vulnerability:")
 
     if cve_ctx:
-        parts.append(f"\n## CVE Enrichment Data")
+        parts.append("\n## CVE Enrichment Data")
         if cve_ctx.get("name"):
             parts.append(f"Name: {cve_ctx['name']}")
         if cve_ctx.get("description"):
@@ -494,6 +488,7 @@ async def generate_template(
             status_code=422,
             detail="Provide either cve_id or vulnerability_description",
         )
+    req.organization_id = resolve_org_id(user, req.organization_id)
 
     # Fetch CVE context from PDCP for richer generation
     cve_ctx = {}
@@ -598,6 +593,13 @@ async def refine_template_endpoint(
         raise HTTPException(status_code=422, detail="template_logic_issue is required")
     if not req.original_yaml and not req.template_id:
         raise HTTPException(status_code=422, detail="Provide original_yaml or template_id")
+    req.organization_id = resolve_org_id(user, req.organization_id)
+    if req.vulnerability_id is not None:
+        from app.api.routes.vulnerabilities import _review_finding
+
+        vuln = _review_finding(db, user, req.vulnerability_id)
+        if vuln.asset is None or vuln.asset.organization_id != req.organization_id:
+            raise HTTPException(status_code=404, detail="Vulnerability not found")
 
     try:
         t = await ai.refine_template(

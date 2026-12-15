@@ -92,8 +92,8 @@ router = APIRouter(prefix="/external-discovery", tags=["external-discovery"])
 
 
 def check_org_access(user: User, org_id: int) -> bool:
-    """Check if user has access to organization."""
-    if user.role.value == "admin":
+    """Check if user has access to organization (org admins: their own only)."""
+    if user.is_superuser:
         return True
     return user.organization_id == org_id
 
@@ -1446,7 +1446,7 @@ async def validate_domains(
 
 @router.post("/enrich-dns")
 async def enrich_domains_dns(
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     domain_ids: Optional[List[int]] = None,
     limit: int = 50,
     db: Session = Depends(get_db),
@@ -1458,6 +1458,9 @@ async def enrich_domains_dns(
     Fetches A, AAAA, MX, NS, TXT, SOA records and stores them on the asset.
     Also detects mail providers, CDN usage, and security features (SPF, DMARC, DKIM).
     """
+    from app.api.tenancy import resolve_org_id
+
+    organization_id = resolve_org_id(current_user, organization_id)
     from app.services.dns_enrichment_service import DNSEnrichmentService
     
     # Get WhoisXML API key from config
@@ -1575,6 +1578,8 @@ async def get_asset_dns_records(
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    if not check_org_access(current_user, asset.organization_id):
+        raise HTTPException(status_code=404, detail="Asset not found")
     
     if asset.asset_type != 'domain':
         raise HTTPException(status_code=400, detail="Asset is not a domain")
@@ -1620,7 +1625,7 @@ async def get_asset_dns_records(
 
 @router.post("/enrich-whois")
 async def enrich_domains_whois(
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     domain_ids: Optional[List[int]] = None,
     expected_registrant: Optional[str] = None,
     limit: int = 50,
@@ -1639,6 +1644,9 @@ async def enrich_domains_whois(
         expected_registrant: Optional string to match against registrant (for ownership validation)
         limit: Maximum domains to enrich
     """
+    from app.api.tenancy import resolve_org_id
+
+    organization_id = resolve_org_id(current_user, organization_id)
     from app.services.whoxy_service import WhoxyService
     
     # Get Whoxy API key from config
@@ -1806,6 +1814,8 @@ async def get_asset_whois(
     
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
     if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if not check_org_access(current_user, asset.organization_id):
         raise HTTPException(status_code=404, detail="Asset not found")
     
     if asset.asset_type != AssetType.DOMAIN:

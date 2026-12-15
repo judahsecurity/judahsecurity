@@ -31,6 +31,10 @@ class User(Base):
     # Forces the user to set a new password on next login before any other access.
     # Set when an admin provisions an account with an initial/temporary password.
     must_change_password = Column(Boolean, default=False, nullable=False)
+    # Embedded in every access/refresh token as "tv". Bumping it revokes every
+    # token issued before (password change, admin reset, deactivation,
+    # "log out everywhere").
+    token_version = Column(Integer, default=0, nullable=False, server_default="0")
     
     # Organization membership
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)

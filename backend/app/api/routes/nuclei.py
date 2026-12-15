@@ -108,7 +108,7 @@ async def run_nuclei_scan(
     import uuid
     
     # Check organization access
-    if current_user.role.value != "admin" and current_user.organization_id != request.organization_id:
+    if not current_user.is_superuser and current_user.organization_id != request.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
     scan_id = str(uuid.uuid4())

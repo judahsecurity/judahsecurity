@@ -206,6 +206,9 @@ async def enumerate_subdomains(
     subdomains will be automatically added to the assets table.
     """
     from app.api.routes.external_discovery import extract_root_domain
+
+    if organization_id is not None and not check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
     
     subdomain_service = SubdomainService()
     results = await subdomain_service.enumerate_subdomains(
@@ -396,7 +399,7 @@ def _count_asset_types(assets: list) -> dict:
 @router.post("/login-portals")
 async def detect_login_portals(
     domain: str,
-    organization_id: int = 1,
+    organization_id: Optional[int] = None,
     include_subdomains: bool = True,
     use_wayback: bool = True,
     db: Session = Depends(get_db),
@@ -418,8 +421,10 @@ async def detect_login_portals(
     - Waybackurls for historical URL discovery
     - Pattern matching for login-related paths
     """
+    from app.api.tenancy import resolve_org_id
     from app.services.login_portal_service import scan_domain_for_login_portals
-    
+
+    organization_id = resolve_org_id(current_user, organization_id)
     # Verify organization exists
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     if not org:
@@ -506,6 +511,8 @@ async def get_login_portals(
     """
     Get all detected login portals for an organization.
     """
+    if not check_org_access(current_user, organization_id):
+        raise HTTPException(status_code=403, detail="Access denied")
     portals = db.query(Asset).filter(
         Asset.organization_id == organization_id,
         Asset.metadata_.contains({"is_login_portal": True})

@@ -1,13 +1,16 @@
 """Authentication routes."""
 
 from datetime import datetime
+from typing import Optional
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models.user import User, UserRole
-from app.schemas.user import UserCreate, UserResponse, UserLogin, PasswordChange
+from app.schemas.user import UserCreate, UserResponse, PasswordChange
 from app.schemas.token import Token
 from app.core.config import settings
 from app.core.captcha import verify_captcha
@@ -15,13 +18,26 @@ from app.core.rate_limit import limiter
 from app.core.security import (
     verify_password,
     get_password_hash,
-    create_access_token,
-    create_refresh_token,
-    decode_token
+    decode_token,
+    issue_session_tokens,
+    token_matches_user,
 )
-from app.api.deps import get_current_active_user, get_current_user_active_only
+from app.api.deps import get_current_user_active_only, oauth2_scheme
+from app.services.auth_sessions import is_session_revoked, revoke_all_sessions, revoke_session
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+class PasswordChangeResponse(UserResponse):
+    """The updated user plus a fresh session: changing the password revokes
+    every earlier token, including the one used for this request."""
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
 
 
 @router.get("/config")
@@ -145,10 +161,8 @@ def login(
 
     audit("auth.login", user=user, request=request)
     
-    # Create tokens
-    subject = user.username or user.email
-    access_token = create_access_token(data={"sub": subject})
-    refresh_token = create_refresh_token(data={"sub": subject})
+    # Create tokens: a new login session (sid) at the user's token_version
+    access_token, refresh_token, _sid = issue_session_tokens(user)
     
     return Token(
         access_token=access_token,
@@ -179,10 +193,16 @@ def refresh_token(request: Request, refresh_token: str = Body(..., embed=True), 
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid user"
         )
+    # Revoked by a password change, reset, deactivation or logout-all
+    # (token_version), or by logging out this session (sid).
+    if not token_matches_user(payload, user) or is_session_revoked(db, payload.get("sid")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session revoked"
+        )
     
-    # Create new tokens
-    new_access_token = create_access_token(data={"sub": user.username})
-    new_refresh_token = create_refresh_token(data={"sub": user.username})
+    # Create new tokens for the same login session
+    new_access_token, new_refresh_token, _sid = issue_session_tokens(user, sid=payload.get("sid"))
     
     return Token(
         access_token=new_access_token,
@@ -201,7 +221,7 @@ def get_current_user_info(current_user: User = Depends(get_current_user_active_o
     return current_user
 
 
-@router.post("/change-password", response_model=UserResponse)
+@router.post("/change-password", response_model=PasswordChangeResponse)
 def change_password(
     payload: PasswordChange,
     current_user: User = Depends(get_current_user_active_only),
@@ -211,6 +231,10 @@ def change_password(
 
     Reachable while must_change_password is set (uses the non-gated dependency),
     which is exactly the flow that lifts the gate.
+
+    Bumps the user's token_version, so every existing session (other devices
+    and the token used here) ends; the response carries a fresh token pair
+    for the caller.
     """
     if not verify_password(payload.current_password, current_user.hashed_password):
         from app.services.platform_audit import record as audit
@@ -229,21 +253,69 @@ def change_password(
 
     current_user.hashed_password = get_password_hash(payload.new_password)
     current_user.must_change_password = False
+    revoke_all_sessions(current_user)
     db.add(current_user)
     db.commit()
     db.refresh(current_user)
     from app.services.platform_audit import record as audit
 
-    audit("auth.password_change", user=current_user)
-    return current_user
+    audit("auth.password_change", user=current_user, detail={"sessions_revoked": True})
+    access_token, refresh_token, _sid = issue_session_tokens(current_user)
+    return PasswordChangeResponse(
+        **UserResponse.model_validate(current_user).model_dump(),
+        access_token=access_token,
+        refresh_token=refresh_token,
+    )
 
 
 @router.post("/logout")
-def logout(current_user: User = Depends(get_current_user_active_only)):
-    """Logout current user (client should discard tokens)."""
-    # In a production system, you might want to blacklist the token
-    return {"message": "Successfully logged out"}
+def logout(
+    body: Optional[LogoutRequest] = Body(default=None),
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user_active_only),
+    db: Session = Depends(get_db),
+):
+    """Log out this session.
+
+    Revokes the login session (``sid``) of the presented access token, which
+    also ends its refresh token; a refresh token in the body is revoked too
+    when it belongs to the same user. Other devices stay signed in.
+
+    Tokens issued before session ids existed carry no ``sid``: logging out
+    with one bumps token_version instead, which logs out all devices.
+    """
+    from app.services.platform_audit import record as audit
+
+    sids = set()
+    access = decode_token(token) or {}
+    if access.get("sid"):
+        sids.add(access["sid"])
+    if body and body.refresh_token:
+        refresh = decode_token(body.refresh_token) or {}
+        if (refresh.get("type") == "refresh" and refresh.get("sid")
+                and refresh.get("sub") in (current_user.username, current_user.email)):
+            sids.add(refresh["sid"])
+    if sids:
+        for sid in sids:
+            revoke_session(db, current_user, sid)
+        audit("auth.logout", user=current_user, detail={"scope": "session"})
+        return {"message": "Successfully logged out", "scope": "session"}
+    revoke_all_sessions(current_user)
+    db.commit()
+    audit("auth.logout", user=current_user, detail={"scope": "all", "reason": "legacy token without sid"})
+    return {"message": "Successfully logged out on all devices", "scope": "all"}
 
 
+@router.post("/logout-all")
+def logout_all(
+    current_user: User = Depends(get_current_user_active_only),
+    db: Session = Depends(get_db),
+):
+    """Log out everywhere: bump token_version so every access and refresh
+    token of this user, on every device, stops working."""
+    from app.services.platform_audit import record as audit
 
-
+    revoke_all_sessions(current_user)
+    db.commit()
+    audit("auth.logout_all", user=current_user)
+    return {"message": "Logged out on all devices", "scope": "all"}

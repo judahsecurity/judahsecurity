@@ -9,9 +9,12 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 
+from sqlalchemy.orm import Session
+
 from app.api.deps import get_current_user
+from app.api.tenancy import ensure_org_access, resolve_org_id
 from app.models.user import User
-from app.db.database import SessionLocal
+from app.db.database import SessionLocal, get_db
 from app.models.scan import Scan, ScanType, ScanStatus
 from app.models.vulnerability import Vulnerability, Severity
 from app.models.asset import Asset, AssetType, AssetStatus
@@ -43,7 +46,8 @@ class EndpointConfig(BaseModel):
 class LLMRedTeamRequest(BaseModel):
     """Request to run an LLM red team scan."""
     target_url: str = Field(..., description="Target URL to scan for chatbot endpoints")
-    organization_id: int = Field(..., description="Organization ID")
+    organization_id: Optional[int] = Field(
+        default=None, description="Organization ID (defaults to the caller's; superusers may name another)")
     endpoints: List[EndpointConfig] = Field(default=[], description="Known chatbot endpoints to test")
     categories: Optional[List[str]] = Field(default=None, description="Attack categories to test (None = all)")
     auto_discover: bool = Field(default=True, description="Auto-discover chatbot endpoints")
@@ -151,6 +155,7 @@ async def run_llm_red_team_scan(
     3. Analyze responses for vulnerabilities
     4. Create findings in the ASM database
     """
+    request.organization_id = resolve_org_id(current_user, request.organization_id)
     endpoints = [
         ChatEndpoint(
             url=ep.url,
@@ -236,51 +241,49 @@ async def run_llm_red_team_scan(
 
 
 @router.get("/scan/{scan_id}")
-async def get_scan_results(
+def get_scan_results(
     scan_id: int,
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Get results for a specific LLM red team scan."""
-    db = SessionLocal()
-    try:
-        scan = db.query(Scan).filter(
-            Scan.id == scan_id,
-            Scan.scan_type == ScanType.LLM_RED_TEAM,
-        ).first()
-        if not scan:
-            raise HTTPException(status_code=404, detail="Scan not found")
+    """Get results for a specific LLM red team scan of the caller's organization."""
+    scan = db.query(Scan).filter(
+        Scan.id == scan_id,
+        Scan.scan_type == ScanType.LLM_RED_TEAM,
+    ).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    ensure_org_access(current_user, scan.organization_id, "Scan not found")
 
-        vulns = db.query(Vulnerability).filter(
-            Vulnerability.scan_id == scan_id,
-            Vulnerability.detected_by == "llm_red_team",
-        ).all()
+    vulns = db.query(Vulnerability).filter(
+        Vulnerability.scan_id == scan_id,
+        Vulnerability.detected_by == "llm_red_team",
+    ).all()
 
-        return {
-            "scan_id": scan.id,
-            "name": scan.name,
-            "status": scan.status.value,
-            "target_url": scan.targets[0] if scan.targets else None,
-            "config": scan.config,
-            "vulnerabilities_found": scan.vulnerabilities_found,
-            "results": scan.results,
-            "findings": [
-                {
-                    "id": v.id,
-                    "title": v.title,
-                    "severity": v.severity.value,
-                    "cwe_id": v.cwe_id,
-                    "evidence": v.evidence,
-                    "remediation": v.remediation,
-                    "tags": v.tags,
-                    "metadata": v.metadata_,
-                }
-                for v in vulns
-            ],
-            "created_at": scan.created_at.isoformat() if scan.created_at else None,
-            "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
-        }
-    finally:
-        db.close()
+    return {
+        "scan_id": scan.id,
+        "name": scan.name,
+        "status": scan.status.value,
+        "target_url": scan.targets[0] if scan.targets else None,
+        "config": scan.config,
+        "vulnerabilities_found": scan.vulnerabilities_found,
+        "results": scan.results,
+        "findings": [
+            {
+                "id": v.id,
+                "title": v.title,
+                "severity": v.severity.value,
+                "cwe_id": v.cwe_id,
+                "evidence": v.evidence,
+                "remediation": v.remediation,
+                "tags": v.tags,
+                "metadata": v.metadata_,
+            }
+            for v in vulns
+        ],
+        "created_at": scan.created_at.isoformat() if scan.created_at else None,
+        "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
+    }
 
 
 # =============================================================================

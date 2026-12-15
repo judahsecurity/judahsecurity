@@ -103,6 +103,7 @@ from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-s
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_run_queue import AgentRunConcurrency, AgentRunQueueEntry  # noqa: F401 — f4a run queue
 from app.models.agent_interception import AgentApprovalDecision, AgentJudgeUsage, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts, judge usage
+from app.models.auth_session_revocation import AuthSessionRevocation  # noqa: F401 — revoked login sessions (s1, logout)
 from app.models.agent_run_asset import AgentRunAsset  # noqa: F401 — per-run asset set (E17, f7)
 from app.models.asset_scope_rule import AssetScopeRule, AgentIntegrationSettings  # noqa: F401 — asset block/allow rules, OOB pin + enrichment settings (f6)
 from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
@@ -966,6 +967,8 @@ def apply_oracle_migrations():
 
         # ── Forced password reset for admin-provisioned accounts ──────────────
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE",
+        # ── Session revocation (s1): per-user token version ───────────────────
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
 
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS engagement_replay JSONB DEFAULT '[]'",
         "ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS token_usage JSONB",

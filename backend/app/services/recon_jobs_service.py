@@ -299,15 +299,20 @@ def claim_next_job(
     *,
     worker_kind: str,
     worker_id: str,
+    organization_id: Optional[int] = None,
 ) -> Optional[JobView]:
+    """Claim the next queued job. ``organization_id`` limits the claim to one
+    tenant (used when a user JWT, not the shared worker token, claims)."""
     if worker_kind not in WORKER_KINDS:
         raise ValueError(f"worker_kind must be one of {WORKER_KINDS}")
     db = SessionLocal()
     try:
         # Prefer jobs that list this kind first in prefer order.
+        query = db.query(ReconJob).filter(ReconJob.status == "queued")
+        if organization_id is not None:
+            query = query.filter(ReconJob.organization_id == organization_id)
         candidates = (
-            db.query(ReconJob)
-            .filter(ReconJob.status == "queued")
+            query
             .order_by(ReconJob.created_at.asc())
             .limit(50)
             .all()

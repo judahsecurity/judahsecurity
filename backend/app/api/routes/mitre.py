@@ -9,7 +9,10 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from sqlalchemy.orm import Session
+
 from app.api.deps import get_current_user
+from app.db.database import get_db
 from app.models.user import User
 from app.services.mitre_enrichment_service import get_mitre_service
 from app.core.config import settings
@@ -84,7 +87,8 @@ async def get_enrichment_status():
 @router.post("/enrich/{vulnerability_id}", response_model=EnrichmentResult)
 async def enrich_vulnerability(
     vulnerability_id: int,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """
     Enrich a single vulnerability with MITRE ATT&CK data.
@@ -92,6 +96,9 @@ async def enrich_vulnerability(
     Maps the vulnerability's CWE to CAPEC attack patterns and
     ATT&CK techniques, then updates the vulnerability metadata.
     """
+    from app.api.routes.vulnerabilities import _review_finding
+
+    _review_finding(db, current_user, vulnerability_id)  # 404/403 outside the caller's org
     service = get_mitre_service()
     result = service.enrich_and_update(vulnerability_id)
     

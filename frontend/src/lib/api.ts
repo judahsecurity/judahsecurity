@@ -3434,7 +3434,17 @@ class ApiClient {
 
   async logout() {
     try {
-      await this.client.post('/auth/logout');
+      // Revokes this login session (access + refresh token) server-side.
+      await this.client.post('/auth/logout', { refresh_token: this.refreshToken });
+    } finally {
+      this.clearSession();
+    }
+  }
+
+  /** End every session of the current user on every device. */
+  async logoutAllSessions() {
+    try {
+      await this.client.post('/auth/logout-all');
     } finally {
       this.clearSession();
     }
@@ -5402,6 +5412,11 @@ class ApiClient {
       current_password: currentPassword,
       new_password: newPassword,
     });
+    // Changing the password revokes every earlier token; keep the fresh pair.
+    if (response.data?.access_token) {
+      this.setToken(response.data.access_token);
+      this.setRefreshToken(response.data.refresh_token ?? null);
+    }
     return response.data;
   }
 

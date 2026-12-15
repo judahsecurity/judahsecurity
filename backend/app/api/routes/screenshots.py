@@ -44,8 +44,8 @@ router = APIRouter(prefix="/screenshots", tags=["screenshots"])
 
 
 def check_org_access(user: User, org_id: int) -> bool:
-    """Check if user has access to organization."""
-    if user.role.value == "admin":
+    """Check if user has access to organization (org admins: their own only)."""
+    if user.is_superuser:
         return True
     return user.organization_id == org_id
 
@@ -616,16 +616,11 @@ def get_screenshot_image(
     """
     # If no user from header, try token from query param
     if not current_user and token:
-        from app.core.security import decode_token
-        try:
-            payload = decode_token(token)
-            if payload and "sub" in payload:
-                subject = payload["sub"]
-                current_user = db.query(User).filter(
-                    (User.username == subject) | (User.email == subject)
-                ).first()
-        except Exception:
-            pass
+        # Same checks as header auth: access tokens only, active user, no
+        # pending password change, not revoked.
+        from app.api.deps import optional_user_for_token
+
+        current_user = optional_user_for_token(db, token)
     
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")

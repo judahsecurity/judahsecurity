@@ -14,12 +14,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.api.deps import get_current_active_user
+from app.api.tenancy import resolve_org_id
 from app.models.user import User
 from app.models.vulnerability import Vulnerability
 from app.models.asset import Asset
@@ -51,7 +52,7 @@ class SubmitResponse(BaseModel):
 
 
 class BatchSubmitRequest(BaseModel):
-    organization_id: int
+    organization_id: Optional[int] = None  # defaults to the caller's org
     force: bool = False
     severity_filter: Optional[List[str]] = None
     limit: Optional[int] = None
@@ -90,9 +91,9 @@ async def submit_vulnerability(
     Useful when a finding was created before the pipeline was enabled,
     or when you want to force a re-score after changing asset signals.
     """
-    vuln = db.query(Vulnerability).filter(Vulnerability.id == vuln_id).first()
-    if vuln is None:
-        raise HTTPException(status_code=404, detail=f"Vulnerability {vuln_id} not found")
+    from app.api.routes.vulnerabilities import _review_finding
+
+    vuln = _review_finding(db, current_user, vuln_id)
 
     severity = (
         vuln.severity.value
@@ -122,6 +123,7 @@ async def batch_submit(
     Use this to bootstrap scoring for existing findings after enabling
     the pipeline, or to force a full re-score after a scoring logic update.
     """
+    request.organization_id = resolve_org_id(current_user, request.organization_id)
     q = (
         db.query(Vulnerability)
         .join(Asset, Vulnerability.asset_id == Asset.id)
@@ -182,6 +184,7 @@ async def rescore_all(
     """
     from app.models.vulnerability import VulnerabilityStatus
 
+    organization_id = resolve_org_id(current_user, organization_id)
     vulns = (
         db.query(Vulnerability)
         .join(Asset, Vulnerability.asset_id == Asset.id)
