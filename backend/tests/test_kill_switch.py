@@ -164,7 +164,14 @@ def test_cached_check_never_blocks_and_refreshes_in_background(db_factory):
         kill_switch._executor().submit(lambda: None).result(timeout=5)
         if kill_switch.org_halted_cached(12):
             break
-        assert _time.monotonic() < deadline, "cache never refreshed to halted"
+        if _time.monotonic() >= deadline:
+            try:
+                direct = kill_switch.status(12)
+            except Exception as exc:  # pragma: no cover - diagnostic only
+                direct = repr(exc)
+            raise AssertionError(
+                f"cache never refreshed to halted; direct read={direct!r} "
+                f"session={kill_switch._session!r} pool={kill_switch._pool!r}")
         # A refresh that failed (shared test DB under load) or a stale "not
         # halted" cached by another test: drop it and schedule a fresh one.
         kill_switch.reset_cache()
