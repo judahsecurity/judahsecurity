@@ -48,6 +48,7 @@ from app.api.routes import agent_knowledge as agent_knowledge_router
 from app.api.routes import agent_confirmations as agent_confirmations_router
 from app.api.routes import agent_interception as agent_interception_router
 from app.api.routes import agent_run_work as agent_run_work_router
+from app.api.routes import agent_orchestrator_chat as agent_orchestrator_chat_router
 from app.api.routes import agent_target_gate as agent_target_gate_router
 from app.api.routes import agent_waf as agent_waf_router
 from app.api.routes import agent_skill_library as agent_skill_library_router
@@ -94,6 +95,7 @@ from app.models.recon_job import ReconJob, ReconWorkerHeartbeat  # noqa: F401 �
 from app.models.sitemap_entry import SitemapEntry  # noqa: F401 — Praetorian-style app sitemap
 from app.models.agent_run_ledger import AgentRunLedger, AgentActionReceipt, AgentHypothesisCoverage  # noqa: F401 — durable agent work receipts
 from app.models.agent_interception import AgentApprovalDecision, AgentSessionControl, AgentUntrustedArtifact  # noqa: F401 — approval history, turbo, session rules, untrusted artifacts
+from app.models.agent_orchestrator_chat import AgentOrchestratorChat  # noqa: F401 — orchestrator chat (E63)
 from app.models.agent_target_gate import AgentTargetExemption, AgentTargetExemptionEvent  # noqa: F401 — target-gate exemptions + history (n5)
 from app.models.agent_replay_history import AgentReplayHistory  # noqa: F401 — Repeater history (G3)
 from app.models.agent_ghidra_job import AgentGhidraJob  # noqa: F401 — Ghidra job ownership per org
@@ -286,6 +288,7 @@ app.include_router(agent_knowledge_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_confirmations_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_interception_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_run_work_router.router, prefix=settings.API_PREFIX)
+app.include_router(agent_orchestrator_chat_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_target_gate_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_waf_router.router, prefix=settings.API_PREFIX)
 app.include_router(agent_skill_library_router.router, prefix=settings.API_PREFIX)
