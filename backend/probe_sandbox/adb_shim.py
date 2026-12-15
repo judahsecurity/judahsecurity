@@ -21,7 +21,7 @@ connection through the same SOCKS path (server mode only). Otherwise this
 built-in client handles: ``devices [-l]``, ``shell CMD``, ``exec-out CMD``,
 ``install [-r] [-t] [-g] [-d] APK``, ``push LOCAL REMOTE``, ``pull REMOTE
 [LOCAL]``, ``logcat`` (``-d`` is forced), ``get-state``, ``get-serialno``,
-``version``.
+``wait-for-device`` (pinned to the job's serial), ``version``.
 """
 
 from __future__ import annotations
@@ -153,6 +153,19 @@ class ServerClient:
             if status == "FAIL":
                 raise AdbError(message.decode("utf-8", "replace"))
             return P.read_request(sock)
+        finally:
+            sock.close()
+
+    def wait(self, request: str, timeout: float = 120.0) -> None:
+        """wait-for-device: two status frames (registered, then online)."""
+        sock = self.connect()
+        try:
+            sock.settimeout(timeout)
+            sock.sendall(P.encode_request(request))
+            for _ in range(2):
+                status, message = P.read_status(sock)
+                if status == "FAIL":
+                    raise AdbError(message.decode("utf-8", "replace"))
         finally:
             sock.close()
 
@@ -439,6 +452,9 @@ def main(argv: Optional[List[str]] = None, env=None, out=None, err=None) -> int:
             if cmd in ("get-state", "get-serialno", "get-devpath"):
                 out.write(client.host(f"host-serial:{cfg.serial}:{cmd}") + b"\n")
                 return 0
+            if cmd in P.WAIT_FOR_SUBCOMMANDS:
+                client.wait(f"host-serial:{cfg.serial}:{cmd}")
+                return 0
         else:
             device = DeviceClient(cfg.connect)
             opener = device.open
@@ -448,6 +464,8 @@ def main(argv: Optional[List[str]] = None, env=None, out=None, err=None) -> int:
             if cmd == "get-state":
                 out.write(b"device\n")
                 return 0
+            if cmd in P.WAIT_FOR_SUBCOMMANDS:
+                return 0  # the CNXN handshake above succeeded: the device is online
         if cmd in ("shell", "exec-out", "logcat"):
             if cmd == "logcat":
                 command = " ".join(["logcat"] + (["-d"] if "-d" not in rest else []) + rest)

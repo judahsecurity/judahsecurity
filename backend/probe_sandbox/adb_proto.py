@@ -197,11 +197,14 @@ def parse_policy(raw: Any, *, refuse_ports: Tuple[int, ...] = ()) -> Optional[Po
 # ---------------------------------------------------------------------------
 
 class Decision:
-    __slots__ = ("allowed", "reason", "kind", "request", "serial", "command", "action")
+    __slots__ = ("allowed", "reason", "kind", "request", "serial", "command", "action", "upstream")
 
     def __init__(self, allowed: bool, reason: str = "", *, kind: str = "", request: str = "",
-                 serial: str = "", command: str = "", action: str = "") -> None:
+                 serial: str = "", command: str = "", action: str = "", upstream: str = "") -> None:
         self.allowed = allowed
+        # The request sent to the endpoint when it differs from the client's
+        # (s2: an unpinned wait-for rewritten to the task's serial).
+        self.upstream = upstream
         self.reason = reason
         self.kind = kind
         self.request = request
@@ -216,6 +219,8 @@ class Decision:
             out["reason"] = self.reason[:200]
         if self.serial:
             out["serial"] = self.serial
+        if self.upstream and self.upstream != self.request:
+            out["sent"] = _clip(self.upstream)
         return out
 
 
@@ -302,6 +307,23 @@ def classify_service(service: str, policy: Policy, serial: str = "") -> Decision
 
 _HOST_SERIAL_RE = re.compile(r"host-serial:(.+):([a-z-]+)$")
 
+# s2: ``adb wait-for-device``. The adb client sends
+# ``host-serial:<s>:wait-for-<transport>-<state>`` (with -s / ANDROID_SERIAL)
+# or ``host:wait-for-<transport>-<state>``. Only the "device" state is
+# allowed (recovery / sideload / bootloader / disconnect waits belong to
+# reboots, which are refused anyway).
+WAIT_FOR_SUBCOMMANDS = ("wait-for-any-device", "wait-for-device", "wait-for-usb-device",
+                        "wait-for-local-device")
+# How long the broker relays the second status frame of a wait.
+WAIT_FOR_DEVICE_SECONDS = 90.0
+
+
+def wait_serial(policy: Policy) -> str:
+    """The serial an unpinned ``host:wait-for-*`` is pinned to ("" when none)."""
+    if policy.serial:
+        return policy.serial
+    return policy.serials[0] if len(policy.serials) == 1 else ""
+
 
 def classify_host_request(request: str, policy: Policy) -> Decision:
     """Decide the first request on a smart-socket connection."""
@@ -323,6 +345,18 @@ def classify_host_request(request: str, policy: Policy) -> Decision:
     if request.startswith("host:transport") or request.startswith("host:tport:"):
         return deny("select the device by serial (-s); any/usb/local/id transports are not allowed",
                     kind="transport", **kw)
+    if request.startswith("host:wait-for-"):
+        what = request[len("host:"):]
+        if what not in WAIT_FOR_SUBCOMMANDS:
+            return deny(f"{what} is not allowed: only wait-for-device (device state) is supported",
+                        kind="wait", **kw)
+        serial = wait_serial(policy)
+        if not serial:
+            return deny("wait-for-device needs a device serial (-s): this task allows several",
+                        kind="wait", **kw)
+        # Pinned to the task's device: never "any device the server knows".
+        return allow(kind="wait", action="wait", serial=serial,
+                     upstream=f"host-serial:{serial}:{what}", **kw)
     match = _HOST_SERIAL_RE.match(request) or re.match(r"host-serial:(.+?):(forward|killforward|reverse)", request)
     if match:
         serial, what = match.group(1), match.group(2)
@@ -330,8 +364,16 @@ def classify_host_request(request: str, policy: Policy) -> Decision:
             return deny("device is not allowed for this task", kind="host", serial=serial, **kw)
         if what in ("features", "get-state", "get-serialno", "get-devpath"):
             return allow(kind="host", action="relay", serial=serial, **kw)
-        return deny(f"{what} is not allowed (forwarding is set up on the remote server)",
-                    kind="forward", serial=serial, **kw)
+        if what in WAIT_FOR_SUBCOMMANDS:
+            return allow(kind="wait", action="wait", serial=serial,
+                         upstream=f"host-serial:{serial}:{what}", **kw)
+        if what.startswith("wait-for-"):
+            return deny(f"{what} is not allowed: only wait-for-device (device state) is supported",
+                        kind="wait", serial=serial, **kw)
+        if what in ("forward", "killforward", "reverse") or "forward" in what or "reverse" in what:
+            return deny(f"{what} is not allowed (forwarding is set up on the remote server)",
+                        kind="forward", serial=serial, **kw)
+        return deny(f"host-serial {what} is not allowed", kind="host", serial=serial, **kw)
     if "forward" in request or "reverse" in request:
         return deny("forward and reverse setup is outside the task's policy", kind="forward", **kw)
     if request.startswith(("host:connect:", "host:disconnect", "host:pair:", "host:mdns",
@@ -541,9 +583,34 @@ class Recorder:
         return decision
 
 
+def _relay_status(client: socket.socket, upstream: socket.socket) -> bool:
+    """Copy one OKAY or FAIL<len><msg> frame upstream -> client; True on OKAY."""
+    status, message = read_status(upstream)
+    if status == "FAIL":
+        client.sendall(fail(message.decode("utf-8", "replace")))
+        return False
+    client.sendall(b"OKAY")
+    return True
+
+
+def _relay_wait(client: socket.socket, upstream: socket.socket, wait_timeout: float) -> None:
+    """s2: a wait-for-device answers twice: OKAY/FAIL when the server takes
+    the wait, then OKAY/FAIL once the device is there. Both frames are
+    relayed; nothing else crosses. The second one is bounded: past
+    ``wait_timeout`` the broker answers FAIL itself and closes."""
+    if not _relay_status(client, upstream):
+        return
+    upstream.settimeout(max(0.1, wait_timeout))
+    try:
+        _relay_status(client, upstream)
+    except socket.timeout:
+        client.sendall(fail(f"prowl-adb: device did not come online within {int(wait_timeout)}s"))
+
+
 def relay_server_mode(client: socket.socket, connect: Callable[[], socket.socket],
                       policy: Policy, record: Recorder, *, idle: float = 120.0,
-                      timeout: float = 15.0) -> Dict[str, int]:
+                      timeout: float = 15.0,
+                      wait_timeout: float = WAIT_FOR_DEVICE_SECONDS) -> Dict[str, int]:
     """Serve one smart-socket connection from the sandbox.
 
     The upstream connection is opened (``connect``) only once the first
@@ -565,7 +632,10 @@ def relay_server_mode(client: socket.socket, connect: Callable[[], socket.socket
     upstream = connect()
     upstream.settimeout(timeout)
     try:
-        upstream.sendall(encode_request(request))
+        upstream.sendall(encode_request(decision.upstream or request))
+        if decision.action == "wait":
+            _relay_wait(client, upstream, wait_timeout)
+            return stats
         if decision.action in ("relay", "devices"):
             status, message = read_status(upstream)
             if status == "FAIL":

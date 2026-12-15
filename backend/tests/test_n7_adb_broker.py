@@ -78,6 +78,14 @@ class FakeServer:
                 conn.sendall(P.okay(b"0029"))
             elif req.startswith("host:devices"):
                 conn.sendall(P.okay(f"{SERIAL}\tdevice\nother-device\tdevice\n".encode()))
+            elif ":wait-for-" in req:
+                # s2: registered, then (after wait_delay) online or failed.
+                conn.sendall(b"OKAY")
+                time.sleep(getattr(self, "wait_delay", 0))
+                if getattr(self, "wait_fail", ""):
+                    conn.sendall(P.fail(self.wait_fail))
+                else:
+                    conn.sendall(b"OKAY")
             elif req.startswith("host-serial:"):
                 conn.sendall(P.okay(b"device"))
             elif req.startswith(("host:transport:", "host:tport:serial:")):
@@ -605,3 +613,86 @@ def test_runner_exports_the_pinned_shim_env():
         with pytest.raises(ValueError):
             runner.parse_adb(bad)
     assert egress.adb_env(_policy()) == {"endpoint": "127.0.0.1:5037", "mode": "server", "serial": SERIAL}
+
+
+# ---------------------------------------------------------------------------
+# s2: wait-for-device
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("request_,allowed,sent,reason", [
+    (f"host-serial:{SERIAL}:wait-for-any-device", True, f"host-serial:{SERIAL}:wait-for-any-device", ""),
+    (f"host-serial:{SERIAL}:wait-for-usb-device", True, f"host-serial:{SERIAL}:wait-for-usb-device", ""),
+    ("host:wait-for-any-device", True, f"host-serial:{SERIAL}:wait-for-any-device", ""),
+    ("host:wait-for-local-device", True, f"host-serial:{SERIAL}:wait-for-local-device", ""),
+    ("host-serial:other-device:wait-for-any-device", False, "", "not allowed for this task"),
+    (f"host-serial:{SERIAL}:wait-for-any-recovery", False, "", "only wait-for-device"),
+    ("host:wait-for-any-bootloader", False, "", "only wait-for-device"),
+    (f"host-serial:{SERIAL}:wait-for-any-disconnect", False, "", "only wait-for-device"),
+    (f"host-serial:{SERIAL}:reboot", False, "", "host-serial reboot is not allowed"),
+])
+def test_wait_for_requests_are_pinned_to_the_task_serial(request_, allowed, sent, reason):
+    decision = P.classify_host_request(request_, _policy())
+    assert decision.allowed is allowed, decision.reason
+    assert reason in decision.reason
+    if allowed:
+        assert decision.action == "wait" and decision.upstream == sent
+        assert "forward" not in decision.reason
+
+
+def test_unpinned_wait_needs_a_single_serial():
+    several = _policy(serials=[SERIAL, "other-device"], serial="")
+    decision = P.classify_host_request("host:wait-for-any-device", several)
+    assert not decision.allowed and "-s" in decision.reason
+    one = _policy(serials=[SERIAL], serial="")
+    assert P.classify_host_request("host:wait-for-any-device", one).upstream == \
+        f"host-serial:{SERIAL}:wait-for-any-device"
+
+
+def _wait_pair(policy, port, decisions, wait_timeout):
+    client, broker_side = socket.socketpair()
+
+    def connect():
+        return socket.create_connection(("127.0.0.1", port), timeout=5)
+
+    threading.Thread(target=P.relay_server_mode,
+                     args=(broker_side, connect, policy, P.Recorder(decisions)),
+                     kwargs={"idle": 5, "wait_timeout": wait_timeout}, daemon=True).start()
+    client.settimeout(10)
+    return client
+
+
+def test_broker_relays_both_wait_frames_and_rewrites_the_request(server):
+    decisions = []
+    server.wait_delay = 0.3
+    client = _wait_pair(_policy(), server.port, decisions, 5)
+    client.sendall(P.encode_request("host:wait-for-any-device"))
+    assert P.read_status(client) == ("OKAY", b"")
+    assert P.read_status(client) == ("OKAY", b"")
+    assert server.requests[-1] == f"host-serial:{SERIAL}:wait-for-any-device"
+    assert decisions[-1]["kind"] == "wait" and decisions[-1]["sent"].startswith("host-serial:")
+    server.wait_delay, server.wait_fail = 0, "device offline"
+    client = _wait_pair(_policy(), server.port, decisions, 5)
+    client.sendall(P.encode_request(f"host-serial:{SERIAL}:wait-for-device"))
+    assert P.read_status(client) == ("OKAY", b"")
+    assert P.read_status(client) == ("FAIL", b"device offline")
+
+
+def test_broker_bounds_the_wait(server):
+    server.wait_delay = 3
+    client = _wait_pair(_policy(), server.port, [], 0.3)
+    client.sendall(P.encode_request(f"host-serial:{SERIAL}:wait-for-any-device"))
+    started = time.monotonic()
+    assert P.read_status(client)[0] == "OKAY"
+    status, message = P.read_status(client)
+    assert status == "FAIL" and b"did not come online" in message
+    assert time.monotonic() - started < 2.5
+    assert P.WAIT_FOR_DEVICE_SECONDS == 90.0
+
+
+def test_shim_wait_for_device(server):
+    cfg = _Cfg(_policy(), server.port)
+    client = shim.ServerClient(cfg.connect, SERIAL)
+    client.wait(f"host-serial:{SERIAL}:wait-for-any-device")
+    server.wait_fail = "no device"
+    with pytest.raises(shim.AdbError, match="no device"):
+        client.wait(f"host-serial:{SERIAL}:wait-for-any-device")
