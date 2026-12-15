@@ -6368,5 +6368,12 @@
   "llmCatalog.advancedHint": "缓存价格、速率限制、推理、会话标头、额外标头和额外请求体。",
   "findings.copyId": "复制发现 ID {id}",
   "findings.idCopied": "已复制发现 ID {id}",
-  "findings.copyIdFailed": "无法复制发现 ID"
+  "findings.copyIdFailed": "无法复制发现 ID",
+  "agent.batchPause": "暂停",
+  "agent.batchResume": "恢复",
+  "agent.batchPaused": "正在暂停 {count} 个运行",
+  "agent.batchResumed": "已恢复 {count} 个运行",
+  "agent.batchRefused": "{count} 个被拒绝（未运行、未暂停、已停止或不属于你）",
+  "agent.batchPauseFailed": "批量暂停失败",
+  "agent.batchResumeFailed": "批量恢复失败"
 }

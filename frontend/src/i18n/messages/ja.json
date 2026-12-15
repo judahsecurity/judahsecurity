@@ -6368,5 +6368,12 @@
   "llmCatalog.advancedHint": "キャッシュ価格、レート制限、推論、セッションヘッダー、追加ヘッダー、追加リクエスト本文。",
   "findings.copyId": "検出結果 ID {id} をコピー",
   "findings.idCopied": "検出結果 ID {id} をコピーしました",
-  "findings.copyIdFailed": "検出結果 ID をコピーできませんでした"
+  "findings.copyIdFailed": "検出結果 ID をコピーできませんでした",
+  "agent.batchPause": "一時停止",
+  "agent.batchResume": "再開",
+  "agent.batchPaused": "{count} 件の実行を一時停止中",
+  "agent.batchResumed": "{count} 件の実行を再開しました",
+  "agent.batchRefused": "{count} 件は拒否されました（実行中でない、一時停止中でない、停止済み、または権限なし）",
+  "agent.batchPauseFailed": "一括一時停止に失敗しました",
+  "agent.batchResumeFailed": "一括再開に失敗しました"
 }

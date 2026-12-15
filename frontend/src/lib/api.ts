@@ -6612,6 +6612,14 @@ class ApiClient {
     return (await this.client.post('/agent/conversations/batch-delete', { session_ids: sessionIds })).data;
   }
 
+  async batchPauseAgentSessions(sessionIds: string[], reason = ''): Promise<{ paused: { session_id: string; state?: string }[]; refused: { session_id: string; status: number; reason: string }[] }> {
+    return (await this.client.post('/agent/sessions/batch-pause', { session_ids: sessionIds, reason })).data;
+  }
+
+  async batchResumeAgentSessions(sessionIds: string[]): Promise<{ resumed: { session_id: string; resume_mode?: string }[]; refused: { session_id: string; status: number; reason: string }[] }> {
+    return (await this.client.post('/agent/sessions/batch-resume', { session_ids: sessionIds })).data;
+  }
+
   async batchStopAgentSessions(sessionIds: string[]): Promise<{ stopped: string[]; not_running: string[]; refused: { session_id: string; reason: string }[] }> {
     return (await this.client.post('/agent/sessions/batch-stop', { session_ids: sessionIds })).data;
   }

@@ -6368,5 +6368,12 @@
   "llmCatalog.advancedHint": "Prix du cache, limites de débit, raisonnement, en-têtes de session, en-têtes supplémentaires et corps de requête supplémentaire.",
   "findings.copyId": "Copier l’id du constat {id}",
   "findings.idCopied": "Id du constat {id} copié",
-  "findings.copyIdFailed": "Impossible de copier l’id du constat"
+  "findings.copyIdFailed": "Impossible de copier l’id du constat",
+  "agent.batchPause": "Suspendre",
+  "agent.batchResume": "Reprendre",
+  "agent.batchPaused": "Suspension de {count} exécutions",
+  "agent.batchResumed": "{count} exécutions reprises",
+  "agent.batchRefused": "{count} refusées (non en cours, non suspendues, arrêtées ou pas à vous)",
+  "agent.batchPauseFailed": "La suspension groupée a échoué",
+  "agent.batchResumeFailed": "La reprise groupée a échoué"
 }

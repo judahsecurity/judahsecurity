@@ -6368,5 +6368,12 @@
   "llmCatalog.advancedHint": "Precios de caché, límites de tasa, razonamiento, cabeceras de sesión, cabeceras adicionales y cuerpo de solicitud adicional.",
   "findings.copyId": "Copiar el id del hallazgo {id}",
   "findings.idCopied": "Id del hallazgo {id} copiado",
-  "findings.copyIdFailed": "No se pudo copiar el id del hallazgo"
+  "findings.copyIdFailed": "No se pudo copiar el id del hallazgo",
+  "agent.batchPause": "Pausar",
+  "agent.batchResume": "Reanudar",
+  "agent.batchPaused": "Pausando {count} ejecuciones",
+  "agent.batchResumed": "{count} ejecuciones reanudadas",
+  "agent.batchRefused": "{count} rechazadas (no en curso, no pausadas, detenidas o no tuyas)",
+  "agent.batchPauseFailed": "Falló la pausa en lote",
+  "agent.batchResumeFailed": "Falló la reanudación en lote"
 }

@@ -6368,5 +6368,12 @@
   "llmCatalog.advancedHint": "Cache-Preise, Ratenlimits, Reasoning, Sitzungs-Header, zusätzliche Header und zusätzlicher Request-Body.",
   "findings.copyId": "Befund-ID {id} kopieren",
   "findings.idCopied": "Befund-ID {id} kopiert",
-  "findings.copyIdFailed": "Befund-ID konnte nicht kopiert werden"
+  "findings.copyIdFailed": "Befund-ID konnte nicht kopiert werden",
+  "agent.batchPause": "Anhalten",
+  "agent.batchResume": "Fortsetzen",
+  "agent.batchPaused": "{count} Läufe werden angehalten",
+  "agent.batchResumed": "{count} Läufe fortgesetzt",
+  "agent.batchRefused": "{count} abgelehnt (nicht aktiv, nicht angehalten, gestoppt oder nicht Ihre)",
+  "agent.batchPauseFailed": "Stapel-Anhalten fehlgeschlagen",
+  "agent.batchResumeFailed": "Stapel-Fortsetzen fehlgeschlagen"
 }
