@@ -329,7 +329,7 @@ accepts target approvals).
 | P41 | Async enrichment | DONE | F6: in-scope assets the agent adds get DNS + HTTP probe scan jobs; scope- and rule-gated, deduped, per-org hourly cap; `AGENT_ASSET_ENRICHMENT` off by default |
 | P42 | Ghidra | DONE | P13b: Ghidra sidecar + 5 tools (`GHIDRA_URL`) |
 | P43 | Web search backends | DONE | P11: Brave/Tavily, org-scoped keys; F6: keyless DuckDuckGo HTML backend, chosen per org, through the org proxy |
-| P44 | Auth, setup token, login limits | HAVE | — |
+| P44 | Auth, setup token, login limits | HAVE | S1: session revocation: per-user `token_version` in access/refresh tokens (bumped on password change, admin reset, deactivation, `POST /auth/logout-all`); logout revokes its own login session (`sid`); inactive and must-change-password users refused on every route (`docs/parity/s1-tenancy-auth.md`) |
 | P45 | RBAC | HAVE | Ahead (multi-tenant, custom roles) |
 | P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE |
 | P47 | Update check | DONE | P13b: opt-in GitHub release check |

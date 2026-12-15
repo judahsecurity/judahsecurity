@@ -451,7 +451,7 @@ async def get_app_structure_by_asset(
         raise HTTPException(status_code=404, detail="Asset not found")
     
     # Check organization access
-    if not current_user.is_superuser:
+    if not getattr(current_user, "is_superuser", False):
         if asset.organization_id != current_user.organization_id:
             raise HTTPException(status_code=403, detail="Access denied")
     
@@ -800,7 +800,7 @@ def _asset_for_user(db: Session, asset_id: int, current_user: User):
     asset = db.query(Asset).filter(Asset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
-    if not current_user.is_superuser and asset.organization_id != current_user.organization_id:
+    if not getattr(current_user, "is_superuser", False) and asset.organization_id != current_user.organization_id:
         raise HTTPException(status_code=403, detail="Access denied")
     return asset
 
@@ -873,7 +873,7 @@ async def import_sitemap_evidence(
     org_id = current_user.organization_id
     if body.asset_id is not None:
         org_id = _asset_for_user(db, body.asset_id, current_user).organization_id
-    elif body.organization_id and current_user.is_superuser:
+    elif body.organization_id and getattr(current_user, "is_superuser", False):
         org_id = body.organization_id
     try:
         result = import_capture(
