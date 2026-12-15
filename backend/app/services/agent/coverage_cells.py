@@ -1632,7 +1632,16 @@ ANDROID_TEST_TYPES = (
     "provider_access",
     "insecure_config",
     "hardcoded_secret",
+    # g1 (ARTEX f90fb235): app-level review classes
+    "insecure_logging",
+    "insecure_storage",
+    "weak_crypto",
+    "webview",
+    "native_code",
 )
+# Review classes whose behaviour shows only at runtime: always a device cell,
+# plus a static cell when the extractor found code markers for them.
+ANDROID_RUNTIME_REVIEW = ("insecure_logging", "insecure_storage", "webview")
 MAX_ANDROID_CELLS = 2000
 
 
@@ -1645,10 +1654,16 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dic
     """Seed coverage work from an ``android_surface.v1`` document.
 
     Each exported component, deep link and provider gets a static review cell
-    (``android_static``) and a runtime cell (``device``, ``requires_device``)
-    that does not block static-phase completion; risky manifest / network
-    security flags and every detected secret get a static cell. Existing cells
-    keep their status (re-ingest is idempotent).
+    (``android_static``) and a runtime cell (``device``, ``requires_device``);
+    risky manifest / network security flags and every detected secret get a
+    static cell. g1 adds app-level review cells for every APK: logging,
+    storage and WebView (device cell, plus a static cell when code markers
+    were found), weak crypto and the DEX/native secret review (static), and
+    native code when the APK bundles native libraries or loads code
+    dynamically. Device cells block completion only when a device is
+    configured (``device_gate.py``). Existing cells keep their status
+    (re-ingest is idempotent, and re-ingesting an older APK surface adds the
+    new review cells).
     """
     migrate_coverage_cells(brain)
     app = surface.get("app") or {}
@@ -1658,8 +1673,10 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dic
     host = android_cell_host(package)
     wanted: list[dict[str, Any]] = []
 
-    def add(kind: str, path: str, test_type: str, *, device: bool, reason: str) -> None:
-        for vector in ((VECTOR_ANDROID_STATIC, VECTOR_DEVICE) if device else (VECTOR_ANDROID_STATIC,)):
+    def add(kind: str, path: str, test_type: str, *, device: bool, reason: str,
+            static: bool = True) -> None:
+        vectors = ((VECTOR_ANDROID_STATIC,) if static else ()) + ((VECTOR_DEVICE,) if device else ())
+        for vector in vectors:
             wanted.append(_new_cell(
                 brain,
                 method=kind.upper(),
@@ -1706,6 +1723,38 @@ def seed_android_coverage_cells(brain: Any, surface: dict[str, Any]) -> list[dic
     if nsc.get("user_ca_trusted"):
         add("manifest", "nsc_user_ca", "insecure_config", device=False,
             reason="network security config trusts user-installed CAs")
+    if nsc.get("debug_user_ca_trusted") and effective.get("debuggable"):
+        add("manifest", "nsc_debug_user_ca", "insecure_config", device=False,
+            reason="debuggable build whose debug-overrides trust user-installed CAs")
+    # g1: app-level review cells, so every APK needs an explicit outcome for
+    # logging, storage, crypto, WebView and DEX/native secrets even when the
+    # static extractor found no manifest artifact for them.
+    signals = surface.get("code_signals") if isinstance(surface.get("code_signals"), dict) else {}
+
+    def markers(risk: str) -> str:
+        found = [m.get("marker") for m in signals.get(risk) or [] if isinstance(m, dict)]
+        return ", ".join(str(m) for m in found[:8] if m)
+
+    for risk in ANDROID_RUNTIME_REVIEW:
+        seen = markers(risk)
+        add("review", risk, risk, device=True, static=bool(seen),
+            reason=(f"code markers: {seen}" if seen else "no code markers found")
+            + f"; check {risk.replace('_', ' ')} on a device")
+    seen = markers("weak_crypto")
+    add("review", "weak_crypto", "weak_crypto", device=False,
+        reason=(f"code markers: {seen}" if seen else "no weak-algorithm markers found")
+        + "; confirm what is encrypted or hashed with them")
+    secret_count = len(surface.get("secrets") or [])
+    add("review", "secrets", "hardcoded_secret", device=False,
+        reason=f"DEX, resource, asset and native-library secret review ({secret_count} detector "
+               "matches); look for keys the detectors do not know")
+    libs = (surface.get("native_libs") or {}).get("libraries") or []
+    seen = markers("native_code")
+    if libs or seen:
+        names = ", ".join(sorted({str(lib.get("name")) for lib in libs})[:8])
+        add("review", "native_code", "native_code", device=False,
+            reason=(f"native libraries: {names}" if names else "no bundled native libraries")
+            + (f"; code markers: {seen}" if seen else ""))
     for secret in surface.get("secrets") or []:
         add("secret", f"{secret.get('kind')}/{secret.get('fingerprint')}", "hardcoded_secret",
             device=False, reason=f"{secret.get('kind')} {secret.get('redacted')} in "

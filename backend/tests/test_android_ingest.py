@@ -125,8 +125,11 @@ def test_ingest_registers_app_scoped_hosts_facts_and_cells(maker):
     assert vectors == {"android_static", "device"}
     assert out["coverage_cells_added"] == len(cells)
     types = {c["test_type"] for c in cells}
+    # g1: app-level review classes are seeded for every APK (native_code: the
+    # sample bundles native libraries).
     assert types == {"exported_component", "deeplink", "provider_access", "insecure_config",
-                     "hardcoded_secret"}
+                     "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto",
+                     "webview", "native_code"}
     assert all(c["host"] == "android:com.example.shop" for c in cells)
     assert all(c["requires_device"] == (c["vector"] == "device") for c in cells)
 

@@ -22,7 +22,13 @@ What it reports:
   pool and text-like assets; hosts of well-known third-party SDKs are tagged.
 * **Secrets.** Matches of the platform's typed secret detectors, reported
   only as fingerprints and redacted markers, never the value.
-* **Native code.** ``lib/<abi>/*.so`` files and the ABI list.
+* **Native code.** ``lib/<abi>/*.so`` files and the ABI list; printable
+  strings of each library are scanned for URLs and secrets too (g1).
+* **Code signals (g1).** Dex string-table markers per Android risk class
+  (``insecure_logging``, ``insecure_storage``, ``weak_crypto``, ``webview``,
+  ``native_code``): e.g. ``android.util.Log``, external storage APIs, DES /
+  ECB / MD5, ``addJavascriptInterface``, ``System.loadLibrary``. Leads for a
+  review, not findings.
 
 Hostile-input limits: member count, declared total size, per-member size
 caps, a compression-ratio cap (zip bombs), a total read budget, bounded
@@ -75,6 +81,58 @@ MAX_SECRETS = 200
 MAX_SOURCES = 5
 MAX_COMPONENTS = 2000
 MAX_DEEP_LINKS = 1000
+MAX_NATIVE_SCAN_FILES = 24
+MAX_NATIVE_SCAN = 16 * 1024 * 1024
+MAX_NATIVE_SCAN_TOTAL = 48 * 1024 * 1024
+MAX_SIGNAL_SOURCES = 5
+
+# g1 (f90fb235 semantics): code markers per Android risk class, matched against
+# whole dex string-table entries (class descriptors, method names, constants).
+# Presence is a review lead, never a finding: the code may be unused or safe.
+CODE_SIGNALS: Dict[str, Dict[str, str]] = {
+    "insecure_logging": {
+        "Landroid/util/Log;": "android.util.Log",
+        "Ltimber/log/Timber;": "Timber",
+        "Ljava/util/logging/Logger;": "java.util.logging",
+        "printStackTrace": "printStackTrace",
+    },
+    "insecure_storage": {
+        "getExternalStorageDirectory": "external storage (legacy path)",
+        "getExternalStoragePublicDirectory": "public external storage",
+        "getExternalFilesDir": "app external files dir",
+        "openFileOutput": "openFileOutput",
+        "getSharedPreferences": "SharedPreferences",
+        "Landroid/database/sqlite/SQLiteDatabase;": "SQLite",
+        "Landroidx/security/crypto/EncryptedSharedPreferences;":
+            "EncryptedSharedPreferences (mitigation present)",
+        "Lnet/sqlcipher/database/SQLiteDatabase;": "SQLCipher (mitigation present)",
+    },
+    "weak_crypto": {
+        "DES": "DES", "DESede": "3DES", "RC4": "RC4", "ARCFOUR": "RC4", "Blowfish": "Blowfish",
+        "AES": "AES without mode (ECB by default)", "MD5": "MD5", "SHA1": "SHA-1",
+        "SHA-1": "SHA-1", "Ljava/util/Random;": "java.util.Random",
+        "AllowAllHostnameVerifier": "hostname verification disabled",
+        "ALLOW_ALL_HOSTNAME_VERIFIER": "hostname verification disabled",
+    },
+    "webview": {
+        "Landroid/webkit/WebView;": "WebView",
+        "addJavascriptInterface": "addJavascriptInterface",
+        "setJavaScriptEnabled": "setJavaScriptEnabled",
+        "setAllowFileAccess": "setAllowFileAccess",
+        "setAllowFileAccessFromFileURLs": "setAllowFileAccessFromFileURLs",
+        "setAllowUniversalAccessFromFileURLs": "setAllowUniversalAccessFromFileURLs",
+        "setWebContentsDebuggingEnabled": "setWebContentsDebuggingEnabled",
+        "onReceivedSslError": "onReceivedSslError override",
+    },
+    "native_code": {
+        "loadLibrary": "System.loadLibrary",
+        "Ldalvik/system/DexClassLoader;": "DexClassLoader (dynamic code)",
+        "Ldalvik/system/InMemoryDexClassLoader;": "InMemoryDexClassLoader (dynamic code)",
+    },
+}
+_WEAK_CRYPTO_PREFIX = (("DES/", "DES"), ("DESede/", "3DES"), ("RC4/", "RC4"),
+                       ("AES/ECB", "AES/ECB"), ("Blowfish/", "Blowfish"))
+_PRINTABLE = re.compile(rb"[\x20-\x7e]{8,}")
 
 COMPONENT_TAGS = ("activity", "activity-alias", "service", "receiver", "provider")
 _TEXT_ASSET_EXT = (".json", ".xml", ".txt", ".properties", ".js", ".html", ".htm", ".cfg",
@@ -307,7 +365,28 @@ class _Collector:
         self.urls: Dict[str, List[str]] = {}
         self.hosts: Dict[str, List[str]] = {}
         self.secrets: Dict[str, Dict[str, Any]] = {}
+        self.signals: Dict[str, Dict[str, List[str]]] = {}
         self.patterns = _secret_patterns()
+
+    def code_markers(self, strings: List[str], source: str) -> None:
+        """Record which CODE_SIGNALS markers a dex string table contains."""
+        present = set(strings)
+
+        def hit(risk: str, label: str) -> None:
+            sources = self.signals.setdefault(risk, {}).setdefault(label, [])
+            if source not in sources and len(sources) < MAX_SIGNAL_SOURCES:
+                sources.append(source)
+
+        for risk, markers in CODE_SIGNALS.items():
+            for marker, label in markers.items():
+                if marker in present:
+                    hit(risk, label)
+        for text in strings:
+            if len(text) > 40:
+                continue
+            for prefix, label in _WEAK_CRYPTO_PREFIX:
+                if text.startswith(prefix) and "/" in text:
+                    hit("weak_crypto", label)
 
     def add_host(self, host: str, source: str) -> None:
         host = (host or "").lower().rstrip(".")
@@ -590,6 +669,8 @@ def parse_network_security_config(root: Element) -> Dict[str, Any]:
                                     for d in e["domains"] if d["name"]})
     out["cleartext_domains"] = sorted({d["name"] for e in out["domains"] if e.get("cleartext")
                                        for d in e["domains"] if d["name"]})
+    out["debug_user_ca_trusted"] = any(
+        a["src"] == "user" for a in (out["debug_overrides"] or {}).get("trust_anchors") or [])
     out["user_ca_trusted"] = any(
         a["src"] == "user" for a in out["base_trust_anchors"]
         + [a for e in out["domains"] for a in e["trust_anchors"]])
@@ -701,6 +782,7 @@ def extract_surface(source: Union[str, bytes, io.IOBase], *, name: str = "") -> 
             if not strings:
                 errors.append(f"{member}: no dex string table")
                 strings = [raw.decode("latin-1")]
+            collector.code_markers(strings, member)
             collector.scan_text("\n".join(s for s in strings if len(s) >= 8), member)
         if resources is not None:
             collector.scan_text("\n".join(s for s in resources.strings if len(s) >= 8),
@@ -735,6 +817,26 @@ def extract_surface(source: Union[str, bytes, io.IOBase], *, name: str = "") -> 
                 libs.append({"abi": m.group(1), "name": m.group(2),
                              "size": by_name[member].file_size})
 
+        # g1: printable strings of native libraries, for secrets (DEX/native
+        # secrets review). One ABI per library name; bounded.
+        native_scanned, native_total, seen_names = 0, 0, set()
+        for lib in libs:
+            if lib["name"] in seen_names:
+                continue
+            if native_scanned >= MAX_NATIVE_SCAN_FILES or native_total >= MAX_NATIVE_SCAN_TOTAL:
+                notes.append("native library scan limit reached")
+                break
+            member = f"lib/{lib['abi']}/{lib['name']}"
+            raw = reader.read(by_name[member], min(MAX_NATIVE_SCAN,
+                                                   MAX_NATIVE_SCAN_TOTAL - native_total))
+            if raw is None:
+                continue
+            seen_names.add(lib["name"])
+            native_scanned += 1
+            native_total += len(raw)
+            text = "\n".join(m.decode("ascii") for m in _PRINTABLE.findall(raw)[:200_000])
+            collector.scan_text(text, member)
+
     hosts = []
     for host in sorted(collector.hosts):
         sdk = third_party_sdk(host)
@@ -750,6 +852,9 @@ def extract_surface(source: Union[str, bytes, io.IOBase], *, name: str = "") -> 
         "hosts": hosts,
         "secrets": sorted(collector.secrets.values(), key=lambda s: (s["kind"], s["fingerprint"])),
         "native_libs": {"abis": sorted({lib["abi"] for lib in libs}), "libraries": libs},
+        "code_signals": {risk: [{"marker": label, "sources": sources}
+                                for label, sources in sorted(found.items())]
+                         for risk, found in sorted(collector.signals.items())},
         "assets": asset_list,
         "limits": {"notes": notes, "read_bytes": MAX_READ_BUDGET - reader.budget},
         "errors": errors,
@@ -773,6 +878,8 @@ def summarize(surface: Dict[str, Any], *, limit: int = 25) -> Dict[str, Any]:
         flags.append("nsc_cleartext")
     if nsc.get("user_ca_trusted"):
         flags.append("nsc_trusts_user_ca")
+    if nsc.get("debug_user_ca_trusted") and eff.get("debuggable"):
+        flags.append("nsc_debug_trusts_user_ca")
     hosts = surface.get("hosts") or []
     return {
         "schema": surface.get("schema"),
@@ -808,6 +915,8 @@ def summarize(surface: Dict[str, Any], *, limit: int = 25) -> Dict[str, Any]:
             "file", "base_cleartext", "cleartext_domains", "pinned_domains", "user_ca_trusted")}
         if nsc else None,
         "abis": (surface.get("native_libs") or {}).get("abis"),
+        "code_signals": {risk: [m["marker"] for m in markers][:12]
+                         for risk, markers in (surface.get("code_signals") or {}).items()},
         "limits": surface.get("limits"),
     }
 

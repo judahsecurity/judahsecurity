@@ -192,8 +192,8 @@ accepts target approvals).
 | E57 | Durable state, lease recovery | HAVE | Postgres checkpointer, snapshots |
 | E58 | RSI Loop C contract | DONE | P13a: `docs/RSI_CONTRACT.md` + `AGENT_RSI_GUARD` |
 | E59 | Field methodology lessons | DONE | P13a: `field_discipline` skill pack (`AGENT_FIELD_DISCIPLINE_PACK`) |
-| E60 | APK static surface extractor (`android_surface.v1`) | DONE | N2: pure-Python AXML/ARSC/manifest/deep-link/NSC/host/secret extractor, zip-bomb caps; tool `android_surface` |
-| E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated |
+| E60 | APK static surface extractor (`android_surface.v1`) | DONE | N2: pure-Python AXML/ARSC/manifest/deep-link/NSC/host/secret extractor, zip-bomb caps; tool `android_surface`; g1: code signals per risk class (logging, storage, weak crypto, WebView, native/dynamic code) from dex string tables, native-library strings scanned for secrets, debug-overrides user-CA trust |
+| E61 | `ingest_android_surface` tool | DONE | N2: re-extracts from the APK; in-scope hosts → assets, others → facts; coverage seeds; confirm-gated; g1: seeds the five new risk classes (`insecure_logging`, `insecure_storage`, `weak_crypto`, `webview`, `native_code`) as app-level review cells for every APK |
 | E62 | Coverage entry vector + `requires_device` cells | DONE | N2: web/android_static/device vectors; device cells don't block completion |
 | E63 | Chat-driven orchestration (spawn/pause/list tasks, author tools/skills from chat) | DONE | N6: orchestrator chat (`AGENT_MAIN_AGENT`, off): start/list/status/stop/steer runs, trace search, LLM profile names, disabled tool/skill/MCP drafts for admin approval; role+org checked, audited per call. F4b: `pause_run`/`resume_run` hold and continue a run (real pause) |
 | E64 | Interactive PTY shell sessions in the sandbox | DONE | N5: `shell_open/send/read/close/list` on a pty under a per-job uid, every line through the interception gate (`AGENT_SANDBOX_PTY`, off) |
