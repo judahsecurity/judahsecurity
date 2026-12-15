@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "已接收",
   "traffic.udpPreviewsDropped": "另有 {count} 个数据报只计数、未保留预览（已达上限）。",
   "traffic.udpNote": "每个数据报的预览有长度上限并已脱敏；二进制内容以十六进制显示。",
+  "traffic.streamSummary": "经沙箱中继流式传输 · 结束原因：{reason} · {bytes} 字节 · {seconds} 秒 · {dropped} 个事件未记录",
   "trafficSettings.tcpCaptureLabel": "每个方向的原始 TCP 捕获（KB）",
   "trafficSettings.tcpCaptureHelp": "将沙箱工具每个 SOCKS 连接每个方向的前若干字节作为证据 blob 保存，可在流量详情中查看。留空或 0 仅保留字节计数和已脱敏的前几个字节。最多 {max} KB。",
   "trafficSettings.udpCaptureLabel": "UDP 数据报预览（字节）",

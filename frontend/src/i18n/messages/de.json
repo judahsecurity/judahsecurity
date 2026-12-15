@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "empfangen",
   "traffic.udpPreviewsDropped": "{count} weitere Datagramme wurden gezählt, aber ohne Vorschau (Grenze erreicht).",
   "traffic.udpNote": "Vorschauen sind pro Datagramm begrenzt und geschwärzt; Binärdaten werden als Hex angezeigt.",
+  "traffic.streamSummary": "Über das Sandbox-Relay gestreamt · beendet: {reason} · {bytes} Bytes · {seconds} s · {dropped} Ereignisse nicht aufgezeichnet",
   "trafficSettings.tcpCaptureLabel": "Roh-TCP-Erfassung pro Richtung (KB)",
   "trafficSettings.tcpCaptureHelp": "Die ersten Bytes jeder Richtung jeder SOCKS-Verbindung von Sandbox-Tools als Nachweis-Blob behalten, sichtbar im Traffic-Detail. Leer oder 0 behält nur Byte-Zahlen und geschwärzte erste Bytes. Maximal {max} KB.",
   "trafficSettings.udpCaptureLabel": "UDP-Datagramm-Vorschau (Bytes)",

@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "受信",
   "traffic.udpPreviewsDropped": "さらに {count} 件のデータグラムは件数のみ記録されました（上限に到達）。",
   "traffic.udpNote": "プレビューはデータグラムごとに上限があり、秘匿化されています。バイナリは 16 進で表示します。",
+  "traffic.streamSummary": "サンドボックスのリレー経由でストリーミング · 終了理由: {reason} · {bytes} バイト · {seconds} 秒 · 未記録のイベント {dropped} 件",
   "trafficSettings.tcpCaptureLabel": "方向ごとの生 TCP キャプチャ（KB）",
   "trafficSettings.tcpCaptureHelp": "サンドボックスツールの各 SOCKS 接続について、方向ごとの先頭バイトをエビデンス blob として保持し、トラフィック詳細で表示できるようにします。空欄または 0 ではバイト数と秘匿化された先頭バイトのみ保持します。最大 {max} KB。",
   "trafficSettings.udpCaptureLabel": "UDP データグラムのプレビュー（バイト）",

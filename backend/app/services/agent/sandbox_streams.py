@@ -55,6 +55,8 @@ def job_fields(organization_id: Any) -> Dict[str, Any]:
     from app.core.config import settings
 
     out: Dict[str, Any] = {"websocket": bool(getattr(settings, "AGENT_SANDBOX_WEBSOCKET", True))}
+    if not getattr(settings, "AGENT_SANDBOX_HTTP_STREAMING", True):
+        out["http_streaming"] = False  # s2: the relay streams unless told not to
     capture = 0
     if organization_id:
         try:

@@ -302,3 +302,31 @@ def test_udp_capture_setting_saves_validates_and_feeds_jobs(monkeypatch):
         store.save_settings(db, 77, {"udp_capture_bytes": None}, by="t")
     assert store.org_udp_capture(77) == 0
     store.invalidate()
+
+
+def test_streamed_sse_exchange_shows_relay_events(env):
+    """s2 (T14): events the relay recorded while streaming, with timing."""
+    exchange = {
+        "request": {"method": "GET", "url": "https://app.example.com/events", "headers": {},
+                    "body": "", "length": 0},
+        "response": {"status": 200, "url": "https://app.example.com/events",
+                     "headers": {"Content-Type": "text/event-stream"}, "body": "data: a\n\n",
+                     "length": 9000,
+                     "stream": {"mode": "sse-chunked", "end_reason": "idle timeout",
+                                "bytes_down": 9000, "duration_s": 61.0, "body_truncated": False,
+                                "events": [{"data": "a", "t_ms": 5, "at": 1.0, "size": 1},
+                                           {"event": "tick", "data": "b", "t_ms": 900, "at": 2.0}],
+                                "events_dropped": 3}},
+    }
+    with tw.session_context(ORG, SID):
+        index = env.manager._record_probe_exchanges([exchange])
+        store = evidence_store(env.manager)
+    detail = tw.exchange_detail(store, index[0]["evidence_id"])
+    assert [e.get("t_ms") for e in detail["sse_events"]] == [5, 900]
+    assert detail["stream"]["end_reason"] == "idle timeout" and detail["stream"]["events"] == 2
+    assert detail["stream"]["events_dropped"] == 3
+    plain = dict(exchange, response={**exchange["response"], "stream": None})
+    with tw.session_context(ORG, SID):
+        other = env.manager._record_probe_exchanges([plain])
+    detail = tw.exchange_detail(store, other[0]["evidence_id"])
+    assert detail["stream"] is None and detail["sse_events"] == [{"data": "a"}]

@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "recebido",
   "traffic.udpPreviewsDropped": "Mais {count} datagramas foram contados, mas sem prévia (limite atingido).",
   "traffic.udpNote": "As prévias têm limite por datagrama e são mascaradas; dados binários aparecem em hex.",
+  "traffic.streamSummary": "Transmitido pelo relay do sandbox · fim: {reason} · {bytes} bytes · {seconds} s · {dropped} eventos não registrados",
   "trafficSettings.tcpCaptureLabel": "Captura de TCP bruto por direção (KB)",
   "trafficSettings.tcpCaptureHelp": "Mantenha os primeiros bytes de cada direção de cada conexão SOCKS das ferramentas do sandbox como blob de evidência, visível no detalhe do tráfego. Vazio ou 0 mantém apenas contagens de bytes e os primeiros bytes ocultados. Máximo de {max} KB.",
   "trafficSettings.udpCaptureLabel": "Prévia de datagramas UDP (bytes)",

@@ -126,12 +126,24 @@ function SseEvents({ detail }: { detail: AgentTrafficDetail }) {
   const { t } = useI18n();
   const events = detail.sse_events;
   if (!events) return null;
+  const stream = detail.stream;
   return (
     <div className="max-h-96 divide-y overflow-auto rounded border text-[11px]">
+      {stream && (
+        <p className="p-2 text-muted-foreground">
+          {t('traffic.streamSummary', {
+            reason: stream.end_reason || '?', bytes: stream.bytes_down ?? 0,
+            seconds: stream.duration_s ?? '?', dropped: stream.events_dropped,
+          })}
+        </p>
+      )}
       {events.length === 0 && <p className="p-2 text-muted-foreground">{t('trafficPanel.noEventsInTheRecorded')}</p>}
       {events.map((event, index) => (
         <div key={index} className="px-2 py-1 font-mono">
-          <span className="text-muted-foreground">{event.event || t('common.message')}{event.id ? ` #${event.id}` : ""}</span>
+          <span className="text-muted-foreground">
+            {event.event || t('common.message')}{event.id ? ` #${event.id}` : ""}
+            {event.t_ms != null ? ` · +${event.t_ms} ms` : ""}
+          </span>
           <pre className="whitespace-pre-wrap break-all">{event.data}</pre>
         </div>
       ))}

@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "received",
   "traffic.udpPreviewsDropped": "{count} more datagrams were counted but not previewed (cap reached).",
   "traffic.udpNote": "Previews are capped per datagram and redacted; binary payloads are shown as hex.",
+  "traffic.streamSummary": "Streamed through the sandbox relay · ended: {reason} · {bytes} bytes · {seconds} s · {dropped} events not recorded",
   "trafficSettings.tcpCaptureLabel": "Raw TCP capture per direction (KB)",
   "trafficSettings.tcpCaptureHelp": "Keep the first bytes of each direction of every SOCKS connection from sandbox tools as an evidence blob, viewable in the traffic detail. Empty or 0 keeps only byte counts and redacted first bytes. Maximum {max} KB.",
   "trafficSettings.udpCaptureLabel": "UDP datagram preview (bytes)",

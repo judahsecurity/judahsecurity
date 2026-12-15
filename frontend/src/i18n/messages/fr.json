@@ -5982,6 +5982,7 @@
   "traffic.udpReceived": "reçu",
   "traffic.udpPreviewsDropped": "{count} datagrammes de plus ont été comptés sans aperçu (limite atteinte).",
   "traffic.udpNote": "Les aperçus sont limités par datagramme et masqués ; les données binaires sont affichées en hexadécimal.",
+  "traffic.streamSummary": "Diffusé via le relais du bac à sable · fin : {reason} · {bytes} octets · {seconds} s · {dropped} événements non enregistrés",
   "trafficSettings.tcpCaptureLabel": "Capture TCP brute par direction (Ko)",
   "trafficSettings.tcpCaptureHelp": "Conservez les premiers octets de chaque direction de chaque connexion SOCKS des outils du sandbox comme blob de preuve, visible dans le détail du trafic. Vide ou 0 ne conserve que le nombre d'octets et les premiers octets caviardés. Maximum {max} Ko.",
   "trafficSettings.udpCaptureLabel": "Aperçu des datagrammes UDP (octets)",

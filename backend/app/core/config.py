@@ -893,6 +893,11 @@ class Settings(BaseSettings):
     # (scope, never-list, method policy and request ceiling still apply) and
     # record their frames as traffic. False: the relay strips Upgrade as before.
     AGENT_SANDBOX_WEBSOCKET: bool = True
+    # s2 (T14): let probe-egress stream text/event-stream and chunked or
+    # length-less responses to sandbox tools as they arrive (tee'd to the
+    # recorder with caps, one record per SSE event; idle/lifetime limits like
+    # the WebSocket tunnel). False: the relay buffers every response whole.
+    AGENT_SANDBOX_HTTP_STREAMING: bool = True
     # f7 (T11): default per-direction cap (bytes) on raw TCP (SOCKS) payload
     # kept as evidence blobs when an org turns capture on in its traffic
     # settings. The org value is clamped to AGENT_TCP_CAPTURE_MAX_BYTES.

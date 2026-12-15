@@ -2418,7 +2418,17 @@ export interface AgentTrafficDetail {
   websocket?: AgentWebSocketView | null;
   tcp?: AgentTcpStreamView | null;
   udp?: AgentUdpFlowView | null;
-  sse_events?: { event?: string; data?: string; id?: string; retry?: string }[] | null;
+  sse_events?: { event?: string; data?: string; id?: string; retry?: string; t_ms?: number; truncated?: boolean }[] | null;
+  /** s2: a response the sandbox relay streamed (SSE, chunked or length-less). */
+  stream?: {
+    mode?: string;
+    end_reason?: string;
+    bytes_down?: number;
+    duration_s?: number;
+    body_truncated?: boolean;
+    events: number;
+    events_dropped: number;
+  } | null;
 }
 
 export interface AgentWebSocketFrame {

@@ -136,6 +136,18 @@ MAX_WS_PER_JOB = 20
 MAX_WS_FRAMES = 500              # recorded frames per connection (both directions)
 MAX_WS_FRAME_PAYLOAD = 4096      # recorded bytes per frame
 MAX_WS_RECORDED_BYTES = 256 * 1024  # recorded payload bytes per connection
+# s2 (T14): streaming responses. text/event-stream, and chunked or
+# length-less responses no response-body rule needs, are relayed to the
+# client as they arrive instead of being buffered whole (which delivered SSE
+# only on close, or failed after SOCKET_TIMEOUT of quiet). The recorder gets
+# a capped tee (MAX_RECORDED_BODY) and, for SSE, one entry per event. The
+# backend can switch it off per job ("http_streaming": false).
+HTTP_STREAMING = os.environ.get("PROBE_HTTP_STREAMING", "true").lower() not in ("0", "false", "no")
+STREAM_IDLE_SECONDS = max(5.0, min(float(os.environ.get("PROBE_STREAM_IDLE_SECONDS", "60")), 600.0))
+STREAM_MAX_SECONDS = max(10.0, min(float(os.environ.get("PROBE_STREAM_MAX_SECONDS", "300")), 3600.0))
+MAX_SSE_EVENTS = 500              # recorded events per stream
+MAX_SSE_EVENT_DATA = 4096         # recorded characters per event field
+MAX_SSE_RECORDED = 256 * 1024     # recorded event characters per stream
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -766,9 +778,13 @@ def shape_request(job: dict, scheme: str, host: str, port: int, method: str, tar
 
 
 def shape_response(job: dict, scheme: str, host: str, port: int, method: str, target: str,
-                   response) -> dict:
+                   response, *, streaming: bool = False) -> dict:
     """Apply the response rules to ``response`` (in place) before the client
-    sees it; returns provenance ({} when nothing changed)."""
+    sees it; returns provenance ({} when nothing changed).
+
+    ``streaming`` (s2): the body is relayed as it arrives, so it is never
+    available to the rules (a rule with body actions skips; header and
+    status actions apply)."""
     shaping = job.get("shaping") or {}
     wire = shaping.get("wire")
     if wire is None or not any(r.phase == "response" for r in wire.rules):
@@ -783,7 +799,7 @@ def shape_response(job: dict, scheme: str, host: str, port: int, method: str, ta
     if not any(r.phase == "response" and r.matches(probe, body_pending=True) for r in wire.rules):
         return {}
     body = None
-    if (str(method).upper() != "HEAD" and len(response.body) <= rules_core.MAX_BODY_BYTES
+    if (not streaming and str(method).upper() != "HEAD" and len(response.body) <= rules_core.MAX_BODY_BYTES
             and any(r.phase == "response" and r.needs_body
                     and r.matches(probe, body_pending=True) for r in wire.rules)):
         decoded, note = _decoded(response.body, response.header("Content-Encoding"))
@@ -1321,7 +1337,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                        upstream, wfile, started, provenance)
             upstream.sendall(_serialize(f"{method} {target} HTTP/1.1", request.headers, request.raw_body))
             try:
-                response = read_message(upstream.makefile("rb"), response=True, request_method=method)
+                if HTTP_STREAMING and job.get("http_streaming", True):
+                    # s2: read the head off the socket, then decide whether to
+                    # stream the body or buffer it as before.
+                    start, headers, leftover = read_raw_head(upstream)
+                    mode = stream_mode(job, scheme, host, port, method, target, start, headers)
+                    if mode:
+                        return self._stream(job, entry, scheme, host, port, method, target,
+                                            request, upstream, wfile, started, provenance,
+                                            start, headers, leftover, mode)
+                    response = read_message(io.BufferedReader(_PrefixedRaw(leftover, upstream)),
+                                            response=True, request_method=method,
+                                            head=(start, headers))
+                else:
+                    response = read_message(upstream.makefile("rb"), response=True,
+                                            request_method=method)
             except (ValueError, OSError) as exc:
                 entry["reason"] = f"bad upstream response: {exc}"
                 self._deny(502, "bad upstream response", wfile)
@@ -1351,12 +1381,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _record(job, entry, scheme, host, port, method, target, request, response, elapsed,
-                provenance=None) -> None:
+                provenance=None, stream=None) -> None:
         default = 443 if scheme == "https" else 80
         authority = _norm_host(host) + ("" if port == default else f":{port}")
         url = f"{scheme}://{authority}{target}"
         req_body, _ = _decoded(request.body, request.header("Content-Encoding"))
-        resp_body, decode_note = _decoded(response.body, response.header("Content-Encoding"))
+        if stream is not None:
+            # s2: the tee already decoded what it kept.
+            resp_body, decode_note = response.body, stream.pop("decode_note", "")
+        else:
+            resp_body, decode_note = _decoded(response.body, response.header("Content-Encoding"))
         parts = response.start.split(" ", 2)
         status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         exchange = {
@@ -1368,6 +1402,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         }
         if decode_note:
             exchange["response"]["decode_note"] = decode_note
+        if stream is not None:
+            exchange["response"]["length"] = int(stream.get("bytes_down") or 0)
+            exchange["response"]["truncated"] = bool(stream.get("body_truncated"))
+            exchange["response"]["stream"] = stream
         provenance = provenance or {}
         if provenance.get("rewritten_by") or entry.get("rewritten_by"):
             exchange["rewritten_by"] = list(dict.fromkeys(
@@ -1396,6 +1434,53 @@ class ProxyHandler(BaseHTTPRequestHandler):
             job["exchanges"].append(exchange)
         entry.update(recorded=True, status=status)
 
+
+    def _stream(self, job, entry, scheme, host, port, method, target, request, upstream,
+                wfile, started, provenance, start, headers, leftover, mode):
+        """s2 (T14): relay a streaming response as it arrives and tee it.
+
+        Scope, the never-list, the method policy, the request ceiling and the
+        request rules/hooks were applied before; response header/status rules
+        apply to the head (body rules cannot: the body is never whole). The
+        host's pacing slot is given back once the head is relayed, as for a
+        WebSocket. Ends on upstream end, client close, idle or lifetime limit,
+        or job end/revocation.
+        """
+        response = Message(start, list(headers), b"", b"")
+        provenance = _merge_provenance(
+            provenance, shape_response(job, scheme, host, port, method, target, response,
+                                       streaming=True))
+        if provenance.get("rewritten_by"):
+            entry["rewritten_by"] = list(dict.fromkeys(provenance["rewritten_by"]))
+        # Framing stays the upstream's: the body bytes are passed through as is.
+        framing = {"content-length", "transfer-encoding"}
+        response.headers = ([(k, v) for k, v in response.headers if k.lower() not in framing]
+                            + [(k, v) for k, v in headers if k.lower() in framing])
+        parts = response.start.split(" ", 2)
+        status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        client = getattr(self, "_client_sock", None) or self.connection
+        tee = StreamTee(mode, response.header("Content-Type"), response.header("Content-Encoding"))
+        if mode == "length":
+            try:
+                tee.set_length(int(next(v for k, v in headers if k.lower() == "content-length")))
+            except (StopIteration, ValueError):
+                tee.set_length(0)
+        try:
+            wfile.write(_serialize(response.start, response.headers, b""))
+            wfile.flush()
+        except OSError:
+            entry["reason"] = "client closed"
+            return status, response.header("Retry-After")
+        if job.get("pace"):
+            pace_release(job, host, status, response.header("Retry-After"))
+            entry["pace_released"] = True
+        reason = stream_relay(client, upstream, wfile, tee, job, initial=leftover)
+        info = tee.summary(reason, time.monotonic() - started)
+        response.body = tee.body_bytes()
+        entry["stream"] = mode
+        self._record(job, entry, scheme, host, port, method, target, request, response,
+                     time.monotonic() - started, provenance, stream=info)
+        return status, response.header("Retry-After")
 
     def _websocket(self, job, entry, scheme, host, port, method, target, request, upstream,
                    wfile, started, provenance=None):
@@ -1756,6 +1841,322 @@ def ws_tunnel(client, upstream, record: dict, job: dict, *, initial_down: bytes 
         with _jobs_lock:
             record.update(closed=True, end_reason=reason, closed_at=round(time.time(), 3),
                           duration_s=round(time.monotonic() - started, 3))
+
+
+# --------------------------------------------------------------------------
+# streaming responses: SSE and chunked / length-less bodies (s2, T14)
+# --------------------------------------------------------------------------
+
+def stream_mode(job: dict, scheme: str, host: str, port: int, method: str, target: str,
+                start: str, headers) -> str:
+    """"sse", "chunked", "close" when the response body should be streamed,
+    "" to buffer it as before. Pure apart from reading the job's rules."""
+    parts = start.split(" ", 2)
+    status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    if str(method).upper() == "HEAD" or status in (204, 304) or status < 200:
+        return ""
+
+    def header(name: str) -> str:
+        return next((v for k, v in headers if k.lower() == name), "")
+
+    te = header("transfer-encoding").lower()
+    chunked = "chunked" in te
+    if header("content-length") and not chunked:
+        sse = "text/event-stream" in header("content-type").lower()
+        return "length" if sse else ""
+    if te and not chunked:
+        return ""  # an encoding we do not frame: buffer (read until close) as before
+    if "text/event-stream" in header("content-type").lower():
+        return "sse-chunked" if chunked else "sse"
+    # A chunked or length-less body streams unless a response-body rule
+    # would rewrite it (that needs the whole body: f8).
+    wire = (job.get("shaping") or {}).get("wire")
+    if wire is not None:
+        probe = rules_core.Message(method, _url_of(scheme, host, port, target), list(headers),
+                                   None, status)
+        if any(r.phase == "response" and r.needs_body and r.matches(probe, body_pending=True)
+               for r in wire.rules):
+            return ""
+    return "chunked" if chunked else "close"
+
+
+class _ChunkDecoder:
+    """Incremental chunked transfer decoding (for the recorder only: the
+    client gets the upstream's bytes unchanged)."""
+
+    def __init__(self) -> None:
+        self.buf = b""
+        self.need = -1        # bytes of chunk data still expected; -1: a size line
+        self.trailers = False
+        self.done = False
+        self.broken = False
+
+    def feed(self, data: bytes) -> bytes:
+        if self.done or self.broken:
+            return b""
+        self.buf += data
+        out = bytearray()
+        while not self.done and not self.broken:
+            if self.trailers:
+                line, sep, rest = self.buf.partition(b"\n")
+                if not sep:
+                    break
+                self.buf = rest
+                if line.strip() == b"":
+                    self.done = True
+                continue
+            if self.need < 0:
+                line, sep, rest = self.buf.partition(b"\n")
+                if not sep:
+                    if len(self.buf) > 1024:
+                        self.broken = True
+                    break
+                self.buf = rest
+                try:
+                    size = int(line.split(b";")[0].strip() or b"x", 16)
+                except ValueError:
+                    self.broken = True
+                    break
+                if size == 0:
+                    self.trailers = True
+                else:
+                    self.need = size
+                continue
+            if self.need > 0:
+                take = self.buf[:self.need]
+                out += take
+                self.buf = self.buf[len(take):]
+                self.need -= len(take)
+                if self.need > 0:
+                    break
+            # chunk data done: its CRLF
+            if len(self.buf) < 2 and not self.buf.startswith(b"\n"):
+                break
+            self.buf = self.buf[2:] if self.buf.startswith(b"\r\n") else self.buf[1:]
+            self.need = -1
+        return bytes(out)
+
+
+class _SseParser:
+    """Incremental text/event-stream parser: one record per dispatched event."""
+
+    def __init__(self, started: float) -> None:
+        import codecs
+
+        self.started = started
+        self.text = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.line = ""
+        self.current: dict = {}
+        self.events: list = []
+        self.dropped = 0
+        self.recorded = 0
+
+    def feed(self, data: bytes) -> None:
+        self.line += self.text.decode(data)
+        while True:
+            cut = min([i for i in (self.line.find("\r"), self.line.find("\n")) if i >= 0],
+                      default=-1)
+            if cut < 0:
+                if len(self.line) > 64 * 1024:
+                    self.line = self.line[-64 * 1024:]  # a runaway line keeps its tail
+                return
+            line = self.line[:cut]
+            step = 2 if self.line[cut:cut + 2] == "\r\n" else 1
+            self.line = self.line[cut + step:]
+            self._line(line)
+
+    def _line(self, line: str) -> None:
+        if not line:
+            self._dispatch()
+            return
+        if line.startswith(":"):
+            return
+        name, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if name == "data":
+            self.current["data"] = (self.current["data"] + "\n" + value) if "data" in self.current else value
+        elif name in ("event", "id", "retry"):
+            self.current[name] = value
+
+    def _dispatch(self) -> None:
+        if not self.current:
+            return
+        event, self.current = self.current, {}
+        size = sum(len(v) for v in event.values())
+        if len(self.events) >= MAX_SSE_EVENTS or self.recorded >= MAX_SSE_RECORDED:
+            self.dropped += 1
+            return
+        record = {"t_ms": int((time.monotonic() - self.started) * 1000), "at": round(time.time(), 3),
+                  "size": size}
+        for key, value in event.items():
+            clipped = value[:MAX_SSE_EVENT_DATA]
+            record[key] = _ws_redact(clipped)
+            if len(value) > len(clipped):
+                record["truncated"] = True
+        self.recorded += sum(len(record.get(k) or "") for k in ("data", "event", "id", "retry"))
+        self.events.append(record)
+
+    @property
+    def full(self) -> bool:
+        return len(self.events) >= MAX_SSE_EVENTS or self.recorded >= MAX_SSE_RECORDED
+
+    def finish(self) -> None:
+        if self.line:
+            self._line(self.line)
+            self.line = ""
+        self._dispatch()  # an event cut off by the end of the stream still counts
+
+
+class StreamTee:
+    """What the recorder keeps of a streamed body: the first
+    MAX_RECORDED_BODY decoded bytes, byte counts, and SSE events."""
+
+    def __init__(self, mode: str, content_type: str, content_encoding: str) -> None:
+        self.mode = mode
+        self.started = time.monotonic()
+        self.chunks = _ChunkDecoder() if mode in ("chunked", "sse-chunked") else None
+        self.length = None
+        self.body = bytearray()
+        self.body_truncated = False
+        self.bytes_down = 0      # body bytes after transfer decoding
+        self.wire_bytes = 0      # bytes relayed to the client
+        sse = mode.startswith("sse") or "text/event-stream" in (content_type or "").lower()
+        self.sse = _SseParser(self.started) if sse else None
+        encoding = (content_encoding or "").lower().strip()
+        self.decode_note = ""
+        self.decoder = None
+        if encoding in ("gzip", "x-gzip"):
+            self.decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif encoding == "deflate":
+            self.decoder = zlib.decompressobj()
+        elif encoding and encoding != "identity":
+            self.decode_note = f"stored still {encoding}-encoded"
+
+    def set_length(self, length: int) -> None:
+        self.length = length
+
+    @property
+    def done(self) -> bool:
+        if self.chunks is not None:
+            return self.chunks.done
+        return self.length is not None and self.bytes_down >= self.length
+
+    def feed(self, raw: bytes) -> None:
+        self.wire_bytes += len(raw)
+        body = self.chunks.feed(raw) if self.chunks is not None else raw
+        if self.chunks is not None and self.chunks.broken and not self.decode_note:
+            self.decode_note = "malformed chunked framing: recording stopped"
+        self.bytes_down += len(body)
+        if not body:
+            return
+        if self.decoder is None:
+            self._keep(body)
+            return
+        # Compressed: decode in bounded steps, and only while something
+        # still wants the text (a decompression bomb costs nothing more).
+        data = body
+        try:
+            while data:
+                if not self._wants_more():
+                    self.body_truncated = True
+                    return
+                self._keep(self.decoder.decompress(data, 256 * 1024))
+                data = self.decoder.unconsumed_tail
+        except zlib.error:
+            self.decoder = None
+            self.decode_note = "could not decode the stream; the rest was not recorded"
+            self.body_truncated = True
+
+    def _wants_more(self) -> bool:
+        return len(self.body) < MAX_RECORDED_BODY or (self.sse is not None and not self.sse.full)
+
+    def _keep(self, body: bytes) -> None:
+        if not body:
+            return
+        if len(self.body) < MAX_RECORDED_BODY:
+            room = MAX_RECORDED_BODY - len(self.body)
+            self.body += body[:room]
+            if len(body) > room:
+                self.body_truncated = True
+        else:
+            self.body_truncated = True
+        if self.sse is not None:
+            self.sse.feed(body)
+
+    def body_bytes(self) -> bytes:
+        return bytes(self.body)
+
+    def summary(self, reason: str, elapsed: float) -> dict:
+        out = {"mode": self.mode, "end_reason": reason, "bytes_down": self.bytes_down,
+               "wire_bytes": self.wire_bytes, "duration_s": round(elapsed, 3),
+               "body_truncated": self.body_truncated}
+        if self.decode_note:
+            out["decode_note"] = self.decode_note
+        if self.sse is not None:
+            self.sse.finish()
+            out["events"] = self.sse.events
+            out["events_dropped"] = self.sse.dropped
+        return out
+
+
+def stream_relay(client, upstream, wfile, tee: StreamTee, job: dict, *, initial: bytes = b"",
+                 idle: float | None = None, max_seconds: float | None = None) -> str:
+    """Copy upstream -> client until the body ends or a limit hits; returns why."""
+    import select
+
+    idle = STREAM_IDLE_SECONDS if idle is None else idle
+    max_seconds = STREAM_MAX_SECONDS if max_seconds is None else max_seconds
+    started = time.monotonic()
+
+    def deliver(data: bytes) -> bool:
+        tee.feed(data)
+        try:
+            wfile.write(data)
+            wfile.flush()
+        except OSError:
+            return False
+        return True
+
+    if initial and not deliver(initial):
+        return "client closed"
+    if tee.done:
+        return "complete"
+    last = time.monotonic()
+    sockets = [client, upstream]
+    while True:
+        now = time.monotonic()
+        if now - last > idle:
+            return "idle timeout"
+        if now - started > max_seconds:
+            return "duration limit"
+        if job.get("revoked") or job.get("done"):
+            return "job ended"
+        ready = [s for s in sockets if isinstance(s, ssl.SSLSocket) and s.pending()]
+        if not ready:
+            try:
+                ready, _, errored = select.select(sockets, [], sockets, 1.0)
+            except (OSError, ValueError):
+                return "socket error"
+            if errored:
+                return "socket error"
+        for sock in ready:
+            try:
+                data = sock.recv(65536)
+            except (ssl.SSLWantReadError, socket.timeout):
+                continue
+            except OSError:
+                data = b""
+            if sock is client:
+                if not data:
+                    return "client closed"
+                continue  # nothing is expected from the client mid-response
+            if not data:
+                return "complete" if tee.chunks is None and tee.length is None else "server closed"
+            if not deliver(data):
+                return "client closed"
+            last = time.monotonic()
+            if tee.done:
+                return "complete"
 
 
 def ws_snapshot(job: dict) -> list:
@@ -2609,7 +3010,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
                "pace": pace, "checkpoints": [], "paced_wait": 0.0,
                "adb": adb, "adb_log": [], "websocket": websocket, "websockets": [],
-               "tcp_capture": tcp_capture, "udp_capture": udp_capture}
+               "tcp_capture": tcp_capture, "udp_capture": udp_capture,
+               "http_streaming": req.get("http_streaming") is not False}
         with _jobs_lock:
             _jobs[token] = job
         try:
@@ -2738,7 +3140,8 @@ def shell_request(op: str, req: dict) -> tuple:
                "udp": {}, "udp_log": [], "udp_count": 0, "shaping": shaping,
                "pace": pace, "checkpoints": [], "paced_wait": 0.0, "shell": True,
                "websocket": req.get("websocket") is not False, "websockets": [],
-               "tcp_capture": tcp_capture, "udp_capture": udp_capture}
+               "tcp_capture": tcp_capture, "udp_capture": udp_capture,
+               "http_streaming": req.get("http_streaming") is not False}
         with _jobs_lock:
             _jobs[token] = job
             _shells[job_id] = token
