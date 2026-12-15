@@ -308,6 +308,8 @@ def default_agent_config():
             "run_intruder_batch": "confirm",
             "create_scan": "confirm",
             "add_asset": "auto",
+            # f6: a host outside the run's declared scope waits for a person.
+            "add_asset_out_of_run_scope": "confirm",
             "import_bbot_output": "confirm",
             "ingest_android_surface": "confirm",
             # n7 (T57): device commands, installs and other adb operations.

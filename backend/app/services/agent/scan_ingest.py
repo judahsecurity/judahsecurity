@@ -460,18 +460,35 @@ def _in_scope(host: str, scope: Set[str]) -> bool:
     return any(host == s or host.endswith("." + s) for s in scope if s)
 
 
-def ensure_assets(organization_id: int, hosts: Iterable[str], scope: Set[str]) -> Dict[str, int]:
-    """Asset id per in-scope host; creates missing ones (bounded)."""
+def ensure_assets(organization_id: int, hosts: Iterable[str], scope: Set[str],
+                  session_id: str = "", blocked: Optional[List[str]] = None) -> Dict[str, int]:
+    """Asset id per in-scope host; creates missing ones (bounded).
+
+    f6: hosts refused by the asset block/allow rules (org + this run) are
+    neither created nor linked; they are appended to ``blocked``. If the rules
+    cannot be loaded, ``IngestError`` is raised and nothing is written.
+    """
     import ipaddress
 
     from app.models.asset import Asset, AssetStatus, AssetType
     from app.services.agent import engine_store
+    from app.services.asset_scope_rules import (
+        UNAVAILABLE_MESSAGE, AssetRulesUnavailable, load_rules,
+    )
 
     out: Dict[str, int] = {}
     created = 0
     with engine_store.session() as s:
+        try:
+            rules = load_rules(s, int(organization_id), session_id or None)
+        except AssetRulesUnavailable as exc:
+            raise IngestError(UNAVAILABLE_MESSAGE) from exc
         for host in sorted(set(hosts)):
             if not host or not _in_scope(host, scope):
+                continue
+            if not rules.allows(host):
+                if blocked is not None:
+                    blocked.append(host)
                 continue
             row = (s.query(Asset).filter(Asset.organization_id == int(organization_id),
                                          Asset.value == host).first())
@@ -503,7 +520,9 @@ def ingest(organization_id: int, session_id: str, text: str, *, fmt: str = "",
 
     fmt, rows, warnings = parse_with_warnings(text, fmt)
     scope_set = {valid_host(h) for h in scope if valid_host(h)}
-    assets = ensure_assets(organization_id, (r.get("host") for r in rows), scope_set) \
+    blocked: List[str] = []
+    assets = ensure_assets(organization_id, (r.get("host") for r in rows), scope_set,
+                           session_id=session_id, blocked=blocked) \
         if scope_set else {"__created__": 0}
     created = assets.pop("__created__", 0)
     facts = 0
@@ -533,6 +552,7 @@ def ingest(organization_id: int, session_id: str, text: str, *, fmt: str = "",
     summary = summarize(fmt, rows)
     summary.update({"facts_recorded": facts, "assets_linked": len(assets),
                     "assets_created": created, "out_of_scope_hosts": out_of_scope[:10],
+                    "blocked_by_asset_rules": blocked[:10],
                     "warnings": warnings,
                     "note": "Rows are stored as facts (origin=ingest); scanner matches are "
                             "leads, not findings. Use list_facts / graph_overview to read them."})

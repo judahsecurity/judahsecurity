@@ -32,6 +32,7 @@ from app.services.agent.llm_profiles import (
     validate_extra_headers,
     validate_header_name,
     validate_profile_fields,
+    validate_reasoning_fields,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,11 @@ class _PriceFields(BaseModel):
     output_price: Optional[float] = Field(default=None, ge=0, le=10_000)
     cache_read_price: Optional[float] = Field(default=None, ge=0, le=10_000)
     cache_write_price: Optional[float] = Field(default=None, ge=0, le=10_000)
+    # f6: shared rate limit and reasoning controls (validated per format).
+    rate_per_second: Optional[float] = Field(default=None, gt=0, le=1000)
+    rate_per_minute: Optional[int] = Field(default=None, ge=1, le=100_000)
+    thinking_budget_tokens: Optional[int] = Field(default=None, ge=0, le=128_000)
+    reasoning_effort: Optional[str] = Field(default=None, max_length=16)
 
 
 class ProfileCreate(_PriceFields):
@@ -141,6 +147,18 @@ def _extra_body_or_400(raw, provider_format: str) -> str:
     return _json.dumps(data)
 
 
+REASONING_FIELDS = ("rate_per_second", "rate_per_minute", "thinking_budget_tokens",
+                    "reasoning_effort")
+
+
+def _reasoning_or_400(provider_format: str, values: dict, max_output_tokens) -> dict:
+    try:
+        return validate_reasoning_fields(provider_format, max_output_tokens=max_output_tokens,
+                                         **{k: values.get(k) for k in REASONING_FIELDS})
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _get_profile(db: Session, org: int, profile_id: int) -> LLMProfile:
     row = db.query(LLMProfile).filter(LLMProfile.id == profile_id,
                                       LLMProfile.organization_id == org).first()
@@ -182,6 +200,7 @@ def create_profile(
         session_header_mode=body.session_header_mode, session_header_name=header_name,
         extra_body=_extra_body_or_400(body.extra_body, body.provider_format),
         created_by=getattr(current_user, "id", None),
+        **_reasoning_or_400(body.provider_format, body.model_dump(), body.max_output_tokens),
     )
     row.set_api_key((body.api_key or "").strip() or None)
     row.set_extra_headers(_headers_or_400(body.extra_headers))
@@ -228,8 +247,14 @@ def update_profile(
         row.extra_body = _extra_body_or_400(row.get_extra_body(), row.provider_format)
     if "api_key" in data and data["api_key"] is not None:
         row.set_api_key(data["api_key"].strip() or None)
+    if any(k in data for k in REASONING_FIELDS + ("provider_format", "max_output_tokens")):
+        current = {k: data[k] if k in data else getattr(row, k, None) for k in REASONING_FIELDS}
+        for key, value in _reasoning_or_400(row.provider_format, current,
+                                            row.max_output_tokens).items():
+            setattr(row, key, value)
     # A change that affects how the model answers invalidates the posture check.
-    if any(k in data for k in ("model", "base_url", "provider_format", "extra_body")) or (
+    if any(k in data for k in ("model", "base_url", "provider_format", "extra_body",
+                               "thinking_budget_tokens", "reasoning_effort")) or (
             "api_key" in data and data["api_key"] is not None):
         if row.posture_status != "unknown":
             row.posture_status = "unknown"

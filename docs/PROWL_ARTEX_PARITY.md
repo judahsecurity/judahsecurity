@@ -16,9 +16,9 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 73 | 16 | 55 | 0 | 0 | 2 |
-| Traffic, evidence, control | 67 | 14 | 53 | 0 | 0 | 0 |
-| Platform, integrations | 67 | 11 | 55 | 1 | 0 | 0 |
-| **Total** | **207** | **41** | **163** | **1** | **0** | **2** |
+| Traffic, evidence, control | 67 | 13 | 54 | 0 | 0 | 0 |
+| Platform, integrations | 68 | 9 | 58 | 1 | 0 | 0 |
+| **Total** | **208** | **38** | **167** | **1** | **0** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
@@ -175,7 +175,7 @@ accepts target approvals).
 | E43 | Dreamer | DONE | P13a: `dreamer.py` (`AGENT_DREAMER`, per-session switch, daily cap) |
 | E44 | Side questions | DONE | P5: side questions from read-only snapshot |
 | E45 | `ask_operator` | HAVE | Commander `ask_user` |
-| E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts |
+| E46 | Skills (SKILL.md) | DONE | `skill_md.py`, packs. F3: skill index block (org-enabled skills, names + one line, capped) in commander and specialist system prompts; F6 added `patch_diff_review` and `sast_triage` packs (own text) |
 | E47 | Skill usage + gaps | DONE | P8: `skill_usage.py` loads/misses, gaps report on `/settings/skills` |
 | E48 | Task outcome card | DONE | P9: outcome card endpoint + run details tab |
 | E49 | LLM resolution chain, rotation | HAVE | `model_router.py` |
@@ -254,7 +254,7 @@ accepts target approvals).
 | T44 | Task credentials tab | DONE | P5: encrypted per-session test identities, approval for agent-proposed ones |
 | T45 | Task archives (+ S3) | DONE | P9: run archive packages, local or S3, restore, verify CLI. F4a: restore refuses live runs and merges (never drops newer messages or lowers cost/token totals); get/delete/batch delete (package + row), legal hold, archive by run ids, opt-in retention purge |
 | T46 | Scanner UA per engagement | DONE | P11: per-engagement identification UA/header, in scope only |
-| T47 | OOB / SSRF verification | HAVE | Interactsh |
+| T47 | OOB / SSRF verification | DONE | Interactsh; F6: per-org pinned OOB server + encrypted token (agent cannot override), admin test route, optional fixed SSRF verification URL advertised to the agent (not enforced) |
 | T48 | Noise status endpoint | DONE | P11: noise status endpoint + card |
 | T49 | Retarget | DONE | P9: retarget with host mapping and RoE re-check |
 | T50 | Native HTTP receipt | HAVE | `proof_receipt.py` |
@@ -280,7 +280,7 @@ accepts target approvals).
 
 | # | ARTEX feature | Status | Prowl today / gap |
 |---|---|---|---|
-| P1 | LLM profiles (stored, priced, named) | DONE | P6: `llm_profiles` (encrypted keys, prices, limits) |
+| P1 | LLM profiles (stored, priced, named) | DONE | P6: `llm_profiles` (encrypted keys, prices, limits); F6: per-profile `rate_per_second`/`rate_per_minute` (shared via G1 Redis, else per process; bounded wait then failover) and `thinking_budget_tokens` (Anthropic) / `reasoning_effort` (OpenAI) |
 | P2 | Custom OpenAI-compatible base URL + model list | DONE | P6: custom base URL with SSRF guard, model list |
 | P3 | Bedrock gateway | DONE | P13b: SigV4 Converse via botocore; no STS chain or streaming |
 | P4 | Ollama | HAVE | — |
@@ -320,9 +320,9 @@ accepts target approvals).
 | P38 | Task archives | DONE | P9 + P14b: HMAC + Ed25519 signed manifests, offline verify, opt-in scheduled archiving. F4a: safe restore (409 while live, merge on refill), delete + batch delete with legal `hold`, per-org retention (`retention_days`, off) in the scheduled pass; see `docs/parity/f4a-runs-archives-queue.md` |
 | P39 | ScopeSentry sync | DONE | P13b: ScopeSentry connector; API shape not verified against a live server |
 | P40 | bbot ingest | DONE | P13b: bbot NDJSON import, scope-filtered |
-| P41 | Async enrichment | HAVE | — |
+| P41 | Async enrichment | DONE | F6: in-scope assets the agent adds get DNS + HTTP probe scan jobs; scope- and rule-gated, deduped, per-org hourly cap; `AGENT_ASSET_ENRICHMENT` off by default |
 | P42 | Ghidra | DONE | P13b: Ghidra sidecar + 5 tools (`GHIDRA_URL`) |
-| P43 | Web search backends | DONE | P11: Brave/Tavily, org-scoped keys |
+| P43 | Web search backends | DONE | P11: Brave/Tavily, org-scoped keys; F6: keyless DuckDuckGo HTML backend, chosen per org, through the org proxy |
 | P44 | Auth, setup token, login limits | HAVE | — |
 | P45 | RBAC | HAVE | Ahead (multi-tenant, custom roles) |
 | P46 | Backend logs view | DONE | P13b: `/admin/logs` (superuser), masked ring buffer + SSE |
@@ -333,7 +333,7 @@ accepts target approvals).
 | P51 | Turbo mode | DONE | P1 |
 | P52 | Multi-format reverse engineering MCP (APK/JAR/IPA/WASM/JS) | DONE | N7 + B1: jadx MCP sidecar (`deploy/mcp-rea`, jadx 1.5.7 pinned by SHA-256) built and run live through the P22 registry, the "rea" profile and the docker sandbox backend (`re_decompile` on in-test APK and JAR: source, evidence ids, org scoping, no network / read-only root / caps dropped / uid 65534; opt-in test `test_live_rea_sidecar.py`). Pure-Python fallback: `re_archive` (APK/JAR/AAR/DEX/class), `re_ipa` (Info.plist, ATS, URL schemes, provisioning entitlements, Mach-O headers, frameworks, hosts, redacted secrets), `re_wasm` (sections, imports/exports, data strings, name/producers sections), `re_sourcemap` (JS) |
 | P53 | Asset query DSL | DONE | N1: `asset_dsl.py` (bound params, limits, error positions), `?dsl=` on assets + export, saved views, UI input |
-| P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md` |
+| P54 | Per-profile extra request arguments (`extra_body`) | DONE | N4: validated `extra_body` on OpenAI-wire profiles, preset picker, merged in model_router; `docs/parity/n4-llm-profile-extras.md`. Thinking budget and reasoning effort are first-class fields since F6, not `extra_body` |
 | P55 | LLM refusal-posture probe before binding a profile | DONE | N4: `POST /llm/profiles/{id}/posture-check`, heuristic + optional judge, `LLM_REQUIRE_POSTURE_CHECK` gate |
 | P56 | Pre-submission bounty report review | DONE | N4: `POST /vulnerabilities/{id}/report-review` with falsification battery; no auto-submission |
 | P57 | UI localisation | PARTIAL | N8: typed i18n framework (en source + es, fr, de, pt-BR, ja, zh-CN machine-drafted), switcher, Intl formatting, catalogue lint; app shell, login, dashboard, settings index and shared UI converted. Remaining pages (assets, findings, inventory, agent/Prowl, scans, discovery, integrations, organizations, users/roles/audit body, settings sub-pages, dashboard child cards, etc.) still English: see `docs/parity/n8-i18n.md` |
@@ -342,11 +342,12 @@ accepts target approvals).
 | P60 | Target-org registry with scope | HAVE | Organizations, RoE, netblocks, discovery seeds |
 | P61 | Asset inventory + agent asset tools | HAVE | `asset_inventory`, `assets.py` |
 | P62 | Benchmark harness | HAVE | `harness/` |
-| P63 | nuclei / ffuf with bundled wordlists | HAVE | `nuclei_service`, `ffuf_service`, `discovery_service` |
+| P63 | nuclei / ffuf with bundled wordlists | DONE | `nuclei_service`, `ffuf_service`, `discovery_service`; F6: Prowl's own lists in `backend/wordlists` (API paths, parameters, vhost prefixes, extended dirs, JWT secrets), prompts no longer cite rockyou |
 | P64 | Audit log | HAVE | `api/routes/audit.py` |
 | P65 | Advisory review | HAVE | `cve_impact`, vuln-intel feeds |
 | P66 | Secret rotation | DONE | G2: key ring + `/admin/key-rotation` |
 | P67 | Run concurrency cap + FIFO queue | DONE | F4a: org `max_running_runs` + global `AGENT_MAX_RUNNING_RUNS` (both off); DB-backed FIFO queue (advisory lock + `SKIP LOCKED` on Postgres) for REST/WS/trigger/schedule/retarget/chat/MCP launches and reruns/revives; admitted on run end; visible and cancellable; emergency stop clears it |
+| P68 | Asset block/allow rules; agent asset inserts scope-checked | DONE | F6: org- and run-level rules (domain suffix, exact host, CIDR, safe regex), applied in `add_asset`, scan ingest, Android ingest and bbot import, fail closed, audited admin UI; `add_asset` outside the run's scope needs confirmation, out-of-scope hosts become facts; `docs/parity/f6-assets-oob-integrations.md` |
 
 Note on T53: the org-level `agent_autonomous_auto_approve` switch (admin,
 off by default) still approves policy confirmations of persistent tools in

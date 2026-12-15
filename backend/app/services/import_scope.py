@@ -11,7 +11,12 @@ An imported host is in scope for an organization when:
    inside an in-scope netblock of the org.
 
 Anything else is reported as out of scope and never written. The decision is
-made from one snapshot loaded per import, so a large file costs three queries.
+made from one snapshot loaded per import, so a large file costs four queries.
+
+f6: the organization's asset block/allow rules (``asset_scope_rules``, plus
+the rules of one agent run when ``session_id`` is given) are applied before
+the checks above. If the rules cannot be loaded, :meth:`ImportScope.load`
+raises ``AssetRulesUnavailable`` so the import refuses to write anything.
 """
 
 from __future__ import annotations
@@ -52,17 +57,23 @@ class ImportScope:
     roots: Set[str] = field(default_factory=set)
     ips: Set[str] = field(default_factory=set)
     networks: List[object] = field(default_factory=list)
+    rules: Optional[object] = None  # asset_scope_rules.RuleSet
 
     @classmethod
-    def load(cls, db, organization_id: int) -> "ImportScope":
+    def load(cls, db, organization_id: int, session_id: Optional[str] = None) -> "ImportScope":
         from app.models.asset import Asset, AssetType
         from app.services import roe_service
+        from app.services.asset_scope_rules import load_rules
+
+        # Fail closed: AssetRulesUnavailable propagates to the caller.
+        rules = load_rules(db, organization_id, session_id)
 
         roe = roe_service.load_roe(db, organization_id) or {}
         scope = cls(
             roe_enforced=bool(roe.get("enabled")),
             scope_in=[str(r).strip().lower() for r in (roe.get("scope_in") or []) if str(r).strip()],
             scope_out=[str(r).strip().lower() for r in (roe.get("scope_out") or []) if str(r).strip()],
+            rules=rules,
         )
         rows = db.query(Asset.value, Asset.asset_type).filter(
             Asset.organization_id == organization_id,
@@ -99,6 +110,10 @@ class ImportScope:
         host = normalize_host(value)
         if not host:
             return False, "no host"
+        if self.rules is not None:
+            allowed, why, _rule = self.rules.evaluate(host)
+            if not allowed:
+                return False, why
         for rule in self.scope_out:
             if _host_matches(host, rule):
                 return False, f"matches excluded rule {rule}"

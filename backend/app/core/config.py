@@ -409,6 +409,18 @@ class Settings(BaseSettings):
     # only when TAVILY_API_KEY or BRAVE_SEARCH_API_KEY is set (old behavior).
     AGENT_WEB_SEARCH_ORG_BACKENDS: bool = False
     BRAVE_SEARCH_API_KEY: Optional[str] = None
+    # f6 (security): add_asset checks the asset rules, the RoE and the org's
+    # scope before inserting; outside the run's declared scope it needs an
+    # operator's approval; out of scope becomes a fact. Off: the old behavior.
+    AGENT_ADD_ASSET_SCOPE_CHECK: bool = True
+    # f6 (P41): queue DNS resolution + HTTP probe scans for in-scope assets the
+    # agent inserts (per-org switch in Settings > Traffic; off = none).
+    AGENT_ASSET_ENRICHMENT: bool = False
+    AGENT_ASSET_ENRICHMENT_PER_HOUR: int = 30
+    AGENT_ASSET_ENRICHMENT_DEDUPE_HOURS: float = 24.0
+    # f6: longest wait for an LLM profile's rate limit before the call fails
+    # over to the next profile in the chain (or fails when it is the last).
+    LLM_PROFILE_RATE_LIMIT_MAX_WAIT_SECONDS: float = 10.0
     # Default User-Agent of agent HTTP clients when the engagement sets none.
     AGENT_DEFAULT_USER_AGENT: str = "Mozilla/5.0 (compatible; JudahSecurity-Prowl/1.0; authorized assessment)"
     # URL fetched through an upstream proxy by its health check.

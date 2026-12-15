@@ -874,6 +874,20 @@ def _refusal_failover_enabled() -> bool:
     return bool(getattr(settings, "AGENT_REFUSAL_FAILOVER", True))
 
 
+def _rate_limits(meta: dict) -> list:
+    if not meta or not (meta.get("rate_per_second") or meta.get("rate_per_minute")):
+        return []
+    from app.services.agent.llm_rate_limit import limits_of
+
+    return limits_of(meta)
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    from app.services.agent.llm_rate_limit import ProfileRateLimited
+
+    return isinstance(exc, ProfileRateLimited)
+
+
 class ResilientFallbackChatModel(BaseChatModel):
     """Try ``primary``, then each ``fallbacks`` entry on credit/quota/auth errors.
 
@@ -1067,8 +1081,14 @@ class ResilientFallbackChatModel(BaseChatModel):
         from app.services.agent.llm_errors import classify_llm_error, is_transient_error
 
         meta = self._member(index)
+        limits = _rate_limits(meta)
         attempt = 0
         while True:
+            if limits:
+                # f6: shared per-profile rate limit; raises ProfileRateLimited.
+                from app.services.agent.llm_rate_limit import acquire
+
+                acquire(meta.get("profile_id"), limits)
             started = time.monotonic()
             try:
                 result = llm._generate(
@@ -1092,8 +1112,13 @@ class ResilientFallbackChatModel(BaseChatModel):
         from app.services.agent.llm_errors import classify_llm_error, is_transient_error
 
         meta = self._member(index)
+        limits = _rate_limits(meta)
         attempt = 0
         while True:
+            if limits:
+                from app.services.agent.llm_rate_limit import acquire_async
+
+                await acquire_async(meta.get("profile_id"), limits)
             started = time.monotonic()
             try:
                 result = await llm._agenerate(
@@ -1168,6 +1193,15 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
+                    if _is_rate_limited(exc):
+                        # f6: this profile is at its configured rate; try the
+                        # next member without tripping its breaker.
+                        if pos < len(order) - 1:
+                            logger.warning("LLM profile %s is at its rate limit; failing over "
+                                           "to %s for this call", labels[i],
+                                           labels[order[pos + 1]])
+                            continue
+                        raise
                     if (pos < len(order) - 1 and _refusal_failover_enabled()
                             and is_content_refusal_error(exc)):
                         logger.warning(
@@ -1246,6 +1280,15 @@ class ResilientFallbackChatModel(BaseChatModel):
                     return result
                 except Exception as exc:
                     last_exc = exc
+                    if _is_rate_limited(exc):
+                        # f6: this profile is at its configured rate; try the
+                        # next member without tripping its breaker.
+                        if pos < len(order) - 1:
+                            logger.warning("LLM profile %s is at its rate limit; failing over "
+                                           "to %s for this call", labels[i],
+                                           labels[order[pos + 1]])
+                            continue
+                        raise
                     if (pos < len(order) - 1 and _refusal_failover_enabled()
                             and is_content_refusal_error(exc)):
                         logger.warning(
@@ -1581,7 +1624,9 @@ def _build_profile_chain(profiles, *, rotate, organization_id, task, session_id,
                       "context_window": profile.context_window,
                       "max_output_tokens": (getattr(llm, "max_tokens", None)
                                             or profile.max_output_tokens),
-                      "priority": profile.priority})
+                      "priority": profile.priority,
+                      "rate_per_second": getattr(profile, "rate_per_second", None),
+                      "rate_per_minute": getattr(profile, "rate_per_minute", None)})
     if not models:
         return None
     logger.info("Resolved LLM task=%s org=%s -> profile chain %s", task, organization_id, labels)

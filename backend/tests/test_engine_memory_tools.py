@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.db.database import Base
 from app.models import agent_engine_memory as m
 from app.models.asset import Asset
+from app.models.asset_scope_rule import AssetScopeRule
 from app.models.organization import Organization
 from app.services.agent import engine_store, exploration_graph, fact_store
 
@@ -30,7 +31,7 @@ def factory(monkeypatch):
         m.AgentGraphNode.__table__, m.AgentGraphEdge.__table__,
         m.AgentSpecialistTrace.__table__, m.AgentCapability.__table__,
         m.AgentCoverageWaiver.__table__, m.AgentLessonUsage.__table__,
-        m.AgentDreamerState.__table__])
+        m.AgentDreamerState.__table__, AssetScopeRule.__table__])
     make = sessionmaker(bind=engine)
     monkeypatch.setattr(engine_store, "_session", make)
     exploration_graph._synced.clear()

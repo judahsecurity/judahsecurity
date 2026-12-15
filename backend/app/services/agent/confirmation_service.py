@@ -135,6 +135,8 @@ RISK_CONFIRM_SCORE = 60
 # person unless the org's policy names them explicitly (G3, import_bbot_output).
 CONFIRM_BY_DEFAULT_TOOLS = {
     "import_bbot_output",
+    # f6: add_asset for a host outside the run's declared scope (gate view).
+    "add_asset_out_of_run_scope",
 }
 
 # Passive / light recon: always auto-allow unless explicitly denied.

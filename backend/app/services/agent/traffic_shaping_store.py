@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 CACHE_TTL = 5.0
 MAX_RULES = 200
 MAX_HOOKS = 50
-SEARCH_BACKENDS = ("tavily", "brave")
+SEARCH_BACKENDS = ("tavily", "brave", "duckduckgo")
+KEYLESS_SEARCH_BACKENDS = ("duckduckgo",)
 PROXY_SCHEMES = ("http", "https")
 _cache: dict[tuple, tuple[float, Any]] = {}
 _lock = threading.Lock()
@@ -559,7 +560,8 @@ def settings_dict(db, organization_id: int) -> dict:
         "llm_egress_proxy_id": row.llm_egress_proxy_id if row is not None else None,
         "search_backend": (row.search_backend if row is not None else None) or "",
         **_egress_settings(row),
-        "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS},
+        "search_keys": {name: mask_secret(keys.get(name, "")) for name in SEARCH_BACKENDS
+                        if name not in KEYLESS_SEARCH_BACKENDS},
     }
 
 
@@ -688,7 +690,7 @@ def save_settings(db, organization_id: int, data: dict, *, by: str) -> dict:
     if isinstance(data.get("search_keys"), dict):
         keys = decrypt_json(row.search_keys_encrypted or "")
         for name, value in data["search_keys"].items():
-            if name not in SEARCH_BACKENDS or is_masked(value):
+            if name not in SEARCH_BACKENDS or name in KEYLESS_SEARCH_BACKENDS or is_masked(value):
                 continue
             text = str(value or "").strip()
             if len(text) > 500:
