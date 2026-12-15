@@ -68,6 +68,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -120,16 +121,17 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function SourceBadge({ source }: { source: string }) {
+  const { t } = useI18n();
   if (source === 'ai_generated') {
     return (
       <Badge variant="outline" className="bg-purple-500/15 text-purple-400 border-purple-500/30 gap-1 text-xs">
-        <Bot className="h-3 w-3" />AI Generated
+        <Bot className="h-3 w-3" />{t('common.aiGenerated')}
       </Badge>
     );
   }
   return (
     <Badge variant="outline" className="bg-blue-500/15 text-blue-400 border-blue-500/30 gap-1 text-xs">
-      <Upload className="h-3 w-3" />Manual
+      <Upload className="h-3 w-3" />{t('common.manual')}
     </Badge>
   );
 }
@@ -159,6 +161,7 @@ function GenerateDialog({
   prefillCveId?: string;
   onGenerated: (t: Template) => void;
 }) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [generating, setGenerating] = useState(false);
   const [cveId, setCveId] = useState(prefillCveId || '');
@@ -172,7 +175,7 @@ function GenerateDialog({
   const handleGenerate = async (force = false) => {
     if (!organizationId) return;
     if (!cveId.trim() && !description.trim()) {
-      toast({ title: 'Provide a CVE ID or vulnerability description', variant: 'destructive' });
+      toast({ title: tl('nucleiTemplates.provideACveIdOr'), variant: 'destructive' });
       return;
     }
     setGenerating(true);
@@ -186,7 +189,7 @@ function GenerateDialog({
         detection_evidence: evidence.trim() || undefined,
         force,
       });
-      toast({ title: 'Template generated', description: 'Saved as draft — review YAML before activating.' });
+      toast({ title: tl('common.templateGenerated'), description: tl('nucleiTemplates.savedAsDraftReviewYaml') });
       onGenerated(resp.data);
       onClose();
     } catch (err: any) {
@@ -194,16 +197,16 @@ function GenerateDialog({
       // 409: a template already exists for this CVE — offer to generate anyway.
       if (err?.response?.status === 409 && detail?.error === 'template_already_exists') {
         const proceed = window.confirm(
-          `${detail.message}\n\nGenerate a custom (secondary) template anyway?`
+          tl('findings.generateACustomSecondaryTemplate', { message: detail.message })
         );
         if (proceed) {
           setGenerating(false);
           return handleGenerate(true);
         }
-        toast({ title: 'Template already exists', description: detail.message });
+        toast({ title: tl('findings.templateAlreadyExists'), description: detail.message });
       } else {
         const msg = typeof detail === 'string' ? detail : (detail?.message || err.message);
-        toast({ title: 'Generation failed', description: msg, variant: 'destructive' });
+        toast({ title: tl('common.generationFailed'), description: msg, variant: 'destructive' });
       }
     } finally {
       setGenerating(false);
@@ -216,34 +219,34 @@ function GenerateDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-purple-400" />
-            Generate Nuclei Template with AI
+            {tl('nucleiTemplates.generateNucleiTemplateWithAi')}
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-4 text-sm">
           <p className="text-muted-foreground text-xs">
-            The AI will generate a Nuclei YAML detection template. Provide a CVE ID for automatic context enrichment, or describe the vulnerability manually. Generated templates are saved as <strong>draft</strong> — review before activating.
+            {tl('nucleiTemplates.theAiWillGenerateA')} <strong>{tl('common.draft')}</strong> {tl('nucleiTemplates.reviewBeforeActivating')}
           </p>
 
           <div className="space-y-1">
-            <Label>CVE ID <span className="text-muted-foreground">(recommended)</span></Label>
+            <Label>{tl('common.cveId')} <span className="text-muted-foreground">(recommended)</span></Label>
             <Input
               placeholder="CVE-2024-12345"
               value={cveId}
               onChange={e => setCveId(e.target.value.toUpperCase())}
             />
-            <p className="text-xs text-muted-foreground">Will fetch vulnerability context from ProjectDiscovery automatically</p>
+            <p className="text-xs text-muted-foreground">{tl('nucleiTemplates.willFetchVulnerabilityContextFrom')}</p>
           </div>
 
           <div className="flex items-center gap-2">
             <div className="h-px flex-1 bg-border" />
-            <span className="text-xs text-muted-foreground">or describe manually</span>
+            <span className="text-xs text-muted-foreground">{tl('nucleiTemplates.orDescribeManually')}</span>
             <div className="h-px flex-1 bg-border" />
           </div>
 
           <div className="space-y-1">
-            <Label>Vulnerability Description</Label>
+            <Label>{tl('findingWriteup.vulnerabilityDescription')}</Label>
             <Textarea
-              placeholder="Describe the vulnerability: what endpoint is affected, how it's triggered, what a vulnerable response looks like..."
+              placeholder={tl('nucleiTemplates.describeTheVulnerabilityWhatEndpoint')}
               value={description}
               onChange={e => setDescription(e.target.value)}
               rows={4}
@@ -252,19 +255,19 @@ function GenerateDialog({
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label>Affected URL Pattern</Label>
+              <Label>{tl('nucleiTemplates.affectedUrlPattern')}</Label>
               <Input placeholder="/actuator/env" value={affectedUrl} onChange={e => setAffectedUrl(e.target.value)} />
             </div>
             <div className="space-y-1">
-              <Label>Affected Product</Label>
-              <Input placeholder="Spring Boot, Apache Tomcat..." value={product} onChange={e => setProduct(e.target.value)} />
+              <Label>{tl('common.affectedProduct')}</Label>
+              <Input placeholder={tl('nucleiTemplates.springBootApacheTomcat')} value={product} onChange={e => setProduct(e.target.value)} />
             </div>
           </div>
 
           <div className="space-y-1">
-            <Label>Detection Evidence <span className="text-muted-foreground">(response snippet, error message)</span></Label>
+            <Label>{tl('common.detectionEvidence2')} <span className="text-muted-foreground">{tl('nucleiTemplates.responseSnippetErrorMessage')}</span></Label>
             <Textarea
-              placeholder="Paste a response body snippet or error message from a vulnerable target..."
+              placeholder={tl('nucleiTemplates.pasteAResponseBodySnippet')}
               value={evidence}
               onChange={e => setEvidence(e.target.value)}
               rows={3}
@@ -272,14 +275,14 @@ function GenerateDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={generating}>Cancel</Button>
+          <Button variant="outline" onClick={onClose} disabled={generating}>{tl('common.cancel')}</Button>
           <Button
             onClick={() => handleGenerate()}
             disabled={generating || (!cveId.trim() && !description.trim())}
             className="gap-2 bg-purple-600 hover:bg-purple-700"
           >
             {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            {generating ? 'Generating…' : 'Generate Template'}
+            {generating ? tl('common.generating') : tl('common.generateTemplate')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -302,6 +305,7 @@ function TemplateDetail({
   onStatusChange: (id: number, status: string) => void;
   onDelete: (id: number) => void;
 }) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [deleting, setDeleting] = useState(false);
   const [toggling, setToggling] = useState(false);
@@ -316,23 +320,23 @@ function TemplateDetail({
         null,
         { params: skipValidation ? { skip_validation: true } : undefined },
       );
-      toast({ title: 'Template activated' });
+      toast({ title: tl('common.templateActivated') });
       onStatusChange(template.id, 'active');
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
       // 422: nuclei -validate rejected the template — show why + offer override.
       if (err?.response?.status === 422 && detail?.error === 'template_validation_failed') {
         const proceed = window.confirm(
-          `${detail.message}\n\n${detail.validation_output || ''}\n\nActivate anyway (skip validation)?`
+          tl('nucleiTemplates.activateAnywaySkipValidation', { message: detail.message, value: detail.validation_output || '' })
         );
         if (proceed) {
           setToggling(false);
           return handleActivate(true);
         }
-        toast({ title: 'Validation failed', description: detail.message, variant: 'destructive' });
+        toast({ title: tl('common.validationFailed'), description: detail.message, variant: 'destructive' });
       } else {
         const msg = typeof detail === 'string' ? detail : (detail?.message || 'Failed to activate');
-        toast({ title: 'Failed to activate', description: msg, variant: 'destructive' });
+        toast({ title: tl('nucleiTemplates.failedToActivate'), description: msg, variant: 'destructive' });
       }
     } finally { setToggling(false); }
   };
@@ -341,10 +345,10 @@ function TemplateDetail({
     setToggling(true);
     try {
       await api.post(`/nuclei-templates/${template.id}/disable`);
-      toast({ title: 'Template disabled' });
+      toast({ title: tl('common.templateDisabled') });
       onStatusChange(template.id, 'disabled');
     } catch {
-      toast({ title: 'Failed to disable', variant: 'destructive' });
+      toast({ title: tl('nucleiTemplates.failedToDisable'), variant: 'destructive' });
     } finally { setToggling(false); }
   };
 
@@ -352,11 +356,11 @@ function TemplateDetail({
     setDeleting(true);
     try {
       await api.delete(`/nuclei-templates/${template.id}`);
-      toast({ title: 'Template deleted' });
+      toast({ title: tl('common.templateDeleted') });
       onDelete(template.id);
       onClose();
     } catch {
-      toast({ title: 'Failed to delete', variant: 'destructive' });
+      toast({ title: tl('nucleiTemplates.failedToDelete'), variant: 'destructive' });
     } finally { setDeleting(false); }
   };
 
@@ -380,7 +384,7 @@ function TemplateDetail({
 
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Severity</p>
+              <p className="text-xs text-muted-foreground mb-1">{tl('dashboard.breakdown.group.severity')}</p>
               {template.severity ? (
                 <Badge variant="outline" className={cn('text-xs uppercase', SEVERITY_STYLE[template.severity] ?? '')}>
                   {template.severity}
@@ -388,20 +392,20 @@ function TemplateDetail({
               ) : <span className="text-muted-foreground">—</span>}
             </div>
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Matches</p>
+              <p className="text-xs text-muted-foreground mb-1">{tl('common.matches')}</p>
               <p className="font-semibold">{template.times_matched}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Validated</p>
+              <p className="text-xs text-muted-foreground mb-1">{tl('common.validated')}</p>
               {template.validated
                 ? <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                : <span className="text-xs text-muted-foreground">Pending review</span>}
+                : <span className="text-xs text-muted-foreground">{tl('common.pendingReview')}</span>}
             </div>
           </div>
 
           {template.cve_ids.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">CVEs</p>
+              <p className="text-xs text-muted-foreground mb-1">{tl('common.cves')}</p>
               <div className="flex flex-wrap gap-1">
                 {template.cve_ids.map(c => (
                   <Badge key={c} variant="outline" className="text-xs font-mono text-primary border-primary/30">
@@ -414,7 +418,7 @@ function TemplateDetail({
 
           {template.tags.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Tags</p>
+              <p className="text-xs text-muted-foreground mb-1">{tl('common.tags')}</p>
               <div className="flex flex-wrap gap-1">
                 {template.tags.map(t => (
                   <Badge key={t} variant="secondary" className="text-xs">{t}</Badge>
@@ -426,13 +430,13 @@ function TemplateDetail({
           {template.source === 'ai_generated' && (
             <div className="flex items-center gap-2 p-2 rounded border border-purple-500/20 bg-purple-500/5 text-xs text-purple-400">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              AI-generated — review YAML carefully and test against a known-vulnerable target before activating.
+              {tl('nucleiTemplates.aiGeneratedReviewYamlCarefully')}
               {template.ai_model && <span className="ml-auto text-muted-foreground">Model: {template.ai_model}</span>}
             </div>
           )}
 
           <div className="space-y-2">
-            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Template YAML</p>
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">{tl('common.templateYaml')}</p>
             <YAMLViewer yaml={template.template_yaml} />
           </div>
         </div>
@@ -446,20 +450,20 @@ function TemplateDetail({
             disabled={deleting}
           >
             {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-            Delete
+            {tl('common.delete')}
           </Button>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={onClose}>Close</Button>
+            <Button variant="outline" size="sm" onClick={onClose}>{tl('common.close')}</Button>
             {template.status !== 'active' && (
               <Button size="sm" onClick={() => handleActivate()} disabled={toggling} className="gap-1 bg-emerald-600 hover:bg-emerald-700">
                 {toggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                Activate
+                {tl('common.activate')}
               </Button>
             )}
             {template.status === 'active' && (
               <Button size="sm" variant="outline" onClick={handleDisable} disabled={toggling} className="gap-1">
                 {toggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pause className="h-3.5 w-3.5" />}
-                Disable
+                {tl('common.disable')}
               </Button>
             )}
           </div>
@@ -496,6 +500,7 @@ function DetectionGapsTab({
   templatesLoading: boolean;
   onGenerate: (cveId: string) => void;
 }) {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [gaps, setGaps] = useState<DetectionGap[]>([]);
   const [loading, setLoading] = useState(false);
@@ -543,11 +548,11 @@ function DetectionGapsTab({
       );
       setGaps(found);
     } catch (err: any) {
-      toast({ title: 'Failed to load detection gaps', description: err.message, variant: 'destructive' });
+      toast({ title: tl('nucleiTemplates.failedToLoadDetectionGaps'), description: err.message, variant: 'destructive' });
     } finally {
       setLoading(false);
     }
-  }, [selectedOrg, coveredCves.size]);
+  }, [selectedOrg, coveredCves.size, tl]);
 
   useEffect(() => { loadGaps(); }, [selectedOrg, templates.length]);
 
@@ -570,7 +575,7 @@ function DetectionGapsTab({
   if (!selectedOrg) {
     return (
       <div className="flex items-center justify-center py-20 text-muted-foreground">
-        <p>Select an organization to see detection gaps.</p>
+        <p>{tl('nucleiTemplates.selectAnOrganizationToSee')}</p>
       </div>
     );
   }
@@ -580,10 +585,10 @@ function DetectionGapsTab({
       {/* Summary cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: 'Total Gaps', value: gapStats.total, color: 'text-primary', desc: 'CVEs with no detection template' },
-          { label: 'Critical', value: gapStats.critical, color: 'text-red-400', desc: 'Critical severity gaps' },
-          { label: 'High', value: gapStats.high, color: 'text-orange-400', desc: 'High severity gaps' },
-          { label: 'On CISA KEV', value: gapStats.kev, color: 'text-yellow-400', desc: 'Known exploited with no detection' },
+          { label: tl('common.totalGaps'), value: gapStats.total, color: 'text-primary', desc: tl('nucleiTemplates.cvesWithNoDetectionTemplate') },
+          { label: tl('severity.critical'), value: gapStats.critical, color: 'text-red-400', desc: tl('nucleiTemplates.criticalSeverityGaps') },
+          { label: tl('severity.high'), value: gapStats.high, color: 'text-orange-400', desc: tl('nucleiTemplates.highSeverityGaps') },
+          { label: tl('findings.onCisaKev'), value: gapStats.kev, color: 'text-yellow-400', desc: tl('nucleiTemplates.knownExploitedWithNoDetection') },
         ].map(s => (
           <Card key={s.label} className="border-border">
             <CardContent className="p-4">
@@ -600,7 +605,7 @@ function DetectionGapsTab({
         <div className="relative flex-1 min-w-48 max-w-72">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search CVE ID or title…"
+            placeholder={tl('nucleiTemplates.searchCveIdOrTitle')}
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="pl-8 h-9"
@@ -612,11 +617,11 @@ function DetectionGapsTab({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Severities</SelectItem>
-            <SelectItem value="critical">Critical</SelectItem>
-            <SelectItem value="high">High</SelectItem>
-            <SelectItem value="medium">Medium</SelectItem>
-            <SelectItem value="low">Low</SelectItem>
+            <SelectItem value="all">{tl('common.allSeverities')}</SelectItem>
+            <SelectItem value="critical">{tl('severity.critical')}</SelectItem>
+            <SelectItem value="high">{tl('severity.high')}</SelectItem>
+            <SelectItem value="medium">{tl('severity.medium')}</SelectItem>
+            <SelectItem value="low">{tl('severity.low')}</SelectItem>
           </SelectContent>
         </Select>
 
@@ -635,11 +640,11 @@ function DetectionGapsTab({
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
               <CheckCircle2 className="h-10 w-10 mb-3 opacity-30 text-emerald-400" />
-              <p className="font-medium">No detection gaps found</p>
+              <p className="font-medium">{tl('nucleiTemplates.noDetectionGapsFound')}</p>
               <p className="text-sm mt-1">
                 {gaps.length === 0
-                  ? 'All CVEs in your findings have detection templates — great coverage!'
-                  : 'No gaps match your current filters.'}
+                  ? tl('nucleiTemplates.allCvesInYourFindings')
+                  : tl('nucleiTemplates.noGapsMatchYourCurrent')}
               </p>
             </div>
           ) : (
@@ -647,11 +652,11 @@ function DetectionGapsTab({
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead>CVE</TableHead>
-                  <TableHead>Title</TableHead>
-                  <TableHead className="w-24">Severity</TableHead>
+                  <TableHead>{tl('common.title')}</TableHead>
+                  <TableHead className="w-24">{tl('dashboard.breakdown.group.severity')}</TableHead>
                   <TableHead className="w-20">CVSS</TableHead>
                   <TableHead className="w-24">KEV</TableHead>
-                  <TableHead className="w-52 text-right">Actions</TableHead>
+                  <TableHead className="w-52 text-right">{tl('common.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -702,10 +707,10 @@ function DetectionGapsTab({
                                 }
                               >
                                 <Search className="h-3 w-3" />
-                                Community
+                                {tl('common.community')}
                               </Button>
                             </TooltipTrigger>
-                            <TooltipContent>Search community Nuclei templates for this CVE</TooltipContent>
+                            <TooltipContent>{tl('nucleiTemplates.searchCommunityNucleiTemplatesFor')}</TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
 
@@ -718,10 +723,10 @@ function DetectionGapsTab({
                                 onClick={() => onGenerate(g.cve_id)}
                               >
                                 <Sparkles className="h-3 w-3" />
-                                Generate
+                                {tl('common.generate')}
                               </Button>
                             </TooltipTrigger>
-                            <TooltipContent>Generate a Nuclei template with AI for this CVE</TooltipContent>
+                            <TooltipContent>{tl('nucleiTemplates.generateANucleiTemplateWith')}</TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
                       </div>
@@ -740,6 +745,7 @@ function DetectionGapsTab({
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 function DetectionCoveragePageContent() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const searchParams = useSearchParams();
   const [orgs, setOrgs] = useState<any[]>([]);
@@ -778,11 +784,11 @@ function DetectionCoveragePageContent() {
       const resp = await api.get('/nuclei-templates', params);
       setTemplates(resp.data);
     } catch (err: any) {
-      toast({ title: 'Failed to load templates', description: err.message, variant: 'destructive' });
+      toast({ title: tl('nucleiTemplates.failedToLoadTemplates'), description: err.message, variant: 'destructive' });
     } finally {
       setTemplatesLoading(false);
     }
-  }, [selectedOrg, statusFilter, sourceFilter, toast]);
+  }, [selectedOrg, statusFilter, sourceFilter, toast, tl]);
 
   useEffect(() => { loadTemplates(); }, [loadTemplates]);
 
@@ -827,8 +833,8 @@ function DetectionCoveragePageContent() {
   return (
     <MainLayout>
       <Header
-        title="Detection Coverage"
-        subtitle="Identify undetected CVEs in your environment and generate Nuclei templates"
+        title={tl('nav.detectionCoverage')}
+        subtitle={tl('nucleiTemplates.identifyUndetectedCvesInYour')}
       />
 
       <div className="p-6 space-y-6">
@@ -840,7 +846,7 @@ function DetectionCoveragePageContent() {
             onValueChange={v => setSelectedOrg(Number(v))}
           >
             <SelectTrigger className="w-52 h-9">
-              <SelectValue placeholder="Select org" />
+              <SelectValue placeholder={tl('common.selectOrg')} />
             </SelectTrigger>
             <SelectContent>
               {orgs.map(o => (
@@ -856,7 +862,7 @@ function DetectionCoveragePageContent() {
             className="gap-1.5 h-9 bg-purple-600 hover:bg-purple-700 ml-auto"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Generate Template with AI
+            {tl('nucleiTemplates.generateTemplateWithAi')}
           </Button>
         </div>
 
@@ -865,11 +871,11 @@ function DetectionCoveragePageContent() {
           <TabsList className="grid w-full max-w-xs grid-cols-2">
             <TabsTrigger value="gaps" className="gap-1.5">
               <AlertCircle className="h-3.5 w-3.5" />
-              Detection Gaps
+              {tl('common.detectionGaps')}
             </TabsTrigger>
             <TabsTrigger value="templates" className="gap-1.5">
               <FileCode className="h-3.5 w-3.5" />
-              My Templates
+              {tl('common.myTemplates')}
               {stats.active > 0 && (
                 <Badge variant="secondary" className="ml-1 text-xs h-4 px-1">{stats.active}</Badge>
               )}
@@ -892,10 +898,10 @@ function DetectionCoveragePageContent() {
               {/* Stats */}
               <div className="flex gap-5">
                 {[
-                  { label: 'Active', value: stats.active, color: 'text-emerald-400' },
-                  { label: 'Draft', value: stats.draft, color: 'text-yellow-400' },
-                  { label: 'AI Generated', value: stats.aiGenerated, color: 'text-purple-400' },
-                  { label: 'Total Matches', value: stats.matches, color: 'text-primary' },
+                  { label: tl('common.active'), value: stats.active, color: 'text-emerald-400' },
+                  { label: tl('common.draft2'), value: stats.draft, color: 'text-yellow-400' },
+                  { label: tl('common.aiGenerated'), value: stats.aiGenerated, color: 'text-purple-400' },
+                  { label: tl('common.totalMatches'), value: stats.matches, color: 'text-primary' },
                 ].map(s => (
                   <div key={s.label} className="text-center">
                     <p className={cn('text-xl font-bold', s.color)}>{s.value}</p>
@@ -909,7 +915,7 @@ function DetectionCoveragePageContent() {
                 <div className="relative flex-1 min-w-48 max-w-72">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Search ID, CVE, tag…"
+                    placeholder={tl('nucleiTemplates.searchIdCveTag')}
                     value={search}
                     onChange={e => setSearch(e.target.value)}
                     className="pl-8 h-9"
@@ -919,19 +925,19 @@ function DetectionCoveragePageContent() {
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
                   <SelectTrigger className="w-32 h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All Status</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="draft">Draft</SelectItem>
-                    <SelectItem value="disabled">Disabled</SelectItem>
+                    <SelectItem value="all">{tl('common.allStatus')}</SelectItem>
+                    <SelectItem value="active">{tl('common.active')}</SelectItem>
+                    <SelectItem value="draft">{tl('common.draft2')}</SelectItem>
+                    <SelectItem value="disabled">{tl('common.disabled')}</SelectItem>
                   </SelectContent>
                 </Select>
 
                 <Select value={sourceFilter} onValueChange={setSourceFilter}>
                   <SelectTrigger className="w-40 h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All Sources</SelectItem>
-                    <SelectItem value="ai_generated">AI Generated</SelectItem>
-                    <SelectItem value="manual">Manual</SelectItem>
+                    <SelectItem value="all">{tl('common.allSources')}</SelectItem>
+                    <SelectItem value="ai_generated">{tl('common.aiGenerated')}</SelectItem>
+                    <SelectItem value="manual">{tl('common.manual')}</SelectItem>
                   </SelectContent>
                 </Select>
 
@@ -950,20 +956,20 @@ function DetectionCoveragePageContent() {
                   ) : filtered.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                       <FileCode className="h-10 w-10 mb-3 opacity-30" />
-                      <p className="font-medium">No templates found</p>
-                      <p className="text-sm mt-1">Use &quot;Generate with AI&quot; to create your first detection template</p>
+                      <p className="font-medium">{tl('nucleiTemplates.noTemplatesFound')}</p>
+                      <p className="text-sm mt-1">{tl('nucleiTemplates.useGenerateWithAiTo')}</p>
                     </div>
                   ) : (
                     <Table>
                       <TableHeader>
                         <TableRow className="border-border hover:bg-transparent">
-                          <TableHead>Template ID</TableHead>
-                          <TableHead>CVEs</TableHead>
-                          <TableHead className="w-24">Severity</TableHead>
-                          <TableHead className="w-28">Source</TableHead>
-                          <TableHead className="w-24">Status</TableHead>
-                          <TableHead className="w-20">Matches</TableHead>
-                          <TableHead className="w-28">Created</TableHead>
+                          <TableHead>{tl('common.templateId')}</TableHead>
+                          <TableHead>{tl('common.cves')}</TableHead>
+                          <TableHead className="w-24">{tl('dashboard.breakdown.group.severity')}</TableHead>
+                          <TableHead className="w-28">{tl('common.source')}</TableHead>
+                          <TableHead className="w-24">{tl('common.status')}</TableHead>
+                          <TableHead className="w-20">{tl('common.matches')}</TableHead>
+                          <TableHead className="w-28">{tl('common.created')}</TableHead>
                           <TableHead className="w-20" />
                         </TableRow>
                       </TableHeader>

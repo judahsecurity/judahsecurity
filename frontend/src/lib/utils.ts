@@ -1,5 +1,7 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import type { Locale as DateFnsLocale } from 'date-fns';
+import { de, enUS, es, fr, ja, ptBR, zhCN } from 'date-fns/locale';
 import { getActiveLocale, intlLocale } from '@/i18n/core.mjs';
 
 export function cn(...inputs: ClassValue[]) {
@@ -9,6 +11,21 @@ export function cn(...inputs: ClassValue[]) {
 /** Intl tag for the active UI locale (works outside React). */
 function activeIntlLocale(): string {
   return intlLocale(getActiveLocale());
+}
+
+const DATE_FNS_LOCALES: Record<string, DateFnsLocale> = {
+  en: enUS,
+  es,
+  fr,
+  de,
+  'pt-BR': ptBR,
+  ja,
+  'zh-CN': zhCN,
+};
+
+/** date-fns locale for the active UI locale, for relative times such as "3 days ago". */
+export function dateFnsLocale(): DateFnsLocale {
+  return DATE_FNS_LOCALES[getActiveLocale()] ?? enUS;
 }
 
 export function formatDate(date: string | Date): string {

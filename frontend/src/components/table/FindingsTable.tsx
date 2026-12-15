@@ -5,6 +5,7 @@ import { Finding, Asset, SeverityLevel } from '@/types/asm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatDistanceToNow } from 'date-fns';
+import { dateFnsLocale } from '@/lib/utils';
 import {
   Table,
   TableBody,
@@ -306,7 +307,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
                       )}
                       {columns.find(c => c.key === 'discovered')?.visible && (
                         <TableCell className="text-muted-foreground text-sm">
-                          {formatDistanceToNow(new Date(finding.discoveredAt), { addSuffix: true })}
+                          {formatDistanceToNow(new Date(finding.discoveredAt), { addSuffix: true, locale: dateFnsLocale() })}
                         </TableCell>
                       )}
                     </TableRow>
@@ -433,7 +434,7 @@ export function FindingsTable({ findings, assets, onStatusChange }: FindingsTabl
 
                 {/* Discovery Info */}
                 <div className="text-xs text-muted-foreground">
-                  {t('findingsTable.discovered', { value: formatDistanceToNow(new Date(selectedFinding.discoveredAt), { addSuffix: true }) })}
+                  {t('findingsTable.discovered', { value: formatDistanceToNow(new Date(selectedFinding.discoveredAt), { addSuffix: true, locale: dateFnsLocale() }) })}
                 </div>
 
                 {/* Actions */}

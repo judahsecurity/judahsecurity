@@ -62,6 +62,7 @@ import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { IntelTimeline, type IntelTimelineEvent } from '@/components/threat-intel/IntelTimeline';
+import { useI18n, tr } from '@/i18n';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -191,6 +192,7 @@ function severityBadge(severity: string) {
 // ── Detection coverage badge ───────────────────────────────────────────────────
 
 function DetectionBadge({ entry }: { entry: EmergingEntry }) {
+  const { t } = useI18n();
   if (entry.is_template) {
     return (
       <TooltipProvider>
@@ -198,11 +200,11 @@ function DetectionBadge({ entry }: { entry: EmergingEntry }) {
           <TooltipTrigger asChild>
             <Badge variant="outline" className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 gap-1 cursor-default">
               <FileCode className="h-3 w-3" />
-              Nuclei Template
+              {t('common.nucleiTemplate')}
             </Badge>
           </TooltipTrigger>
           <TooltipContent>
-            <p className="text-xs">Nuclei template exists — automated detection possible with ProjectDiscovery tooling</p>
+            <p className="text-xs">{t('vulnerabilityIntel.nucleiTemplateExistsAutomatedDetection')}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -215,11 +217,11 @@ function DetectionBadge({ entry }: { entry: EmergingEntry }) {
           <TooltipTrigger asChild>
             <Badge variant="outline" className="bg-yellow-500/15 text-yellow-400 border-yellow-500/30 gap-1 cursor-default">
               <FileCode className="h-3 w-3" />
-              PoC Available
+              {t('common.pocAvailable')}
             </Badge>
           </TooltipTrigger>
           <TooltipContent>
-            <p className="text-xs">Public PoC exists — manual verification possible but no auto-detection template</p>
+            <p className="text-xs">{t('vulnerabilityIntel.publicPocExistsManualVerification')}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -232,11 +234,11 @@ function DetectionBadge({ entry }: { entry: EmergingEntry }) {
           <TooltipTrigger asChild>
             <Badge variant="outline" className="bg-orange-500/15 text-orange-400 border-orange-500/30 gap-1 cursor-default">
               <Radio className="h-3 w-3" />
-              Remote / No Template
+              {t('vulnerabilityIntel.remoteNoTemplate')}
             </Badge>
           </TooltipTrigger>
           <TooltipContent>
-            <p className="text-xs">Remotely exploitable — no Nuclei template or PoC yet. Manual assessment required.</p>
+            <p className="text-xs">{t('vulnerabilityIntel.remotelyExploitableNoNucleiTemplate')}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -246,14 +248,14 @@ function DetectionBadge({ entry }: { entry: EmergingEntry }) {
     return (
       <Badge variant="outline" className="bg-muted text-muted-foreground border-border gap-1 cursor-default">
         <AlertCircle className="h-3 w-3" />
-        Coverage Unknown
+        {t('common.coverageUnknown')}
       </Badge>
     );
   }
   return (
     <Badge variant="outline" className="bg-muted text-muted-foreground border-border gap-1 cursor-default">
       <EyeOff className="h-3 w-3" />
-      No Detection
+      {t('common.noDetection')}
     </Badge>
   );
 }
@@ -281,8 +283,8 @@ function OTXBadge({ count, active }: { count: number; active: boolean }) {
         </TooltipTrigger>
         <TooltipContent>
           <p className="text-xs">
-            {count} AlienVault OTX threat-intel pulse(s) referencing this CVE.
-            {active ? ' 20+ pulses = active attacker campaigns with deployed tooling.' : ''}
+            {tr('vulnerabilityIntel.alienvaultOtxThreatIntelPulse', { count })}
+            {active ? ' ' + tr('vulnerabilityIntel.n20PulsesActiveAttackerCampaigns') : ''}
           </p>
         </TooltipContent>
       </Tooltip>
@@ -293,8 +295,9 @@ function OTXBadge({ count, active }: { count: number; active: boolean }) {
 // ── Oracle analysis badge ─────────────────────────────────────────────────────
 
 function OracleBadge({ entry }: { entry: EmergingEntry }) {
+  const { t } = useI18n();
   if (!entry.oracle_analyzed) {
-    return <span className="text-muted-foreground text-xs">Not analyzed</span>;
+    return <span className="text-muted-foreground text-xs">{t('common.notAnalyzed')}</span>;
   }
   const cat = (entry.opes_category || 'unknown').toLowerCase();
   return (
@@ -354,6 +357,7 @@ interface OracleResult {
 }
 
 function OracleScoreBadge({ entry, oracleResult }: { entry: EmergingEntry; oracleResult?: OracleResult }) {
+  const { t } = useI18n();
   const score = oracleResult?.opes_score ?? entry.opes_score;
   const category = oracleResult?.opes_category ?? entry.opes_category;
   const attackPath = oracleResult?.attack_path_class;
@@ -370,7 +374,7 @@ function OracleScoreBadge({ entry, oracleResult }: { entry: EmergingEntry; oracl
             </Badge>
           </TooltipTrigger>
           <TooltipContent>
-            <p className="text-xs">Oracle OPES score: {score.toFixed(1)} — {category}</p>
+            <p className="text-xs">{t('vulnerabilityIntel.oracleOpesScore', { value: score.toFixed(1), category })}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -403,16 +407,17 @@ function OracleScoreBadge({ entry, oracleResult }: { entry: EmergingEntry; oracl
 // ── Source badges ─────────────────────────────────────────────────────────────
 
 const SOURCE_META: Record<string, { label: string; color: string; url: string; desc: string }> = {
-  cisa_kev:    { label: 'CISA',    color: 'bg-blue-500/15 text-blue-400 border-blue-500/30',    url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',          desc: 'CISA Known Exploited Vulnerabilities Catalog' },
-  vulncheck_kev: { label: 'VulnCheck', color: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30', url: 'https://vulncheck.com/advisories',                               desc: 'VulnCheck KEV — broadest exploitation catalog (150+ sources; primary prioritization signal)' },
-  vulncheck_xdb: { label: 'VulnCheck XDB', color: 'bg-violet-500/15 text-violet-400 border-violet-500/30', url: 'https://www.vulncheck.com/xdb/', desc: 'VulnCheck public exploit and XDB availability metadata' },
-  enisa_kev:   { label: 'ENISA',   color: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',   url: 'https://github.com/enisaeu/KEV',                                        desc: 'ENISA EU CSIRT Network KEV List' },
-  euvd:        { label: 'EUVD',    color: 'bg-teal-500/15 text-teal-400 border-teal-500/30',   url: 'https://euvd.enisa.europa.eu',                                          desc: 'EU Vulnerability Database — exploited-in-the-wild entries' },
-  shadowserver: { label: 'Shadowserver', color: 'bg-orange-500/15 text-orange-400 border-orange-500/30', url: 'https://www.shadowserver.org/', desc: 'Shadowserver honeypot exploited vulnerabilities (via CIRCL)' },
-  kevintel:    { label: 'KEVIntel', color: 'bg-rose-500/15 text-rose-400 border-rose-500/30', url: 'https://kevintel.com/', desc: 'KEVIntel exploitation attestations (via CIRCL KEV catalog)' },
+  cisa_kev:    { label: 'CISA',    color: 'bg-blue-500/15 text-blue-400 border-blue-500/30',    url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',          get desc() { return tr('vulnerabilityIntel.cisaKnownExploitedVulnerabilitiesCatalog'); } },
+  vulncheck_kev: { get label() { return tr('common.vulncheck'); }, color: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30', url: 'https://vulncheck.com/advisories',                               get desc() { return tr('vulnerabilityIntel.vulncheckKevBroadestExploitationCatalog'); } },
+  vulncheck_xdb: { get label() { return tr('common.vulncheckXdb'); }, color: 'bg-violet-500/15 text-violet-400 border-violet-500/30', url: 'https://www.vulncheck.com/xdb/', get desc() { return tr('vulnerabilityIntel.vulncheckPublicExploitAndXdb'); } },
+  enisa_kev:   { label: 'ENISA',   color: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',   url: 'https://github.com/enisaeu/KEV',                                        get desc() { return tr('vulnerabilityIntel.enisaEuCsirtNetworkKev'); } },
+  euvd:        { label: 'EUVD',    color: 'bg-teal-500/15 text-teal-400 border-teal-500/30',   url: 'https://euvd.enisa.europa.eu',                                          get desc() { return tr('vulnerabilityIntel.euVulnerabilityDatabaseExploitedIn'); } },
+  shadowserver: { get label() { return tr('common.shadowserver'); }, color: 'bg-orange-500/15 text-orange-400 border-orange-500/30', url: 'https://www.shadowserver.org/', get desc() { return tr('vulnerabilityIntel.shadowserverHoneypotExploitedVulnerabilitiesVia'); } },
+  kevintel:    { get label() { return tr('common.kevintel'); }, color: 'bg-rose-500/15 text-rose-400 border-rose-500/30', url: 'https://kevintel.com/', get desc() { return tr('vulnerabilityIntel.kevintelExploitationAttestationsViaCircl'); } },
 };
 
 function SourceBadges({ sources }: { sources: string[] }) {
+  const { t } = useI18n();
   if (!sources || sources.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1">
@@ -444,11 +449,11 @@ function SourceBadges({ sources }: { sources: string[] }) {
           <Tooltip>
             <TooltipTrigger asChild>
               <Badge variant="outline" className="text-xs bg-amber-500/15 text-amber-400 border-amber-500/30 cursor-default">
-                ×{sources.length} sources
+                {t('vulnerabilityIntel.sources', { sourcesCount: sources.length })}
               </Badge>
             </TooltipTrigger>
             <TooltipContent>
-              <p className="text-xs">Represented by {sources.length} exploitation evidence sources</p>
+              <p className="text-xs">{t('vulnerabilityIntel.representedByExploitationEvidenceSources', { sourcesCount: sources.length })}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -469,6 +474,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
   detail: CveDetailResponse | null;
   detailLoading: boolean;
 }) {
+  const { t: tl } = useI18n();
   if (!entry) return null;
   return (
     <Sheet open={open} onOpenChange={next => { if (!next) onClose(); }}>
@@ -485,7 +491,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           href={`/threat-intel/${encodeURIComponent(entry.cve_id)}`}
           className="mb-4 mt-2 flex items-center justify-between rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-primary hover:bg-primary/10"
         >
-          Am I affected? See impact on your assets and agent validation
+          {tl('threatIntel.amIAffectedSeeImpact')}
           <ArrowRight className="h-4 w-4" />
         </Link>
 
@@ -501,10 +507,10 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           {/* Intel sources */}
           {entry.kev_sources?.length > 0 && (
             <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Intelligence Sources</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{tl('common.intelligenceSources')}</p>
               <SourceBadges sources={entry.kev_sources} />
               {entry.kev_sources.length > 1 && (
-                <p className="text-xs text-amber-400">Corroborated by {entry.kev_sources.length} exploitation evidence sources</p>
+                <p className="text-xs text-amber-400">{tl('vulnerabilityIntel.corroboratedByExploitationEvidenceSources', { kev_sourcesCount: entry.kev_sources.length })}</p>
               )}
             </div>
           )}
@@ -512,19 +518,19 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           {/* Key signals */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Vendor / Product</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{tl('vulnerabilityIntel.vendorProduct')}</p>
               <p className="font-medium">{entry.vendor_project} — {entry.product}</p>
             </div>
             <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Latest KEV Source Listing</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{tl('vulnerabilityIntel.latestKevSourceListing')}</p>
               <p className="font-medium">{entry.date_added_kev} ({daysAgo(entry.date_added_kev)})</p>
             </div>
             <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">CVSS Score</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{tl('common.cvssScore')}</p>
               <p className="font-medium">{entry.cvss_score ?? '—'}</p>
             </div>
             <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">EPSS (informational)</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{tl('common.epssInformational')}</p>
               <p className="font-medium text-muted-foreground">
                 {entry.epss_score != null ? `${(entry.epss_score * 100).toFixed(1)}%` : '—'}
               </p>
@@ -534,44 +540,44 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           {/* Independent exploitation dimensions */}
           <div className="border border-border rounded-lg p-3 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Exploit Availability & Activity</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{tl('threatIntel.exploitAvailabilityActivity')}</p>
               {detail?.prioritization?.total != null && (
                 <Badge variant="outline" className="text-[10px]">
-                  Evidence +{detail.prioritization.total}/{detail.prioritization.maximum}
+                  {tl('threatIntel.evidence', { total: detail.prioritization.total, maximum: detail.prioritization.maximum })}
                 </Badge>
               )}
             </div>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <p className="text-muted-foreground">Observed exploitation</p>
+                <p className="text-muted-foreground">{tl('common.observedExploitation')}</p>
                 <p className="font-medium">
                   {detail?.signals?.observed_exploitation?.known_exploited
-                    ? 'Confirmed / KEV'
+                    ? tl('threatIntel.confirmedKev')
                     : detail?.signals?.observed_exploitation?.observed_scanning
-                      ? `CVE-targeted attempts (${detail.signals.observed_exploitation.shadowserver?.sighting_count ?? 1})`
-                      : 'Not observed in checked sources'}
+                      ? tl('threatIntel.cveTargetedAttempts', { value: detail.signals.observed_exploitation.shadowserver?.sighting_count ?? 1 })
+                      : tl('threatIntel.notObservedInCheckedSources')}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">EPSS probability</p>
+                <p className="text-muted-foreground">{tl('common.epssProbability')}</p>
                 <p className="font-medium">
                   {detail?.signals?.exploitation_probability?.score != null
                     ? `${(detail.signals.exploitation_probability.score * 100).toFixed(1)}%`
-                    : 'Unavailable'}
+                    : tl('common.unavailable')}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Public exploit maturity</p>
-                <p className="font-medium">{detail?.exploit_intelligence?.label ?? 'Loading…'}</p>
+                <p className="text-muted-foreground">{tl('threatIntel.publicExploitMaturity')}</p>
+                <p className="font-medium">{detail?.exploit_intelligence?.label ?? tl('common.loading')}</p>
               </div>
               <div>
-                <p className="text-muted-foreground">Judah detection coverage</p>
+                <p className="text-muted-foreground">{tl('threatIntel.judahDetectionCoverage')}</p>
                 <p className="font-medium">
                   {detail?.signals?.detection_coverage?.nuclei_template
-                    ? `${detail.signals.detection_coverage.template_count ?? 1} Nuclei template(s)`
+                    ? tl('threatIntel.nucleiTemplateS', { value: detail.signals.detection_coverage.template_count ?? 1 })
                     : detail?.signals?.detection_coverage?.source_status === 'unavailable'
-                      ? 'Nuclei coverage source unavailable'
-                      : 'No Nuclei template in checked index'}
+                      ? tl('threatIntel.nucleiCoverageSourceUnavailable')
+                      : tl('threatIntel.noNucleiTemplateInChecked')}
                 </p>
               </div>
             </div>
@@ -584,20 +590,20 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
                 <span className="truncate">{artifact.title ?? artifact.artifact_id}</span>
                 <span className="ml-auto shrink-0 text-muted-foreground">{artifact.maturity.replaceAll('_', ' ')}</span>
                 {artifact.canonical_url?.startsWith('https://') && (
-                  <a href={artifact.canonical_url} target="_blank" rel="noopener noreferrer" aria-label="Open exploit metadata source">
+                  <a href={artifact.canonical_url} target="_blank" rel="noopener noreferrer" aria-label={tl('threatIntel.openExploitMetadataSource')}>
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 )}
               </div>
             ))}
             {detail?.signals?.observed_exploitation?.observed_scanning && (
-              <p className="text-[11px] text-muted-foreground">Shadowserver telemetry indicates scanning or an exploitation attempt, not successful compromise.</p>
+              <p className="text-[11px] text-muted-foreground">{tl('threatIntel.shadowserverTelemetryIndicatesScanningOr')}</p>
             )}
           </div>
 
           {/* Detection */}
           <div className="border border-border rounded-lg p-3 space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Detection Coverage</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{tl('nav.detectionCoverage')}</p>
             <div className="flex flex-wrap gap-2">
               <DetectionBadge entry={entry} />
               {entry.otx_pulse_count > 0 && (
@@ -605,22 +611,22 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
               )}
               {entry.known_ransomware_use === 'Known' && (
                 <Badge variant="outline" className="bg-red-500/15 text-red-400 border-red-500/30 gap-1">
-                  <Flame className="h-3 w-3" /> Ransomware
+                  <Flame className="h-3 w-3" /> {tl('common.ransomware2')}
                 </Badge>
               )}
             </div>
             <div className="grid grid-cols-3 gap-2 mt-2">
               <div className="flex items-center gap-1.5 text-xs">
                 {entry.is_template ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> : <XCircle className="h-3.5 w-3.5 text-muted-foreground" />}
-                <span className={entry.is_template ? 'text-foreground' : 'text-muted-foreground'}>Nuclei Template</span>
+                <span className={entry.is_template ? 'text-foreground' : 'text-muted-foreground'}>{tl('common.nucleiTemplate')}</span>
               </div>
               <div className="flex items-center gap-1.5 text-xs">
                 {entry.is_poc ? <CheckCircle2 className="h-3.5 w-3.5 text-yellow-400" /> : <XCircle className="h-3.5 w-3.5 text-muted-foreground" />}
-                <span className={entry.is_poc ? 'text-foreground' : 'text-muted-foreground'}>Public PoC</span>
+                <span className={entry.is_poc ? 'text-foreground' : 'text-muted-foreground'}>{tl('common.publicPoc')}</span>
               </div>
               <div className="flex items-center gap-1.5 text-xs">
                 {entry.is_remote ? <CheckCircle2 className="h-3.5 w-3.5 text-orange-400" /> : <XCircle className="h-3.5 w-3.5 text-muted-foreground" />}
-                <span className={entry.is_remote ? 'text-foreground' : 'text-muted-foreground'}>Remote Exploit</span>
+                <span className={entry.is_remote ? 'text-foreground' : 'text-muted-foreground'}>{tl('common.remoteExploit')}</span>
               </div>
             </div>
           </div>
@@ -634,25 +640,25 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           {/* Oracle */}
           {(entry.oracle_analyzed || oracleResult) ? (
             <div className="border border-border rounded-lg p-3 space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Oracle Analysis</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{tl('common.oracleAnalysis')}</p>
               <div className="flex flex-wrap items-center gap-3">
                 <OracleBadge entry={entry} />
                 <OracleScoreBadge entry={entry} oracleResult={oracleResult} />
                 {(oracleResult?.attack_path_class || entry.opes_category) && (
                   <div>
-                    <p className="text-xs text-muted-foreground">Attack Path</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.attackPath2')}</p>
                     <p className="font-medium text-sm">{oracleResult?.attack_path_class || entry.opes_category}</p>
                   </div>
                 )}
                 {oracleResult?.confidence && (
                   <div>
-                    <p className="text-xs text-muted-foreground">Confidence</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.confidence')}</p>
                     <p className="font-medium text-sm capitalize">{oracleResult.confidence}</p>
                   </div>
                 )}
                 {entry.delphi_priority && (
                   <div>
-                    <p className="text-xs text-muted-foreground">Delphi Priority</p>
+                    <p className="text-xs text-muted-foreground">{tl('common.delphiPriority2')}</p>
                     <p className="font-medium capitalize">{entry.delphi_priority}</p>
                   </div>
                 )}
@@ -665,7 +671,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
             </div>
           ) : (
             <div className="border border-border rounded-lg p-3 bg-muted/20 space-y-2">
-              <p className="text-xs text-muted-foreground">This CVE has not yet been analyzed by Oracle.</p>
+              <p className="text-xs text-muted-foreground">{tl('vulnerabilityIntel.thisCveHasNotYet')}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -674,7 +680,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
                 onClick={() => onAnalyze(entry.cve_id)}
               >
                 {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                {analyzing ? 'Analyzing…' : 'Analyze with Oracle'}
+                {analyzing ? tl('common.analyzing') : tl('findings.analyzeWithOracle')}
               </Button>
             </div>
           )}
@@ -682,7 +688,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
           {/* Tags */}
           {entry.tags.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1.5">Tags</p>
+              <p className="text-xs text-muted-foreground mb-1.5">{tl('common.tags')}</p>
               <div className="flex flex-wrap gap-1">
                 {entry.tags.map(t => (
                   <Badge key={t} variant="secondary" className="text-xs">{t}</Badge>
@@ -710,7 +716,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
                 rel="noopener noreferrer"
                 className="gap-1.5"
               >
-                <ExternalLink className="h-3.5 w-3.5" /> VulnCheck
+                <ExternalLink className="h-3.5 w-3.5" /> {tl('common.vulncheck')}
               </a>
             </Button>
             <Button variant="outline" size="sm" asChild>
@@ -731,7 +737,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
                   rel="noopener noreferrer"
                   className="gap-1.5 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
                 >
-                  <FileCode className="h-3.5 w-3.5" /> Nuclei Templates
+                  <FileCode className="h-3.5 w-3.5" /> {tl('common.nucleiTemplates')}
                 </a>
               </Button>
             ) : (
@@ -743,7 +749,7 @@ function EntryDetail({ entry, open, onClose, oracleResult, onAnalyze, analyzing,
                   window.location.href = `/nuclei-templates?generate=${entry.cve_id}`;
                 }}
               >
-                <Sparkles className="h-3.5 w-3.5" /> Generate Template
+                <Sparkles className="h-3.5 w-3.5" /> {tl('common.generateTemplate')}
               </Button>
             )}
           </div>
@@ -788,6 +794,7 @@ function StatCard({
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function ThreatIntelPage() {
+  const { t: tl } = useI18n();
   const { toast } = useToast();
   const [data, setData] = useState<EmergingResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -826,7 +833,7 @@ export default function ThreatIntelPage() {
         : (err?.response?.data?.detail || err.message);
       setLoadError(message);
       toast({
-        title: 'Failed to load emerging threats',
+        title: tl('vulnerabilityIntel.failedToLoadEmergingThreats'),
         description: message,
         variant: 'destructive',
       });
@@ -834,7 +841,7 @@ export default function ThreatIntelPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [days, severityFilter, detectionFilter, sourceFilter, toast]);
+  }, [days, severityFilter, detectionFilter, sourceFilter, toast, tl]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -851,14 +858,14 @@ export default function ThreatIntelPage() {
       .then(resp => { if (active) setDetail(resp.data); })
       .catch(err => {
         if (active) toast({
-          title: 'Timeline unavailable',
+          title: tl('common.timelineUnavailable'),
           description: err?.response?.data?.detail || err.message,
           variant: 'destructive',
         });
       })
       .finally(() => { if (active) setDetailLoading(false); });
     return () => { active = false; };
-  }, [selected, toast]);
+  }, [selected, tl, toast]);
 
   const analyzeWithOracle = useCallback(async (cveId: string) => {
     if (analyzingCves.has(cveId)) return;
@@ -866,13 +873,13 @@ export default function ThreatIntelPage() {
     try {
       const resp = await api.post(`/threat-intel/analyze/${cveId}`, {});
       setOracleResults(prev => ({ ...prev, [cveId]: resp.data }));
-      toast({ title: `Oracle analysis complete`, description: `${cveId}: ${resp.data.attack_path_class || resp.data.opes_category || 'Analysis stored'}` });
+      toast({ title: tl('vulnerabilityIntel.oracleAnalysisComplete'), description: `${cveId}: ${resp.data.attack_path_class || resp.data.opes_category || 'Analysis stored'}` });
     } catch (err: any) {
-      toast({ title: 'Oracle analysis failed', description: err?.response?.data?.detail || err.message, variant: 'destructive' });
+      toast({ title: tl('vulnerabilityIntel.oracleAnalysisFailed'), description: err?.response?.data?.detail || err.message, variant: 'destructive' });
     } finally {
       setAnalyzingCves(prev => { const s = new Set(prev); s.delete(cveId); return s; });
     }
-  }, [analyzingCves, toast]);
+  }, [analyzingCves, toast, tl]);
 
   const toggleSort = (field: typeof sortField) => {
     if (sortField === field) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
@@ -907,7 +914,7 @@ export default function ThreatIntelPage() {
   if (loading) {
     return (
       <MainLayout>
-        <Header title="Vulnerability Intelligence" subtitle="Loading exploitation intelligence from all sources…" />
+        <Header title={tl('settings.apiKeys.group.vulnIntel')} subtitle={tl('threatIntel.loadingExploitationIntelligenceFromAll')} />
         <div className="flex items-center justify-center h-64">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
@@ -918,8 +925,8 @@ export default function ThreatIntelPage() {
   return (
     <MainLayout>
       <Header
-        title="Vulnerability Intelligence"
-        subtitle={`All exploitation intelligence sources — ${days === 0 ? 'all time' : `last ${days} days`}${data ? ` · ${data.total} CVEs across CISA, VulnCheck, ENISA & EUVD` : ''}`}
+        title={tl('settings.apiKeys.group.vulnIntel')}
+        subtitle={`${days === 0 ? tl('intel.subtitleAllTime') : tl('intel.subtitleLastDays', { days })}${data ? ` · ${tl('intel.subtitleCveCount', { total: data.total })}` : ''}`}
       />
 
       <div className="p-6 space-y-6">
@@ -929,23 +936,23 @@ export default function ThreatIntelPage() {
           <div className="flex items-start gap-2 p-3 rounded-lg border border-border bg-muted/20 text-sm text-muted-foreground">
             <Info className="h-4 w-4 mt-0.5 shrink-0 text-primary" />
             <div className="space-y-1">
-              <p className="text-foreground font-medium text-xs">Active intelligence sources</p>
+              <p className="text-foreground font-medium text-xs">{tl('vulnerabilityIntel.activeIntelligenceSources')}</p>
               <div className="flex flex-wrap gap-2 text-xs">
-                <span className="text-blue-400">✓ CISA KEV <span className="text-muted-foreground">(free)</span></span>
+                <span className="text-blue-400">{tl('vulnerabilityIntel.cisaKev')} <span className="text-muted-foreground">(free)</span></span>
                 {summary.vulncheck_configured
-                  ? <span className="text-indigo-400">✓ VulnCheck KEV</span>
-                  : <span className="text-yellow-500">⚠ VulnCheck — add <code className="bg-black/20 px-0.5 rounded">VULNCHECK_API_TOKEN</code> for 150+ source aggregation</span>
+                  ? <span className="text-indigo-400">{tl('vulnerabilityIntel.vulncheckKev')}</span>
+                  : <span className="text-yellow-500">{tl('vulnerabilityIntel.vulncheckAdd')} <code className="bg-black/20 px-0.5 rounded">VULNCHECK_API_TOKEN</code> {tl('vulnerabilityIntel.for150SourceAggregation')}</span>
                 }
-                <span className="text-cyan-400">✓ ENISA EU KEV <span className="text-muted-foreground">(free)</span></span>
-                <span className="text-teal-400">✓ EUVD <span className="text-muted-foreground">(free)</span></span>
-                <span className="text-orange-400">✓ Shadowserver <span className="text-muted-foreground">(free via CIRCL)</span></span>
-                <span className="text-rose-400">✓ KEVIntel <span className="text-muted-foreground">(free via CIRCL)</span></span>
+                <span className="text-cyan-400">{tl('vulnerabilityIntel.enisaEuKev')} <span className="text-muted-foreground">(free)</span></span>
+                <span className="text-teal-400">{tl('common.euvd')} <span className="text-muted-foreground">(free)</span></span>
+                <span className="text-orange-400">{tl('common.shadowserver2')} <span className="text-muted-foreground">{tl('vulnerabilityIntel.freeViaCircl')}</span></span>
+                <span className="text-rose-400">{tl('common.kevintel2')} <span className="text-muted-foreground">{tl('vulnerabilityIntel.freeViaCircl')}</span></span>
                 {summary.nuclei_index_status?.status === 'ok' || summary.nuclei_index_status?.status === 'stale'
-                  ? <span className="text-emerald-400">✓ Public Nuclei index <span className="text-muted-foreground">({summary.nuclei_index_status.cves.toLocaleString()} CVEs{summary.nuclei_index_status.status === 'stale' ? ', stale' : ''})</span></span>
-                  : <span className="text-yellow-500">⚠ Public Nuclei index unavailable — run <code className="bg-black/20 px-0.5 rounded">refresh_vuln_intel</code></span>
+                  ? <span className="text-emerald-400">{tl('vulnerabilityIntel.publicNucleiIndex')} <span className="text-muted-foreground">{tl('vulnerabilityIntel.cves', { cves: summary.nuclei_index_status.cves.toLocaleString() })}{summary.nuclei_index_status.status === 'stale' ? tl('common.stale2') : ''})</span></span>
+                  : <span className="text-yellow-500">{tl('vulnerabilityIntel.publicNucleiIndexUnavailableRun')} <code className="bg-black/20 px-0.5 rounded">refresh_vuln_intel</code></span>
                 }
                 {!summary.pdcp_configured && (
-                  <span className="text-muted-foreground">PDCP key optional for richer template metadata</span>
+                  <span className="text-muted-foreground">{tl('vulnerabilityIntel.pdcpKeyOptionalForRicher')}</span>
                 )}
               </div>
             </div>
@@ -957,42 +964,42 @@ export default function ThreatIntelPage() {
           <>
             {/* Top row: source breakdown */}
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
-              <StatCard label="Total CVEs" value={summary.total} icon={TrendingUp}
-                color="bg-primary/10 text-primary" tooltip="Unique CVEs from all exploitation intelligence sources combined" />
-              <StatCard label="CISA KEV" value={summary.by_source?.cisa_kev ?? 0} icon={Shield}
-                color="bg-blue-500/10 text-blue-400" tooltip="CVEs in the CISA Known Exploited Vulnerabilities catalog" />
-              <StatCard label="VulnCheck KEV" value={summary.by_source?.vulncheck_kev ?? 0} icon={Crosshair}
-                color="bg-indigo-500/10 text-indigo-400" tooltip="VulnCheck KEV — broadest exploitation catalog; primary Delphi prioritization signal" />
-              <StatCard label="VulnCheck XDB" value={summary.by_source?.vulncheck_xdb ?? 0} icon={Code2}
-                color="bg-violet-500/10 text-violet-400" tooltip="CVEs with public exploit metadata in VulnCheck XDB" />
-              <StatCard label="ENISA KEV" value={summary.by_source?.enisa_kev ?? 0} icon={AlertCircle}
-                color="bg-cyan-500/10 text-cyan-400" tooltip="CVEs in the ENISA EU CSIRT Network KEV List" />
+              <StatCard label={tl('common.totalCves')} value={summary.total} icon={TrendingUp}
+                color="bg-primary/10 text-primary" tooltip={tl('vulnerabilityIntel.uniqueCvesFromAllExploitation')} />
+              <StatCard label={tl('common.cisaKev')} value={summary.by_source?.cisa_kev ?? 0} icon={Shield}
+                color="bg-blue-500/10 text-blue-400" tooltip={tl('vulnerabilityIntel.cvesInTheCisaKnown')} />
+              <StatCard label={tl('common.vulncheckKev')} value={summary.by_source?.vulncheck_kev ?? 0} icon={Crosshair}
+                color="bg-indigo-500/10 text-indigo-400" tooltip={tl('vulnerabilityIntel.vulncheckKevBroadestExploitationCatalog2')} />
+              <StatCard label={tl('common.vulncheckXdb')} value={summary.by_source?.vulncheck_xdb ?? 0} icon={Code2}
+                color="bg-violet-500/10 text-violet-400" tooltip={tl('vulnerabilityIntel.cvesWithPublicExploitMetadata')} />
+              <StatCard label={tl('common.enisaKev')} value={summary.by_source?.enisa_kev ?? 0} icon={AlertCircle}
+                color="bg-cyan-500/10 text-cyan-400" tooltip={tl('vulnerabilityIntel.cvesInTheEnisaEu')} />
               <StatCard label="EUVD" value={summary.by_source?.euvd ?? 0} icon={Info}
-                color="bg-teal-500/10 text-teal-400" tooltip="Exploited-in-the-wild entries from the EU Vulnerability Database" />
-              <StatCard label="Shadowserver" value={summary.by_source?.shadowserver ?? 0} icon={Activity}
-                color="bg-orange-500/10 text-orange-400" tooltip="CVEs observed in Shadowserver honeypot exploited feed" />
-              <StatCard label="KEVIntel" value={summary.by_source?.kevintel ?? 0} icon={Zap}
-                color="bg-rose-500/10 text-rose-400" tooltip="CVEs attested by KEVIntel (via CIRCL)" />
+                color="bg-teal-500/10 text-teal-400" tooltip={tl('vulnerabilityIntel.exploitedInTheWildEntries')} />
+              <StatCard label={tl('common.shadowserver')} value={summary.by_source?.shadowserver ?? 0} icon={Activity}
+                color="bg-orange-500/10 text-orange-400" tooltip={tl('vulnerabilityIntel.cvesObservedInShadowserverHoneypot')} />
+              <StatCard label={tl('common.kevintel')} value={summary.by_source?.kevintel ?? 0} icon={Zap}
+                color="bg-rose-500/10 text-rose-400" tooltip={tl('vulnerabilityIntel.cvesAttestedByKevintelVia')} />
             </div>
             {/* Bottom row: signal stats */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              <StatCard label="Multi-Source" value={summary.multi_source_count} icon={Sparkles}
-                color="bg-amber-500/10 text-amber-400" tooltip="CVEs represented by two or more exploitation evidence sources" />
-              <StatCard label="Critical" value={summary.by_severity?.critical ?? 0} icon={AlertTriangle}
+              <StatCard label={tl('common.multiSource')} value={summary.multi_source_count} icon={Sparkles}
+                color="bg-amber-500/10 text-amber-400" tooltip={tl('vulnerabilityIntel.cvesRepresentedByTwoOr')} />
+              <StatCard label={tl('severity.critical')} value={summary.by_severity?.critical ?? 0} icon={AlertTriangle}
                 color="bg-red-500/10 text-red-400" />
-              <StatCard label="High" value={summary.by_severity?.high ?? 0} icon={AlertTriangle}
+              <StatCard label={tl('severity.high')} value={summary.by_severity?.high ?? 0} icon={AlertTriangle}
                 color="bg-orange-500/10 text-orange-400" />
-              <StatCard label="Nuclei Templates" value={summary.with_nuclei_template} icon={FileCode}
+              <StatCard label={tl('common.nucleiTemplates')} value={summary.with_nuclei_template} icon={FileCode}
                 color="bg-emerald-500/10 text-emerald-400"
-                tooltip="Vulnerabilities with a Nuclei detection template — can be auto-detected" />
-              <StatCard label="Active Campaigns" value={summary.otx_active_campaigns} icon={Activity}
+                tooltip={tl('vulnerabilityIntel.vulnerabilitiesWithANucleiDetection')} />
+              <StatCard label={tl('common.activeCampaigns')} value={summary.otx_active_campaigns} icon={Activity}
                 color="bg-purple-500/10 text-purple-400"
                 tooltip={(summary as any).otx_deferred
-                  ? 'OTX campaign pulses load on CVE detail (deferred so the list stays fast)'
-                  : 'CVEs with 20+ OTX threat-intel pulses — active attacker campaigns'} />
-              <StatCard label="Ransomware" value={summary.ransomware_associated} icon={Flame}
+                  ? tl('vulnerabilityIntel.otxCampaignPulsesLoadOn')
+                  : tl('vulnerabilityIntel.cvesWith20OtxThreat')} />
+              <StatCard label={tl('common.ransomware2')} value={summary.ransomware_associated} icon={Flame}
                 color="bg-red-700/10 text-red-500"
-                tooltip="CVEs associated with known ransomware operators" />
+                tooltip={tl('vulnerabilityIntel.cvesAssociatedWithKnownRansomware')} />
             </div>
           </>
         )}
@@ -1002,7 +1009,7 @@ export default function ThreatIntelPage() {
           <div className="relative flex-1 min-w-48 max-w-80">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search CVE, vendor, product, tag…"
+              placeholder={tl('vulnerabilityIntel.searchCveVendorProductTag')}
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="pl-8 h-9"
@@ -1015,60 +1022,60 @@ export default function ThreatIntelPage() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="7">Last 7 days</SelectItem>
-              <SelectItem value="14">Last 14 days</SelectItem>
-              <SelectItem value="30">Last 30 days</SelectItem>
-              <SelectItem value="60">Last 60 days</SelectItem>
-              <SelectItem value="90">Last 90 days</SelectItem>
-              <SelectItem value="180">Last 180 days</SelectItem>
-              <SelectItem value="365">Last year</SelectItem>
-              <SelectItem value="0">All time</SelectItem>
+              <SelectItem value="7">{tl('vulnerabilityIntel.last7Days')}</SelectItem>
+              <SelectItem value="14">{tl('vulnerabilityIntel.last14Days')}</SelectItem>
+              <SelectItem value="30">{tl('dashboard.remediation.period')}</SelectItem>
+              <SelectItem value="60">{tl('vulnerabilityIntel.last60Days')}</SelectItem>
+              <SelectItem value="90">{tl('vulnerabilityIntel.last90Days')}</SelectItem>
+              <SelectItem value="180">{tl('vulnerabilityIntel.last180Days')}</SelectItem>
+              <SelectItem value="365">{tl('common.lastYear')}</SelectItem>
+              <SelectItem value="0">{tl('common.allTime')}</SelectItem>
             </SelectContent>
           </Select>
 
           <Select value={severityFilter} onValueChange={setSeverityFilter}>
             <SelectTrigger className="w-36 h-9">
               <Shield className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
-              <SelectValue placeholder="Severity" />
+              <SelectValue placeholder={tl('dashboard.breakdown.group.severity')} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Severities</SelectItem>
-              <SelectItem value="critical">Critical</SelectItem>
-              <SelectItem value="high">High</SelectItem>
-              <SelectItem value="medium">Medium</SelectItem>
-              <SelectItem value="low">Low</SelectItem>
+              <SelectItem value="all">{tl('common.allSeverities')}</SelectItem>
+              <SelectItem value="critical">{tl('severity.critical')}</SelectItem>
+              <SelectItem value="high">{tl('severity.high')}</SelectItem>
+              <SelectItem value="medium">{tl('severity.medium')}</SelectItem>
+              <SelectItem value="low">{tl('severity.low')}</SelectItem>
             </SelectContent>
           </Select>
 
           <Select value={detectionFilter} onValueChange={setDetectionFilter}>
             <SelectTrigger className="w-48 h-9">
               <Eye className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
-              <SelectValue placeholder="Detection" />
+              <SelectValue placeholder={tl('common.detection')} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Detection Tiers</SelectItem>
-              <SelectItem value="nuclei_template">Nuclei Template</SelectItem>
-              <SelectItem value="poc_available">PoC Available</SelectItem>
-              <SelectItem value="remote_no_template">Remote / No Template</SelectItem>
-              <SelectItem value="no_detection">No Detection</SelectItem>
-              <SelectItem value="unknown">Coverage Unknown</SelectItem>
+              <SelectItem value="all">{tl('vulnerabilityIntel.allDetectionTiers')}</SelectItem>
+              <SelectItem value="nuclei_template">{tl('common.nucleiTemplate')}</SelectItem>
+              <SelectItem value="poc_available">{tl('common.pocAvailable')}</SelectItem>
+              <SelectItem value="remote_no_template">{tl('vulnerabilityIntel.remoteNoTemplate')}</SelectItem>
+              <SelectItem value="no_detection">{tl('common.noDetection')}</SelectItem>
+              <SelectItem value="unknown">{tl('common.coverageUnknown')}</SelectItem>
             </SelectContent>
           </Select>
 
           <Select value={sourceFilter} onValueChange={setSourceFilter}>
             <SelectTrigger className="w-44 h-9">
               <Zap className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
-              <SelectValue placeholder="Source" />
+              <SelectValue placeholder={tl('common.source')} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Sources</SelectItem>
-              <SelectItem value="cisa_kev">CISA KEV only</SelectItem>
-              <SelectItem value="vulncheck_kev">VulnCheck only</SelectItem>
-              <SelectItem value="vulncheck_xdb">VulnCheck XDB only</SelectItem>
-              <SelectItem value="enisa_kev">ENISA KEV only</SelectItem>
-              <SelectItem value="euvd">EUVD only</SelectItem>
-              <SelectItem value="shadowserver">Shadowserver only</SelectItem>
-              <SelectItem value="kevintel">KEVIntel only</SelectItem>
+              <SelectItem value="all">{tl('common.allSources')}</SelectItem>
+              <SelectItem value="cisa_kev">{tl('vulnerabilityIntel.cisaKevOnly')}</SelectItem>
+              <SelectItem value="vulncheck_kev">{tl('common.vulncheckOnly')}</SelectItem>
+              <SelectItem value="vulncheck_xdb">{tl('vulnerabilityIntel.vulncheckXdbOnly')}</SelectItem>
+              <SelectItem value="enisa_kev">{tl('vulnerabilityIntel.enisaKevOnly')}</SelectItem>
+              <SelectItem value="euvd">{tl('common.euvdOnly')}</SelectItem>
+              <SelectItem value="shadowserver">{tl('common.shadowserverOnly')}</SelectItem>
+              <SelectItem value="kevintel">{tl('common.kevintelOnly')}</SelectItem>
             </SelectContent>
           </Select>
 
@@ -1080,7 +1087,7 @@ export default function ThreatIntelPage() {
             className="gap-1.5 h-9 ml-auto"
           >
             <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-            Refresh
+            {tl('common.refresh')}
           </Button>
         </div>
 
@@ -1090,13 +1097,13 @@ export default function ThreatIntelPage() {
             {filtered.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                 <Shield className="h-10 w-10 mb-3 opacity-30" />
-                <p className="font-medium">{loadError ? 'Could not load intelligence feeds' : 'No entries found'}</p>
+                <p className="font-medium">{loadError ? tl('vulnerabilityIntel.couldNotLoadIntelligenceFeeds') : tl('vulnerabilityIntel.noEntriesFound')}</p>
                 <p className="text-sm mt-1 text-center max-w-md">
                   {loadError
                     ? loadError
                     : search || severityFilter !== 'all' || detectionFilter !== 'all' || sourceFilter !== 'all'
-                      ? 'Try adjusting your filters or time window'
-                      : 'CISA KEV, ENISA, and EUVD should appear here without a VulnCheck key. If this stays empty, the backend cannot reach those feeds from production.'}
+                      ? tl('vulnerabilityIntel.tryAdjustingYourFiltersOr')
+                      : tl('threatIntel.cisaKevEnisaAndEuvd')}
                 </p>
               </div>
             ) : (
@@ -1104,29 +1111,29 @@ export default function ThreatIntelPage() {
                 <TableHeader>
                   <TableRow className="border-border hover:bg-transparent">
                     <TableHead className="w-36">CVE</TableHead>
-                    <TableHead>Vulnerability</TableHead>
-                    <TableHead className="w-24">Severity</TableHead>
-                    <TableHead className="w-44">Oracle</TableHead>
+                    <TableHead>{tl('common.vulnerability')}</TableHead>
+                    <TableHead className="w-24">{tl('dashboard.breakdown.group.severity')}</TableHead>
+                    <TableHead className="w-44">{tl('common.oracle')}</TableHead>
                     <TableHead
                       className="w-28 cursor-pointer select-none hover:text-foreground"
                       onClick={() => toggleSort('cvss_score')}
                     >
                       CVSS <SortIcon field="cvss_score" />
                     </TableHead>
-                    <TableHead className="w-48">Intel Sources</TableHead>
-                    <TableHead className="w-40">Detection</TableHead>
+                    <TableHead className="w-48">{tl('common.intelSources')}</TableHead>
+                    <TableHead className="w-40">{tl('common.detection')}</TableHead>
                     <TableHead
                       className="w-20 cursor-pointer select-none hover:text-foreground"
                       onClick={() => toggleSort('otx_pulse_count')}
                     >
                       OTX <SortIcon field="otx_pulse_count" />
                     </TableHead>
-                    <TableHead className="w-28">Ransomware</TableHead>
+                    <TableHead className="w-28">{tl('common.ransomware2')}</TableHead>
                     <TableHead
                       className="w-24 cursor-pointer select-none hover:text-foreground"
                       onClick={() => toggleSort('date_added_kev')}
                     >
-                      Added <SortIcon field="date_added_kev" />
+                      {tl('common.added')} <SortIcon field="date_added_kev" />
                     </TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1187,11 +1194,11 @@ export default function ThreatIntelPage() {
                                     onClick={() => analyzeWithOracle(entry.cve_id)}
                                   >
                                     <Sparkles className="h-3 w-3" />
-                                    Analyze
+                                    {tl('common.analyze')}
                                   </Button>
                                 </TooltipTrigger>
                                 <TooltipContent>
-                                  <p className="text-xs">Run Oracle intrinsic analysis on this CVE</p>
+                                  <p className="text-xs">{tl('vulnerabilityIntel.runOracleIntrinsicAnalysisOn')}</p>
                                 </TooltipContent>
                               </Tooltip>
                             </TooltipProvider>
@@ -1227,7 +1234,7 @@ export default function ThreatIntelPage() {
                       <TableCell>
                         {entry.known_ransomware_use === 'Known' ? (
                           <Badge variant="outline" className="bg-red-500/15 text-red-400 border-red-500/30 gap-1 text-xs">
-                            <Flame className="h-3 w-3" /> Known
+                            <Flame className="h-3 w-3" /> {tl('common.known')}
                           </Badge>
                         ) : (
                           <span className="text-muted-foreground text-xs">—</span>
@@ -1257,7 +1264,7 @@ export default function ThreatIntelPage() {
         </Card>
 
         <p className="text-xs text-muted-foreground text-center">
-          Sources: CISA KEV · VulnCheck KEV + Exploits/XDB · ENISA EU KEV · EUVD · AlienVault OTX · ProjectDiscovery Nuclei CVE index + PDCP · Oracle OPES
+          {tl('vulnerabilityIntel.sourcesCisaKevVulncheckKev')}
         </p>
       </div>
 
