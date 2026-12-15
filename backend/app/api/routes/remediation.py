@@ -1,6 +1,6 @@
 """Remediation playbook API routes."""
 
-from typing import Optional, List
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -8,9 +8,9 @@ from app.db.database import get_db
 from app.models.vulnerability import Vulnerability
 from app.models.user import User
 from app.api.deps import get_current_active_user
+from app.api.tenancy import resolve_org_id
 from app.services.remediation_playbook_service import (
     RemediationPlaybookService,
-    RemediationPlaybook,
     REMEDIATION_PLAYBOOKS,
 )
 from app.services.cwe_service import get_cwe_service
@@ -132,11 +132,9 @@ def get_remediation_for_finding(
     Automatically matches the finding to the most relevant playbook based on
     title, template ID, port, or tags.
     """
-    # Get the finding
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    from app.api.routes.vulnerabilities import _review_finding
+
+    finding = _review_finding(db, current_user, finding_id)
     
     # Extract matching criteria from finding
     title = finding.title
@@ -200,9 +198,9 @@ def assign_playbook_to_finding(
     
     This copies the playbook's remediation guidance to the finding's remediation field.
     """
-    finding = db.query(Vulnerability).filter(Vulnerability.id == finding_id).first()
-    if not finding:
-        raise HTTPException(status_code=404, detail="Finding not found")
+    from app.api.routes.vulnerabilities import _review_finding
+
+    finding = _review_finding(db, current_user, finding_id)
     
     playbook = RemediationPlaybookService.get_playbook(playbook_id)
     if not playbook:
@@ -256,23 +254,30 @@ def get_remediation_stats(
     Returns counts by priority, effort, and status.
     """
     from sqlalchemy import func
-    from app.models.vulnerability import VulnerabilityStatus
-    
+    from app.models.asset import Asset
+
+    org_id = resolve_org_id(current_user, None, required=False)
+
+    def _scoped(q):
+        if org_id is None:
+            return q
+        return q.join(Asset, Vulnerability.asset_id == Asset.id).filter(Asset.organization_id == org_id)
+
     # Count findings by status
-    status_counts = db.query(
+    status_counts = _scoped(db.query(
         Vulnerability.status,
         func.count(Vulnerability.id)
-    ).group_by(Vulnerability.status).all()
+    )).group_by(Vulnerability.status).all()
     
     status_dict = {str(s.value): c for s, c in status_counts}
     
     # Count findings with remediation
-    with_remediation = db.query(func.count(Vulnerability.id)).filter(
+    with_remediation = _scoped(db.query(func.count(Vulnerability.id))).filter(
         Vulnerability.remediation.isnot(None),
         Vulnerability.remediation != ""
     ).scalar()
     
-    total_findings = db.query(func.count(Vulnerability.id)).scalar()
+    total_findings = _scoped(db.query(func.count(Vulnerability.id))).scalar()
     
     return {
         "total_findings": total_findings,
@@ -303,7 +308,6 @@ def get_remediation_workload(
     typically don't require remediation. Use include_info=true to include them.
     """
     import logging
-    from sqlalchemy import func
     from sqlalchemy.orm import joinedload
     from app.models.vulnerability import VulnerabilityStatus, Severity
     from app.models.asset import Asset
@@ -328,6 +332,7 @@ def get_remediation_workload(
         "info": 0.25,
     }
     
+    org_id = resolve_org_id(current_user, organization_id, required=False)
     try:
         # Build base query for open findings with eager loading
         query = db.query(Vulnerability).options(
@@ -343,8 +348,8 @@ def get_remediation_workload(
         if not include_info:
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
-        if organization_id:
-            query = query.join(Asset).filter(Asset.organization_id == organization_id)
+        if org_id is not None:
+            query = query.join(Asset, Vulnerability.asset_id == Asset.id).filter(Asset.organization_id == org_id)
         
         findings = query.all()
     except Exception as e:
@@ -507,6 +512,7 @@ def get_prioritized_remediation_list(
     import logging
     logger = logging.getLogger(__name__)
     
+    org_id = resolve_org_id(current_user, organization_id, required=False)
     try:
         query = db.query(Vulnerability).options(
             joinedload(Vulnerability.asset)
@@ -521,8 +527,8 @@ def get_prioritized_remediation_list(
         if not include_info:
             query = query.filter(Vulnerability.severity != Severity.INFO)
         
-        if organization_id:
-            query = query.join(Asset).filter(Asset.organization_id == organization_id)
+        if org_id is not None:
+            query = query.join(Asset, Vulnerability.asset_id == Asset.id).filter(Asset.organization_id == org_id)
         
         # Order by severity first
         findings = query.order_by(

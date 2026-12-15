@@ -23,6 +23,7 @@ from app.db.database import get_db
 from app.models.user import User
 from app.models.organization import Organization
 from app.models.agent_knowledge import AgentKnowledge
+from app.api.tenancy import ensure_org_access
 from app.api.deps import require_analyst, get_current_user_optional
 from app.services import recon_jobs_service as jobs
 
@@ -98,15 +99,24 @@ def _require_worker(
     authorization: Optional[str],
     x_worker_token: Optional[str],
     current_user: Optional[User],
-) -> None:
+) -> Optional[int]:
+    """Authorize a worker call.
+
+    Returns None for the shared worker token or a superuser (workers are
+    platform infrastructure and serve every tenant), or the caller's
+    organization id when an analyst/admin JWT acts as a worker: such a caller
+    only reaches its own organization's jobs.
+    """
     token = jobs.get_worker_token_from_header(authorization, x_worker_token)
     if jobs.worker_token_ok(token):
-        return
-    if current_user is not None:
+        return None
+    if current_user is not None and getattr(current_user, "is_active", True):
         role = getattr(current_user, "role", None)
         role_val = getattr(role, "value", role)
-        if getattr(current_user, "is_superuser", False) or role_val in ("admin", "analyst"):
-            return
+        if getattr(current_user, "is_superuser", False):
+            return None
+        if role_val in ("admin", "analyst") and getattr(current_user, "organization_id", None):
+            return current_user.organization_id
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid Interceptor worker token (set INTERCEPTOR_WORKER_TOKEN / X-Worker-Token)",
@@ -268,9 +278,9 @@ def next_recon_job(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Claim the next queued job for this worker kind (preference-aware)."""
-    _require_worker(authorization, x_worker_token, current_user)
+    worker_org = _require_worker(authorization, x_worker_token, current_user)
     try:
-        view = jobs.claim_next_job(worker_kind=worker, worker_id=worker_id)
+        view = jobs.claim_next_job(worker_kind=worker, worker_id=worker_id, organization_id=worker_org)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if not view:
@@ -288,6 +298,9 @@ def get_recon_job(
     view = jobs.get_job(job_id)
     if not view:
         raise HTTPException(status_code=404, detail="job not found")
+    # Jobs carry the org's URL, agent session id, options and crawl result
+    # (including any captured auth session): never show another org's job.
+    ensure_org_access(current_user, view.organization_id, "job not found")
     return view.to_dict()
 
 
@@ -301,9 +314,9 @@ async def complete_recon_job(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Worker posts crawl results; builds capability_map and notifies the agent session."""
-    _require_worker(authorization, x_worker_token, current_user)
+    worker_org = _require_worker(authorization, x_worker_token, current_user)
     existing = jobs.get_job(job_id)
-    if not existing:
+    if not existing or (worker_org is not None and existing.organization_id != worker_org):
         raise HTTPException(status_code=404, detail="job not found")
 
     if body.result and isinstance(body.result, dict) and body.result.get("capability_map"):

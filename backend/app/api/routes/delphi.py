@@ -19,7 +19,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from sqlalchemy.orm import Session
+
 from app.api.deps import get_current_user
+from app.db.database import get_db
 from app.models.user import User
 from app.services.delphi_enrichment_service import TIER_RANK, get_delphi_service
 
@@ -142,8 +145,12 @@ async def delphi_lookup(cve_id: str, current_user: User = Depends(get_current_us
 
 
 @router.post("/enrich/{vulnerability_id}", response_model=LookupResponse)
-async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(get_current_user)):
+async def delphi_enrich_one(vulnerability_id: int, current_user: User = Depends(get_current_user),
+                            db: Session = Depends(get_db)):
     """Enrich a single vulnerability by id and persist the result to metadata."""
+    from app.api.routes.vulnerabilities import _review_finding
+
+    _review_finding(db, current_user, vulnerability_id)  # 404/403 outside the caller's org
     svc = get_delphi_service()
     result = svc.enrich_and_update(vulnerability_id)
     if result.get("error"):
