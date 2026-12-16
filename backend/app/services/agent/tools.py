@@ -3946,8 +3946,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                             "tool_name": tool_name,
                             "tool_args": preview_tool_args(gate_result.get("tool_args") or {}),
                             "expires_at": gate_result.get("expires_at"),
+                            "rule": gate_result.get("rule"),
                             "message": (
                                 f"Tool '{tool_name}' requires operator approval before continuing."
+                                + (f" (approval rule '{gate_result['rule']}')"
+                                   if gate_result.get("rule") else "")
                             ),
                         })
                 except Exception as emit_err:

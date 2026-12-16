@@ -8,7 +8,7 @@ Postgres checkpointer on for deployments; set them back in the environment to
 roll back. Governance and decision triage stay in `shadow`. All five gaps are
 closed. Tracking issue:
 judahsecurity/judahsecurity#226. Phase 7 (measurement and
-deterministic planner signals): 7a is built, the rest is proposed.
+deterministic planner signals): 7a and 7e (backend) are built, the rest is proposed.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -683,7 +683,7 @@ host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
 
-### Phase 7: measurement first, then deterministic planner signals (7a built, rest proposed)
+### Phase 7: measurement first, then deterministic planner signals (7a and 7e built, rest proposed)
 
 7a is built; 7b–7f are not started. Compared against ARTEX `main` as of 2026-12-16. Every item is an
 independent Python implementation of an idea; no ARTEX code is copied.
@@ -868,6 +868,18 @@ tool.
   or a `confirm` that comes from "may match a deny rule".
 - Decisions record `decided_by: rule` and the rule id.
 - A settings page lists rules and shows what a sample call would resolve to.
+
+**Status: backend built.** `app/services/agent/approval_rules.py` parses,
+validates and evaluates the rules; `confirmation_service.gate()` applies them
+(rules still apply when `tool_confirmation_enabled` is off; an `auto` rule can
+relax a map `confirm` but never a `deny`; a `confirm` rule can tighten a
+`SAFE_RECON` tool such as `execute_curl`; a may-match-deny confirm is never
+auto-approved or sent to the AI reviewer). Saving `tool_confirmation_rules` in
+the agent settings is admin-only and rejected with 422 when a rule is invalid;
+invalid rules already stored are skipped with a warning.
+`POST /organizations/{org_id}/settings/agent/approval-rules/preview` returns
+what a sample call resolves to. Tests: `backend/tests/test_approval_rules.py`.
+Not built yet: the frontend settings card.
 
 #### 7f: identity diff over recorded exchanges
 

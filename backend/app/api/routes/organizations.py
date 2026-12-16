@@ -583,6 +583,13 @@ def update_project_settings_module(
         reviewer = body.config.get("tool_confirmation_reviewer")
         if reviewer is not None and reviewer not in ("human", "ai"):
             raise HTTPException(status_code=422, detail="tool_confirmation_reviewer must be 'human' or 'ai'")
+        if "tool_confirmation_rules" in body.config:
+            from app.services.agent.approval_rules import RuleError, validate
+
+            try:
+                validate(body.config["tool_confirmation_rules"])
+            except RuleError as exc:
+                raise HTTPException(status_code=422, detail=f"tool_confirmation_rules: {exc}")
     if if_match and if_match.strip() != "*":
         current = ProjectSettings.config_version(db, org_id, module, lock=True)
         expected = {tag.strip() for tag in if_match.split(",")}
@@ -633,6 +640,38 @@ def _validate_notifications_config(config: Dict[str, Any]) -> None:
     if "min_severity" in config and str(config["min_severity"]).lower() not in SEVERITY_RANK:
         raise HTTPException(status_code=422, detail="min_severity must be one of "
                             + ", ".join(SEVERITY_RANK))
+
+
+class ApprovalRulePreview(BaseModel):
+    tool_name: str
+    tool_args: Dict[str, Any] = {}
+    # Rules to try; omit to use the organization's saved rules.
+    rules: List[Dict[str, Any]] | None = None
+
+
+@router.post("/{org_id}/settings/agent/approval-rules/preview", response_model=Dict[str, Any])
+def preview_approval_rules(
+    org_id: int,
+    body: ApprovalRulePreview,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Which argument-level approval rule would decide a sample tool call.
+
+    Read-only: nothing is saved and no tool runs. The answer covers
+    ``tool_confirmation_rules`` only; the tool-level policy, Rules of
+    Engagement, pilots and governance still apply on top.
+    """
+    _check_org_access(db, org_id, current_user)
+    from app.services.agent.approval_rules import RuleError, preview
+
+    rules = body.rules
+    if rules is None:
+        rules = (ProjectSettings.get_config(db, org_id, "agent") or {}).get("tool_confirmation_rules") or []
+    try:
+        return preview(rules, body.tool_name.strip(), body.tool_args or {})
+    except RuleError as exc:
+        raise HTTPException(status_code=422, detail=f"tool_confirmation_rules: {exc}")
 
 
 @router.post("/{org_id}/notifications/test")

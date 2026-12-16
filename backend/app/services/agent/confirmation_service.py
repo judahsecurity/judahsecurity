@@ -516,20 +516,32 @@ async def gate(
     from app.services.agent.governance import approval_requirement
     governance = approval_requirement(tool_name, tool_args)
     delete_request = delete_request or bool(governance.get("required"))
+    # Argument-level rules (approval_rules.py): a matching confirm or deny rule
+    # applies even where the tool would otherwise run without asking.
+    from app.services.agent import approval_rules
+    rule_hit = approval_rules.evaluate(
+        approval_rules.load(policy_cfg.get("tool_confirmation_rules")), tool_name, tool_args or {})
+    rule_blocks = bool(rule_hit and rule_hit.decision != "auto")
+    may_match_deny = bool(rule_hit and rule_hit.may_match_deny)
     if (not policy_cfg.get("tool_confirmation_enabled", True) and not pilot_network_action
-            and not login_crawl and not delete_request):
+            and not login_crawl and not delete_request and not rule_blocks):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     readonly_auto = policy_cfg.get("tool_confirmation_readonly_auto_allow", True)
-    if readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action:
+    if (readonly_auto and tool_name in READONLY_TOOLS and not pilot_network_action
+            and not rule_blocks):
         if existing_token:
             tool_args.pop("_confirm_token", None)
         return {"decision": "auto"}
 
     policy_map = policy_cfg.get("tool_confirmation_policy") or {}
     decision = _resolve_decision(policy_map, tool_name)
+    # A matching auto rule relaxes the tool's "confirm", never its "deny".
+    relaxed_by_rule = bool(rule_hit and rule_hit.decision == "auto" and decision == "confirm")
+    if relaxed_by_rule:
+        decision = "auto"
 
     nuclei_recon = _is_bounded_nuclei_recon(tool_name, tool_args)
 
@@ -538,6 +550,14 @@ async def gate(
     # Bounded informational Nuclei (tech/exposure/panel) is the same class as httpx.
     if (tool_name in SAFE_RECON_TOOLS or nuclei_recon) and decision != "deny" and not login_crawl:
         decision = "auto"
+    # Confirm/deny rules tighten whatever the tool-level policy decided.
+    if rule_blocks:
+        decision = approval_rules.stricter(decision, rule_hit.decision)
+    by_rule = bool(rule_hit and decision == rule_hit.decision and (rule_blocks or relaxed_by_rule))
+    rule_fields = {"rule": rule_hit.rule_id, "decided_by": "rule"} if by_rule else {}
+    if by_rule:
+        logger.info("Approval rule %s decided %s for tool %s (%s)", rule_hit.rule_id, decision,
+                    tool_name, ", ".join(rule_hit.matched))
 
     # RoE escalates "auto" -> "confirm" for non-readonly tools when enabled,
     # but keep SAFE_RECON_TOOLS auto so httpx/dns fingerprinting can start.
@@ -569,6 +589,13 @@ async def gate(
         roe_escalated = True
 
     if decision == "deny":
+        if by_rule:
+            return {
+                "decision": "deny",
+                "reason": (f"Tool '{tool_name}' is denied by the organization's approval rule "
+                           f"'{rule_hit.rule_id}' ({', '.join(rule_hit.matched)})."),
+                **rule_fields,
+            }
         return {
             "decision": "deny",
             "reason": f"Tool '{tool_name}' is denied by the organization's agent policy.",
@@ -583,6 +610,7 @@ async def gate(
         decision == "confirm"
         and _autonomous_mode.get()
         and not roe_escalated
+        and not may_match_deny
         and tool_name not in {"run_intruder_batch"}
         and policy_cfg.get("agent_autonomous_auto_approve", False)
     ):
@@ -596,7 +624,7 @@ async def gate(
     if decision == "auto":
         if existing_token:
             tool_args.pop("_confirm_token", None)
-        return {"decision": "auto"}
+        return {"decision": "auto", **rule_fields}
 
     # decision == "confirm" ----------------------------------------------
     store = get_store()
@@ -649,8 +677,10 @@ async def gate(
         "tool_args": sanitized,
         "expires_at": pc.created_at + pc.timeout_seconds,
         # RoE-mandated, login-crawl and pilot approvals always go to a human.
+        # A command that may match a deny rule always goes to a person.
         "ai_review": (not roe_escalated and not pilot_network_action and not login_crawl
-                      and ai_eligible(tool_name, policy_cfg)),
+                      and not may_match_deny and ai_eligible(tool_name, policy_cfg)),
+        **rule_fields,
     }
 
 
