@@ -94,6 +94,10 @@ class JSIntelligence:
                 "storage_references",
                 "dependencies",
                 "secret_candidates",
+                "client_routes",
+                "auth_gate_roles",
+                "auth_gate_permissions",
+                "auth_gate_flags",
             )
         }
         for match in _STRINGS.finditer(text):
@@ -144,6 +148,15 @@ class JSIntelligence:
         )
         deps += re.findall(r"[#@]\s*sourceMappingURL=([^\s*]+)", text)
         result["dependencies"] = deps
+        # m2: client-side views and the role/permission checks guarding them,
+        # used to force unlinked SPA routes and shape the stubbed login user.
+        from app.services.agent.client_routes import extract_auth_gates, extract_client_routes
+
+        result["client_routes"] = extract_client_routes(text)
+        gates = extract_auth_gates(text)
+        result["auth_gate_roles"] = gates["roles"]
+        result["auth_gate_permissions"] = gates["permissions"]
+        result["auth_gate_flags"] = gates["flags"]
         for provider, pattern in _PROVIDERS.items():
             for match in pattern.finditer(text):
                 value = match.group(1) if provider == "generic" else match.group(0)

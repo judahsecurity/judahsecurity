@@ -500,6 +500,10 @@ class CrawlResult:
     harvest: Optional[Dict[str, Any]] = None
     harvested_requests: List[Dict[str, Any]] = field(default_factory=list)
     inferred_parameters: int = 0
+    # m2: client-side routes read from bundles and the ones forced with
+    # history.pushState (route, status, whether the view changed).
+    client_routes: List[str] = field(default_factory=list)
+    forced_routes: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _check_playwright() -> bool:
@@ -811,9 +815,14 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
         stub_writes (bool)       — false opts this call out of the harvest
         stub_login  (bool|dict)  — stub /me, session, token-refresh, permission and
                                    menu calls with a synthetic user ({"user": {...},
-                                   "local_storage": {...}} to shape it) so guarded
+                                   "local_storage": {...}, "auth_gates": {"roles": [],
+                                   "permissions": [], "flags": []}} to shape it) so guarded
                                    SPA views render; without a real identity, the
-                                   SPA's in-scope API GETs are answered locally too
+                                   SPA's in-scope API GETs are answered locally too.
+                                   The user is also shaped from the role/permission
+                                   checks found in the crawled bundles (m2).
+        force_routes (bool)      — false skips forcing client-side routes read from
+                                   bundles (m2, AGENT_ROUTE_FORCING)
 
     Credential references (keep secrets out of the agent trace) — usable for
     login username/password, extra_fields values, basic_auth, and header values:
@@ -1373,6 +1382,24 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                             f"deep_crawl: stopping early — {novelty.reason()}")
                         break
 
+                # m2: render views no link points to. Client-side routes read
+                # from the bundles are opened with history.pushState under the
+                # same harvest stub; the stub login user is first shaped from
+                # the role/permission checks those bundles make.
+                if (recorder is not None and interact and opts.get("force_routes") is not False
+                        and _route_forcing_enabled()
+                        and time.monotonic() < navigation_deadline - 5):
+                    try:
+                        await _force_routes_phase(
+                            page, recorder, result, opts,
+                            seed=seed, allowed_origin=str(opts.get("allowed_origin") or seed),
+                            asset_cache=asset_route.cache, deadline=navigation_deadline,
+                            timeout_ms=timeout_ms, harvest_seen=harvest_seen,
+                            record_surface=record_surface,
+                            on_action_start=_start_action, on_action_complete=_finish_action)
+                    except Exception as e:
+                        result.errors.append(f"route forcing: {str(e)[:160]}")
+
                 # A small follow-up to the observed GET surface. These alphanumeric
                 # canaries only establish reflection, never XSS or script execution.
                 if time.monotonic() < crawl_deadline - 2:
@@ -1492,6 +1519,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
         "stubbed_harvest": result.harvest,
         "harvested_requests": result.harvested_requests,
         "inferred_parameters": result.inferred_parameters,
+        "client_routes": result.client_routes,
+        "forced_routes": result.forced_routes,
     }
 
 
@@ -1927,41 +1956,146 @@ _FORM_SHAPES = r"""
 
 
 def _harvest_socket_route(recorder, result: "CrawlResult", allowed_origin: str):
-    """While harvesting, in-scope sockets are mocked: frames could be writes."""
+    """While harvesting, in-scope sockets are mocked: frames could be writes.
+
+    Client frames are recorded as harvested realtime operations (m2); none is
+    sent. Before the operator's login finishes, in-scope sockets connect.
+    """
+    from app.services.agent.stubbed_harvest import harvest_socket_route
+
+    def seen(url: str) -> None:
+        if len(result.websockets) < 100:
+            result.websockets.add(url)
+
+    return harvest_socket_route(recorder, allowed_origin, connect_when_inactive=True, on_url=seen)
+
+
+def _route_forcing_enabled() -> bool:
+    try:
+        from app.core.config import settings
+
+        return bool(getattr(settings, "AGENT_ROUTE_FORCING", True))
+    except Exception:
+        return True
+
+
+def _route_forcing_setting(name: str, default: float) -> float:
+    try:
+        from app.core.config import settings
+
+        return max(0.0, float(getattr(settings, name, default)))
+    except Exception:
+        return default
+
+
+MAX_ROUTE_BUNDLES = 30
+
+
+async def _force_routes_phase(page, recorder, result: "CrawlResult", opts: Dict[str, Any], *,
+                              seed: str, allowed_origin: str, asset_cache, deadline: float,
+                              timeout_ms: int, harvest_seen: Set[str], record_surface,
+                              on_action_start=None, on_action_complete=None) -> None:
+    """Shape the stub user from bundle auth gates, then force unlinked client routes."""
+    from app.services.agent.client_routes import (
+        extract_auth_gates, extract_client_routes, force_client_routes, forceable_routes,
+        merge_auth_gates,
+    )
     from app.services.agent.evidence_store import origin
 
     try:
         expected = origin(allowed_origin)
     except ValueError:
-        expected = None
+        return
+    sources: List[str] = []
+    for url, entry in list((asset_cache or {}).items()):
+        if len(sources) >= MAX_ROUTE_BUNDLES:
+            break
+        try:
+            if origin(url) != expected:
+                continue
+            ctype = str((entry.get("headers") or {}).get("content-type") or "").lower()
+            if "css" in ctype or url.split("?", 1)[0].endswith(".css"):
+                continue
+            sources.append(entry["body"][:2_000_000].decode("utf-8", "replace"))
+        except Exception:
+            continue
+    try:
+        inline = await page.evaluate(
+            "() => Array.from(document.querySelectorAll('script:not([src])'))"
+            ".slice(0, 20).map(s => (s.textContent || '').slice(0, 200000))")
+        sources.extend(str(x) for x in (inline or []) if x)
+    except Exception:
+        pass
+    templates: Dict[str, None] = {}
+    gates = []
+    for text in sources:
+        for route in extract_client_routes(text):
+            templates.setdefault(route, None)
+        if recorder.stub_login:
+            gates.append(extract_auth_gates(text))
+    result.client_routes = list(templates)[:300]
+    recorder.client_routes_found = len(templates)
 
-    def route_socket(socket):
-        url = socket.url
+    # The first page the crawl landed on holds the app shell and its router.
+    seed_page = result.pages_visited[0] if result.pages_visited else seed
+    reload_needed = False
+    if recorder.stub_login and gates:
+        merged = merge_auth_gates(*gates)
+        if any(merged.values()):
+            user = recorder.apply_auth_gates(merged)
+            reload_needed = True
+            if not recorder.real_identity:
+                from app.services.agent.stubbed_harvest import stub_login_local_storage
+
+                keys = stub_login_local_storage(opts, user_override=user)
+                try:
+                    await page.evaluate(
+                        "(d) => { for (const k of ['user', 'currentUser', 'userInfo'])"
+                        " { if (k in d) localStorage.setItem(k, d[k]); } }", keys)
+                except Exception:
+                    pass
+
+    visited = [urlparse(u).path or "/" for u in result.pages_visited]
+    limit = int(_route_forcing_setting("AGENT_ROUTE_FORCING_MAX_ROUTES", 15))
+    routes = forceable_routes(templates, visited_paths=visited, limit=limit,
+                              score=_functionality_score)
+    if not routes:
+        return
+    # Start from the app shell so the router is live (and, after shaping, the
+    # bootstrap call returns the shaped user).
+    if reload_needed or (page.url or "").split("#")[0] != seed_page.split("#")[0]:
         try:
-            http_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
-            in_scope = expected is not None and origin(http_url) == expected
-        except ValueError:
-            in_scope = False
-        if len(result.websockets) < 100:
-            result.websockets.add(url)
-        if not recorder.active:
-            if in_scope:
-                socket.connect_to_server()
-            else:
-                socket.close()
+            await page.goto(seed_page, wait_until="domcontentloaded",
+                            timeout=min(timeout_ms, 15000))
+            await asyncio.sleep(SETTLE_MS / 1000)
+        except Exception as e:
+            result.errors.append(f"route forcing shell {seed_page[:80]}: {str(e)[:120]}")
             return
-        if not in_scope:
-            socket.close()
-            return
-        # Not connected: Playwright treats the route as a mock, so no frame
-        # reaches the target. Client frames are counted, not stored.
-        def on_message(message):
-            recorder.note(f"websocket frames from {url[:120]} were mocked, not sent")
+    per_route = _route_forcing_setting("AGENT_ROUTE_FORCING_SECONDS", 6.0) or 6.0
+
+    async def after_route(route: str) -> None:
         try:
-            socket.on_message(on_message)
+            await record_surface(1)
         except Exception:
             pass
-    return route_socket
+        if time.monotonic() < deadline - 5:
+            shell = page.url
+            await _stub_submit_page(page, recorder, harvest_seen, timeout_ms=timeout_ms,
+                                    on_action_start=on_action_start,
+                                    on_action_complete=on_action_complete)
+            if (page.url or "").split("#")[0] != shell.split("#")[0]:
+                await _return_to(page, shell, timeout_ms)
+        await _drain_calls(page, result)
+
+    rows = await force_client_routes(
+        page, routes, origin_url=allowed_origin, per_route_seconds=per_route,
+        deadline=deadline - 3, on_route=after_route,
+        on_action_start=on_action_start, on_action_complete=on_action_complete)
+    result.forced_routes = rows
+    recorder.routes_forced = sum(1 for r in rows if r.get("status") == "completed")
+    await _emit_crawl_progress(
+        f"deep_crawl: forced {recorder.routes_forced}/{len(routes)} client routes "
+        f"({len(templates)} found in bundles)")
 
 
 def _form_signature(page_url: str, shape: Dict[str, Any]) -> str:
@@ -2136,6 +2270,16 @@ def _format_harvest_section(r: "CrawlResult") -> str:
         lines.append(f"  ... {len(r.harvested_requests) - 40} more")
     for note in h.get("notes") or []:
         lines.append(f"  note: {note}")
+    if r.client_routes:
+        lines.append(f"Client-side routes in bundles: {len(r.client_routes)}; forced with "
+                     f"pushState: {sum(1 for x in r.forced_routes if x.get('status') == 'completed')}")
+        for row in r.forced_routes[:20]:
+            lines.append(f"  route {row.get('route')} [{row.get('status')}]"
+                         + (" view changed" if row.get("view_changed") else ""))
+    if h.get("websocket_frames_recorded"):
+        lines.append(f"WebSocket client frames recorded (mocked, not sent): "
+                     f"{h.get('websocket_frames_recorded')} shapes of "
+                     f"{h.get('websocket_frames_mocked')} frames")
     return "\n".join(lines)
 
 

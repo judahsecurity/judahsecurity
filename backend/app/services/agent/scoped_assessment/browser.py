@@ -335,11 +335,18 @@ async def check_browser(
     readback_url: str = "", cleanup_url_template: str = "",
     client_test_type: str = "",
     websocket_sessions: list | None = None,
+    harvest=None,
 ) -> tuple[dict, bytes | None]:
     """Execute one bounded browser check with HTTP and WebSocket origin routing.
 
     ``websocket_sessions`` collects the frames of same-origin WebSockets the
     page opens (websocket_recording.py); the caller stores them as evidence.
+
+    ``harvest`` (m2, a ``stubbed_harvest.HarvestRecorder`` with the run's
+    write rules) applies to discovery operations only: an in-scope write the
+    page sends that the rules refuse is answered locally and recorded, never
+    sent, and in-scope WebSocket frames are mocked and recorded. The check
+    operations keep their exact-approval routing unchanged.
     """
     if operation not in ("map", "check_xss", "check_form_xss", "check_xhr_xss", "check_stored_xss", "check_client", "crawl", "inspect_js"):
         raise ValueError("Unsupported browser operation")
@@ -482,6 +489,17 @@ async def check_browser(
     cleanup_sent = False
     cleanup_success = False
     cleanup_status = None
+    if operation not in DISCOVERY_OPERATIONS:
+        harvest = None
+    page_holder: dict = {}
+    if harvest is not None:
+        from app.services.agent.stubbed_harvest import STUB_MARKER_HEADER
+
+        harvest.page_key = lambda: urlsplit(getattr(page_holder.get("page"), "url", "") or "").path or "/"
+        harvest.action_ref = lambda: current_action_ref
+
+    def stubbed_response(response) -> bool:
+        return harvest is not None and STUB_MARKER_HEADER in (response.headers or {})
 
     async with shared_browser() as browser:
         try:
@@ -634,11 +652,24 @@ async def check_browser(
                     await socket.close()
 
             await context.route_web_socket("**/*", route_socket)
+            if harvest is not None:
+                from app.services.agent.stubbed_harvest import harvest_socket_route
+
+                # Registered after the scope route, so they run first.
+                await context.route("**/*", harvest)
+                await context.route_web_socket(
+                    "**/*", harvest_socket_route(harvest, expected_origin))
+                harvest.active = True
             page = await context.new_page()
+            page_holder["page"] = page
             if websocket_sessions is not None:
                 from app.services.agent.websocket_recording import attach_playwright, http_url
 
                 def same_origin_socket(value: str) -> bool:
+                    if harvest is not None:
+                        # Mocked by the harvest: its frames never reached the
+                        # target, so they are not WebSocket evidence.
+                        return False
                     try:
                         return origin(http_url(value)) == expected_origin
                     except ValueError:
@@ -653,6 +684,8 @@ async def check_browser(
                         return
                 except ValueError:
                     return
+                if harvest is not None and harvest.intercepts(request):
+                    return  # answered locally by the harvest stub; never sent
                 if request.resource_type in ("document", "xhr", "fetch", "script") and len(request_actions) < 200:
                     request_actions[request] = current_action_ref
                     if request.resource_type == "document":
@@ -688,7 +721,7 @@ async def check_browser(
                 nonlocal post_response_seen, xhr_response_seen, readback_response_seen, readback_status
                 nonlocal client_initial_response_ok
                 try:
-                    if origin(response.url) != expected_origin:
+                    if origin(response.url) != expected_origin or stubbed_response(response):
                         return
                     if (operation == "check_client"
                             and response.request.resource_type == "document"
@@ -777,7 +810,8 @@ async def check_browser(
                 def queue_exchange(response):
                     try:
                         request = response.request
-                        relevant = (request.resource_type in {"document", "xhr", "fetch"}
+                        relevant = (not stubbed_response(response)
+                                    and request.resource_type in {"document", "xhr", "fetch"}
                                     and origin(response.url) == expected_origin
                                     and likely_input_request(request.url, request.post_data_buffer or b""))
                     except (TypeError, ValueError):
@@ -941,6 +975,12 @@ async def check_browser(
                     "budget_refusals": budget_refusals,
                     "get_form_observations": form_observations,
                 }
+                if harvest is not None:
+                    from app.services.agent.stubbed_harvest import stubbed_request_lines
+
+                    await page.wait_for_timeout(200)
+                    result["stubbed_harvest"] = harvest.summary()
+                    result["stubbed_requests"] = stubbed_request_lines(harvest.records, limit=60)
                 await settle_capture()
                 await context.unroute_all(behavior="ignoreErrors")
                 await context.close()
@@ -1432,6 +1472,11 @@ async def check_browser(
                 result["pages_inspected"] = len(page_paths)
                 result["pages"] = page_observations
                 result["get_form_actions"] = get_form_actions
+            if harvest is not None:
+                from app.services.agent.stubbed_harvest import stubbed_request_lines
+
+                result["stubbed_harvest"] = harvest.summary()
+                result["stubbed_requests"] = stubbed_request_lines(harvest.records, limit=60)
             await settle_capture()
             if operation in {"map", "crawl", "inspect_js"} and traffic_exchanges is not None:
                 result["traffic_count"] = len(traffic_exchanges)
