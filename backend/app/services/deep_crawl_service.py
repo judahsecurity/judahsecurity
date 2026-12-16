@@ -34,10 +34,15 @@ The result is a structured map of the *real* attack surface:
     - forms and their inputs, including form-less / JS-submitted inputs
       (search boxes, React controlled inputs) that have no ``<form>`` ancestor
 
-This is read-only reconnaissance: it never submits forms or clicks
-state-mutating controls (logout/delete/pay/submit are filtered out). Because it
-never submits, a form-less input's request is never observed, so the input
-element itself (captured above) is the only record that the sink exists.
+The safe-click pass never clicks state-mutating controls (logout/delete/pay/
+submit are filtered out). With ``AGENT_STUBBED_HARVEST`` on (k2), a separate,
+bounded pass fills and submits forms and clicks write controls, but every
+in-scope non-safe request (POST/PUT/PATCH/DELETE and state-changing GETs) is
+answered locally by ``agent/stubbed_harvest.HarvestRecorder`` and recorded as a
+harvested, never-sent operation; non-safe requests to other origins are
+aborted. Nothing the harvest triggers is written on the target. Without the
+flag, a form-less input's request is never observed, so the input element
+itself (captured above) is the only record that the sink exists.
 
 Runs on headless Linux/Ubuntu servers (Playwright + Chromium are baked into the
 Docker images). To look like a *normal user* rather than a bot, the crawl:
@@ -490,6 +495,11 @@ class CrawlResult:
     # Value-free links: an id-like field of one response sent in a later
     # request (agent/value_flow.py). Producer, field, consumer, location.
     value_flows: List[Dict[str, Any]] = field(default_factory=list)
+    # k2 stubbed harvest: summary, recorded (never sent) requests, and the
+    # number of parameters inferred from real validation-error responses.
+    harvest: Optional[Dict[str, Any]] = None
+    harvested_requests: List[Dict[str, Any]] = field(default_factory=list)
+    inferred_parameters: int = 0
 
 
 def _check_playwright() -> bool:
@@ -797,6 +807,14 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
             success_url         (str, optional)  — substring expected in URL after login
             success_selector    (str, optional)  — element expected after login
 
+    Stubbed write harvest (k2, AGENT_STUBBED_HARVEST):
+        stub_writes (bool)       — false opts this call out of the harvest
+        stub_login  (bool|dict)  — stub /me, session, token-refresh, permission and
+                                   menu calls with a synthetic user ({"user": {...},
+                                   "local_storage": {...}} to shape it) so guarded
+                                   SPA views render; without a real identity, the
+                                   SPA's in-scope API GETs are answered locally too
+
     Credential references (keep secrets out of the agent trace) — usable for
     login username/password, extra_fields values, basic_auth, and header values:
         "env:NAME"    read from environment variable NAME
@@ -894,6 +912,14 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
             if host:
                 result.third_party.add(host)
 
+    from app.services.agent.stubbed_harvest import recorder_for_crawl
+
+    recorder = recorder_for_crawl(opts, seed)
+    page_holder: Dict[str, Any] = {}
+    if recorder is not None:
+        recorder.page_key = lambda: (urlparse(getattr(page_holder.get("page"), "url", "") or "").path or "/")
+        recorder.action_ref = lambda: current_action_ref
+
     try:
         async with async_playwright() as pw:
             # --headless=new is far closer to headed Chrome than legacy headless
@@ -902,7 +928,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
             browser = await _launch_chromium(pw)
             try:
                 context_options = _build_context_kwargs(opts)
-                if opts.get("allowed_origin"):
+                if opts.get("allowed_origin") or recorder is not None:
+                    # Service-worker fetches bypass context routing.
                     context_options["service_workers"] = "block"
                 context = await browser.new_context(**context_options)
                 if opts.get("allowed_origin"):
@@ -920,6 +947,15 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 # assets never reach the scope check or the pilot budget.
                 asset_route = crawl_asset_route(opts.get("allowed_origin") or seed)
                 await context.route("**/*", asset_route)
+                if recorder is not None:
+                    # Registered last so it runs first: a non-safe request is
+                    # answered locally before the asset cache, the scope route
+                    # or the network ever see it.
+                    await context.route("**/*", recorder)
+                    if hasattr(context, "route_web_socket"):
+                        await context.route_web_socket(
+                            "**/*", _harvest_socket_route(recorder, result,
+                                                          opts.get("allowed_origin") or seed))
 
                 # Seed authenticated cookies, if provided.
                 cookies = opts.get("cookies")
@@ -944,7 +980,19 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                         " localStorage.setItem(k, o[k]); } } catch(e){} })()"
                     )
 
+                if (recorder is not None and recorder.stub_login
+                        and not recorder.real_identity):
+                    from app.services.agent.stubbed_harvest import stub_login_local_storage
+
+                    stub_ls = json.dumps(stub_login_local_storage(opts))
+                    await context.add_init_script(
+                        "(() => { try { const d = " + stub_ls + ";"
+                        " for (const k in d) { if (localStorage.getItem(k) === null)"
+                        " localStorage.setItem(k, d[k]); } } catch(e){} })()"
+                    )
+
                 page = await context.new_page()
+                page_holder["page"] = page
 
                 # Playwright-level passive capture (covers navigations, images,
                 # scripts, and any traffic the JS hooks might miss).
@@ -972,6 +1020,9 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     try:
                         url = req.url
                         _record_request(req.method, url)
+                        if recorder is not None and recorder.intercepts(req):
+                            # Answered locally by the harvest stub; never sent.
+                            return
                         metadata = _request_metadata(req, opts.get("allowed_origin") or seed)
                         if metadata is not None:
                             result.network_requests_total += 1
@@ -1057,9 +1108,37 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     except Exception:
                         pass
 
+                inference_reads: List[int] = [0]
+
+                async def _infer_from_error(resp, method: str, url: str, content_type: str,
+                                            status: int) -> None:
+                    from app.services.agent.stubbed_harvest import (
+                        infer_parameters_from_error, inferred_operation_rows,
+                    )
+                    try:
+                        length = int((resp.headers or {}).get("content-length") or 0)
+                        if length > 262144:
+                            return
+                        body = await resp.body()
+                        params = infer_parameters_from_error(
+                            body[:262144], content_type, method=method, status=status)
+                        rows = inferred_operation_rows(
+                            method, url, params, identity=str(opts.get("identity") or "anonymous"),
+                            content_type=content_type)
+                        if rows:
+                            result.inferred_parameters += len(params)
+                            result.application_operations = merge_operations(
+                                result.application_operations, rows)
+                    except Exception:
+                        pass
+
                 def _on_response(resp):
                     try:
                         req = resp.request
+                        if recorder is not None:
+                            from app.services.agent.stubbed_harvest import STUB_MARKER_HEADER
+                            if STUB_MARKER_HEADER in (resp.headers or {}):
+                                return
                         index = request_rows.get(id(req))
                         if index is not None:
                             result.network_requests[index]["status"] = int(resp.status)
@@ -1079,6 +1158,18 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                             result.application_operations = merge_operations(
                                 result.application_operations, operations
                             )
+                        if (recorder is not None and metadata is not None and metadata["in_scope"]
+                                and resp.status in (400, 422) and inference_reads[0] < 60
+                                and req.resource_type in ("xhr", "fetch", "document")):
+                            # k2: a real validation error names fields the
+                            # operation accepts.
+                            inference_reads[0] += 1
+                            task = asyncio.ensure_future(_infer_from_error(
+                                resp, req.method, req.url,
+                                str((resp.headers or {}).get("content-type") or ""),
+                                int(resp.status)))
+                            body_reads.add(task)
+                            task.add_done_callback(body_reads.discard)
                         if req.resource_type not in ("xhr", "fetch"):
                             return
                         if metadata is not None and metadata["in_scope"] and resp.ok:
@@ -1133,6 +1224,10 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                 if isinstance(login, dict) and login:
                     authed = await _perform_login(page, login, timeout_ms, result)
                     result.authenticated = authed
+                # The operator's own login is the only write sent for real;
+                # from here every non-safe request is answered by the stub.
+                if recorder is not None:
+                    recorder.active = True
 
                 # Functionality-first crawl: hop depth + priority queue (auth/forms/
                 # products/APIs before static marketing spam). Seed = depth 0.
@@ -1174,6 +1269,7 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     make_tracker, novelty_stop_enabled,
                 )
                 novelty = make_tracker() if novelty_stop_enabled() else None
+                harvest_seen: Set[str] = set()
                 while queue and len(result.pages_visited) < max_pages:
                     if time.monotonic() >= navigation_deadline:
                         result.errors.append(
@@ -1244,6 +1340,18 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     except Exception as e:
                         result.errors.append(f"interact {url[:80]}: {str(e)[:120]}")
 
+                    # k2: fill and submit forms, click write controls; the stub
+                    # answers every resulting write locally.
+                    if (recorder is not None and interact
+                            and time.monotonic() < navigation_deadline - 5):
+                        try:
+                            await _stub_submit_page(page, recorder, harvest_seen,
+                                                    timeout_ms=timeout_ms,
+                                                    on_action_start=_start_action,
+                                                    on_action_complete=_finish_action)
+                        except Exception as e:
+                            result.errors.append(f"stub harvest {url[:80]}: {str(e)[:120]}")
+
                     # Let lazy fetches settle.
                     await asyncio.sleep(SETTLE_MS / 1000)
 
@@ -1299,6 +1407,14 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
                     except Exception:
                         pass
 
+                if recorder is not None:
+                    recorder.active = False
+                    result.harvest = recorder.summary()
+                    result.harvested_requests = list(recorder.records)
+                    result.application_operations = merge_operations(
+                        result.application_operations,
+                        recorder.operations(identity=str(opts.get("identity") or "anonymous")))
+
                 # Report requests that actually reached the target.
                 result.skipped_assets = asset_route.stats["skipped_assets"]
                 result.asset_cache_hits = asset_route.stats["cache_hits"]
@@ -1319,6 +1435,7 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
             "network_requests_total": result.network_requests_total,
             "network_requests_dropped": result.network_requests_dropped,
             "application_operations": result.application_operations,
+            "stubbed_harvest": result.harvest,
         }
 
     for checkpoint in result.action_checkpoints:
@@ -1336,6 +1453,8 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
     cmap_dict = cmap.to_dict()
     text = _format_output(result)
     text += "\n\n" + _format_capability_map_section(cmap_dict)
+    if result.harvest is not None:
+        text += "\n\n" + _format_harvest_section(result)
 
     auth_session = None
     if isinstance(result.storage_state, dict) and result.storage_state:
@@ -1370,6 +1489,9 @@ async def run_deep_crawl(args: Any) -> Dict[str, Any]:
         "asset_cache_hits": result.asset_cache_hits,
         "route_variants_skipped": result.route_variants_skipped,
         "application_operations": result.application_operations,
+        "stubbed_harvest": result.harvest,
+        "harvested_requests": result.harvested_requests,
+        "inferred_parameters": result.inferred_parameters,
     }
 
 
@@ -1718,6 +1840,303 @@ async def _drive_page(page, interact: bool, max_clicks: Optional[int] = None,
                 continue
         if not clicked_one:
             break
+
+
+# -- k2 stubbed harvest ---------------------------------------------------
+
+# Controls that may open or submit a create/edit flow. The stub answers the
+# resulting writes, so these are safe to click while it is active.
+_WRITE_CONTROL_TEXT = re.compile(
+    r"\b(save|submit|create|add|new|update|edit|send|post|apply|publish|"
+    r"register|sign\s?up|join|comment|reply|invite|continue|next|change|"
+    r"set|rename|share|request)\b",
+    re.IGNORECASE,
+)
+# Never clicked even while stubbing: they end the session the crawl runs as
+# or hand off to a third-party payment flow.
+_NEVER_CLICK_TEXT = re.compile(
+    r"(log\s?out|sign\s?out|log\s?off|pay\b|payment|purchase|checkout|buy\b|"
+    r"place\s+order)",
+    re.IGNORECASE,
+)
+
+_FILL_SCRIPT = r"""
+(root, onlyLoose) => {
+  const valueFor = (t, name) => {
+    const n = (name || '').toLowerCase();
+    if (t === 'email' || n.includes('email')) return 'prowl.harvest@example.invalid';
+    if (t === 'number' || t === 'range') return '1';
+    if (t === 'tel' || n.includes('phone')) return '5550100';
+    if (t === 'url' || n.includes('url') || n.includes('website')) return 'https://example.invalid/';
+    if (t === 'date') return '2026-01-01';
+    if (t === 'datetime-local') return '2026-01-01T10:00';
+    if (t === 'time') return '10:00';
+    if (t === 'month') return '2026-01';
+    if (t === 'week') return '2026-W01';
+    if (t === 'color') return '#336699';
+    if (t === 'password') return 'Harvest-Placeholder-1';
+    return 'prowl-harvest';
+  };
+  const setVal = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+      : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const d = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const SKIP = ['hidden', 'submit', 'button', 'reset', 'image', 'file'];
+  let n = 0;
+  for (const el of root.querySelectorAll('input,textarea,select')) {
+    if (n >= 40) break;
+    if (onlyLoose && el.closest('form')) continue;
+    if (el.disabled || el.readOnly) continue;
+    const t = (el.getAttribute('type') || 'text').toLowerCase();
+    if (SKIP.includes(t)) continue;
+    try {
+      if (t === 'checkbox' || t === 'radio') { if (!el.checked) el.checked = true;
+        el.dispatchEvent(new Event('change', { bubbles: true })); n++; continue; }
+      if (el.tagName === 'SELECT') {
+        const opt = [...el.options].find(o => o.value && !o.disabled);
+        if (opt) setVal(el, opt.value); n++; continue; }
+      if (el.value) { n++; continue; }
+      setVal(el, valueFor(t, el.getAttribute('name') || el.id || ''));
+      n++;
+    } catch (e) {}
+  }
+  return n;
+}
+"""
+
+_FORM_SHAPES = r"""
+() => Array.from(document.querySelectorAll('form')).slice(0, 30).map((f, i) => {
+  const fields = Array.from(f.querySelectorAll('input,textarea,select'));
+  const visible = !!(f.offsetWidth || f.offsetHeight || f.getClientRects().length);
+  const textish = fields.filter(e => !['hidden','submit','button','reset','image',
+    'checkbox','radio','file','password'].includes((e.getAttribute('type') || 'text').toLowerCase()));
+  return {
+    index: i, visible,
+    method: (f.getAttribute('method') || '').toLowerCase(),
+    action: f.getAttribute('action') || '',
+    names: fields.map(e => e.getAttribute('name') || e.id || '').filter(Boolean).slice(0, 40),
+    password: fields.some(e => (e.getAttribute('type') || '').toLowerCase() === 'password'),
+    textish: textish.length,
+  };
+})
+"""
+
+
+def _harvest_socket_route(recorder, result: "CrawlResult", allowed_origin: str):
+    """While harvesting, in-scope sockets are mocked: frames could be writes."""
+    from app.services.agent.evidence_store import origin
+
+    try:
+        expected = origin(allowed_origin)
+    except ValueError:
+        expected = None
+
+    def route_socket(socket):
+        url = socket.url
+        try:
+            http_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+            in_scope = expected is not None and origin(http_url) == expected
+        except ValueError:
+            in_scope = False
+        if len(result.websockets) < 100:
+            result.websockets.add(url)
+        if not recorder.active:
+            if in_scope:
+                socket.connect_to_server()
+            else:
+                socket.close()
+            return
+        if not in_scope:
+            socket.close()
+            return
+        # Not connected: Playwright treats the route as a mock, so no frame
+        # reaches the target. Client frames are counted, not stored.
+        def on_message(message):
+            recorder.note(f"websocket frames from {url[:120]} were mocked, not sent")
+        try:
+            socket.on_message(on_message)
+        except Exception:
+            pass
+    return route_socket
+
+
+def _form_signature(page_url: str, shape: Dict[str, Any]) -> str:
+    return "|".join((route_family(page_url)[0] if route_family(page_url) else "",
+                     str(shape.get("method") or ""), str(shape.get("action") or ""),
+                     ",".join(sorted(shape.get("names") or []))))
+
+
+async def _return_to(page, url: str, timeout_ms: int) -> None:
+    if (page.url or "").split("#")[0] == url.split("#")[0]:
+        return
+    try:
+        await page.go_back(wait_until="domcontentloaded", timeout=min(timeout_ms, 8000))
+    except Exception:
+        pass
+    if (page.url or "").split("#")[0] != url.split("#")[0]:
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=min(timeout_ms, 10000))
+        except Exception:
+            pass
+
+
+async def _stub_submit_page(page, recorder, seen: Set[str], *, timeout_ms: int,
+                            on_action_start=None, on_action_complete=None) -> None:
+    """Fill and submit forms, then click write controls, under the harvest stub.
+
+    Bounded by the recorder's form cap, MAX_FORMS_PER_PAGE and
+    MAX_WRITE_CLICKS_PER_PAGE. The recorder must be active: every non-safe
+    request this triggers is answered locally.
+    """
+    from app.services.agent.stubbed_harvest import (
+        MAX_FORMS_PER_PAGE, MAX_WRITE_CLICKS_PER_PAGE,
+    )
+
+    if not recorder.active:
+        return
+    page_url = page.url
+
+    def start(kind: str, label: str) -> str:
+        return on_action_start(kind, label) if on_action_start else ""
+
+    def complete(ref: str, kind: str, label: str, status: str, before: str) -> None:
+        if on_action_complete and ref:
+            on_action_complete(ref, kind, label, status, before, urlparse(page.url).path or "/")
+
+    submitted_here = 0
+    for _attempt in range(MAX_FORMS_PER_PAGE * 3):
+        if submitted_here >= MAX_FORMS_PER_PAGE:
+            break
+        if recorder.forms_submitted >= recorder.max_forms:
+            recorder.note(f"form cap ({recorder.max_forms}) reached; later forms not submitted")
+            break
+        try:
+            shapes = await page.evaluate(_FORM_SHAPES)
+        except Exception:
+            break
+        target = None
+        for shape in shapes or []:
+            if not shape.get("visible"):
+                continue
+            # Plain GET forms are already in the parameter inventory.
+            if shape.get("method") == "get":
+                continue
+            # A login form: the stub would only record placeholder credentials.
+            if shape.get("password") and int(shape.get("textish") or 0) <= 1:
+                continue
+            signature = _form_signature(page_url, shape)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            target = shape
+            break
+        if target is None:
+            break
+        before = urlparse(page.url).path or "/"
+        label = (str(target.get("action") or "") or "form")[:60]
+        ref = start("stub_submit", label)
+        status = "completed"
+        try:
+            forms = await page.query_selector_all("form")
+            form = forms[int(target["index"])]
+            await form.evaluate(_FILL_SCRIPT, False)
+            button = await form.query_selector(
+                'button[type="submit"], input[type="submit"], button:not([type])')
+            text = ""
+            if button is not None:
+                try:
+                    text = ((await button.inner_text()) or (await button.get_attribute("value")) or "")
+                except Exception:
+                    text = ""
+            if button is not None and not _NEVER_CLICK_TEXT.search(text or ""):
+                await button.click(timeout=1500, no_wait_after=True)
+            else:
+                await form.evaluate(
+                    "f => { if (f.requestSubmit) f.requestSubmit(); else f.submit(); }")
+            recorder.forms_submitted += 1
+            submitted_here += 1
+            await asyncio.sleep(0.7)
+        except Exception as exc:
+            status = type(exc).__name__
+        complete(ref, "stub_submit", label, status, before)
+        await _return_to(page, page_url, timeout_ms)
+
+    # Form-less SPA flows: fill loose inputs, click write-looking controls.
+    clicks = 0
+    try:
+        await page.evaluate("(onlyLoose) => (" + _FILL_SCRIPT.strip() + ")(document, onlyLoose)",
+                            True)
+    except Exception:
+        pass
+    handles = []
+    try:
+        handles = await page.query_selector_all("button, [role=button], input[type=submit]")
+    except Exception:
+        handles = []
+    for handle in handles[:80]:
+        if clicks >= MAX_WRITE_CLICKS_PER_PAGE:
+            break
+        if recorder.write_clicks >= recorder.max_forms * 2:
+            recorder.note("write-control click cap reached")
+            break
+        try:
+            if not await handle.is_visible():
+                continue
+            text = ((await handle.inner_text()) or (await handle.get_attribute("value")) or "").strip()[:60]
+            if not text or _NEVER_CLICK_TEXT.search(text) or not _WRITE_CONTROL_TEXT.search(text):
+                continue
+            inside_form = await handle.evaluate("e => !!e.closest('form')")
+            if inside_form:
+                continue
+            key = "click|" + (route_family(page_url)[0] if route_family(page_url) else "") + "|" + text.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+        except Exception:
+            continue
+        before = urlparse(page.url).path or "/"
+        ref = start("stub_click", text)
+        status = "completed"
+        try:
+            await handle.click(timeout=1500, no_wait_after=True)
+            clicks += 1
+            recorder.write_clicks += 1
+            await asyncio.sleep(0.6)
+        except Exception as exc:
+            status = type(exc).__name__
+        complete(ref, "stub_click", text, status, before)
+        if (page.url or "").split("#")[0] != page_url.split("#")[0]:
+            await _return_to(page, page_url, timeout_ms)
+            break
+
+
+def _format_harvest_section(r: "CrawlResult") -> str:
+    h = r.harvest or {}
+    lines = [
+        "## Stubbed write harvest (recorded, NOT sent)",
+        f"Requests recorded: {h.get('requests_recorded', 0)} | stubs served: "
+        f"{h.get('stubs_served', 0)} (auth bootstrap {h.get('auth_stubs', 0)}) | forms submitted: "
+        f"{h.get('forms_submitted', 0)} | write clicks: {h.get('write_clicks', 0)} | "
+        f"aborted over cap: {h.get('aborted_over_cap', 0)} | aborted off-origin: "
+        f"{h.get('aborted_out_of_scope', 0)}",
+        f"Parameters inferred from real validation errors: {r.inferred_parameters}",
+        "These requests were answered by a local stub. They are request shapes for "
+        "mass-assignment, write-authorization and stored-XSS tests, never evidence: send "
+        "the request for real through scoped tools before any claim.",
+    ]
+    for rec in r.harvested_requests[:40]:
+        fields = ", ".join(rec.get("body_fields") or [])[:160]
+        lines.append(f"  {rec.get('method')} {rec.get('path')} [{rec.get('reason')}]"
+                     + (f" fields: {fields}" if fields else ""))
+    if len(r.harvested_requests) > 40:
+        lines.append(f"  ... {len(r.harvested_requests) - 40} more")
+    for note in h.get("notes") or []:
+        lines.append(f"  note: {note}")
+    return "\n".join(lines)
 
 
 async def _drain_calls(page, result: CrawlResult) -> None:

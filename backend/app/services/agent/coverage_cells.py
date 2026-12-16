@@ -518,6 +518,29 @@ def migrate_coverage_cells(
                     source="application_operation",
                 )
                 put(cell)
+        # k2: a write the crawler harvested without sending gets mass-assignment,
+        # write-side authorization and stored-XSS cells. The request is a shape,
+        # not evidence: the reason says the specialist must send it for real.
+        from app.services.agent.stubbed_harvest import harvest_test_plan, is_harvested_unsent
+
+        if is_harvested_unsent(operation):
+            for item in harvest_test_plan(operation):
+                for identity in identities:
+                    cell = _new_cell(
+                        brain,
+                        specialists=specialists,
+                        method=operation.get("method", "GET"),
+                        path=operation.get("path") or operation.get("url") or "/",
+                        host=operation.get("host", ""),
+                        operation_id=operation.get("id", ""),
+                        identity=identity,
+                        parameter=item["parameter"],
+                        test_type=item["test_type"],
+                        hypothesis_id=f"harvest-{item['kind']}-{_text(operation.get('id'))}",
+                        source="stubbed_harvest",
+                        reason=item["reason"],
+                    )
+                    put(cell)
 
     # Authorization matrix cells are authoritative for tenant/identity boundaries.
     operations = {
