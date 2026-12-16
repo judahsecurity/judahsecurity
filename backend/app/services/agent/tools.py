@@ -4106,6 +4106,11 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             except (ValueError, TypeError) as exc:
                 return {"success": False, "output": str(exc), "error": "invalid_scoped_browser_args"}
 
+        # m2: a stubbed login is shaped from the role/permission checks that
+        # collect_js_intelligence already found in this run's bundles.
+        if tool_name == "execute_deep_crawl":
+            self._enrich_stub_login_gates(tool_args)
+
         # -- Request ceiling ----------------------------------------------------
         # Under an operator request ceiling, tools whose target traffic Aegis
         # cannot count are refused rather than allowed to exceed it. The bounded
@@ -9132,6 +9137,27 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                     result["workspace_files_saved"] = count
         except Exception:
             logger.debug("workspace capture skipped", exc_info=True)
+
+    def _enrich_stub_login_gates(self, tool_args: Dict[str, Any]) -> None:
+        try:
+            spec = json.loads(str(tool_args.get("args") or ""))
+        except (ValueError, TypeError):
+            return
+        if not isinstance(spec, dict) or not spec.get("stub_login"):
+            return
+        from app.services.agent.client_routes import (
+            auth_gates_from_js_intelligence, merge_auth_gates,
+        )
+
+        brain = getattr(self, "_engagement_brain", None)
+        gates = auth_gates_from_js_intelligence(
+            brain.get("js_intelligence") if isinstance(brain, dict) else None)
+        if not any(gates.values()):
+            return
+        stub = dict(spec["stub_login"]) if isinstance(spec["stub_login"], dict) else {}
+        stub["auth_gates"] = merge_auth_gates(stub.get("auth_gates") or {}, gates)
+        spec["stub_login"] = stub
+        tool_args["args"] = json.dumps(spec)
 
     def _probe_method_policy(self) -> Optional[Dict[str, Any]]:
         """The method policy probe-egress enforces on sandbox traffic.

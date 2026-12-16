@@ -782,6 +782,13 @@ class Settings(BaseSettings):
     AGENT_STUBBED_HARVEST: bool = True
     AGENT_STUBBED_HARVEST_MAX_FORMS: int = 12
     AGENT_STUBBED_HARVEST_MAX_STUBS: int = 150
+    # m2: while the harvest is on, the deep crawl reads client-side routes from
+    # the bundles it loaded and opens unlinked views with history.pushState
+    # (bounded per crawl and per route). Their requests go through the same
+    # harvest stub and scope route; nothing new can be written.
+    AGENT_ROUTE_FORCING: bool = True
+    AGENT_ROUTE_FORCING_MAX_ROUTES: int = 15
+    AGENT_ROUTE_FORCING_SECONDS: float = 6.0
     # Declining an approval refuses that exact action for the rest of the run;
     # the run continues (to verify and publish) and stops at this many declines.
     AGENT_PILOT_MAX_DECLINES: int = 3

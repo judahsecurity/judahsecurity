@@ -55,6 +55,8 @@ class BrowserSessionResult:
     errors: List[str] = field(default_factory=list)
     final_url: Optional[str] = None
     final_cookies: List[Dict[str, str]] = field(default_factory=list)
+    # m2: writes the run's rules refuse, answered locally and recorded.
+    harvest: Optional[Any] = None
 
 
 def _check_playwright() -> bool:
@@ -229,7 +231,18 @@ async def execute_browser_actions(
         if os.environ.get("AEGIS_BROWSER_DISABLE_SANDBOX", "").lower() in ("1", "true", "yes"):
             logger.warning("Chromium sandbox disabled by explicit assessment configuration")
             browser_args.extend(["--no-sandbox", "--disable-setuid-sandbox"])
-        browser = await pw.chromium.launch(headless=True, args=browser_args)
+        try:
+            browser = await pw.chromium.launch(headless=True, args=browser_args)
+        except Exception:
+            # Managed browser missing (e.g. `playwright install` skipped): use
+            # the system Chromium the crawler already falls back to.
+            from app.services.deep_crawl_service import _find_system_chromium
+
+            system = _find_system_chromium()
+            if not system:
+                raise
+            browser = await pw.chromium.launch(headless=True, args=browser_args,
+                                               executable_path=system)
         try:
             ctx_kwargs: Dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},
@@ -283,6 +296,7 @@ async def _run_action_chain(
     exported_storage_state = None
     login_authenticated = False
 
+    recorder = None
     if allowed_origin and configure_scope:
         from app.services.agent.assessment_sessions import configure_browser_origin
         await configure_browser_origin(
@@ -292,6 +306,23 @@ async def _run_action_chain(
             approved_delete_paths=spec.get("approved_delete_paths"),
             identity=str(spec.get("identity") or "") if isinstance(spec, dict) else "",
         )
+        # m2: a click or submit whose write the run's rules refuse is answered
+        # by the harvest stub and recorded instead of aborted; nothing it
+        # stubs is sent. Writes the rules allow go out unchanged.
+        from app.services.agent.stubbed_harvest import harvest_socket_route, recorder_for_browser
+
+        recorder = recorder_for_browser(spec)
+        if recorder is not None:
+            recorder.page_key = lambda: urlsplit(getattr(page, "url", "") or "").path or "/"
+            recorder.action_ref = lambda: f"action-{session.actions_executed + 1}"
+            # Registered after the scope route, so it runs first.
+            await context.route("**/*", recorder)
+            if not getattr(recorder.write_allowed, "writes_open", False):
+                # Client frames are writes too: mock in-scope sockets.
+                await context.route_web_socket(
+                    "**/*", harvest_socket_route(recorder, allowed_origin))
+            recorder.active = True
+            session.harvest = recorder
     if (configure_scope and seed_cookies_allowed and isinstance(seed_cookies, list)
             and seed_cookies):
         try:
@@ -305,6 +336,8 @@ async def _run_action_chain(
 
     def capture_request(req):
         try:
+            if recorder is not None and recorder.intercepts(req):
+                return  # answered locally by the harvest stub; never sent
             metadata = _request_metadata(req, allowed_origin)
             if metadata is None:
                 return
@@ -327,6 +360,10 @@ async def _run_action_chain(
     def capture_response(response):
         try:
             req = response.request
+            if recorder is not None:
+                from app.services.agent.stubbed_harvest import STUB_MARKER_HEADER
+                if STUB_MARKER_HEADER in (response.headers or {}):
+                    return
             index = request_rows.get(id(req))
             if index is not None:
                 session.network_requests[index]["status"] = int(response.status)
@@ -422,6 +459,10 @@ async def _run_action_chain(
         exported_storage_state = await context.storage_state()
     except Exception:
         exported_storage_state = None
+    if recorder is not None:
+        identity = spec.get("identity", "anonymous") if isinstance(spec, dict) else "anonymous"
+        session.application_operations = merge_operations(
+            session.application_operations, recorder.operations(identity=str(identity or "anonymous")))
     return session, exported_storage_state, login_authenticated
 
 
@@ -436,9 +477,21 @@ def _session_result(session: BrowserSessionResult, exported_storage_state,
             "storage_state": exported_storage_state,
             "cookies": exported_storage_state.get("cookies") or [],
         }
+    harvest_summary = None
+    stubbed_requests: List[Dict[str, Any]] = []
+    if session.harvest is not None:
+        from app.services.agent.stubbed_harvest import format_stubbed_section, stubbed_request_lines
+
+        harvest_summary = session.harvest.summary()
+        stubbed_requests = stubbed_request_lines(session.harvest.records, limit=100)
+        if session.harvest.records or session.harvest.stubs_served:
+            output += "\n\n" + format_stubbed_section(
+                session.harvest, heading="## Stubbed requests (recorded, NOT sent)")
     return {
         "success": session.success and not session.errors,
         "output": output,
+        "stubbed_harvest": harvest_summary,
+        "stubbed_requests": stubbed_requests,
         "error": "; ".join(session.errors) if session.errors else None,
         "exit_code": 0 if not session.errors else 1,
         "auth_session": auth_session,

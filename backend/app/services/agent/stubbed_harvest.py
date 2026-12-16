@@ -64,6 +64,7 @@ MAX_NOTES = 20
 MAX_INFERRED_PER_RESPONSE = 20
 MAX_HARVEST_HYPOTHESES = 150
 MAX_STORED_XSS_PARAMS = 5
+MAX_FRAME_SHAPES = 40
 
 REDACTED = "[redacted]"
 STUB_TOKEN = "prowl-harvest-stub-token"
@@ -289,6 +290,12 @@ class HarvestRecorder:
     max_forms: int = DEFAULT_MAX_FORMS
     page_key: Callable[[], str] = lambda: ""
     action_ref: Callable[[], str] = lambda: ""
+    # m2: the browser's existing write rules. A non-safe request they allow
+    # goes on unchanged; only the ones they refuse are stubbed. None (the
+    # deep crawl) stubs every in-scope non-safe request.
+    write_allowed: Optional[Callable[[str, str], bool]] = None
+    # m2: caller-supplied user values that win over auth-gate shaping.
+    explicit_user: Optional[Dict[str, Any]] = None
     active: bool = False
     records: List[Dict[str, Any]] = field(default_factory=list)
     stubs_served: int = 0
@@ -298,8 +305,14 @@ class HarvestRecorder:
     records_dropped: int = 0
     forms_submitted: int = 0
     write_clicks: int = 0
+    frames_recorded: int = 0
+    frames_mocked: int = 0
+    routes_forced: int = 0
+    client_routes_found: int = 0
+    auth_gates: Dict[str, List[str]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
     _per_page: Dict[str, int] = field(default_factory=dict)
+    _frame_shapes: set = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self._origin = _origin(self.allowed_origin)
@@ -320,6 +333,12 @@ class HarvestRecorder:
         if is_non_safe(method, url):
             if not self.in_scope(url):
                 return "out_of_scope_write"
+            if self.write_allowed is not None:
+                try:
+                    if self.write_allowed(method, url):
+                        return ""
+                except Exception:
+                    pass
             return "write_method" if method not in SAFE_METHODS else "state_changing_get"
         if not self.stub_login or method != "GET" or not self.in_scope(url):
             return ""
@@ -379,6 +398,46 @@ class HarvestRecorder:
             "action_ref": self.action_ref() or "",
             "sent": False,
         })
+
+    def record_frame(self, url: str, payload: Any) -> None:
+        """A client-sent WebSocket frame, mocked (never sent) and recorded once per shape."""
+        self.frames_mocked += 1
+        if not self.active:
+            return
+        text = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) \
+            else str(payload if payload is not None else "")
+        shape = websocket_frame_shape(text)
+        key = (str(url)[:500], shape["kind"], shape["event"], tuple(shape["fields"]))
+        if key in self._frame_shapes:
+            return
+        if len(self._frame_shapes) >= MAX_FRAME_SHAPES:
+            self.note(f"websocket frame shape cap ({MAX_FRAME_SHAPES}) reached; later frames mocked "
+                      "but not recorded")
+            return
+        self._frame_shapes.add(key)
+        before = len(self.records)
+        self.record("WS", url, {"content-type": "application/json" if shape["kind"] == "json"
+                                else "text/plain"},
+                    shape["body"], "websocket", "websocket_frame")
+        if len(self.records) > before:
+            self.records[-1]["ws_event"] = shape["event"]
+            self.records[-1]["ws_kind"] = shape["kind"]
+            self.records[-1]["body_fields"] = list(shape["fields"])
+            self.frames_recorded += 1
+
+    def apply_auth_gates(self, gates: Dict[str, Any]) -> Dict[str, Any]:
+        """Shape the synthetic login user from the role/permission names the bundle checks."""
+        from app.services.agent.client_routes import merge_auth_gates, shape_user
+
+        merged = merge_auth_gates(self.auth_gates or {}, gates or {})
+        self.auth_gates = merged
+        base = dict(SYNTHETIC_USER)
+        self.synthetic_user = shape_user(base, merged, self.explicit_user)
+        if any(merged.values()):
+            self.note("stub login user shaped from bundle auth gates: "
+                      f"{len(merged['roles'])} roles, {len(merged['permissions'])} permissions, "
+                      f"{len(merged['flags'])} flags")
+        return self.synthetic_user
 
     # -- route handler ----------------------------------------------------
     async def __call__(self, route) -> None:
@@ -470,6 +529,11 @@ class HarvestRecorder:
             "aborted_over_cap": self.aborted_over_cap,
             "aborted_out_of_scope": self.aborted_out_of_scope,
             "records_dropped": self.records_dropped,
+            "websocket_frames_mocked": self.frames_mocked,
+            "websocket_frames_recorded": self.frames_recorded,
+            "client_routes_found": self.client_routes_found,
+            "routes_forced": self.routes_forced,
+            "auth_gates": {k: list(v)[:20] for k, v in (self.auth_gates or {}).items()},
             "caps": {"max_stubs": self.max_stubs, "max_forms": self.max_forms,
                      "max_records": MAX_RECORDS, "max_records_per_page": MAX_RECORDS_PER_PAGE,
                      "max_forms_per_page": MAX_FORMS_PER_PAGE},
@@ -492,25 +556,213 @@ def recorder_for_crawl(opts: Dict[str, Any], seed: str) -> Optional[HarvestRecor
         or opts.get("basic_auth") or headers & {"authorization", "cookie", "x-api-key"}
         or (str(opts.get("identity") or "anonymous") not in ("", "anonymous"))
     )
-    return HarvestRecorder(
+    recorder = HarvestRecorder(
         allowed_origin=str(opts.get("allowed_origin") or seed),
         stub_login=bool(stub_login_opt),
         real_identity=real_identity,
         synthetic_user=synthetic_user if isinstance(synthetic_user, dict) else None,
+        explicit_user=synthetic_user if isinstance(synthetic_user, dict) else None,
+        max_stubs=_setting("AGENT_STUBBED_HARVEST_MAX_STUBS", DEFAULT_MAX_STUBS),
+        max_forms=_setting("AGENT_STUBBED_HARVEST_MAX_FORMS", DEFAULT_MAX_FORMS),
+    )
+    gates = stub_login_opt.get("auth_gates") if isinstance(stub_login_opt, dict) else None
+    if recorder.stub_login and isinstance(gates, dict):
+        recorder.apply_auth_gates(gates)
+    return recorder
+
+
+def write_rule_predicate(allowed_methods: Optional[Iterable[str]],
+                         approved_post_paths: Optional[Iterable[str]] = None,
+                         approved_delete_paths: Optional[Iterable[str]] = None,
+                         ) -> Callable[[str, str], bool]:
+    """The browser scope route's write decision, as a predicate.
+
+    Mirrors ``assessment_sessions.configure_browser_origin``: a method in
+    ``allowed_methods`` passes, POST/DELETE pass on an approved exact path.
+    A state-changing GET counts as a write here: it passes only when the
+    rules open writes (POST allowed for every path).
+    """
+    methods = {str(m).upper() for m in (allowed_methods or ())}
+    post_paths = set(approved_post_paths or ())
+    delete_paths = set(approved_delete_paths or ())
+    writes_open = bool(methods & {"POST", "PUT", "PATCH"})
+
+    def allowed(method: str, url: str) -> bool:
+        method = str(method or "GET").upper()
+        path = urlsplit(url).path or "/"
+        if method in SAFE_METHODS:
+            return writes_open and method in methods
+        return (method in methods or (method == "POST" and path in post_paths)
+                or (method == "DELETE" and path in delete_paths))
+
+    allowed.writes_open = writes_open  # type: ignore[attr-defined]
+    return allowed
+
+
+def recorder_for_browser(spec: Any) -> Optional[HarvestRecorder]:
+    """A recorder for an agent ``execute_browser`` call, or None (behaviour unchanged).
+
+    Only calls that carry the run's write rules (``allowed_methods``, set by
+    the tool layer for scoped runs) are harvested. A non-safe in-scope request
+    those rules allow still goes out as before; one they refuse is answered
+    locally and recorded instead of aborted. Unscoped runs keep writes open
+    under the existing rules, so they are unchanged.
+    """
+    if not isinstance(spec, dict) or not stubbed_harvest_enabled():
+        return None
+    if spec.get("stub_writes") is False or spec.get("stubbed_harvest") is False:
+        return None
+    if not spec.get("allowed_origin") or not isinstance(spec.get("allowed_methods"), list):
+        return None
+    rule = write_rule_predicate(spec.get("allowed_methods"), spec.get("approved_post_paths"),
+                                spec.get("approved_delete_paths"))
+    return HarvestRecorder(
+        allowed_origin=str(spec["allowed_origin"]),
+        write_allowed=rule,
         max_stubs=_setting("AGENT_STUBBED_HARVEST_MAX_STUBS", DEFAULT_MAX_STUBS),
         max_forms=_setting("AGENT_STUBBED_HARVEST_MAX_FORMS", DEFAULT_MAX_FORMS),
     )
 
 
-def stub_login_local_storage(opts: Dict[str, Any]) -> Dict[str, str]:
+def stubbed_request_lines(records: Iterable[Dict[str, Any]], limit: int = 30) -> List[Dict[str, Any]]:
+    """What the model needs to reason about stubbed requests: method, path, field names."""
+    out: List[Dict[str, Any]] = []
+    for record in records:
+        if len(out) >= limit:
+            break
+        row = {"method": record.get("method"), "path": record.get("path"),
+               "fields": list(record.get("body_fields") or [])[:30],
+               "reason": record.get("reason"), "sent": False}
+        if record.get("ws_event"):
+            row["event"] = record["ws_event"]
+        out.append(row)
+    return out
+
+
+def format_stubbed_section(recorder: "HarvestRecorder", *, heading: str) -> str:
+    lines = [heading,
+             "These requests were answered by a local stub and NEVER reached the target "
+             "(the run's write rules do not allow them). They are request shapes for "
+             "mass-assignment, write-authorization, stored-XSS and realtime-channel tests, "
+             "not evidence: send one for real through scoped tools (with approval where "
+             "needed) before any claim."]
+    for row in stubbed_request_lines(recorder.records, limit=30):
+        fields = ", ".join(row["fields"])[:200]
+        event = f" event={row['event']}" if row.get("event") else ""
+        lines.append(f"  {row['method']} {row['path']} [{row['reason']}]{event}"
+                     + (f" fields: {fields}" if fields else ""))
+    if len(recorder.records) > 30:
+        lines.append(f"  ... {len(recorder.records) - 30} more")
+    if recorder.aborted_out_of_scope or recorder.aborted_over_cap:
+        lines.append(f"  aborted (never sent): off-origin {recorder.aborted_out_of_scope}, "
+                     f"over cap {recorder.aborted_over_cap}")
+    for note in recorder.notes[:5]:
+        lines.append(f"  note: {note}")
+    return "\n".join(lines)
+
+
+def harvest_socket_route(recorder: "HarvestRecorder", allowed_origin: str, *,
+                         connect_when_inactive: bool = False,
+                         on_url: Optional[Callable[[str], None]] = None):
+    """A ``route_web_socket`` handler that mocks in-scope sockets and records client frames.
+
+    In-scope sockets are not connected, so Playwright treats the route as a
+    mock and no frame reaches the target. Off-origin sockets are closed. With
+    ``connect_when_inactive`` (the deep crawl before its login finishes) an
+    in-scope socket connects normally while the recorder is inactive.
+    """
+    expected = _origin(allowed_origin)
+
+    def route_socket(socket):
+        url = str(getattr(socket, "url", "") or "")
+        if on_url is not None:
+            try:
+                on_url(url)
+            except Exception:
+                pass
+        http_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        in_scope = expected is not None and _origin(http_url) == expected
+        if not in_scope:
+            socket.close()
+            return
+        if not recorder.active and connect_when_inactive:
+            socket.connect_to_server()
+            return
+
+        def on_message(message):
+            try:
+                recorder.record_frame(url, message)
+            except Exception:
+                recorder.frames_mocked += 1
+
+        try:
+            socket.on_message(on_message)
+        except Exception:
+            pass
+    return route_socket
+
+
+_SOCKETIO_FRAME = re.compile(r"^(\d{1,3})(?:/[\w/.-]{0,80},)?(\d+)?(\[.*\]|\{.*\})?$", re.DOTALL)
+_EVENT_KEYS = ("type", "event", "action", "op", "cmd", "command", "method", "kind", "topic",
+               "channel", "subject")
+_EVENT_NAME = re.compile(r"^[A-Za-z][\w:.\-/]{0,48}$")
+
+
+def websocket_frame_shape(text: str) -> Dict[str, Any]:
+    """Kind, event name, field names and a redacted body for one client frame."""
+    text = str(text or "")[:MAX_BODY_CHARS * 2]
+    parsed: Any = None
+    kind = "text"
+    event = ""
+    raw = text.strip()
+    match = _SOCKETIO_FRAME.match(raw) if raw[:1].isdigit() else None
+    if match and match.group(3):
+        try:
+            parsed = json.loads(match.group(3))
+            kind = "socketio"
+        except (ValueError, TypeError):
+            parsed = None
+    elif raw.startswith(("{", "[")):
+        try:
+            parsed = json.loads(raw)
+            kind = "json"
+        except (ValueError, TypeError):
+            parsed = None
+    payload: Any = parsed
+    if kind == "socketio" and isinstance(parsed, list) and parsed:
+        if isinstance(parsed[0], str) and _EVENT_NAME.match(parsed[0]):
+            event = parsed[0]
+        payload = next((p for p in parsed[1:] if isinstance(p, dict)), {})
+    fields: List[str] = []
+    if isinstance(payload, dict):
+        fields = [str(k)[:80] for k in list(payload)[:60]]
+        if not event:
+            for key in _EVENT_KEYS:
+                value = payload.get(key)
+                if isinstance(value, str) and _EVENT_NAME.match(value):
+                    event = value
+                    break
+    if parsed is not None:
+        body = json.dumps(_redact_json(parsed))
+    else:
+        body = "[non-JSON frame, %d chars]" % len(text)
+        kind = "binary" if any(ord(c) < 9 for c in text[:200]) else "text"
+    return {"kind": kind, "event": event, "fields": fields, "body": body[:MAX_BODY_CHARS]}
+
+
+def stub_login_local_storage(opts: Dict[str, Any],
+                             user_override: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """Client-side keys that make a SPA believe a user is signed in.
 
     Only used without a real identity; every API call is then answered
     locally, so the placeholder token never reaches the target.
+    ``user_override`` is the auth-gate-shaped user (m2).
     """
     value = opts.get("stub_login")
     extra = value.get("local_storage") if isinstance(value, dict) else None
     user = dict(SYNTHETIC_USER)
+    if isinstance(user_override, dict):
+        user.update(user_override)
     if isinstance(value, dict) and isinstance(value.get("user"), dict):
         user.update(value["user"])
     keys = {
@@ -536,11 +788,34 @@ def harvested_operations(record: Dict[str, Any], *, identity: str = "anonymous")
         "headers": {"content-type": record.get("content_type") or ""},
         "body": record.get("body") or "",
     }
+    if record.get("method") == "WS":
+        return _websocket_message_rows(record, identity=identity)
     rows = normalize_request(request, identity=identity, source=HARVEST_SOURCE)
     for row in rows:
         row["fidelity"] = "stubbed_unsent:" + str(row.get("fidelity") or "")
         mark_harvested(row, record)
     return rows
+
+
+def _websocket_message_rows(record: Dict[str, Any], *, identity: str) -> List[Dict[str, Any]]:
+    """One operation per client frame shape on a realtime channel (m2)."""
+    from app.services.agent.runtime_mapper import normalize_request, stable_id
+
+    rows = normalize_request({"url": record.get("url"), "method": "WS"},
+                             identity=identity, source=HARVEST_SOURCE)
+    out = []
+    for row in rows:
+        event = str(record.get("ws_event") or record.get("ws_kind") or "message")[:60]
+        fields = [str(f) for f in (record.get("body_fields") or [])][:40]
+        row["operation"] = f"message:{event}"
+        row["id"] = stable_id(row["url"], "WS", "websocket", row["operation"])
+        row["parameters"] = sorted({"message:" + f for f in fields})
+        row["request_content_type"] = str(record.get("content_type") or "")[:100]
+        row["fidelity"] = "stubbed_unsent:websocket_frame"
+        row["ws_event"] = event
+        mark_harvested(row, record)
+        out.append(row)
+    return out
 
 
 def mark_harvested(row: Dict[str, Any], record: Optional[Dict[str, Any]] = None) -> None:
@@ -578,9 +853,15 @@ def harvest_test_plan(op: Dict[str, Any]) -> List[Dict[str, str]]:
     if method in SAFE_METHODS:
         return []
     params = [str(p) for p in (op.get("parameters") or [])]
-    body_params = [p for p in params if p.startswith(("body:", "variable:"))]
+    body_params = [p for p in params if p.startswith(("body:", "variable:", "message:"))]
     path = str(op.get("path") or "/")
     plan: List[Dict[str, str]] = []
+    if str(op.get("protocol") or "") == "websocket":
+        plan.append({"test_type": "websocket", "parameter": "endpoint", "kind": "ws",
+                     "reason": "Realtime channel: harvested client frame (not sent). Check the "
+                               "upgrade needs auth and a foreign Origin is refused, then send "
+                               "this message shape for real as another identity (cross-user "
+                               "subscription, message injection)."})
     if method in ("POST", "PUT", "PATCH"):
         plan.append({"test_type": "business_logic", "parameter": "endpoint", "kind": "mass",
                      "reason": "Mass assignment: harvested write (not sent). Replay it for real "
@@ -616,6 +897,12 @@ _HYPOTHESIS_TEXT = {
               "As identity B, send the harvested write against identity A's object",
               "B changes or deletes A's object",
               "The server refuses B's write or scopes it to B's objects"),
+    "ws": ("Realtime channel authorization on {p}", "api_authz",
+           "The channel checks the caller's identity and Origin for every message",
+           "Open the channel without credentials and with a foreign Origin; send the harvested "
+           "message shape as identity B against identity A's channel or object",
+           "Unauthenticated or cross-user messages are accepted or delivered",
+           "The upgrade or the message is refused for the wrong identity or Origin"),
     "sxss": ("Stored XSS through {m} {p}", "xss",
              "A field written here renders unencoded somewhere later",
              "Store a unique inert marker through the harvested write; locate every render",
@@ -850,5 +1137,7 @@ __all__ = [
     "infer_parameters_from_error", "inferred_operation_rows", "is_harvested_unsent",
     "is_non_safe", "is_state_changing_get", "mark_harvested", "recorder_for_crawl",
     "redact_body", "redact_headers", "seed_harvest_hypotheses", "stub_login_local_storage",
-    "stubbed_harvest_enabled",
+    "stubbed_harvest_enabled", "recorder_for_browser", "write_rule_predicate",
+    "stubbed_request_lines", "format_stubbed_section", "harvest_socket_route",
+    "websocket_frame_shape",
 ]

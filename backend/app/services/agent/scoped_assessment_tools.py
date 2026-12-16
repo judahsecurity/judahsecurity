@@ -130,6 +130,53 @@ class ScopedAssessmentTools:
                            "coverage": coverage, "pending_candidates": pending,
                            "unpublished_candidates": unpublished})
 
+    def _scoped_browser_harvest(self, operation: str, allowed: str):
+        """A harvest recorder for a scoped discovery browser call, or None.
+
+        Only when writes are not open for the run: a non-safe request the
+        page sends is then stubbed and recorded unless the operator rules
+        (approved POST/DELETE paths) allow it. With writes open the browser
+        behaves as before.
+        """
+        from app.services.agent.stubbed_harvest import (
+            DEFAULT_MAX_STUBS, HarvestRecorder, _setting, is_state_changing_get,
+            stubbed_harvest_enabled,
+        )
+
+        if operation not in ("map", "crawl", "inspect_js") or not stubbed_harvest_enabled():
+            return None
+        if scoped_writes_open(self):
+            return None
+        from app.services.agent.assessment_scope import assert_method_allowed
+
+        def write_allowed(method: str, url: str) -> bool:
+            if str(method).upper() in ("GET", "HEAD", "OPTIONS"):
+                return not is_state_changing_get(url)
+            try:
+                assert_method_allowed(self, url, method)
+                return True
+            except ValueError:
+                return False
+
+        return HarvestRecorder(allowed_origin=allowed, write_allowed=write_allowed,
+                               max_stubs=_setting("AGENT_STUBBED_HARVEST_MAX_STUBS",
+                                                  DEFAULT_MAX_STUBS))
+
+    def _ingest_harvested_operations(self, operations: list) -> None:
+        if not operations:
+            return
+        ingest = getattr(self, "_ingest_observed_operations", None)
+        if callable(ingest):
+            ingest(operations)
+            return
+        from app.services.agent.engagement_brain import engagement_brain_from_dict
+        from app.services.agent.runtime_mapper import ingest_operations, merge_operations
+
+        brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
+        brain.application_operations = merge_operations(brain.application_operations, operations)
+        ingest_operations(brain, [])
+        self._engagement_brain = brain.to_dict()
+
     def set_scoped_assessment_policy(self, policy: dict | None) -> None:
         """Install operator supplied rules for this agent session, never model supplied rules."""
         policy = policy or {}
@@ -572,12 +619,15 @@ class ScopedAssessmentTools:
         await ensure_assessment_proxy_ready(url)
 
         websocket_sessions: list[dict] = []
+        harvest_holder: dict = {}
 
         async def run_browser():
             for collected in (sources, exchanges, link_baselines, websocket_sessions):
                 collected.clear()
+            harvest_holder["recorder"] = self._scoped_browser_harvest(operation, allowed)
             return await browser.check_browser(
             websocket_sessions=websocket_sessions,
+            harvest=harvest_holder["recorder"],
             operation=operation, url=url, allowed_origins=[allowed],
             storage_state=state, max_pages=max_pages,
             javascript_sources=sources if operation == "inspect_js" else None,
@@ -735,6 +785,12 @@ class ScopedAssessmentTools:
         ]
         if observed:
             await self.map_application_traffic(observed, identity=identity, source="scoped_browser")
+        recorder = harvest_holder.get("recorder")
+        if recorder is not None and recorder.records:
+            # m2: writes the page sent that the run's rules refuse were stubbed
+            # and recorded; they seed the same harvested-operation coverage as
+            # the deep crawl (k2) and are never evidence.
+            self._ingest_harvested_operations(recorder.operations(identity=identity))
         from app.services.agent.engagement_brain import engagement_brain_from_dict
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         inventory = result.get("surface_inventory") or {}
