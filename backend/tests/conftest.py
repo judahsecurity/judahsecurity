@@ -30,6 +30,8 @@ os.environ.setdefault("COORDINATION_BACKEND", "memory")
 # production). Most agent tests set an organization context without modelling
 # its assets; test_s3_agent_target_scope.py turns the check on where tested.
 os.environ.setdefault("AGENT_RUN_ORG_SCOPE", "false")
+# m3: the startup re-check of scan schedules; test_m3_schedule_scope.py drives it.
+os.environ.setdefault("SCAN_SCHEDULE_SCOPE_STARTUP_CHECK", "false")
 
 
 import sys as _sys

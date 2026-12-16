@@ -5,10 +5,9 @@ Uses waybackurls, httpx, and pattern matching to find high-value targets.
 """
 
 import asyncio
-import subprocess
 import logging
 import re
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Set
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -72,7 +71,8 @@ class LoginPortalService:
         include_subdomains: bool = True,
         use_wayback: bool = True,
         verify_live: bool = True,
-        timeout: int = 300
+        timeout: int = 300,
+        scope=None,
     ) -> Dict[str, Any]:
         """
         Detect login portals for a domain.
@@ -103,8 +103,15 @@ class LoginPortalService:
                 targets.extend(subdomains)
                 logger.info(f"Found {len(subdomains)} subdomains for {domain}")
 
+            # m3: with the organization's scope, hosts it does not cover (RoE
+            # scope_out, block rules, assets marked out of scope) are not probed.
+            if scope is not None:
+                targets = [t for t in targets if scope.check(t)[0]]
+
             # Step 2: Probe for live hosts
-            live_hosts = await self._probe_hosts(targets, timeout=min(60, effective_timeout // 4))
+            live_hosts = await self._probe_hosts(targets, timeout=min(60, effective_timeout // 4)) if targets else []
+            if scope is not None:
+                live_hosts = [h for h in live_hosts if scope.check(h)[0]]
             logger.info(f"Found {len(live_hosts)} live hosts")
 
             # Step 3: Get historical URLs from wayback (limit hosts so we finish within timeout)
@@ -133,6 +140,9 @@ class LoginPortalService:
                 for path in common_login_paths:
                     login_urls.add(f"{host}{path}")
             
+            if scope is not None:
+                login_urls = {u for u in login_urls if scope.check(u)[0]}
+
             # Step 5: Verify live URLs
             verified_portals = []
             if verify_live and login_urls:
@@ -336,7 +346,8 @@ class LoginPortalService:
 async def scan_domain_for_login_portals(
     domain: str,
     include_subdomains: bool = True,
-    use_wayback: bool = True
+    use_wayback: bool = True,
+    scope=None,
 ) -> Dict[str, Any]:
     """
     Convenience function to scan a domain for login portals.
@@ -353,5 +364,6 @@ async def scan_domain_for_login_portals(
     return await service.detect_login_portals(
         domain=domain,
         include_subdomains=include_subdomains,
-        use_wayback=use_wayback
+        use_wayback=use_wayback,
+        scope=scope,
     )

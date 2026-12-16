@@ -22,17 +22,29 @@ confirmation gate and before anything is sent:
   (``target_scope.agent_check``), unless a person approved it for this run
   through ``request_network_access``.
 
-Targets in files (``-l hosts.txt``) are not read; the sandbox egress relay
-(f1) and Lictor remain the backstop for those. Without an organization
-context (CLI, unit tests) or with ``AGENT_RUN_ORG_SCOPE`` off the gate is
-skipped.
+m3: targets in files (``-l hosts.txt``, ``-iL``, ``-dL``, ``sqlmap -r``,
+``ffuf -request``, ``curl -K``, a ``-u`` value naming a file ...) are read by
+``target_files`` (only inside the run's workspace, capped) and every target
+in them goes through the same checks; the call is rewritten to read a
+snapshot of exactly the bytes checked. Proxy and DNS-override flags
+(``-x``, ``--proxy``, ``--resolve``, ``--connect-to`` ...) name a destination
+too and are checked the same way. Without an organization context (CLI,
+unit tests) or with ``AGENT_RUN_ORG_SCOPE`` off the gate is skipped.
 """
 
 from __future__ import annotations
 
+import contextvars
 import json
+import re
 import shlex
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+# Hosts the gate passed for the tool call being executed (set per call by
+# ``refusal``). The platform's Lictor scope hook (``lictor_hook``) accepts
+# them, so a host a person approved for the run is not refused a second time.
+_call_approved: contextvars.ContextVar = contextvars.ContextVar(
+    "tool_target_scope_call_approved", default=frozenset())
 
 # Keyword arguments that name a destination, per tool that sends traffic to it.
 _URL_KEYS = ("url", "urls", "target", "targets", "target_url", "endpoint_url", "base_url",
@@ -86,6 +98,18 @@ _VALUE_FLAGS = frozenset({
     "--data-binary", "-b", "--cookie", "-o", "-oX", "-oN", "-oG", "-oA", "-w", "-t",
     "-tags", "-p", "--ports", "-e", "--referer", "-r", "-mc", "-fc", "-fs", "-x",
 })
+# Flags whose value is where the traffic actually goes (proxy, DNS override).
+_REDIRECT_FLAGS = frozenset({
+    "-x", "--proxy", "-proxy", "-http-proxy", "--preproxy", "--socks4", "--socks4a",
+    "--socks5", "--socks5-hostname", "-proxy-url", "--proxy-url", "-replay-proxy",
+    "--doh-url", "--resolve", "--connect-to",
+})
+_NOT_REDIRECT_FLAG = {"execute_hydra": {"-x"}, "execute_feroxbuster": {"-x"},
+                      "execute_httpx": {"-x"}, "execute_sqlmap": {"-x"}}
+_EXTRA_REDIRECT_FLAG = {"execute_nuclei": {"-p"}}
+_COLON_OUTSIDE_BRACKETS = re.compile(r":(?![^\[]*\])")
+# ffuf keywords in the URL host would make the wordlist the target list.
+_FUZZ_HOST = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*FUZZ", re.I)
 # Scanners that take their targets as positional arguments.
 POSITIONAL_TOOLS = frozenset({
     "execute_nmap", "execute_masscan", "execute_testssl", "execute_sslyze", "execute_whatweb",
@@ -120,6 +144,27 @@ def _from_text(text: str, out: List[str]) -> None:
             host = _host(url)
             if host:
                 out.append(host)
+
+
+def _redirect_hosts(flag: str, value: str) -> List[str]:
+    """Destinations named by a proxy / DNS-override flag value. A value that
+    names none is returned as-is so the scope check refuses it."""
+    value = str(value or "").strip()
+    out: List[str] = []
+    if flag in ("--resolve", "--connect-to"):
+        parts = _COLON_OUTSIDE_BRACKETS.split(value.lstrip("+-"))
+        if flag == "--resolve":
+            pieces = [parts[0]] + (",".join(parts[2:]).split(",") if len(parts) > 2 else [])
+        else:
+            pieces = [parts[0]] + ([parts[2]] if len(parts) > 2 and parts[2] else [])
+        for piece in pieces:
+            piece = piece.strip().strip("[]")
+            if piece in ("", "*"):
+                continue
+            out.append(_host(piece) or piece.lower())
+        return out or [value.lower() or flag]
+    host = _host(value) or _host(f"http://{value}") if value else None
+    return [host or value.lower() or flag]
 
 
 def _walk(value: Any) -> Iterable[str]:
@@ -159,11 +204,18 @@ def extract_cli_targets(tool_name: str, args: str) -> List[str]:
         tokens = text.split()
     skip = _NOT_TARGET_FLAG.get(tool_name, set())
     positional = tool_name in POSITIONAL_TOOLS
+    redirect = (_REDIRECT_FLAGS - _NOT_REDIRECT_FLAG.get(tool_name, set())) \
+        | _EXTRA_REDIRECT_FLAG.get(tool_name, set())
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok.startswith("-"):
             flag, eq, value = tok.partition("=")
+            if flag in redirect:
+                value = value if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+                out.extend(_redirect_hosts(flag, value))
+                i += 1 if eq else 2
+                continue
             if flag in _TARGET_FLAGS and flag not in skip:
                 value = value if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
                 for part in value.split(","):
@@ -257,58 +309,200 @@ def _in_run_scope(host: str, run_hosts: Iterable[str]) -> bool:
     return False
 
 
-def refusal(manager, tool_name: str, tool_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """A tool result refusing the call, or None when every target is in scope."""
+def _denied(tool_name: str, target: str, reason: str) -> Dict[str, Any]:
+    from app.services.agent.assessment_scope import _note_denial
+
+    _note_denial(target, f"{tool_name}: {reason}")
+    return {
+        "success": False,
+        "error": "assessment_scope_denied",
+        "reason": "external_host",
+        "output": (f"Out-of-scope network destination blocked: {tool_name} target "
+                   f"{target} is {reason}. Use a target inside the run's scope, or ask "
+                   "with request_network_access(host, reason)."),
+    }
+
+
+def _file_denied(tool_name: str, reason: str) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "error": "assessment_scope_denied",
+        "reason": "target_file",
+        "output": (f"Blocked {tool_name}: {reason}. The whole call was refused; every target "
+                   "in a target file is checked against the run's scope, and only files in "
+                   "this run's workspace are read."),
+    }
+
+
+def cli_tokens(tool_args: Dict[str, Any]) -> Optional[List[str]]:
+    """shlex tokens of a CLI ``args`` string (None for JSON specs / no args)."""
+    text = str((tool_args or {}).get("args") or "").strip()
+    if not text or text[:1] in ("{", "["):
+        return None
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def file_targets(tool_name: str, tool_args: Dict[str, Any], organization_id, session_id, *,
+                 snapshot: bool = True) -> Tuple[List[Any], List[str]]:
+    """``(file results, tokens)`` for the target files a CLI call names.
+    Raises ``target_files.TargetFileError`` when the call must be refused."""
+    from app.services.agent import target_files
+
+    if not tool_name.startswith("execute_"):
+        return [], []
+    tokens = cli_tokens(tool_args)
+    if not tokens:
+        return [], []
+    skip = frozenset(_NOT_TARGET_FLAG.get(tool_name, set()))
+    refs, problem = target_files.find_refs(tool_name, tokens, _TARGET_FLAGS, skip)
+    if problem:
+        raise target_files.TargetFileError(problem)
+    results = [target_files.read_ref(ref, organization_id, session_id, snapshot=snapshot)
+               for ref in refs]
+    return results, tokens
+
+
+def _fuzzed_host(tool_name: str, tool_args: Dict[str, Any]) -> bool:
+    if tool_name != "execute_ffuf":
+        return False
+    tokens = cli_tokens(tool_args) or []
+    for i, tok in enumerate(tokens):
+        flag, eq, value = tok.partition("=")
+        if flag in ("-u", "--url", "-url"):
+            value = value if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+            if _FUZZ_HOST.match(value):
+                return True
+    return False
+
+
+def _check_one(target: str, organization_id, run_hosts, grants) -> Optional[str]:
     import ipaddress
 
     from app.services import target_scope
 
+    never = target_scope.never_refusal(target)
+    if never:
+        return never
+    if target in grants:
+        return None
+    ok, why = target_scope.agent_check(organization_id, target)
+    if not ok:
+        return f"outside the organization's approved scope ({why})"
+    if "/" not in target and not _in_run_scope(target, run_hosts):
+        try:
+            ipaddress.ip_address(target)
+            return None  # an IP the org scope covers (IP asset / netblock)
+        except ValueError:
+            return "not in this run's scope" if run_hosts else "this run has no target scope yet"
+    return None
+
+
+def refusal(manager, tool_name: str, tool_args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A tool result refusing the call, or None when every target is in scope.
+
+    When the call names target files they are read and checked, and
+    ``tool_args["args"]`` is rewritten to read the checked snapshots."""
+    from app.services import target_scope
+
+    _call_approved.set(frozenset())
     if not applies(tool_name) or not target_scope.agent_enforced():
         return None
     try:
-        from app.services.agent.tools import current_organization_id
+        from app.services.agent.tools import current_organization_id, current_session_id
 
         organization_id = current_organization_id.get()
+        session_id = current_session_id.get()
     except Exception:
-        organization_id = None
+        organization_id = session_id = None
     if organization_id in (None, ""):
         return None
+    if _fuzzed_host(tool_name, tool_args):
+        return _file_denied(tool_name, "a fuzz keyword in the URL host would make the wordlist "
+                            "a target list, which cannot be checked (fuzz the path, or vhosts "
+                            "with a Host header)")
+    from app.services.agent import target_files
+
+    try:
+        files, tokens = file_targets(tool_name, tool_args, organization_id, session_id)
+    except target_files.TargetFileError as exc:
+        return _file_denied(tool_name, str(exc))
     targets = extract_targets(tool_name, tool_args)
+    for item in files:
+        for host in item.hosts:
+            if host not in targets:
+                targets.append(host)
     if not targets:
         return None
-    from app.services.agent.assessment_scope import _note_denial, allowed_hosts
+    from app.services.agent.assessment_scope import allowed_hosts
 
     run_hosts = sorted(allowed_hosts(manager))
     grants = getattr(manager, "_scope_grants", None) or {}
     for target in targets:
-        reason = None
-        never = target_scope.never_refusal(target)
-        if never:
-            reason = never
-        elif target in grants:
-            continue
-        else:
-            ok, why = target_scope.agent_check(organization_id, target)
-            if not ok:
-                reason = f"outside the organization's approved scope ({why})"
-            elif "/" not in target and not _in_run_scope(target, run_hosts):
-                try:
-                    ipaddress.ip_address(target)
-                    continue  # an IP the org scope covers (IP asset / netblock)
-                except ValueError:
-                    reason = ("not in this run's scope" if run_hosts
-                              else "this run has no target scope yet")
+        reason = _check_one(target, organization_id, run_hosts, grants)
         if reason:
-            _note_denial(target, f"{tool_name}: {reason}")
-            return {
-                "success": False,
-                "error": "assessment_scope_denied",
-                "reason": "external_host",
-                "output": (f"Out-of-scope network destination blocked: {tool_name} target "
-                           f"{target} is {reason}. Use a target inside the run's scope, or ask "
-                           "with request_network_access(host, reason)."),
-            }
+            in_file = next((f.ref.value for f in files if target in f.hosts), None)
+            if in_file:
+                reason = f"{reason} (listed in the target file {in_file})"
+            return _denied(tool_name, target, reason)
+    if files:
+        tool_args["args"] = " ".join(shlex.quote(t) for t in target_files.rewrite(tokens, files))
+    _call_approved.set(frozenset(targets))
     return None
 
 
-__all__ = ["KWARG_TOOLS", "applies", "extract_targets", "refusal"]
+def lictor_hook(ctx):
+    """Platform replacement for Lictor's ``enforce_scope`` pre-hook (m3).
+
+    Lictor runs in ``MCPServer.call_tool``, the chokepoint every scanner call
+    passes, including calls that do not come through the agent's
+    ``_execute_impl`` gate. Targets are extracted the way the agent gate does
+    (flags, URLs, positional hosts, proxy / DNS-override flags and target
+    files); each must be a host the agent gate passed for this very call or be
+    covered by the organization's scope (``target_scope.agent_check``: never
+    list, rules, RoE, assets, exemptions). Fails closed: an error refuses.
+    """
+    from aegis_praetorium.lictor import HookResult
+
+    from app.core.config import settings
+    from app.services import target_scope
+
+    try:
+        if not getattr(settings, "AGENT_ENFORCE_ORG_SCOPE", True) or not target_scope.agent_enforced():
+            return HookResult(allowed=True)
+        if ctx.org_id in (None, ""):
+            return HookResult(allowed=True)
+        args = {"args": ctx.args or ""}
+        from app.services.agent import target_files
+
+        try:
+            files, _tokens = file_targets(ctx.tool_name, args, ctx.org_id, ctx.session_id,
+                                          snapshot=False)
+        except target_files.TargetFileError as exc:
+            return HookResult(allowed=False, reason=f"Lictor blocked {ctx.tool_name}: {exc}")
+        targets = extract_targets(ctx.tool_name, args)
+        for item in files:
+            targets.extend(h for h in item.hosts if h not in targets)
+        approved = _call_approved.get()
+        for target in targets:
+            never = target_scope.never_refusal(target)
+            if never:
+                reason = never
+            elif target in approved:
+                continue
+            else:
+                ok, reason = target_scope.agent_check(ctx.org_id, target)
+                if ok:
+                    continue
+            return HookResult(allowed=False, reason=(
+                f"Lictor blocked {ctx.tool_name}: target {target} is outside the "
+                f"organization's approved scope ({reason})."))
+        return HookResult(allowed=True)
+    except Exception as exc:  # fail closed
+        return HookResult(allowed=False, reason=(
+            f"Lictor blocked {ctx.tool_name}: the scope check failed ({type(exc).__name__})."))
+
+
+__all__ = ["KWARG_TOOLS", "applies", "extract_targets", "file_targets", "lictor_hook", "refusal"]

@@ -7807,6 +7807,20 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 detected_by="agent",
             ))
 
+        # m3: under an organization every hop (discovery probes, payloads,
+        # redirects) is held to its scope plus hosts approved for this run,
+        # and connections are pinned to the checked address.
+        from app.services.mcp.server import _tenant_scan_scope
+
+        scope_kwargs = await _tenant_scan_scope()
+        if scope_kwargs is None:
+            return "Error running LLM red team scan: the organization's scope could not be read; nothing was sent."
+        hook = transport_factory = None
+        if scope_kwargs:
+            from app.services.target_scope import pinned_transport_factory, redirect_guard
+
+            hook = redirect_guard(scope_kwargs["scope"], scope_kwargs["extra_hosts"])
+            transport_factory = pinned_transport_factory(scope_kwargs["scope"])
         config = ScanConfig(
             target_url=target_url.strip(),
             endpoints=endpoints,
@@ -7814,6 +7828,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
             auto_discover=auto_discover,
             use_llm_grading=True,
             max_payloads=int(max_payloads) if max_payloads else None,
+            request_hook=hook,
+            transport_factory=transport_factory,
         )
 
         try:

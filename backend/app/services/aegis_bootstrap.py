@@ -9,10 +9,18 @@ and works inside the Aegis Vanguard container.
 What it does:
   1. Snapshots ``app.core.config.settings.AGENT_*`` into a ``PraetoriumConfig``
      and pushes it into the shared package (``set_config``).
-  2. Registers a ``ScopeResolver`` that queries the platform ``Asset`` table
-     for the calling org_id (host or root-domain match). When
-     ``AGENT_ENFORCE_ORG_SCOPE`` is False the resolver is still installed but
-     never consulted (Lictor checks the config flag first).
+  2. Registers a ``ScopeResolver`` backed by the platform's shared scope
+     check (``target_scope.agent_check``: never-list, asset rules, RoE,
+     in-scope assets and netblocks, target-gate exemptions). It fails closed.
+  3. m3: replaces Lictor's default ``enforce_scope`` pre-hook with the
+     platform hook ``tool_target_scope.lictor_hook``. The package hook's
+     target extraction reads ``-d`` / ``-h`` as hosts for every tool (curl
+     data, sqlmap data, nmap help), does not read target files or proxy /
+     DNS-override flags, and its resolver queried the database on the event
+     loop and failed open. The platform hook uses the agent gate's
+     extraction, never blocks the loop, honours hosts a person approved for
+     the run, and fails closed. ``AGENT_ENFORCE_ORG_SCOPE`` (default on since
+     m3) turns it on; ``AGENT_RUN_ORG_SCOPE`` off also turns it off.
 """
 
 from __future__ import annotations
@@ -31,59 +39,27 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-class _AssetTableScopeResolver(ScopeResolver):
-    """Scope resolver that consults the platform ``Asset`` table per request.
-
-    Match logic: hostname is in scope for org_id if any ``Asset`` row exists
-    for that org with ``value == hostname`` OR ``root_domain == hostname`` OR
-    a registered ``root_domain`` is a suffix of hostname.
-    """
+class _OrgScopeResolver(ScopeResolver):
+    """Scope resolver backed by ``target_scope.agent_check`` (cached, never
+    blocks the event loop). Without an org_id there is no tenant decision to
+    make (CLI): the other Lictor hooks carry the load. Errors fail closed."""
 
     def is_in_scope(self, hostname: str, *, org_id: Optional[int] = None) -> bool:
         if not hostname:
             return False
         if org_id is None:
-            # Without an org_id we cannot make a tenant-scoped decision.
-            # Fail open and let other Lictor hooks (SSRF, destructive flags)
-            # carry the load. The platform always passes org_id when it has one.
             return True
         try:
-            from app.db.database import SessionLocal
-            from app.models.asset import Asset
-        except Exception as e:
-            logger.error("aegis_bootstrap: asset/db imports failed (%s) — fail-open", e)
-            return True
+            from app.services import target_scope
 
-        host = hostname.strip().lower()
-        try:
-            with SessionLocal() as session:
-                # Exact-value or exact root_domain match.
-                exact = (
-                    session.query(Asset.id)
-                    .filter(Asset.organization_id == org_id)
-                    .filter((Asset.value == host) | (Asset.root_domain == host))
-                    .first()
-                )
-                if exact:
-                    return True
-                # Suffix match against any registered root_domain.
-                roots = (
-                    session.query(Asset.root_domain)
-                    .filter(Asset.organization_id == org_id)
-                    .filter(Asset.root_domain.isnot(None))
-                    .distinct()
-                    .all()
-                )
-                for (rd,) in roots:
-                    if not rd:
-                        continue
-                    rd = rd.strip().lower()
-                    if host == rd or host.endswith("." + rd):
-                        return True
-                return False
+            return bool(target_scope.agent_check(org_id, hostname)[0])
         except Exception as e:
-            logger.error("aegis_bootstrap: scope query failed (%s) — fail-open", e)
-            return True
+            logger.error("aegis_bootstrap: scope check failed (%s): refused", type(e).__name__)
+            return False
+
+
+# Kept for imports of the old name.
+_AssetTableScopeResolver = _OrgScopeResolver
 
 
 def bootstrap_aegis_praetorium() -> None:
@@ -93,15 +69,25 @@ def bootstrap_aegis_praetorium() -> None:
         censor_enabled=getattr(settings, "AGENT_CENSOR_ENABLED", True),
         augur_enabled=getattr(settings, "AGENT_AUGUR_ENABLED", True),
         augur_verbose=getattr(settings, "AGENT_AUGUR_VERBOSE", False),
-        enforce_scope=getattr(settings, "AGENT_ENFORCE_ORG_SCOPE", False),
+        enforce_scope=getattr(settings, "AGENT_ENFORCE_ORG_SCOPE", True),
         rate_capacity=getattr(settings, "AGENT_TOOL_RATE_CAPACITY", 30),
         rate_per_minute=getattr(settings, "AGENT_TOOL_RATE_PER_MINUTE", 30),
     )
     set_config(cfg)
-    set_scope_resolver(_AssetTableScopeResolver())
+    set_scope_resolver(_OrgScopeResolver())
+    install_platform_scope_hook()
     logger.info(
         "aegis_praetorium configured: lictor=%s censor=%s augur=%s enforce_scope=%s "
-        "rate=%d/min (burst %d) — scope resolver: AssetTable",
+        "rate=%d/min (burst %d) — scope hook: platform (target_scope)",
         cfg.lictor_enabled, cfg.censor_enabled, cfg.augur_enabled,
         cfg.enforce_scope, cfg.rate_per_minute, cfg.rate_capacity,
     )
+
+
+def install_platform_scope_hook() -> None:
+    """Swap Lictor's ``enforce_scope`` for the platform scope hook (m3)."""
+    from aegis_praetorium.lictor import enforce_scope, get_lictor
+
+    from app.services.agent.tool_target_scope import lictor_hook
+
+    get_lictor().replace_pre_hook(enforce_scope, lictor_hook)

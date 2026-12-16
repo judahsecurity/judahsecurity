@@ -109,6 +109,16 @@ class ScanScheduleResponse(ScanScheduleBase):
     
     consecutive_failures: int = 0
     last_error: Optional[str] = None
+
+    # m3: organization-scope check of the targets (see schedule_scope.py)
+    scope_status: Optional[str] = None
+    scope_refusals: List[dict] = []
+    scope_checked_at: Optional[datetime] = None
+
+    @field_validator("scope_refusals", mode="before")
+    @classmethod
+    def _refusals_list(cls, value):
+        return value if isinstance(value, list) else []
     
     notify_on_completion: bool
     notify_on_findings: bool

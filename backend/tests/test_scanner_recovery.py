@@ -117,6 +117,10 @@ def test_schedule_queues_bounded_full_coverage_and_waits_for_outstanding_jobs(tm
     session = sessionmaker(bind=engine)
     monkeypatch.setattr(schedule_worker, "validate_rules_of_engagement", lambda *_args: None)
     monkeypatch.setattr(schedule_worker, "send_scan_to_sqs", lambda _scan: False)
+    # m3: the org-scope check at fire time is covered in test_m3_schedule_scope.py
+    from app.services import schedule_scope
+
+    monkeypatch.setattr(schedule_scope, "check_targets", lambda _db, _org, t: (list(t), []))
     worker = object.__new__(ScheduleWorker)
     targets = [f"host-{index}.example" for index in range(5)]
 

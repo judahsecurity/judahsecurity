@@ -4045,6 +4045,15 @@ class ScannerWorker:
             from app.services.login_portal_service import LoginPortalService
             from urllib.parse import urlparse
             portal_service = LoginPortalService()
+            # m3: hosts outside the organization's scope are not probed; fail
+            # closed when the scope cannot be read.
+            from app.services.target_scope import OrgTargetScope
+
+            try:
+                portal_scope = OrgTargetScope.load(db, int(organization_id or scan.organization_id))
+            except Exception as exc:
+                raise RuntimeError(
+                    f"the organization's scope could not be checked ({type(exc).__name__})") from exc
             
             total_portals = 0
             all_portals = []
@@ -4064,6 +4073,7 @@ class ScannerWorker:
                             include_subdomains=include_subdomains,
                             use_wayback=use_wayback,
                             timeout=timeout_seconds,
+                            scope=portal_scope,
                         ),
                         timeout=timeout_seconds + 30,  # Slightly over so service can return timeout error
                     )

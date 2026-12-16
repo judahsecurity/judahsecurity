@@ -375,6 +375,20 @@ class ScheduleWorker:
             db.commit()
             return
         
+        # m3: every target goes through the organization's scope check (not
+        # only the RoE) before anything is queued. Out-of-scope targets are
+        # skipped (audited, listed on the schedule and the scan); when none is
+        # left the run records a failed-scope status and nothing runs.
+        from app.services import schedule_scope
+
+        resolved_count = len(targets)
+        targets, scope_refused = schedule_scope.filter_targets(db, schedule, targets)
+        if not targets:
+            schedule_scope.record_failed_run(db, schedule, scope_refused, resolved_count)
+            schedule.next_run_at = schedule.calculate_next_run()
+            db.commit()
+            return
+
         validate_rules_of_engagement(db, schedule.organization_id, targets, schedule.scan_type)
 
         if schedule.scan_type == "tester_process":
@@ -401,6 +415,7 @@ class ScheduleWorker:
             "schedule_name": schedule.name,
             "schedule_scan_type": schedule.scan_type,
         }
+        config = schedule_scope.note_on_config(config, scope_refused)
 
         # ParamSpider batch rotation: archive mining can't cover thousands of
         # domains in a single run, so rotate through the attack surface in
@@ -502,7 +517,8 @@ class ScheduleWorker:
         schedule.last_scan_id = scans[-1].id
         schedule.run_count += 1
         schedule.consecutive_failures = 0
-        schedule.last_error = None
+        schedule.last_error = (schedule_scope.summary(scope_refused, resolved_count)
+                               if scope_refused else None)
         schedule.next_run_at = schedule.calculate_next_run()
         
         db.commit()

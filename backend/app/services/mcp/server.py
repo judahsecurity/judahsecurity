@@ -46,6 +46,24 @@ def _current_tenant_context() -> tuple:
     except Exception:
         return (None, None, None)
 
+async def _tenant_scan_scope() -> Optional[Dict[str, Any]]:
+    """``{"scope": ..., "extra_hosts": ...}`` for an in-process probe under the
+    current organization (m3), ``{}`` without one or with enforcement off,
+    None when the scope cannot be read (the caller refuses)."""
+    from app.services import target_scope
+
+    _user, org_id, _session = _current_tenant_context()
+    if org_id in (None, "") or not target_scope.agent_enforced():
+        return {}
+    await target_scope.ensure_loaded(org_id)
+    scope, loaded = target_scope.cached_scope(org_id)
+    if not loaded or scope is None:
+        return None
+    from app.services.agent.tool_target_scope import _call_approved
+
+    return {"scope": scope, "extra_hosts": _call_approved.get()}
+
+
 # Help commands should return quickly; use short timeout so missing binaries fail fast
 MCP_HELP_TIMEOUT = 15
 
@@ -2118,7 +2136,13 @@ class MCPServer:
         try:
             from app.services.wappalyzer_service import WappalyzerService
             svc = WappalyzerService()
-            techs = await svc.analyze_url(url)
+            # m3: under an organization, every hop is held to its scope and the
+            # connection pinned to the checked address.
+            scope_kwargs = await _tenant_scan_scope()
+            if scope_kwargs is None:
+                return {"success": False, "output": "", "exit_code": -1,
+                        "error": "The organization's scope could not be read; nothing was sent."}
+            techs = await svc.analyze_url(url, **scope_kwargs)
             if not techs:
                 return {"success": True, "output": f"No technologies detected for {url}", "error": None, "exit_code": 0}
             results = []
@@ -2880,6 +2904,10 @@ class MCPServer:
         pre_command = [binary] + parsed
 
         if getattr(settings, "AGENT_LICTOR_ENABLED", True):
+            # m3: the scope hook checks on the loop from a cache; load it first.
+            from app.services import target_scope as _target_scope
+
+            await _target_scope.ensure_loaded(org_id)
             pre_ctx = LictorHookContext(
                 tool_name=name,
                 args=raw_args,

@@ -127,7 +127,7 @@ async def discover_endpoints(
     db: Session = Depends(get_db),
 ):
     """Discover chatbot/AI endpoints on a target URL in the organization's scope."""
-    from app.services.target_scope import redirect_guard
+    from app.services.target_scope import pinned_transport_factory, redirect_guard
 
     org_id = resolve_org_id(current_user, request.organization_id)
     scope = _scope_or_403(db, current_user, org_id, [request.target_url], http_request)
@@ -136,6 +136,7 @@ async def discover_endpoints(
             request.target_url,
             timeout=request.timeout,
             request_hook=redirect_guard(scope),
+            transport_factory=pinned_transport_factory(scope),
         )
         return {
             "target_url": request.target_url,
@@ -174,7 +175,7 @@ async def run_llm_red_team_scan(
     3. Analyze responses for vulnerabilities
     4. Create findings in the ASM database
     """
-    from app.services.target_scope import redirect_guard
+    from app.services.target_scope import pinned_transport_factory, redirect_guard
 
     request.organization_id = resolve_org_id(current_user, request.organization_id)
     scope = _scope_or_403(db, current_user, request.organization_id,
@@ -202,6 +203,7 @@ async def run_llm_red_team_scan(
         rate_limit_delay=request.rate_limit_delay,
         max_payloads=request.max_payloads,
         request_hook=redirect_guard(scope),
+        transport_factory=pinned_transport_factory(scope),
     )
 
     db = SessionLocal()

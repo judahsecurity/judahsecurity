@@ -20,7 +20,7 @@ from typing import Iterable, Optional, List, Literal
 from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
-from app.models.asset import Asset, AssetType, AssetStatus
+from app.models.asset import Asset, AssetType
 from app.models.technology import Technology
 from app.services.asset_labeling_service import add_tech_to_asset
 from app.services.chatbot_detection_service import (
@@ -100,8 +100,14 @@ async def _scan_single_host(
     whatruns: Optional[WhatRunsService] = None,
     whatweb: Optional[WhatWebService] = None,
     wappalyzer_options: Optional[dict] = None,
+    scope=None,
 ) -> dict:
-    """Scan a single host for technologies. Returns stats dict."""
+    """Scan a single host for technologies. Returns stats dict.
+
+    m3: with ``scope`` (``target_scope.OrgTargetScope``) every URL tried must
+    be in the organization's scope (a stored ``live_url`` may name another
+    host), Wappalyzer and the chatbot check connect through the scope-pinned
+    transport, and WhatWeb runs only for URLs that passed."""
     host = (host or "").strip().lower()
     if not host:
         return {"host": host, "scanned": False, "techs_found": 0}
@@ -151,6 +157,17 @@ async def _scan_single_host(
         if constructed_url not in urls_to_try:
             urls_to_try.append(constructed_url)
     
+    if scope is not None:
+        refused = []
+        kept = []
+        for candidate in urls_to_try:
+            ok, why = scope.check(candidate)
+            (kept if ok else refused).append(candidate if ok else (candidate, why))
+        urls_to_try = kept
+        if not urls_to_try:
+            return {"host": host, "scanned": False, "techs_found": 0, "reason": "out_of_scope",
+                    "detail": refused[0][1] if refused else "outside the organization's scope"}
+
     # Try each URL until we get results
     for url in urls_to_try:
         # Wappalyzer detection (works with any URL including IPs)
@@ -161,6 +178,7 @@ async def _scan_single_host(
                     url,
                     min_confidence=opts.get("min_confidence", 0),
                     require_html=opts.get("require_html", False),
+                    **({"scope": scope} if scope is not None else {}),
                 )
                 if wappalyzer_techs:
                     live_url = url
@@ -201,6 +219,7 @@ async def _scan_single_host(
                 chatbot_result = await chatbot.detect_url(
                     url,
                     render=opts.get("render_chatbots", False),
+                    **({"scope": scope} if scope is not None else {}),
                 )
                 if chatbot_result.detections:
                     live_url = url
@@ -313,6 +332,7 @@ async def _scan_hosts_batch(
     whatruns: Optional[WhatRunsService] = None,
     whatweb: Optional[WhatWebService] = None,
     wappalyzer_options: Optional[dict] = None,
+    scope=None,
 ) -> List[dict]:
     """Scan a batch of hosts concurrently."""
     tasks = [
@@ -320,6 +340,7 @@ async def _scan_hosts_batch(
             wappalyzer, db, organization_id, host, source, whatruns,
             whatweb=whatweb,
             wappalyzer_options=wappalyzer_options,
+            scope=scope,
         )
         for host in hosts
     ]
@@ -355,6 +376,32 @@ async def _scan_hosts_async(
     whatweb = WhatWebService() if source in ("whatweb", "both") else None
     
     hosts_to_scan = [h.strip().lower() for h in hosts[:max_hosts] if h and h.strip()]
+
+    # m3: only hosts in the organization's approved scope are probed; the
+    # others are reported, not contacted. Fails closed when the scope cannot
+    # be read.
+    from app.services.target_scope import OrgTargetScope
+
+    try:
+        scope = OrgTargetScope.load(db, int(organization_id))
+    except Exception as exc:
+        logger.warning("technology scan: org scope could not be loaded (%s)", type(exc).__name__)
+        return {"total_hosts": len(hosts_to_scan), "hosts_scanned": 0, "technologies_found": 0,
+                "chatbots_found": 0, "skipped_no_asset": 0, "errors": 0, "source": source,
+                "skipped_out_of_scope": len(hosts_to_scan), "out_of_scope": [],
+                "error": "the organization's scope could not be checked; nothing was scanned"}
+    out_of_scope = []
+    in_scope_hosts = []
+    for h in hosts_to_scan:
+        ok, why = scope.check(h)
+        if ok:
+            in_scope_hosts.append(h)
+        else:
+            out_of_scope.append({"host": h, "reason": why})
+    if out_of_scope:
+        logger.info("technology scan: %d host(s) outside the organization's scope not probed",
+                    len(out_of_scope))
+    hosts_to_scan = in_scope_hosts
     total_hosts = len(hosts_to_scan)
     
     logger.info(f"Starting technology scan for {total_hosts} hosts (organization_id={organization_id}, source={source})")
@@ -382,6 +429,7 @@ async def _scan_hosts_async(
             wappalyzer, db, organization_id, batch, source, whatruns,
             whatweb=whatweb,
             wappalyzer_options=wappalyzer_options,
+            scope=scope,
         )
         
         # Process results with detailed logging
@@ -401,7 +449,10 @@ async def _scan_hosts_async(
                     logger.debug(f"Host {result.get('host')} scanned but no technologies detected")
             else:
                 reason = result.get("reason", "unknown")
-                if reason == "no_asset":
+                if reason == "out_of_scope":
+                    out_of_scope.append({"host": result.get("host"),
+                                         "reason": result.get("detail") or "outside the scope"})
+                elif reason == "no_asset":
                     batch_skipped_no_asset += 1
                     total_skipped_no_asset += 1
                     logger.warning(
@@ -438,6 +489,8 @@ async def _scan_hosts_async(
         "skipped_no_asset": total_skipped_no_asset,
         "errors": total_errors,
         "source": source,
+        "skipped_out_of_scope": len(out_of_scope),
+        "out_of_scope": out_of_scope[:200],
     }
 
 

@@ -30,7 +30,7 @@ import re
 import json
 import logging
 import os
-from typing import Optional, Dict, List, Any, Set
+from typing import Optional, Dict, Any
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1498,6 +1498,8 @@ class WappalyzerService:
         url: str,
         min_confidence: int = 0,
         require_html: bool = False,
+        scope=None,
+        extra_hosts=(),
     ) -> list[DetectedTechnology]:
         """
         Analyze a URL and detect technologies.
@@ -1506,15 +1508,24 @@ class WappalyzerService:
             url: URL to analyze
             min_confidence: Minimum confidence (0-100) to include a technology
             require_html: If True, return [] when response has no HTML body
+            scope: m3: the organization's ``target_scope.OrgTargetScope``. With
+                it, every hop (redirects included) must be in scope and the
+                connection goes to the address that was checked (DNS pinning;
+                private addresses only when the scope covers them).
+            extra_hosts: hosts a person approved for an agent run.
             
         Returns:
             List of detected technologies
         """
         try:
+            from app.services.target_scope import scoped_client_kwargs
+
+            client_kwargs = scoped_client_kwargs(scope, extra_hosts)
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=True,
-                verify=False
+                verify=False,
+                **client_kwargs,
             ) as client:
                 response = await client.get(
                     url,

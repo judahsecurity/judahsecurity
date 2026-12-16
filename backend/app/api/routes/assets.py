@@ -2640,13 +2640,15 @@ async def scan_single_asset_technologies(
         )
     
     hostname = asset.value
-    if url:
-        # s3: an override URL must stay in the organization's approved scope.
-        from app.services.target_scope import refuse_unless_in_scope
-
-        refuse_unless_in_scope(db, organization_id=asset.organization_id, targets=[url],
-                               action="assets.scan_technologies", user=current_user)
     scan_url = url or f"https://{hostname}/"
+    # s3: an override URL must stay in the organization's approved scope.
+    # m3: so must the asset's own URL (an out-of-scope or RoE-excluded asset
+    # is not probed), and the request is pinned to the checked address.
+    from app.services.target_scope import refuse_unless_in_scope
+
+    tech_scope = refuse_unless_in_scope(db, organization_id=asset.organization_id,
+                                        targets=[scan_url], action="assets.scan_technologies",
+                                        user=current_user)
     
     all_techs = []
     
@@ -2654,7 +2656,7 @@ async def scan_single_asset_technologies(
     if source in ("wappalyzer", "both"):
         try:
             wappalyzer = WappalyzerService()
-            wap_techs = await wappalyzer.analyze_url(scan_url)
+            wap_techs = await wappalyzer.analyze_url(scan_url, scope=tech_scope)
             if wap_techs:
                 all_techs.extend(wap_techs)
                 logger.info(f"Wappalyzer found {len(wap_techs)} technologies for {hostname}")

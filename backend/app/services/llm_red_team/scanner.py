@@ -14,8 +14,7 @@ import asyncio
 import json
 import logging
 import re
-import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from urllib.parse import urljoin, urlparse
@@ -26,10 +25,8 @@ from app.services.llm_red_team.payloads import (
     RedTeamPayload,
     get_payloads_by_category,
     get_category_metadata,
-    ALL_PAYLOADS,
 )
 from app.services.llm_red_team.analyzer import (
-    AnalysisResult,
     analyze_response_patterns,
     analyze_response_llm,
 )
@@ -71,6 +68,11 @@ class ScanConfig:
     # included); the platform passes one that refuses hosts outside the
     # organization's scope (``target_scope.redirect_guard``).
     request_hook: Optional[Any] = None
+    # m3: returns a fresh httpx async transport per client. The platform
+    # passes ``target_scope.pinned_transport_factory``: each host is resolved
+    # once, its addresses judged (never-list; private only when the org scope
+    # covers that address) and the connection made to a judged address.
+    transport_factory: Optional[Any] = None
 
 
 @dataclass
@@ -133,10 +135,24 @@ def _event_hooks(request_hook) -> dict:
     return {"request": [request_hook]} if request_hook is not None else {}
 
 
+def _client(timeout, request_hook, transport_factory) -> httpx.AsyncClient:
+    kwargs = {}
+    if transport_factory is not None:
+        kwargs["transport"] = transport_factory()
+    return httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        verify=False,
+        event_hooks=_event_hooks(request_hook),
+        **kwargs,
+    )
+
+
 async def discover_chat_endpoints(
     target_url: str,
     timeout: int = DEFAULT_TIMEOUT,
     request_hook=None,
+    transport_factory=None,
 ) -> List[ChatEndpoint]:
     """
     Auto-discover chatbot/AI endpoints on a target web application.
@@ -146,12 +162,7 @@ async def discover_chat_endpoints(
     parsed = urlparse(target_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
 
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        follow_redirects=True,
-        verify=False,
-        event_hooks=_event_hooks(request_hook),
-    ) as client:
+    async with _client(timeout, request_hook, transport_factory) as client:
         tasks = []
         for path in COMMON_CHAT_PATHS:
             url = urljoin(base_url, path)
@@ -240,14 +251,10 @@ async def send_payload(
     payload: RedTeamPayload,
     timeout: int = DEFAULT_TIMEOUT,
     request_hook=None,
+    transport_factory=None,
 ) -> str:
     """Send a single red team payload to a chatbot endpoint and return the response."""
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        follow_redirects=True,
-        verify=False,
-        event_hooks=_event_hooks(request_hook),
-    ) as client:
+    async with _client(timeout, request_hook, transport_factory) as client:
         headers = {"Content-Type": endpoint.content_type}
         headers.update(endpoint.headers)
         if endpoint.auth_token:
@@ -348,6 +355,7 @@ async def run_scan(
                 config.target_url,
                 timeout=config.timeout,
                 request_hook=config.request_hook,
+                transport_factory=config.transport_factory,
             )
             endpoints.extend(discovered)
         except Exception as e:
@@ -378,7 +386,8 @@ async def run_scan(
             try:
                 response_text = await send_payload(
                     endpoint, payload, timeout=config.timeout,
-                    request_hook=config.request_hook
+                    request_hook=config.request_hook,
+                    transport_factory=config.transport_factory,
                 )
                 result.payloads_sent += 1
 
@@ -586,7 +595,7 @@ def build_finding_data(
 def format_scan_report(scan_result: ScanResult) -> str:
     """Format scan results as a human-readable report for the agent."""
     lines = [
-        f"# LLM Red Team Scan Report",
+        "# LLM Red Team Scan Report",
         f"**Target**: {scan_result.target_url}",
         f"**Scan Time**: {scan_result.scan_started} → {scan_result.scan_completed}",
         f"**Endpoints Tested**: {scan_result.endpoints_tested}",
