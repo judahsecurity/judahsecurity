@@ -343,21 +343,30 @@ def test_static_nested_quantifier_check_when_regex_module_is_missing(monkeypatch
 
 @pytest.mark.asyncio
 async def test_gate_rule_evaluation_has_a_time_budget(gate_env, monkeypatch):
-    import time
-
     from app.services.agent import interception_rules
 
     policy, _, _ = gate_env
     policy["interception_rules"] = [{"id": "slow", "action": "deny", "tool": "query_graph"}]
 
+    import threading
+
+    release = threading.Event()
+    finished = threading.Event()
+
     def slow_evaluate(*_a, **_k):
-        time.sleep(3.0)
+        # Blocks until the test releases it (at most 30 s), so "the gate
+        # returned while the rule was still running" is checked without
+        # depending on wall-clock time on a loaded machine.
+        release.wait(30.0)
+        finished.set()
 
     monkeypatch.setattr(interception_rules, "evaluate", slow_evaluate)
     monkeypatch.setattr(confirmation, "RULE_EVAL_BUDGET_S", 0.1)
-    started = time.monotonic()
-    result = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "s1")
-    assert result["decision"] == "confirm"  # fails closed: a person decides
-    # The gate returns long before the 3 s rule finishes; the margin leaves
-    # room for the rest of the gate on a loaded test machine.
-    assert time.monotonic() - started < 2.0
+    try:
+        result = await confirmation.gate("execute_nuclei", {"args": "-t cves/"}, 7, "s1")
+        assert result["decision"] == "confirm"  # fails closed: a person decides
+        # The gate gave up on the rule instead of waiting for it.
+        assert not finished.is_set()
+    finally:
+        release.set()
+    assert finished.wait(5.0)

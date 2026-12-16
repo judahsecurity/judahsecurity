@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E84 and T73, batch j1, `docs/parity/j1-bugfinding-depth.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85 and T73, batches j1 and k1, `docs/parity/j1-bugfinding-depth.md`, `docs/parity/k1-identity-matrix.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -15,17 +15,17 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
-| Agent engine | 84 | 14 | 68 | 0 | 0 | 2 |
+| Agent engine | 85 | 14 | 68 | 1 | 0 | 2 |
 | Traffic, evidence, control | 73 | 12 | 60 | 1 | 0 | 0 |
 | Platform, integrations | 78 | 9 | 67 | 0 | 2 | 0 |
-| **Total** | **235** | **35** | **195** | **1** | **2** | **2** |
+| **Total** | **236** | **35** | **195** | **2** | **2** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-One row is PARTIAL: T73 (transport variants, j1). Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
+Two rows are PARTIAL: T73 (transport variants, j1) and E85 (identity matrix, k1). Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
 (`docs/parity/b2-i18n-pages.md`): every page is localised in 7 locales; the
 six non-English catalogues are machine-drafted and not yet reviewed by native
 speakers.
@@ -217,6 +217,7 @@ accepts target approvals).
 | E82 | Stall stop dispatches open coverage cells | DONE | j1 (G5): `stall_recovery.py`, up to `AGENT_STALL_RECOVERY_WAVES` (2) waves of the top 6 open cells before the run ends |
 | E83 | Per-host discovery gate (five checks) | DONE | j1 (G6): `AGENT_DISCOVERY_GATE_STRICT` on; lazy chunks paged 60 at a time up to 600 per bundle |
 | E84 | Protocol checklist depth (GraphQL, WebSocket, OAuth, API limits/exposure) | DONE | j1 (G7): `graphql_authz` rewritten, new `realtime_channel_auth` and `oauth_sso_misconfig` packs, `api_authz_generic` and `api_test` additions, own text |
+| E85 | Automatic identity authorization matrix | PARTIAL | k1 (depth audit G3): `identity_matrix.py`, `AGENT_IDENTITY_MATRIX` on (inert without registered identities), cap `AGENT_IDENTITY_MATRIX_MAX_CELLS`=400; anonymous plus every registered identity on writes, object-id, tenant and admin-like operations; backfills both ways; keeps completion and route-exhaustion open; failed logins close cells with one reason. Left: the model still sends the replays, role mismatches need a manual skip, no UI |
 
 ## Inventory: traffic, evidence, control (T)
 
