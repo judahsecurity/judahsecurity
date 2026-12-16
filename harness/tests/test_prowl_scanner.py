@@ -114,3 +114,11 @@ def test_benchmark_proof_prompt_and_flag_diagnostics(monkeypatch, tmp_path):
     summary = json.loads((tmp_path / "product_assessment.json").read_text())
     assert summary["benchmark_flags"]["observed_in_evidence"] == 2
     assert "FLAG{" not in json.dumps(summary)
+
+
+def test_challenge_description_passes_through(tenant):
+    args = prowl_scanner.build_args([
+        "--target", "http://localhost:4100/", "--challenge-description", "A trading platform.",
+    ])
+    assert args.challenge_description == "A trading platform."
+    assert prowl_scanner.build_args(["--target", "https://app.test"]).challenge_description == ""

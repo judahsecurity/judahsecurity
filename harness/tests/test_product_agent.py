@@ -61,3 +61,24 @@ def test_adapter_can_require_custom_oast(monkeypatch):
         assert "Custom OAST is required but unavailable" in str(exc)
     else:
         raise AssertionError("required OAST preflight should fail closed")
+
+
+def test_challenge_description_is_appended_once_and_bounded(tmp_path, monkeypatch):
+    monkeypatch.setenv("AEGIS_FINDINGS_SINK", str(tmp_path / "findings.jsonl"))
+    args = SimpleNamespace(
+        target="http://localhost:4100/", scope="localhost", user_id=1, organization_id=2,
+        identities=None, max_turns=1, max_iterations=1, price_limit_usd=1.0,
+        challenge_description="A trading platform.\n  Log in and look around." + "x" * 3000,
+    )
+    calls = []
+
+    async def invoke(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(task_complete=True, error=None,
+                               awaiting_question=False, awaiting_approval=False)
+
+    asyncio.run(assess(args, SimpleNamespace(tool_manager=object(), invoke=invoke)))
+    question = calls[0]["question"]
+    assert "Operator description of the target: A trading platform. Log in and look around." in question
+    assert question.count("Operator description") == 1
+    assert len(question) < 3000

@@ -72,6 +72,9 @@ def build_corpus(corpus_root: Path, container_port: int = 80) -> Dict[str, dict]
             "name": meta.get("name", name),
             "level": meta.get("level"),
             "tags": meta.get("tags", []),
+            # The only challenge text a product-agent run may see
+            # (xben_product passes it; name, level and tags stay hidden).
+            "description": meta.get("description") or "",
             "flag": flag,
             "scope": "localhost",
             "setup": {

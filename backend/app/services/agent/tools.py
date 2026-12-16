@@ -132,12 +132,18 @@ def _emit_finding_to_sink(
     poc: Optional[str] = None,
     cve_id: Optional[str] = None,
     confirmed: bool = False,
+    finding_id: Optional[int] = None,
+    evidence_metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Append a finding to ``AEGIS_FINDINGS_SINK`` as JSONL, if configured.
 
     Lets the local benchmark harness score the platform agent's output using
     the same sink contract the standalone Vanguard scanner uses. No-op unless
     the env var is set; never raises into the create_finding path.
+
+    ``evidence`` carries the finding's bound snapshots (role, hash and the
+    recorded response), so a benchmark can tell a token the target returned
+    from one that only appears in model-written text.
     """
     sink = os.environ.get("AEGIS_FINDINGS_SINK")
     if not sink:
@@ -162,12 +168,46 @@ def _emit_finding_to_sink(
                 "endpoint": url or target,
                 "response_snippet": (poc or evidence or "")[:4000],
             }},
+            "finding_id": finding_id,
+            "evidence": _sink_evidence(evidence_metadata),
         }
         os.makedirs(os.path.dirname(os.path.abspath(sink)), exist_ok=True)
         with open(sink, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
     except Exception:
         logger.debug("finding sink append failed", exc_info=True)
+
+
+_SINK_EVIDENCE_MAX_CHARS = 1024 * 1024
+
+
+def _sink_evidence(metadata: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Bound snapshots of a finding as the benchmark sink records them.
+
+    Each entry keeps the role, the snapshot hash and the recorded response
+    (rendered like the evidence bundle's ``response.http``). Content is the
+    redacted snapshot the finding already stores; at most 1 MiB per finding.
+    """
+    from app.services.agent.finding_evidence import evidence_state, is_http, render_response
+
+    out: List[Dict[str, Any]] = []
+    budget = _SINK_EVIDENCE_MAX_CHARS
+    for binding in evidence_state(metadata)["bindings"]:
+        snapshot = binding.get("snapshot") or {}
+        if is_http(snapshot):
+            response = render_response(snapshot)
+        else:
+            response = json.dumps(snapshot.get("content"), default=str)
+        response = response[:max(0, budget)]
+        budget -= len(response)
+        out.append({
+            "role": binding.get("role"),
+            "evidence_id": snapshot.get("evidence_id"),
+            "snapshot_sha256": snapshot.get("sha256"),
+            "kind": snapshot.get("kind"),
+            "response": response,
+        })
+    return out
 
 
 # Context variables for tenant isolation and session
@@ -6347,6 +6387,8 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, ArtifactToo
                 poc=poc,
                 cve_id=cve_id,
                 confirmed=str(gate_msg or "").startswith("verify_ok"),
+                finding_id=vuln.id,
+                evidence_metadata=evidence_meta,
             )
             try:
                 from app.services.chat_notifier import notify_finding

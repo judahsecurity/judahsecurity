@@ -8,7 +8,7 @@ Postgres checkpointer on for deployments; set them back in the environment to
 roll back. Governance and decision triage stay in `shadow`. All five gaps are
 closed. Tracking issue:
 judahsecurity/judahsecurity#226. Phase 7 (measurement and
-deterministic planner signals) is proposed, not started.
+deterministic planner signals): 7a is built, the rest is proposed.
 
 Reference: [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) (README and
 `docs/ARCHITECTURE.md`). ARTEX is written in Go. Its speed comes from the
@@ -683,9 +683,9 @@ host|hypothesis|full)` tool (at most 4 calls, not counted against the tool
 budget) returns more on demand. Standard mode still opens with a bare
 "Begin.". Bounded pilots don't get `brain_overview`.
 
-### Phase 7: measurement first, then deterministic planner signals (proposed)
+### Phase 7: measurement first, then deterministic planner signals (7a built, rest proposed)
 
-Not started. Compared against ARTEX `main` as of 2026-12-16. Every item is an
+7a is built; 7b–7f are not started. Compared against ARTEX `main` as of 2026-12-16. Every item is an
 independent Python implementation of an idea; no ARTEX code is copied.
 
 Before writing this plan we checked which ARTEX features Prowl already has under
@@ -698,38 +698,43 @@ other names. These need no work:
 | Turbo mode | `agent_autonomous_auto_approve` in the org's agent policy |
 | Approval provenance (`decided_by`) | `confirmation_service.py` and `approval_reviewer.py` already record `decided_by` |
 | Login handoff for CAPTCHA/OTP/2FA | `operator_capture.py`: capture extension and HAR upload, tied to a named test identity |
-| Benchmark corpus import | `harness/local_harness/benchmark/xben_import.py` (XBEN ground truth, scored against Vanguard) |
+| Benchmark corpus import | `harness/local_harness/benchmark/xben_import.py` (XBEN ground truth); `prowl_scanner.py` runs Prowl on it through `benchmark.run` |
 | Class-level A/B at equal budget | `harness/local_harness/benchmark/ab_matrix.py` over the 15-class product lab |
 
 Order matters: 7a comes first, so every later item is turned on only after it
 is measured.
 
-#### 7a: XBEN for the product agent, and a rule for turning flags on
+#### 7a: XBEN configuration comparison, and a rule for turning flags on
 
-**Gap.** XBEN (104 challenges, deterministic flags) is scored only against
-Vanguard (`benchmark/run.py`). The in-product agent (Joshua, the fireteam,
-David) is scored only on the 15-class lab, which is narrow: one bug per case,
-known shape. Nothing measures Prowl on unfamiliar multi-step targets. Phase 5
-and 6 flags were turned on from the class lab and staging runs.
+Status: built (`harness/local_harness/benchmark/xben_product.py`, see
+`harness/README.md`). Not yet run against the full corpus.
 
-**Build.**
+**Gap.** `benchmark.run` with `prowl_scanner.py` already scores Prowl on XBEN,
+one configuration at a time, and counts a challenge solved when the flag
+appears anywhere in a finding, model-written text included. There was no
+side-by-side comparison of configurations at one budget, no held-out set, and
+no rule for when a result justifies a new default. Phase 5 and 6 flags were
+turned on from the class lab and staging runs.
 
-- `ab_matrix --suite xben` (or a sibling module) starts each XBEN compose app
-  (reusing `run.py --setup`), runs `product_agent.py` against it with **only**
-  the target URL and the challenge description. Tags, level and the flag are
-  never passed.
-- **Solved** means the expected flag appears in a filed finding's bound
-  evidence (`metadata_.evidence` response bodies). **Claimed** means it
-  appears only in model text. Report both, so a flag the agent printed but
-  could not bind does not count as a solve.
-- Per challenge and per configuration: solved, claimed, findings filed, false
-  findings (anything not tied to the challenge's vulnerability), cost, model
-  calls, wall time, `stop_reason`.
-- **Held-out split.** A fixed fifth of the challenges (the
-  `sha256(name)` value mod 5 == 0) is used only to decide adoption, never to
-  tune prompts or cards. The rest can be inspected freely.
-- `--parallel N` and an incremental JSON/Markdown report, written after every
-  challenge.
+**Built.**
+
+- `xben_product` runs each challenge under every chosen `ab_matrix` preset
+  through `prowl_scanner` (which moves `localhost` targets past Lictor's
+  loopback block and scores a budget stop as a result), with a freshly
+  started target per run. The agent gets only the URL, the scope and the
+  challenge `description` (`xben_import` now keeps it). Tags, level, name and
+  the flag are never passed.
+- **Solved** means the expected flag is in a recorded response bound to a
+  filed finding (any role but `baseline`). **Claimed only** means it is only
+  in model text. The findings sink now carries each finding's bound snapshots
+  (role, hash, recorded response, at most 1 MiB per finding) for this.
+- Per challenge and configuration: status, findings, unmatched findings
+  (filed findings with no flag; they need review before being called false),
+  cost, model calls, duration, and Prowl's own flag-seen count.
+- **Held-out split**: challenges whose `sha256(name)` is 0 mod 5. Used only to
+  decide adoption, never to tune prompts or cards.
+- `--parallel N` runs challenges side by side. Reports are rewritten after
+  every challenge, and a rerun resumes.
 
 **Adoption rule.** This applies to the Phase 7 flags, to
 `AGENT_FINDING_LESSONS=inject` and to `AGENT_DECISION_TRIAGE=enforce`. A flag
@@ -738,8 +743,9 @@ defaults:
 
 1. class lab: no class loses verified recall and no class gains a false
    finding;
-2. XBEN held-out: solved count is not lower by more than 2, and false
-   findings are not higher;
+2. XBEN held-out (`xben_product`): solved count is not lower by more than 2,
+   and unmatched findings and errors are not higher. `--require-adoption`
+   checks this;
 3. the PR that changes the default includes both reports, and the owner
    approves it.
 
