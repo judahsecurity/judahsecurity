@@ -5,7 +5,7 @@ plan to get there. `PROWL_ARTEX_ALIGNMENT.md` covers the planner/worker
 shape and the guards already borrowed; this doc covers everything else.
 
 Audited against [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) at `fcfeb8a`
-(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85 and T73, batches j1 and k1, `docs/parity/j1-bugfinding-depth.md`, `docs/parity/k1-identity-matrix.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
+(2026-12-13), re-synced to `e7c8874` (2026-12-14, see `docs/parity/p16-upstream-delta.md`), re-audited at `e24929d` (2026-12-14: 36 new rows, mostly the Android/mobile group added upstream), re-audited at `f30b1c27` (2026-12-16: 13 commits, batch h1, `docs/parity/h1-planner-blindspots.md`; a bug-finding depth audit added E81-E85, T73 and T74, batches j1, k1 and k2, `docs/parity/j1-bugfinding-depth.md`, `k1-identity-matrix.md`, `k2-stubbed-harvest.md`), and independently re-audited at `f870da0a` (2026-12-15: three read-only audits, engine / traffic and sandbox / platform, plus the 19 upstream commits since `62841c2`; their findings were closed by batches g1, g2, s1 and s2, see `docs/parity/`). Prowl is multi-tenant and ARTEX is not, so org scoping (s1) has no ARTEX baseline and is checked by a route-level guard test. ARTEX is AGPL-3.0: we borrow ideas only, and every Prowl module
 is an independent Python implementation.
 
 Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
@@ -16,16 +16,16 @@ Status: **HAVE** (matched or ahead), **PARTIAL**, **MISSING**, **DONE**
 | Area | Features | HAVE | DONE | PARTIAL | MISSING | SKIP |
 |---|---|---|---|---|---|---|
 | Agent engine | 85 | 14 | 68 | 1 | 0 | 2 |
-| Traffic, evidence, control | 73 | 12 | 60 | 1 | 0 | 0 |
+| Traffic, evidence, control | 74 | 12 | 60 | 2 | 0 | 0 |
 | Platform, integrations | 78 | 9 | 67 | 0 | 2 | 0 |
-| **Total** | **236** | **35** | **195** | **2** | **2** | **2** |
+| **Total** | **237** | **35** | **195** | **3** | **2** | **2** |
 
 Per-phase write-ups (what shipped, flags, API, what was left out) are in
 `docs/parity/`.
 
 ### What is still open
 
-Two rows are PARTIAL: T73 (transport variants, j1) and E85 (identity matrix, k1). Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
+Three rows are PARTIAL: T73 (transport variants, j1), E85 (identity matrix, k1) and T74 (stubbed harvest, k2). Two rows are MISSING: P77 and P78 (sandbox host mappings and Landlock, from the `f30b1c27` re-audit, batch h1). P57 (UI localisation) was closed in B2
 (`docs/parity/b2-i18n-pages.md`): every page is localised in 7 locales; the
 six non-English catalogues are machine-drafted and not yet reviewed by native
 speakers.
@@ -296,6 +296,7 @@ accepts target approvals).
 | T71 | Producer-consumer object flow across actors (BOLA leads) | DONE | g1: `object_flow` tool (`object_flow.py`, id typing and JSON walk from `value_flow.py`): ids produced in 2xx responses (JSON id fields, Location) and consumed in path/query/body, grouped by actor (identity label or keyed credential-header fingerprint recorded before redaction); leads `cross_actor_2xx_overlap`, `cross_actor_untested`, `same_actor`; state-changing consumers flagged; echoed ids are not producers; id values never returned |
 | T72 | Blind diff oracle (boolean, timing, canary reflection) over recorded exchanges | DONE | g1: `blind_diff(baseline_ids, probe_ids, false_ids?, canary?)` (`blind_diff.py`): boolean anomaly only with >=2 alike baselines (status + structure hash + token Jaccard >= 0.85) and false_ids on the other side; timing from the recorded duration (traffic index `elapsed_ms`, after pacing, none for streams): >=2+2 samples, median delta >= 1.5 s and >= 3x baseline median, every probe >= 1 s over the slowest baseline; canary reflection with context (header, HTML text/attr, script, comment, JSON) and the meta characters that came back unescaped |
 | T73 | Transport variants and in-band SSRF/XXE | PARTIAL | j1 (G4): `transport_variant.py`, `transport_variant_probe`, `inband_xxe_probe` (fixed file allowlist, missing-file and no-DTD controls), `inband_ssrf_probe` (scope-checked, never-list refused); no multipart variant, no synthetic XML cell for the leased XXE lane, silent error oracles stay leads |
+| T74 | Stubbed browser harvest of write requests and logged-in SPA calls | PARTIAL | k2 (depth audit G2): `stubbed_harvest.py`, `AGENT_STUBBED_HARVEST` on; deep crawl fills/submits forms and clicks write controls, every in-scope write answered locally and recorded (never sent; off-origin and over-cap writes aborted; real-Chromium no-write tests), optional synthetic logged-in rendering, parameters inferred from real 400/422 bodies, seeds mass-assignment/write-IDOR/stored-XSS cells; not evidence-eligible until observed for real. Left: `execute_browser` not wired, no client-route forcing, WebSocket frames not recorded as operations |
 
 ## Inventory: platform and integrations (P)
 
