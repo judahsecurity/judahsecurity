@@ -330,7 +330,7 @@ def refusal_for_claim(manager: Any, text: Any) -> str:
         return ""
     missing = missing_checks(manager, text)
     if not missing:
-        return _identity_matrix_refusal(manager, text)
+        return _identity_matrix_refusal(manager, text) or _fingerprint_refusal(manager, text)
     if strict():
         return ("discovery_gate: a 'route space exhausted' / 'no more routes' / coverage-complete "
                 "claim needs, for each host it covers, all of: " + "; ".join(missing)
@@ -368,6 +368,16 @@ def _identity_matrix_refusal(manager: Any, text: Any) -> str:
             f"{len(open_cells)} identity-matrix authorization cell(s) are open on it "
             f"({sample}). Test each with compare_requests as that identity, or record it "
             "skipped with a reason (e.g. the route needs a role no identity has).")
+
+
+def _fingerprint_refusal(manager: Any, text: Any) -> str:
+    """m1: a host that has only answered as a default/WAF/parking/catch-all page is not exhausted."""
+    try:
+        from app.services.agent.target_fingerprint import exhaustion_refusal
+
+        return exhaustion_refusal(manager, claim_hosts(manager, text))
+    except Exception:
+        return ""
 
 
 def ledger_view(manager: Any) -> Dict[str, Any]:

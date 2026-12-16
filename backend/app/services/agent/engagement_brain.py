@@ -143,6 +143,9 @@ class EngagementBrain:
     # The run's registered test identities and the identity x operation
     # authorization matrix state (identity_matrix.py, k1).
     identity_matrix: Dict[str, Any] = field(default_factory=dict)
+    # Per-host "is this the expected application?" warnings
+    # (target_fingerprint.py, m1).
+    target_fingerprint: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -179,6 +182,7 @@ class EngagementBrain:
             "gate_constants": list(self.gate_constants or [])[-200:],
             "facts": list(self.facts or [])[-60:],
             "identity_matrix": dict(self.identity_matrix or {}),
+            "target_fingerprint": dict(self.target_fingerprint or {}),
         }
 
 
@@ -3195,6 +3199,8 @@ def format_engagement_brain_for_prompt(
         and not brain.approaches
         and not brain.next_steps
         and not brain.threat_model
+        and not any(isinstance(row, dict) and not row.get("resolved")
+                    for row in (brain.target_fingerprint or {}).values())
     ):
         return (
             "No engagement brain yet. After execute_deep_crawl (URL) or a local checkout "
@@ -3344,6 +3350,13 @@ def format_engagement_brain_for_prompt(
         matrix_line = _matrix_line(brain)
         if matrix_line:
             lines.append(matrix_line[:1400])
+    except Exception:
+        pass
+
+    try:
+        from app.services.agent.target_fingerprint import planner_lines as _fingerprint_lines
+
+        lines.extend(_fingerprint_lines(brain))
     except Exception:
         pass
 

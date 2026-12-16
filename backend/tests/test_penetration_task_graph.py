@@ -231,7 +231,11 @@ def test_leased_summary_cannot_close_sibling_hypothesis():
 def test_expired_lease_requires_reconciliation_before_retry():
     brain = _seeded_brain()
     graph = sync_graph_from_brain(brain)
-    specialist = ready_wave(graph)[0]
+    # A specialist with one node: a sibling card would legitimately be claimable.
+    specialist = next(
+        name for name in ready_wave(graph)
+        if sum(n.specialist == name for n in graph.nodes.values()) == 1
+    )
     lease = claim_task_leases(
         graph, [specialist], lease_seconds=60, now=100
     )[specialist]

@@ -9506,10 +9506,12 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
         except Exception as exc:
             return json.dumps({"ok": False, "error": f"mutate send failed: {exc}"})
 
-    async def transport_variant_probe(self, sample_ref: str, formats: str = "xml,form,json",
+    async def transport_variant_probe(self, sample_ref: str,
+                                      formats: str = "xml,form,json,multipart",
                                       identity: Optional[str] = None) -> str:
-        """Re-send a recorded POST/PUT/PATCH body as XML, form-urlencoded and JSON
-        (the formats it did not use) and report which the server accepted."""
+        """Re-send a recorded POST/PUT/PATCH body as XML, form-urlencoded, JSON and
+        multipart/form-data (the formats it did not use) and report which the server
+        accepted. An accepted XML POST also gets a body_xml:document xxe cell."""
         from app.services.agent.transport_variant import run_transport_variants
 
         wanted = [f.strip().lower() for f in str(formats or "").split(",") if f.strip()]
@@ -12436,6 +12438,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                          evidence_id=artifact_id or "", manager=self,
                          identity=str(label or "anonymous"),
                          location=str(resp.headers.get("location") or ""))
+        # m1 (G10): is this host serving the application we meant to test?
+        try:
+            from app.services.agent.target_fingerprint import observe as _fingerprint
+
+            _fingerprint(self, method, url, resp.status_code, body=body_text[:20000],
+                         location=str(resp.headers.get("location") or ""),
+                         server=str(resp.headers.get("server") or ""),
+                         evidence_id=artifact_id or "")
+        except Exception:
+            logger.debug("target fingerprint failed", exc_info=True)
         from app.services.app_graph import observe_exchange
 
         # Application graph: status per identity, redirects, and where values
@@ -15282,6 +15294,16 @@ class ASMToolsManager(ScopedAssessmentTools, AssessmentCapabilities, EngineMemor
                 sync_roster(self)
             except Exception:
                 logger.debug("identity matrix sync failed", exc_info=True)
+            # m1: replay open matrix cells whose baseline was recorded this run
+            # (bounded); results land on the cells before they are leased.
+            try:
+                from app.services.agent.identity_matrix_replay import replay_open_cells
+
+                matrix_replay_summary = await replay_open_cells(self)
+                if matrix_replay_summary.get("replayed"):
+                    logger.info("identity matrix auto-replay: %s", matrix_replay_summary)
+            except Exception:
+                logger.debug("identity matrix auto-replay failed", exc_info=True)
         # Keep engagement brain in sync with the map before specialist selection.
         brain = engagement_brain_from_dict(getattr(self, "_engagement_brain", None))
         if cmap:

@@ -682,6 +682,24 @@ class Settings(BaseSettings):
     # registered identity (identity_matrix.py). Bounded by the cell cap below.
     AGENT_IDENTITY_MATRIX: bool = True
     AGENT_IDENTITY_MATRIX_MAX_CELLS: int = 400
+    # m1: before a fireteam wave, replay open matrix cells whose baseline
+    # request was recorded this run as the cell's actor (compare_requests /
+    # diff_identity), at most AGENT_IDENTITY_MATRIX_REPLAY_PER_WAVE per wave
+    # and AGENT_IDENTITY_MATRIX_REPLAY_MAX per run. Writes only when
+    # AGENT_ALLOW_WRITES and the run's write rules allow them; DELETE never.
+    AGENT_IDENTITY_MATRIX_AUTO_REPLAY: bool = True
+    AGENT_IDENTITY_MATRIX_REPLAY_MAX: int = 60
+    AGENT_IDENTITY_MATRIX_REPLAY_PER_WAVE: int = 8
+    # m1: when every actor gets the same deny on an operation only a role no
+    # registered identity holds was seen using (or an admin-like route with no
+    # admin identity), close its matrix cells as skipped
+    # (no_identity_with_role:<role>); they reopen when such an identity registers.
+    AGENT_IDENTITY_MATRIX_ROLE_SKIP: bool = True
+    # m1: warn the planner once per host when responses look like a default
+    # vhost, CDN/WAF block, parking page, catch-all 404 or an off-host
+    # redirect, and hold route-exhaustion claims on that host until a request
+    # reaches the real application (target_fingerprint.py).
+    AGENT_TARGET_FINGERPRINT: bool = True
     # Close coverage cells from recorded traffic (coverage_from_traffic.py): at
     # most this often, in seconds; 0 turns it off.
     AGENT_COVERAGE_FROM_TRAFFIC_SECONDS: int = 30

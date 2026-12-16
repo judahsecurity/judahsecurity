@@ -47,7 +47,7 @@ XXE_FILES = {
     "/etc/hosts": "file:///etc/hosts",
     "c:/windows/win.ini": "file:///c:/windows/win.ini",
 }
-_FORMATS = ("json", "xml", "form")
+_FORMATS = ("json", "xml", "form", "multipart")
 _TAG = re.compile(r"[^A-Za-z0-9_.-]")
 _URL_IN_TEXT = re.compile(r"(?i)\b(?:https?|gopher|dict|ftp|file)://[^\s\"'<>&]+")
 
@@ -71,6 +71,8 @@ def body_format(request: Dict[str, Any]) -> str:
         return "xml"
     if mime == "application/x-www-form-urlencoded":
         return "form"
+    if mime == "multipart/form-data":
+        return "multipart"
     if body.startswith(("{", "[")):
         return "json"
     if body.startswith("<"):
@@ -95,6 +97,8 @@ def parse_body(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if fmt == "form":
         pairs = parse_qsl(text, keep_blank_values=True)
         return dict(pairs) if pairs else None
+    if fmt == "multipart":
+        return parse_multipart(text, _header(request.get("headers"), "content-type"))
     if fmt == "xml":
         from xml.etree import ElementTree
 
@@ -146,9 +150,75 @@ def to_json(data: Dict[str, Any]) -> str:
     return json.dumps(data, separators=(",", ":"))
 
 
+_BOUNDARY = re.compile(r'boundary="?([^";,]{1,70})"?', re.I)
+_PART_NAME = re.compile(r'(?i)content-disposition:\s*form-data;[^\r\n]*?\bname="([^"]{1,100})"')
+_FILE_PART = re.compile(r'(?i)content-disposition:[^\r\n]*\bfilename=')
+
+
+def parse_multipart(text: str, content_type: str) -> Optional[Dict[str, Any]]:
+    """Simple text fields of a multipart/form-data body; None when a file part is present.
+
+    File parts are not mapped: re-encoding an upload as JSON or form would
+    change what is being tested.
+    """
+    match = _BOUNDARY.search(content_type or "")
+    if not match:
+        first = (text or "").lstrip().split("\n", 1)[0].strip()
+        if not first.startswith("--") or len(first) < 4:
+            return None
+        boundary = first[2:]
+    else:
+        boundary = match.group(1)
+    fields: Dict[str, Any] = {}
+    for part in (text or "").split("--" + boundary)[1:]:
+        if part.startswith("--"):
+            break
+        head, sep, value = part.lstrip("\r\n").partition("\r\n\r\n")
+        if not sep:
+            head, sep, value = part.lstrip("\n").partition("\n\n")
+        if not sep:
+            continue
+        if _FILE_PART.search(head):
+            return None
+        name = _PART_NAME.search(head)
+        if not name:
+            continue
+        fields[name.group(1)] = value[:-2] if value.endswith("\r\n") else value.rstrip("\n")
+    return fields or None
+
+
+def multipart_boundary() -> str:
+    return "----prowl" + secrets.token_hex(8)
+
+
+def to_multipart(data: Dict[str, Any], boundary: str = "") -> str:
+    """Each top-level field as one text part (nested values as JSON text)."""
+    boundary = boundary or multipart_boundary()
+    lines: List[str] = []
+    for key, value in data.items():
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, separators=(",", ":"))
+        elif isinstance(value, bool):
+            value = "true" if value else "false"
+        elif value is None:
+            value = ""
+        name = str(key).replace('"', "%22").replace("\r", "").replace("\n", "")
+        lines += ["--" + boundary, f'Content-Disposition: form-data; name="{name}"', "", str(value)]
+    lines.append("--" + boundary + "--")
+    return "\r\n".join(lines) + "\r\n"
+
+
 _MIME = {"json": "application/json", "xml": "application/xml",
-         "form": "application/x-www-form-urlencoded"}
+         "form": "application/x-www-form-urlencoded", "multipart": "multipart/form-data"}
 _RENDER = {"json": to_json, "xml": to_xml, "form": to_form}
+
+
+def _render(fmt: str, data: Dict[str, Any]) -> tuple:
+    """(body, content-type) for one format."""
+    if fmt == "multipart":
+        boundary = multipart_boundary()
+        return to_multipart(data, boundary), f"{_MIME[fmt]}; boundary={boundary}"
+    return _RENDER[fmt](data), _MIME[fmt]
 
 
 def variant_requests(request: Dict[str, Any], formats: List[str]) -> List[Dict[str, Any]]:
@@ -163,19 +233,22 @@ def variant_requests(request: Dict[str, Any], formats: List[str]) -> List[Dict[s
             continue
         headers = {k: v for k, v in (request.get("headers") or {}).items()
                    if str(k).lower() not in ("content-type", "content-length")}
-        headers["Content-Type"] = _MIME[fmt]
+        body, headers["Content-Type"] = _render(fmt, data)
         out.append({"format": fmt, "method": str(request["method"]).upper(),
-                    "url": str(request["url"]), "headers": headers, "body": _RENDER[fmt](data)})
+                    "url": str(request["url"]), "headers": headers, "body": body})
     return out
 
 
 def garbage_request(request: Dict[str, Any], fmt: str) -> Dict[str, Any]:
     """A body of the same type that no parser maps to the fields (the reject page)."""
-    body = {"xml": "<prowl_unmapped/>", "json": '{"prowl_unmapped":1}',
-            "form": "prowl_unmapped=1"}[fmt]
     headers = {k: v for k, v in (request.get("headers") or {}).items()
                if str(k).lower() not in ("content-type", "content-length")}
-    headers["Content-Type"] = _MIME[fmt]
+    if fmt == "multipart":
+        body, headers["Content-Type"] = _render(fmt, {"prowl_unmapped": "1"})
+    else:
+        body = {"xml": "<prowl_unmapped/>", "json": '{"prowl_unmapped":1}',
+                "form": "prowl_unmapped=1"}[fmt]
+        headers["Content-Type"] = _MIME[fmt]
     return {"method": str(request["method"]).upper(), "url": str(request["url"]),
             "headers": headers, "body": body}
 
@@ -401,23 +474,105 @@ async def run_transport_variants(manager: Any, sample_ref: str, formats: List[st
     try:
         baseline = await _send(manager, request, identity)
         rows = []
+        xml_sent: Optional[Dict[str, Any]] = None
         for variant in variants:
             sent = await _send(manager, variant, identity)
             garbage = await _send(manager, garbage_request(request, variant["format"]), identity)
+            ok = accepted(baseline, sent, garbage)
             rows.append({"format": variant["format"], "status": sent["status"],
                          "evidence_id": sent["evidence_id"],
                          "garbage_evidence_id": garbage["evidence_id"],
-                         "accepted": accepted(baseline, sent, garbage)})
+                         "accepted": ok})
+            if ok and variant["format"] == "xml":
+                xml_sent = {**variant, "status": sent["status"], "response_body": sent["body"]}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)[:300]}
     hint = []
-    if any(r["accepted"] and r["format"] == "xml" for r in rows):
+    xml_cell: Dict[str, Any] = {}
+    if xml_sent is not None:
         hint.append("The server parses XML here: run inband_xxe_probe on this sample_ref.")
+        xml_cell = seed_xml_document_cell(manager, xml_sent, identity)
+        if xml_cell.get("coverage_cell_id"):
+            hint.append(f"A body_xml:document xxe cell ({xml_cell['coverage_cell_id']}) now "
+                        "carries this XML variant for the leased XML entity lane.")
     if any(r["accepted"] and r["format"] == "form" for r in rows):
         hint.append("Form bodies are accepted: re-test filters, CSRF and type juggling on the form path.")
-    return {"ok": True, "source_format": body_format(request), "baseline_status": baseline["status"],
-            "baseline_evidence_id": baseline["evidence_id"], "variants": rows,
-            "next": " ".join(hint) or "No variant was accepted; record this negative."}
+    if any(r["accepted"] and r["format"] == "multipart" for r in rows):
+        hint.append("Multipart bodies are accepted: input filters and size limits often differ on "
+                    "the multipart parser; re-test injection and mass assignment there.")
+    out = {"ok": True, "source_format": body_format(request), "baseline_status": baseline["status"],
+           "baseline_evidence_id": baseline["evidence_id"], "variants": rows,
+           "next": " ".join(hint) or "No variant was accepted; record this negative."}
+    if xml_cell:
+        out["xml_document_cell"] = xml_cell
+    return out
+
+
+def seed_xml_document_cell(manager: Any, variant: Dict[str, Any],
+                           identity: Optional[str]) -> Dict[str, Any]:
+    """Turn an accepted XML POST variant into a ``body_xml:document`` xxe cell.
+
+    The variant is stored the way an execution-owned capture is (private
+    request bytes, value-free public summary), so ``scoped_xml_entity_assigned``
+    can lease and test it exactly as it does a browser-observed XML POST. Its
+    own gates still apply: the scoped origin, approved replay of the path, the
+    allowed techniques and the OOB setting. Returns ``{}`` when the run has no
+    scoped origin for the URL (the lane could not use the capture anyway).
+    """
+    if str(variant.get("method") or "").upper() != "POST":
+        return {"skipped": "the XML entity lane tests POST requests only"}
+    from app.services.agent.coverage_cells import seed_parameter_coverage_cells
+    from app.services.agent.engagement_brain import engagement_brain_from_dict
+    from app.services.agent.evidence_store import evidence_store, verification_run
+    from app.services.agent.private_capture_store import persist_capture
+    from app.services.agent.scoped_assessment import browser_traffic
+
+    url = str(variant.get("url") or "")
+    who = identity or "anonymous"
+    try:
+        allowed = manager._scoped_origin(url)
+        public, private = browser_traffic.package_exchange(
+            url=url, expected_origin=allowed, action_ref="transport_variant",
+            method="POST", resource_type="fetch", status=int(variant.get("status") or 0),
+            content_type="", request_body=str(variant.get("body") or "").encode(),
+            response_body=str(variant.get("response_body") or "").encode()[:200_000],
+            request_content_type="application/xml",
+        )
+    except (AttributeError, TypeError, ValueError) as exc:
+        return {"skipped": f"no scoped capture: {str(exc)[:160]}"}
+    store = evidence_store(manager)
+    artifact_id = store.record("scoped_browser_exchange", public, target=allowed + public["path"],
+                               identity=who)
+    current = verification_run.get()
+    row = {"identity": who, "private": private, "public": public,
+           "verifier_run_id": current.id if current else None}
+    private_store = dict(getattr(manager, "_scoped_browser_exchanges", None) or {})
+    private_store[artifact_id] = row
+    try:
+        persist_capture(store.namespace, artifact_id, row)
+    except Exception:  # pragma: no cover - persistence is best effort, memory copy stays
+        pass
+    manager._scoped_browser_exchanges = private_store
+    parts = urlsplit(url)
+    brain = engagement_brain_from_dict(getattr(manager, "_engagement_brain", None))
+    seed_parameter_coverage_cells(brain, [{
+        "testable": True, "method": "POST", "path": parts.path or "/",
+        "host": (parts.hostname or "").lower() + (f":{parts.port}" if parts.port else ""),
+        "identity": who, "location": "body_xml", "name": "document",
+        "source": "browser_traffic", "artifact_id": artifact_id,
+    }])
+    cell = next((c for c in brain.coverage_cells
+                 if c.get("parameter") == "body_xml:document" and c.get("test_type") == "xxe"
+                 and c.get("path") == (parts.path or "/") and c.get("method") == "POST"
+                 and c.get("identity") == who), None)
+    if cell is None:
+        return {"skipped": "coverage ledger full"}
+    if not cell.get("capture_id"):
+        cell["capture_id"] = artifact_id
+    cell.setdefault("synthetic_source", "transport_variant")
+    manager._engagement_brain = brain.to_dict()
+    return {"coverage_cell_id": cell["id"], "capture_id": cell["capture_id"],
+            "status": cell.get("status")}
 
 
 def _submit_hint(cls: str, attack_id: str, control_id: str, quotes: List[str]) -> str:

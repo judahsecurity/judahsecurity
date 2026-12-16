@@ -90,6 +90,15 @@ _SSRF_HINT_RE = re.compile(
     r")",
     re.I,
 )
+_INTERNAL_HOST_RE = re.compile(
+    r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:svc\.cluster\.local|cluster\.local|internal|"
+    r"intranet|corp|lan|localdomain)\b"
+    r"|\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")
+_SCRIPT_HANDLER_RE = re.compile(
+    r"(?i)/[\w./-]*\.(?:php|jsp|jspx|aspx?|cgi|pl)\b|/(?:download|files?|static/raw|raw)/[\w.-]+")
+_MONITORING_CONSOLE_RE = re.compile(
+    r"(?i)\b(?:grafana|kibana|opensearch[- ]dashboards|prometheus|alertmanager|jaeger|"
+    r"zabbix|netdata|nagios|graylog|portainer|rancher|argo[- ]?cd|consul)\b")
 _XML_PARSER_RE = re.compile(r"(?:/soap\b|/xml\b|/xml/|\.xml\b|/saml\b|\bxml\s*import\b)", re.I)
 _XML_BODY_RE = re.compile(r"application/(?:soap\+)?xml|text/xml|<\?xml\b|<soap[:>]", re.I)
 _AZURE_FUNCTION_RE = re.compile(
@@ -2177,6 +2186,151 @@ def methodologies_from_capability_map(cmap: Any) -> List[Methodology]:
         ))
 
     # Coverage leftovers when we have something to scan
+    # --- External-surface field lessons (m1, G10). Prowl's own wording; the
+    # ideas follow ARTEX's external-surface methodology notes. ---
+    surface_blob = f"{combined} {' '.join(str(j) for j in js_endpoints)}"
+    if pages and apis:
+        add(Methodology(
+            id="error_layer_attribution",
+            title="Attribute each error page to the layer that produced it",
+            hunt="error_layer_attribution",
+            specialist="coverage",
+            priority="low",
+            assumption=(
+                "An edge proxy, an API gateway, a container or servlet default and the "
+                "application each answer unknown or malformed paths differently, and a "
+                "lower layer's error page can echo the internally rewritten path"
+            ),
+            test=(
+                "Request a few nonexistent paths at the root, under each API prefix and "
+                "with an odd method or encoding; group responses by status, length, "
+                "content type and body signature. Name the layer for each group (edge, "
+                "gateway, app server default, application). For every error body, list what "
+                "it contains that the request did not: a rewritten or prefixed path, an "
+                "internal context or service name, a backend host or version"
+            ),
+            pass_criteria=(
+                "An error page discloses an internal path, context, host or component the "
+                "request never contained (cite that exchange); or a layer reached directly "
+                "that should sit behind another"
+            ),
+            kill_criteria=(
+                "Every error class is attributed and none reflects anything beyond the "
+                "request; record the classes as a scoped negative"
+            ),
+            cwe_ids=["CWE-209", "CWE-200"],
+            capec_ids=["CAPEC-54"],
+            owasp="A05:2021 Security Misconfiguration",
+            evidence=str(target or (pages[0] if pages else "")),
+            why="Pages and APIs on one estate usually sit behind more than one HTTP layer",
+        ))
+    internal_host = _INTERNAL_HOST_RE.search(surface_blob)
+    if internal_host or has_oauth or (has_login and (pages or apis)):
+        add(Methodology(
+            id="redirect_internal_host_leak",
+            title="Redirect and error headers that name internal hosts",
+            hunt="redirect_internal_host_leak",
+            specialist="coverage",
+            priority="medium" if internal_host else "low",
+            assumption=(
+                "Redirects built from the backend's own view of the request (trailing-slash "
+                "fixes, login bounces, HTTP-to-HTTPS upgrades) put internal hostnames, "
+                "cluster service names, private addresses or internal ports into Location, "
+                "Refresh, Content-Location or Link headers"
+            ),
+            test=(
+                "Request directory paths without the trailing slash, protected paths while "
+                "logged out, the plain-HTTP origin and paths with an explicit port; send "
+                "each with follow_redirects off and read every Location-like header and "
+                "redirect body. Note any host that is not the public name (cluster-local, "
+                "*.internal, private IP, unexpected port). Check scope before touching a "
+                "named host; never follow one that is out of scope"
+            ),
+            pass_criteria=(
+                "A response header or redirect body names an internal host, service or port "
+                "(cite the exchange); record it as an information-disclosure lead"
+            ),
+            kill_criteria="Every redirect points to the public hostname and scheme",
+            cwe_ids=["CWE-200", "CWE-601"],
+            capec_ids=["CAPEC-169"],
+            owasp="A05:2021 Security Misconfiguration",
+            evidence=(internal_host.group(0) if internal_host else str(target or "")),
+            why=("Internal host name seen in the mapped surface" if internal_host
+                 else "Login and SSO flows redirect often; their Location headers leak first"),
+        ))
+    file_surface = _FILE_PARAM_RE.search(surface_blob) or _SCRIPT_HANDLER_RE.search(surface_blob)
+    if file_surface:
+        add(Methodology(
+            id="handler_file_existence_oracle",
+            title="Misconfigured file handler as an existence oracle",
+            hunt="handler_file_existence_oracle",
+            specialist="coverage",
+            priority="medium",
+            assumption=(
+                "A handler that serves raw files for paths that exist and a generic page or "
+                "different status for everything else answers 'does this file exist?' even "
+                "when it never returns the file's contents"
+            ),
+            test=(
+                "Take the observed file-serving route or file parameter. Send a short "
+                "battery: one file known to exist (from the map), two random names that "
+                "cannot exist, and a few common config or source names at the same "
+                "directory depth. Compare status, content type, length and body signature; "
+                "a stable split between known-present and random names is the oracle. Then "
+                "check whether any present name is served raw (source, config) rather than "
+                "executed or rendered. Stay inside the served directory: no traversal here "
+                "(that is the path_traversal card)"
+            ),
+            pass_criteria=(
+                "Repeatable split between existing and missing names (two random controls "
+                "agree), or a source/config file served raw; cite the exchanges"
+            ),
+            kill_criteria=(
+                "Existing and random names get the same response class and signature"
+            ),
+            cwe_ids=["CWE-204", "CWE-538", "CWE-540"],
+            capec_ids=["CAPEC-54", "CAPEC-118"],
+            owasp="A05:2021 Security Misconfiguration",
+            evidence=file_surface.group(0)[:200],
+            why="File parameters or script-extension handlers observed",
+        ))
+    console = _MONITORING_CONSOLE_RE.search(f"{target} {surface_blob}")
+    if console:
+        add(Methodology(
+            id="monitoring_console_unauth_config",
+            title="Monitoring console exposes configuration or a data-source proxy",
+            hunt="monitoring_console_unauth_config",
+            specialist="coverage",
+            priority="high",
+            assumption=(
+                "Dashboards and observability consoles ship their boot configuration, data "
+                "source definitions or a proxy route to the backing store to anonymous "
+                "visitors, sometimes with connection strings, usernames or secrets in it"
+            ),
+            test=(
+                "Without credentials, fetch the console's login page and its documented "
+                "public settings or health endpoints; read the embedded configuration "
+                "object for data sources, URLs, usernames and anything secret-shaped. If a "
+                "data-source proxy route exists, check anonymously whether it forwards to "
+                "the backend, and stop at metadata (cluster health, index or table NAMES "
+                "only). Never read a record, never write, and record that restraint"
+            ),
+            pass_criteria=(
+                "Anonymous response carries credentials, internal connection strings or "
+                "data-source definitions, or the proxy reaches the backing store (cite the "
+                "exchange; redact secret values)"
+            ),
+            kill_criteria=(
+                "Anonymous requests get only a login page with no configuration and the "
+                "proxy route requires authentication"
+            ),
+            cwe_ids=["CWE-200", "CWE-306", "CWE-522"],
+            capec_ids=["CAPEC-118"],
+            owasp="A01:2021 Broken Access Control",
+            evidence=console.group(0),
+            why="A monitoring or dashboard product is on the mapped surface",
+        ))
+
     if pages or apis:
         add(Methodology(
             id="coverage_known_vulns",

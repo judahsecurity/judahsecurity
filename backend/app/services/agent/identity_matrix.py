@@ -335,6 +335,7 @@ def materialize(brain: Any, cells: Dict[str, Dict[str, Any]], *, ledger_cap: int
         cells[cell["id"]] = cell
         added += 1
     apply_blocked(cells, people)
+    reopen_role_mismatch(brain, cells, state)
     if dropped:
         state["truncation"] = {
             "dropped": dropped,
@@ -349,6 +350,158 @@ def materialize(brain: Any, cells: Dict[str, Dict[str, Any]], *, ledger_cap: int
     else:
         state.pop("truncation", None)
     _set_state(brain, state)
+
+
+# ---------------------------------------------------------------------------
+# Role mismatch (m1): every actor denied on a route only an absent role uses
+# ---------------------------------------------------------------------------
+
+ROLE_PREFIX = "no_identity_with_role:"
+_ADMIN_ROLE = re.compile(r"(?i)admin|superuser|root|staff")
+
+
+def role_skip_enabled() -> bool:
+    try:
+        from app.core.config import settings
+
+        return enabled() and bool(getattr(settings, "AGENT_IDENTITY_MATRIX_ROLE_SKIP", True))
+    except Exception:  # pragma: no cover
+        return True
+
+
+def _role_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", _text(value).lower()).strip("_")[:60]
+
+
+def _cell_baselines(brain: Any, operation_id: str) -> List[str]:
+    """Whose request the operation's matrix cells replay (set when they were planned).
+
+    Used instead of the operation's live identity list, which later replays
+    (including denied ones) add to.
+    """
+    return list(dict.fromkeys(
+        _text(cell.get("matrix_baseline_identity"))
+        for cell in getattr(brain, "coverage_cells", None) or []
+        if isinstance(cell, dict) and cell.get("source") == SOURCE
+        and _text(cell.get("operation_id")) == operation_id
+        and _text(cell.get("matrix_baseline_identity"))))
+
+
+def required_role(brain: Any, operation: Dict[str, Any],
+                  baselines: Optional[List[str]] = None) -> str:
+    """A role the operation needs that no active registered identity holds; "" otherwise.
+
+    * The operation was only ever observed with identities that are not
+      active registered actors (a capture label, a blocked account): the role
+      is that observer's roster role, else its label.
+    * Or the route is admin-like and no active identity has an admin-like role
+      or name: the role is ``admin``.
+    """
+    people = roster(brain)
+    active = [row for row in people if row.get("status") == "active"]
+    held = {_role_key(row.get("role")) for row in active if row.get("role")}
+    held |= {_role_key(row.get("name")) for row in active}
+    by_name = {row["name"]: row for row in people}
+    if baselines is None:
+        baselines = _cell_baselines(brain, _text(operation.get("id"))) or list(
+            operation.get("identities") or [])
+    observed = [_text(name) for name in baselines if _text(name) and _text(name) not in _ANON]
+    active_names = {row["name"] for row in active}
+    if observed and not any(name in active_names for name in observed):
+        roles = []
+        for name in observed:
+            row = by_name.get(name) or {}
+            roles.append(_role_key(row.get("role")) or _role_key(name))
+        missing = [role for role in dict.fromkeys(roles) if role and role not in held]
+        if len(missing) == len(set(roles)) and missing:
+            return missing[0]
+    if "admin" in relevance(operation) and not any(
+            _ADMIN_ROLE.search(_text(row.get("role")) + " " + _text(row.get("name")))
+            for row in active):
+        return "admin"
+    return ""
+
+
+def _operation_map(brain: Any) -> Dict[str, Dict[str, Any]]:
+    return {_text(op.get("id")): op for op in (getattr(brain, "application_operations", None) or [])
+            if isinstance(op, dict) and _text(op.get("id"))}
+
+
+def apply_role_mismatch(brain: Any) -> bool:
+    """Close an operation's matrix cells as skipped when every actor got the same deny.
+
+    Needs a deny signature recorded on every one of the operation's matrix
+    cells (``matrix_replay.deny_signature``), all equal, and a role the
+    operation needs that no active identity holds. One planner note per
+    operation. Returns whether anything changed.
+    """
+    if not role_skip_enabled():
+        return False
+    from app.services.agent.coverage_cells import CELL_TERMINAL
+
+    ops = _operation_map(brain)
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for cell in getattr(brain, "coverage_cells", None) or []:
+        if isinstance(cell, dict) and cell.get("source") == SOURCE and not cell.get("matrix_blocked"):
+            groups.setdefault(_text(cell.get("operation_id")), []).append(cell)
+    state = dict(_state(brain))
+    notes = dict(state.get("role_notes") or {})
+    changed = False
+    for op_id, cells in groups.items():
+        operation = ops.get(op_id)
+        if operation is None or any(c.get("candidate_id") or c.get("finding_id") or
+                                    c.get("status") == "finding" for c in cells):
+            continue
+        role = required_role(brain, operation)
+        if not role:
+            continue
+        signatures = {_text((c.get("matrix_replay") or {}).get("deny_signature")) for c in cells}
+        if "" in signatures or len(signatures) != 1:
+            continue
+        reason = ROLE_PREFIX + role
+        for cell in cells:
+            if cell.get("status") == "skipped" and cell.get("matrix_role_mismatch") == role:
+                continue
+            if cell.get("status") in CELL_TERMINAL:
+                continue
+            cell["status"] = "skipped"
+            cell["reason"] = reason
+            cell["matrix_role_mismatch"] = role
+            for key in ("lease_id", "lease_owner", "task_lease_id"):
+                cell[key] = ""
+            changed = True
+        if op_id not in notes:
+            notes[op_id] = (f"{_text(operation.get('method')) or 'GET'} "
+                            f"{_text(operation.get('path'))[:120]}: every identity got the same "
+                            f"deny; it needs role '{role}' and no registered identity has it. "
+                            f"Matrix cells skipped ({reason}); register an identity with that "
+                            "role to reopen them.")
+            changed = True
+    if changed:
+        state["role_notes"] = dict(list(notes.items())[-50:])
+        _set_state(brain, state)
+    return changed
+
+
+def reopen_role_mismatch(brain: Any, cells: Dict[str, Dict[str, Any]],
+                         state: Dict[str, Any]) -> None:
+    """Reopen role-skipped cells once an identity with that role is registered."""
+    ops = _operation_map(brain)
+    notes = dict(state.get("role_notes") or {})
+    for cell in cells.values():
+        role = _text(cell.get("matrix_role_mismatch"))
+        if cell.get("source") != SOURCE or not role or cell.get("status") != "skipped":
+            continue
+        operation = ops.get(_text(cell.get("operation_id")))
+        if operation is not None and required_role(brain, operation) == role:
+            continue
+        cell["status"] = "untested"
+        cell["matrix_role_mismatch"] = ""
+        cell.pop("matrix_replay", None)
+        cell["reason"] = f"Identity matrix: an identity with role '{role}' is registered; reopened"
+        notes.pop(_text(cell.get("operation_id")), None)
+    if notes != dict(state.get("role_notes") or {}):
+        state["role_notes"] = notes
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +524,11 @@ def summary(brain: Any) -> Dict[str, Any]:
         "cells": len(cells),
         "open_cells": len(open_cells),
         "truncation": state.get("truncation") or {},
+        "role_mismatch": dict(state.get("role_notes") or {}),
+        "replayed": sum(1 for cell in cells if (cell.get("matrix_replay") or {}).get("status")
+                        == "replayed"),
+        "needs_model": sum(1 for cell in cells if (cell.get("matrix_replay") or {}).get("status")
+                           == "needs_model" and cell.get("status") not in CELL_TERMINAL),
     }
 
 
@@ -392,6 +550,11 @@ def planner_line(brain: Any) -> str:
     note = (info.get("truncation") or {}).get("note")
     if note:
         parts.append(note)
+    role_notes = list((_state(brain).get("role_notes") or {}).values())
+    for text in role_notes[:4]:
+        parts.append("Role mismatch: " + _text(text)[:300])
+    if len(role_notes) > 4:
+        parts.append(f"(+{len(role_notes) - 4} more operations skipped for a missing role.)")
     return " ".join(parts)
 
 
@@ -403,6 +566,24 @@ def plan_for_cell(cell: Dict[str, Any]) -> Dict[str, Any]:
     baseline = _text(cell.get("matrix_baseline_identity"))
     method = _text(cell.get("method")) or "GET"
     target = f"{method} {cell.get('host') or ''}{cell.get('path') or ''}"
+    replay = cell.get("matrix_replay") or {}
+    plan = _plan_steps(cell, actor, baseline, target)
+    if replay:
+        plan["auto_replay"] = {key: replay.get(key) for key in (
+            "status", "outcome", "reason", "baseline_evidence_id", "actor_evidence_id",
+            "baseline_status", "actor_status", "leaked_fields", "candidate_id") if replay.get(key)}
+        if replay.get("actor_evidence_id"):
+            plan["steps"].insert(0, (
+                f"Already replayed automatically: {baseline} evidence "
+                f"{replay.get('baseline_evidence_id')} vs {actor} evidence "
+                f"{replay.get('actor_evidence_id')} ({replay.get('outcome', '')}). Start from "
+                "diff_identity on those ids instead of re-sending."))
+        elif replay.get("status") == "needs_model":
+            plan["steps"].insert(0, "Not replayed automatically: " + _text(replay.get("reason"))[:200])
+    return plan
+
+
+def _plan_steps(cell: Dict[str, Any], actor: str, baseline: str, target: str) -> Dict[str, Any]:
     return {
         "actor": actor,
         "baseline_identity": baseline,
@@ -455,6 +636,6 @@ def open_cells_for_hosts(brain: Any, hosts: Iterable[str]) -> List[Dict[str, Any
     return out
 
 
-__all__ = ["SOURCE", "TEST_TYPE", "enabled", "materialize", "plan_for_cell", "planner_line",
+__all__ = ["SOURCE", "TEST_TYPE", "ROLE_PREFIX", "apply_role_mismatch", "required_role", "enabled", "materialize", "plan_for_cell", "planner_line",
            "relevance", "roster", "roster_from_registry", "skip_reason_error", "summary",
            "sync_roster", "open_cells_for_hosts"]
